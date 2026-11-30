@@ -51,9 +51,13 @@ func (s *Server) queueAccountAuditNotification(ctx context.Context, item store.A
 	}
 	score := snapshot.Activity
 	problem := "异常并发活动"
-	if item.RiskType == "exposure" {
+	switch item.RiskType {
+	case "exposure":
 		score = snapshot.Exposure
 		problem = "订阅扩散线索"
+	case "resource":
+		score = snapshot.Resource
+		problem = "资源压力"
 	}
 	if score == nil {
 		return errors.New("audit notification score missing")

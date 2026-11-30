@@ -262,3 +262,53 @@ func TestAccountAuditPartialFleetCapabilityStillAlertsProvenHighLower(t *testing
 		t.Fatalf("partial fleet capability blocked proven Lower>=70 event: %+v %v", page.Items, err)
 	}
 }
+
+func TestSaveAccountAuditSnapshotsBatchIsolationAndResourceEvent(t *testing.T) {
+	s, id1 := accountAuditFixture(t)
+	ctx := context.Background()
+	user2 := &model.User{Username: "alice2", Role: model.RoleViewer, Status: "active"}
+	if err := s.CreateUser(ctx, user2); err != nil {
+		t.Fatal(err)
+	}
+	id2 := user2.ID
+
+	// Seed user1 at revision 5 so a stale revision 4 inside the batch fails via SAVEPOINT
+	// without rolling back healthy user2.
+	if err := s.SaveAccountAuditSnapshot(ctx, accountAuditSnapshot(id1, 1, 20), 5); err != nil {
+		t.Fatal(err)
+	}
+	snap2m1 := accountAuditSnapshot(id2, 1, 20)
+	snap2m1.Resource = &auditrisk.Score{Lower: 80, Upper: 80, Level: "high", Status: "complete"}
+	saved, batchErr := s.SaveAccountAuditSnapshotsBatch(ctx, []AccountAuditSnapshotCommit{
+		{Snapshot: accountAuditSnapshot(id1, 2, 20), Revision: 4}, // stale -> rolled back
+		{Snapshot: snap2m1, Revision: 1},                          // healthy -> committed
+	})
+	if batchErr == nil || len(saved) != 1 || saved[0].Snapshot.AccountID != id2 {
+		t.Fatalf("expected partial isolation (saved user2, failed stale user1), got saved=%+v err=%v", saved, batchErr)
+	}
+	// Second consecutive minute with Resource.Lower >= 70 opens a "resource" event.
+	snap2m2 := accountAuditSnapshot(id2, 2, 20)
+	snap2m2.Resource = &auditrisk.Score{Lower: 85, Upper: 85, Level: "very_high", Status: "complete"}
+	saved, batchErr = s.SaveAccountAuditSnapshotsBatch(ctx, []AccountAuditSnapshotCommit{
+		{Snapshot: snap2m2, Revision: 2},
+	})
+	if batchErr != nil || len(saved) != 1 {
+		t.Fatalf("second resource minute failed: %+v %v", saved, batchErr)
+	}
+	page, err := s.ListAccountAuditEvents(ctx, AccountAuditQuery{UserID: id2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := page.Items.([]AccountAuditEvent)
+	if len(events) != 1 || events[0].RiskType != "resource" || events[0].Score != 85 {
+		t.Fatalf("expected open resource event, got %+v", events)
+	}
+	// FilterAccountBaselineEligible excludes user2 (open event) while admitting user1.
+	eligible, err := s.FilterAccountBaselineEligible(ctx, []int64{id1, id2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eligible[id1] || eligible[id2] {
+		t.Fatalf("unexpected eligibility map: %+v", eligible)
+	}
+}

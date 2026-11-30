@@ -32,16 +32,26 @@ type AccountActivityBatch struct {
 	Items                []AccountActivityBatchItem `json:"items"`
 }
 type AccountActivityBatchItem struct {
-	AccountID      int64  `json:"account_id"`
-	InboundID      int64  `json:"inbound_id"`
-	PathID         int64  `json:"path_id"`
-	SourceGroup    string `json:"source_group"`
-	CounterSource  string `json:"counter_source,omitempty"`
-	NetworkCluster string `json:"network_cluster,omitempty"`
-	AddressFamily  uint8  `json:"address_family,omitempty"`
-	ActivityBits   uint16 `json:"activity_bits"`
-	UploadBytes    uint64 `json:"upload_bytes"`
-	DownloadBytes  uint64 `json:"download_bytes"`
+	AccountID         int64  `json:"account_id"`
+	InboundID         int64  `json:"inbound_id"`
+	PathID            int64  `json:"path_id"`
+	SourceGroup       string `json:"source_group"`
+	CounterSource     string `json:"counter_source,omitempty"`
+	NetworkCluster    string `json:"network_cluster,omitempty"`
+	AddressFamily     uint8  `json:"address_family,omitempty"`
+	ActivityBits      uint16 `json:"activity_bits"`
+	UploadBytes       uint64 `json:"upload_bytes"`
+	DownloadBytes     uint64 `json:"download_bytes"`
+	ActiveConnections uint32 `json:"active_connections,omitempty"`
+}
+
+// AccountActivityLastMinute summarizes the final completed UTC minute of a
+// 30-minute window so resource dimensions avoid re-querying SQLite.
+type AccountActivityLastMinute struct {
+	Complete      bool
+	TotalBytes    uint64
+	TotalMaxConns uint64
+	HasConns      bool
 }
 
 func (r AccountActivityBatchItem) counterSource() string {
@@ -72,11 +82,11 @@ func (s *Store) InitAccountActivityPipelineSchema(ctx context.Context) error {
  CREATE TABLE IF NOT EXISTS account_activity_v1_clock(id INTEGER PRIMARY KEY CHECK(id=1), now_seconds INTEGER NOT NULL);
  INSERT OR IGNORE INTO account_activity_v1_clock VALUES(1,0);
  CREATE TABLE IF NOT EXISTS account_activity_v1_stream(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,retired BLOB NOT NULL,high INTEGER NOT NULL,floor INTEGER NOT NULL,PRIMARY KEY(server,stream));
- CREATE TABLE IF NOT EXISTS account_activity_v1_inbox(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,seq INTEGER NOT NULL,minute INTEGER NOT NULL,digest BLOB NOT NULL,payload BLOB,gap INTEGER NOT NULL,PRIMARY KEY(server,stream,boot,seq));
+ CREATE TABLE IF NOT EXISTS account_activity_v1_inbox(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,seq INTEGER NOT NULL,minute INTEGER NOT NULL,digest BLOB NOT NULL,payload BLOB,gap INTEGER NOT NULL,payload_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(server,stream,boot,seq));
  CREATE INDEX IF NOT EXISTS account_activity_v1_pending ON account_activity_v1_inbox(minute) WHERE payload IS NOT NULL;
  CREATE INDEX IF NOT EXISTS account_activity_v1_inbox_pending_stream ON account_activity_v1_inbox(server,stream,boot,minute) WHERE payload IS NOT NULL;
  CREATE TABLE IF NOT EXISTS account_activity_v1_counter(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,minute INTEGER NOT NULL,account INTEGER NOT NULL,inbound INTEGER NOT NULL,path INTEGER NOT NULL,source TEXT NOT NULL,version TEXT NOT NULL,seq INTEGER NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,bits INTEGER NOT NULL,PRIMARY KEY(server,stream,boot,minute,account,inbound,path,source,version));
- CREATE TABLE IF NOT EXISTS account_activity_v1_source(account INTEGER NOT NULL,minute INTEGER NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,bytes INTEGER NOT NULL,bits INTEGER NOT NULL,cluster TEXT NOT NULL DEFAULT '',family INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,minute,version,source));
+ CREATE TABLE IF NOT EXISTS account_activity_v1_source(account INTEGER NOT NULL,minute INTEGER NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,bytes INTEGER NOT NULL,bits INTEGER NOT NULL,cluster TEXT NOT NULL DEFAULT '',family INTEGER NOT NULL DEFAULT 0,max_conns INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,minute,version,source));
  CREATE TABLE IF NOT EXISTS account_activity_v1_expected(account INTEGER NOT NULL,server INTEGER NOT NULL,stream TEXT NOT NULL,minute INTEGER NOT NULL,capable INTEGER NOT NULL,PRIMARY KEY(account,server,stream,minute));
  CREATE TABLE IF NOT EXISTS account_activity_v1_coverage(server INTEGER NOT NULL,stream TEXT NOT NULL,minute INTEGER NOT NULL,version TEXT NOT NULL,complete INTEGER NOT NULL,aligned INTEGER NOT NULL,PRIMARY KEY(server,stream,minute,version));
  CREATE TABLE IF NOT EXISTS account_activity_v1_quality(account INTEGER NOT NULL,minute INTEGER NOT NULL,overflow INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,minute));
@@ -101,7 +111,20 @@ func (s *Store) InitAccountActivityPipelineSchema(ctx context.Context) error {
 	if err = s.ensureColumn(ctx, "account_activity_v1_source", "cluster", `alter table account_activity_v1_source add column cluster text not null default ''`); err != nil {
 		return err
 	}
-	return s.ensureColumn(ctx, "account_activity_v1_source", "family", `alter table account_activity_v1_source add column family integer not null default 0`)
+	if err = s.ensureColumn(ctx, "account_activity_v1_source", "family", `alter table account_activity_v1_source add column family integer not null default 0`); err != nil {
+		return err
+	}
+	if err = s.ensureColumn(ctx, "account_activity_v1_source", "max_conns", `alter table account_activity_v1_source add column max_conns integer not null default 0`); err != nil {
+		return err
+	}
+	if err = s.ensureColumn(ctx, "account_activity_v1_inbox", "payload_bytes", `alter table account_activity_v1_inbox add column payload_bytes integer not null default 0`); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `UPDATE account_activity_v1_inbox SET payload_bytes=length(payload) WHERE payload IS NOT NULL AND payload_bytes=0`); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS account_activity_v1_inbox_pending_bytes ON account_activity_v1_inbox(minute,server,payload_bytes) WHERE payload IS NOT NULL`)
+	return err
 }
 
 // A bounded retired-boot Bloom filter fails closed on collisions. Unlike an
@@ -138,7 +161,7 @@ func validateActivityBatch(b *AccountActivityBatch) error {
 		return a.counterSource() < c.counterSource()
 	})
 	for i, r := range b.Items {
-		if r.AccountID <= 0 || r.InboundID <= 0 || r.PathID < 0 || !activityHex(r.SourceGroup, 32) || !activityHex(r.counterSource(), 32) || r.ActivityBits > 4095 || r.UploadBytes > math.MaxInt64 || r.DownloadBytes > math.MaxInt64-r.UploadBytes || ((r.UploadBytes+r.DownloadBytes == 0) != (r.ActivityBits == 0)) {
+		if r.AccountID <= 0 || r.InboundID <= 0 || r.PathID < 0 || !activityHex(r.SourceGroup, 32) || !activityHex(r.counterSource(), 32) || r.ActivityBits > 4095 || r.UploadBytes > math.MaxInt64 || r.DownloadBytes > math.MaxInt64-r.UploadBytes || ((r.UploadBytes+r.DownloadBytes == 0) != (r.ActivityBits == 0)) || r.ActiveConnections > 1000000 || (r.ActivityBits == 0 && r.ActiveConnections > 0) {
 			return ErrAccountActivityInvalid
 		}
 		if i > 0 {
@@ -199,7 +222,7 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 		return receipt, ErrAccountActivityExpired
 	}
 	var count, node, bytes int64
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(server=?),0),COALESCE(SUM(length(payload)),0) FROM account_activity_v1_inbox WHERE payload IS NOT NULL`, batch.ServerID).Scan(&count, &node, &bytes); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(server=?),0),COALESCE(SUM(payload_bytes),0) FROM account_activity_v1_inbox WHERE payload IS NOT NULL`, batch.ServerID).Scan(&count, &node, &bytes); err != nil {
 		return receipt, err
 	}
 	if count >= 4096 || node >= 256 || bytes+int64(len(payload)) > 64<<20 {
@@ -260,7 +283,7 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_inbox WHERE server=? AND stream=? AND payload IS NULL AND (boot<>? OR seq<=?)`, batch.ServerID, batch.StreamType, boot, floor); err != nil {
 		return receipt, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_inbox VALUES(?,?,?,?,?,?,?,?)`, batch.ServerID, batch.StreamType, boot, batch.Sequence, batch.MinuteUnix, digest[:], payload, gap); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_inbox(server,stream,boot,seq,minute,digest,payload,gap,payload_bytes) VALUES(?,?,?,?,?,?,?,?,?)`, batch.ServerID, batch.StreamType, boot, batch.Sequence, batch.MinuteUnix, digest[:], payload, gap, len(payload)); err != nil {
 		return receipt, err
 	}
 	receipt.Accepted = true
@@ -421,7 +444,7 @@ func (s *Store) ApplyPendingAccountActivity(ctx context.Context, limit int, now 
 					if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_quality VALUES(?,?,1) ON CONFLICT(account,minute) DO UPDATE SET overflow=1`, r.AccountID, b.MinuteUnix); err != nil {
 						return 0, err
 					}
-				} else if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_source(account,minute,version,source,bytes,bits,cluster,family) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account,minute,version,source) DO UPDATE SET bytes=bytes+excluded.bytes,bits=bits|excluded.bits,cluster=CASE WHEN cluster='' THEN excluded.cluster ELSE cluster END,family=CASE WHEN family=0 THEN excluded.family ELSE family END`, r.AccountID, b.MinuteUnix, b.SourceVersion, r.SourceGroup, delta, r.ActivityBits, r.NetworkCluster, r.AddressFamily); err != nil {
+				} else if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_source(account,minute,version,source,bytes,bits,cluster,family,max_conns) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account,minute,version,source) DO UPDATE SET bytes=bytes+excluded.bytes,bits=bits|excluded.bits,cluster=CASE WHEN cluster='' THEN excluded.cluster ELSE cluster END,family=CASE WHEN family=0 THEN excluded.family ELSE family END,max_conns=MAX(max_conns,excluded.max_conns)`, r.AccountID, b.MinuteUnix, b.SourceVersion, r.SourceGroup, delta, r.ActivityBits, r.NetworkCluster, r.AddressFamily, r.ActiveConnections); err != nil {
 					return 0, err
 				}
 			}
@@ -431,7 +454,7 @@ func (s *Store) ApplyPendingAccountActivity(ctx context.Context, limit int, now 
 			return 0, err
 		}
 		expectedStreams[streamMinuteKey{server: b.ServerID, stream: b.StreamType, minute: b.MinuteUnix}] = struct{}{}
-		if _, err = tx.ExecContext(ctx, `UPDATE account_activity_v1_inbox SET payload=NULL WHERE server=? AND stream=? AND boot=? AND seq=?`, b.ServerID, b.StreamType, b.CollectorBootID, b.Sequence); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE account_activity_v1_inbox SET payload=NULL,payload_bytes=0 WHERE server=? AND stream=? AND boot=? AND seq=?`, b.ServerID, b.StreamType, b.CollectorBootID, b.Sequence); err != nil {
 			return 0, err
 		}
 	}
@@ -481,32 +504,34 @@ func (s *Store) TransferAccountActivityDirty(ctx context.Context, limit int) (in
 }
 
 func (s *Store) LoadAccountAuditFeatures(ctx context.Context, userID int64, asOf time.Time, policy auditrisk.Policy, sourceVersion string) (auditrisk.Features, auditrisk.Quality, error) {
-	f, q, _, err := s.LoadAccountAuditFeaturesWithSources(ctx, userID, asOf, policy, sourceVersion, nil)
+	f, q, _, _, err := s.LoadAccountAuditFeaturesWithSources(ctx, userID, asOf, policy, sourceVersion, nil)
 	return f, q, err
 }
 
 // LoadAccountAuditFeaturesWithSources loads all 30 window minutes in 3 bounded
 // range queries instead of ~120 per-minute N+1 queries, and returns the per-minute
-// source slices so subscription exposure correlation avoids re-reading SQLite.
-func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID int64, asOf time.Time, policy auditrisk.Policy, sourceVersion string, preloadedBaseline *auditrisk.Baseline) (auditrisk.Features, auditrisk.Quality, map[int64][]auditrisk.SourceActivity, error) {
+// source slices plus final-minute resource totals so subscription exposure and
+// resource evaluation avoid re-reading SQLite.
+func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID int64, asOf time.Time, policy auditrisk.Policy, sourceVersion string, preloadedBaseline *auditrisk.Baseline) (auditrisk.Features, auditrisk.Quality, map[int64][]auditrisk.SourceActivity, AccountActivityLastMinute, error) {
+	var lastMin AccountActivityLastMinute
 	f := auditrisk.Features{AccountID: userID, EvidenceCutoff: asOf.UTC().Truncate(time.Minute)}
 	yes := auditrisk.Dimension{State: auditrisk.Satisfied, ReasonCode: "validated_report"}
 	unknown := auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "not_observed"}
 	q := auditrisk.Quality{IdentityTrusted: yes, SourceUsable: yes, Deduplicated: yes, MeasurementValid: yes, CoverageComplete: yes, TimeAligned: yes, SourceSetComplete: yes, BaselineReady: unknown, HistoryComplete: unknown, Freshness: yes, CapabilitySupported: yes}
 	if userID <= 0 || sourceVersion == "" {
-		return f, q, nil, ErrAccountActivityInvalid
+		return f, q, nil, lastMin, ErrAccountActivityInvalid
 	}
 	if err := policy.Validate(); err != nil {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	defer tx.Rollback()
 	err = tx.QueryRowContext(ctx, `SELECT revision FROM account_activity_v1_dirty WHERE account=?`, userID).Scan(&f.DataRevision)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	windowStart := f.EvidenceCutoff.Add(-time.Duration(auditrisk.WindowMinutes) * time.Minute).Unix()
 	windowEnd := f.EvidenceCutoff.Unix()
@@ -523,7 +548,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	var maxCoveredMinute int64
 	covRows, err := tx.QueryContext(ctx, `SELECT e.minute,COUNT(*),COALESCE(SUM(c.complete=1),0),COALESCE(SUM(e.capable),0),COALESCE(SUM(c.aligned=0),0),COUNT(c.minute) FROM account_activity_v1_expected e LEFT JOIN account_activity_v1_coverage c ON c.server=e.server AND c.stream=e.stream AND c.minute=e.minute AND c.version=? WHERE e.account=? AND e.minute>=? AND e.minute<? GROUP BY e.minute`, sourceVersion, userID, windowStart, windowEnd)
 	if err != nil {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	for covRows.Next() {
 		var m int64
@@ -531,7 +556,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 		var matched int
 		if err = covRows.Scan(&m, &c.expected, &c.covered, &c.capable, &c.clockErrors, &matched); err != nil {
 			covRows.Close()
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		c.hasCoverage = matched > 0
 		if matched > 0 && m > maxCoveredMinute {
@@ -541,7 +566,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	}
 	if err = covRows.Err(); err != nil {
 		covRows.Close()
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	covRows.Close()
 
@@ -549,14 +574,14 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	overflowByMinute := make(map[int64]bool, 4)
 	qualRows, err := tx.QueryContext(ctx, `SELECT minute,overflow FROM account_activity_v1_quality WHERE account=? AND minute>=? AND minute<? AND overflow<>0`, userID, windowStart, windowEnd)
 	if err != nil {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	for qualRows.Next() {
 		var m int64
 		var overflow int
 		if err = qualRows.Scan(&m, &overflow); err != nil {
 			qualRows.Close()
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		if overflow != 0 {
 			overflowByMinute[m] = true
@@ -564,31 +589,33 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	}
 	if err = qualRows.Err(); err != nil {
 		qualRows.Close()
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	qualRows.Close()
 
 	// 3. Single range query for all sources across the 30-minute window.
 	sourcesByMinute := make(map[int64][]auditrisk.SourceActivity, auditrisk.WindowMinutes)
-	srcRows, err := tx.QueryContext(ctx, `SELECT minute,source,bits,bytes,cluster,family FROM account_activity_v1_source WHERE account=? AND minute>=? AND minute<? AND version=? ORDER BY minute,source`, userID, windowStart, windowEnd, sourceVersion)
+	srcRows, err := tx.QueryContext(ctx, `SELECT minute,source,bits,bytes,cluster,family,max_conns FROM account_activity_v1_source WHERE account=? AND minute>=? AND minute<? AND version=? ORDER BY minute,source`, userID, windowStart, windowEnd, sourceVersion)
 	if err != nil {
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	for srcRows.Next() {
 		var m int64
 		var r auditrisk.SourceActivity
-		if err = srcRows.Scan(&m, &r.SourceGroup, &r.Bitmap, &r.Bytes, &r.NetworkCluster, &r.AddressFamily); err != nil {
+		if err = srcRows.Scan(&m, &r.SourceGroup, &r.Bitmap, &r.Bytes, &r.NetworkCluster, &r.AddressFamily, &r.MaxConns); err != nil {
 			srcRows.Close()
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		list := sourcesByMinute[m]
 		if len(list) < 32 {
 			sourcesByMinute[m] = append(list, r)
+		} else {
+			overflowByMinute[m] = true
 		}
 	}
 	if err = srcRows.Err(); err != nil {
 		srcRows.Close()
-		return f, q, nil, err
+		return f, q, nil, lastMin, err
 	}
 	srcRows.Close()
 
@@ -612,13 +639,34 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 		}
 		a, e := auditrisk.AggregateMinute(sourcesByMinute[m], complete, policy)
 		if e != nil {
-			return f, q, nil, e
+			return f, q, nil, lastMin, e
 		}
 		if a.Overflow || a.CounterOverflow {
 			q.SourceSetComplete = auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "source_capacity"}
 		}
 		f.Activity[i] = auditrisk.Minute{Start: minute, Sources: a.Sources}
 		f.ExposureActivity[i] = auditrisk.Minute{Start: minute, Sources: auditrisk.CountRange{Upper: policy.ActivitySources.Full}}
+		if i == auditrisk.WindowMinutes-1 && complete && cov.clockErrors == 0 && !overflowByMinute[m] {
+			lastSources := sourcesByMinute[m]
+			var totalBytes, totalConns uint64
+			ok := true
+			for _, src := range lastSources {
+				if src.Bytes > math.MaxUint64-totalBytes {
+					ok = false
+					break
+				}
+				totalBytes += src.Bytes
+				totalConns += uint64(src.MaxConns)
+			}
+			if ok {
+				lastMin = AccountActivityLastMinute{
+					Complete:      true,
+					TotalBytes:    totalBytes,
+					TotalMaxConns: totalConns,
+					HasConns:      len(lastSources) == 0 || totalConns > 0,
+				}
+			}
+		}
 	}
 	f.NovelRepeatedSources = auditrisk.CountRange{Upper: policy.ExposureSources.Full}
 
@@ -626,7 +674,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	if maxCoveredMinute < windowEnd-180 {
 		var latest sql.NullInt64
 		if err = tx.QueryRowContext(ctx, `SELECT MAX(c.minute) FROM account_activity_v1_expected e JOIN account_activity_v1_coverage c ON c.server=e.server AND c.stream=e.stream AND c.minute=e.minute AND c.version=? WHERE e.account=?`, sourceVersion, userID).Scan(&latest); err != nil {
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		if !latest.Valid || latest.Int64 < windowEnd-180 {
 			q.Freshness = auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "activity_reports_stale"}
@@ -639,7 +687,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	} else {
 		rows, err := tx.QueryContext(ctx, `SELECT histogram FROM account_activity_v1_baseline WHERE account=? AND day>=? AND day<=? AND version=? ORDER BY day LIMIT 14`, userID, asOf.UTC().Truncate(24*time.Hour).Unix()-13*86400, asOf.Unix(), sourceVersion)
 		if err != nil {
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		var days []auditrisk.BaselineDay
 		for rows.Next() {
@@ -647,22 +695,22 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 			var day auditrisk.BaselineDay
 			if err = rows.Scan(&data); err != nil {
 				rows.Close()
-				return f, q, nil, err
+				return f, q, nil, lastMin, err
 			}
 			if err = json.Unmarshal(data, &day); err != nil {
 				rows.Close()
-				return f, q, nil, err
+				return f, q, nil, lastMin, err
 			}
 			days = append(days, day)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 		baseline, err = auditrisk.SummarizeBaseline(days)
 		if err != nil {
-			return f, q, nil, err
+			return f, q, nil, lastMin, err
 		}
 	}
 	if baseline.Ready {
@@ -670,7 +718,7 @@ func (s *Store) LoadAccountAuditFeaturesWithSources(ctx context.Context, userID 
 	} else {
 		q.BaselineReady = auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "baseline_not_ready"}
 	}
-	return f, q, sourcesByMinute, tx.Commit()
+	return f, q, sourcesByMinute, lastMin, tx.Commit()
 }
 
 // Dirty revisions are acknowledged conditionally so updates racing evaluation

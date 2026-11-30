@@ -363,10 +363,13 @@ func TestAccountActivitySourcePreviousSchemaMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Real previous schema: account_activity_v1_source without cluster/family columns.
+	// Real previous schema: account_activity_v1_source without cluster/family/max_conns
+	// and account_activity_v1_inbox without payload_bytes.
 	if _, err := rawDB.ExecContext(ctx, `
 		CREATE TABLE account_activity_v1_source(account INTEGER NOT NULL,minute INTEGER NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,bytes INTEGER NOT NULL,bits INTEGER NOT NULL,PRIMARY KEY(account,minute,version,source));
 		INSERT INTO account_activity_v1_source VALUES(7,1800000000,'v1','0000000000000000000000000000000000000000000000000000000000000001',16384,7);
+		CREATE TABLE account_activity_v1_inbox(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,seq INTEGER NOT NULL,minute INTEGER NOT NULL,digest BLOB NOT NULL,payload BLOB,gap INTEGER NOT NULL,PRIMARY KEY(server,stream,boot,seq));
+		INSERT INTO account_activity_v1_inbox VALUES(1,'kernel','00112233445566778899aabbccddeeff',1,1800000000,X'00',X'7b7d',0);
 	`); err != nil {
 		rawDB.Close()
 		t.Fatal(err)
@@ -379,7 +382,11 @@ func TestAccountActivitySourcePreviousSchemaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := s.LoadAccountActivitySources(ctx, 7, time.Unix(1800000000, 0).UTC(), "v1")
-	if err != nil || len(rows) != 1 || rows[0].Bytes != 16384 || rows[0].NetworkCluster != "" || rows[0].AddressFamily != 0 {
+	if err != nil || len(rows) != 1 || rows[0].Bytes != 16384 || rows[0].NetworkCluster != "" || rows[0].AddressFamily != 0 || rows[0].MaxConns != 0 {
 		t.Fatalf("previous-state rows lost or malformed: %+v %v", rows, err)
+	}
+	var payloadBytes int64
+	if err := s.db.QueryRowContext(ctx, `SELECT payload_bytes FROM account_activity_v1_inbox WHERE server=1 AND seq=1`).Scan(&payloadBytes); err != nil || payloadBytes != 2 {
+		t.Fatalf("pending inbox payload_bytes not backfilled: %d %v", payloadBytes, err)
 	}
 }

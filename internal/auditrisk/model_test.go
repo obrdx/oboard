@@ -291,3 +291,49 @@ func TestAggregateMinuteFoldsDualStackPerNetworkCluster(t *testing.T) {
 		t.Fatalf("same-cluster distinct v4 sharers lost: got %+v, want 4..4", agg.Sources)
 	}
 }
+
+func TestCrossClusterNetworkConcurrencyBoost(t *testing.T) {
+	p := DefaultPolicy()
+	// 3 distinct ISPs/provinces stays unboosted (ordinary multi-device user: home Wi-Fi + 5G + office).
+	threeClusters := []SourceActivity{
+		{SourceGroup: "s1", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-ct", AddressFamily: 4},
+		{SourceGroup: "s2", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-sh-cu", AddressFamily: 4},
+		{SourceGroup: "s3", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-gd-cm", AddressFamily: 4},
+	}
+	agg3, err := AggregateMinute(threeClusters, true, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg3.Sources.Lower != 3 || agg3.Sources.Upper != 3 {
+		t.Fatalf("3 clusters should not be boosted: got %+v", agg3.Sources)
+	}
+
+	// 5 distinct ISPs/provinces active simultaneously triggers cross-ISP concurrency boost (2*5-3 = 7).
+	fiveClusters := append(append([]SourceActivity(nil), threeClusters...),
+		SourceActivity{SourceGroup: "s4", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-zj-ct", AddressFamily: 4},
+		SourceActivity{SourceGroup: "s5", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-sc-cu", AddressFamily: 4},
+	)
+	agg5, err := AggregateMinute(fiveClusters, true, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg5.Sources.Lower != 7 || agg5.Sources.Upper != 7 {
+		t.Fatalf("5 distinct clusters should boost to 7: got %+v", agg5.Sources)
+	}
+
+	// Single-carrier CGNAT (5 v4 /24 prefixes sharing 1 ISP+province cluster) gets zero boost.
+	sameISP := []SourceActivity{
+		{SourceGroup: "c1", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-cm", AddressFamily: 4},
+		{SourceGroup: "c2", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-cm", AddressFamily: 4},
+		{SourceGroup: "c3", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-cm", AddressFamily: 4},
+		{SourceGroup: "c4", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-cm", AddressFamily: 4},
+		{SourceGroup: "c5", Bitmap: 0xfff, Bytes: 32768, NetworkCluster: "cn-bj-cm", AddressFamily: 4},
+	}
+	aggSame, err := AggregateMinute(sameISP, true, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aggSame.Sources.Lower != 5 || aggSame.Sources.Upper != 5 {
+		t.Fatalf("same-cluster CGNAT should stay unboosted at 5: got %+v", aggSame.Sources)
+	}
+}

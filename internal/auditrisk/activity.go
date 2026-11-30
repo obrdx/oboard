@@ -17,6 +17,7 @@ type SourceActivity struct {
 	Bytes          uint64
 	NetworkCluster string `json:"network_cluster,omitempty"`
 	AddressFamily  uint8  `json:"address_family,omitempty"`
+	MaxConns       uint32 `json:"max_conns,omitempty"`
 }
 type Aggregation struct {
 	Sources         CountRange
@@ -97,21 +98,43 @@ func AggregateMinute(rows []SourceActivity, complete bool, p Policy) (Aggregatio
 			}
 		}
 	}
+	var clusterCounts [12]int
 	for _, pair := range clustered {
 		for j := range counts {
-			counts[j] += max(pair.v4[j], pair.v6[j])
-		}
-	}
-	// Third-largest slice count, not peak size paired with unrelated duration.
-	var top [3]int
-	for _, n := range counts {
-		for j := range top {
-			if n > top[j] {
-				n, top[j] = top[j], n
+			m := max(pair.v4[j], pair.v6[j])
+			if m > 0 {
+				counts[j] += m
+				clusterCounts[j]++
 			}
 		}
 	}
-	out.Sources = CountRange{top[2], top[2]}
+	// Third-largest slice count, not peak size paired with unrelated duration.
+	thirdLargest := func(vals [12]int) int {
+		var top [3]int
+		for _, n := range vals {
+			for j := range top {
+				if n > top[j] {
+					n, top[j] = top[j], n
+				}
+			}
+		}
+		return top[2]
+	}
+	effective := thirdLargest(counts)
+	// Independent cross-ISP/cross-province network concurrency: 4+ distinct
+	// blinded carrier/region clusters moving payload simultaneously in the same
+	// 5-second slices is far stronger sharing evidence than prefixes inside one
+	// carrier's CGNAT pool (which stays at clusterCount == 1).
+	if cc := thirdLargest(clusterCounts); cc >= 4 {
+		boosted := 2*cc - 3
+		if boosted > p.SourceCapacity {
+			boosted = p.SourceCapacity
+		}
+		if boosted > effective {
+			effective = boosted
+		}
+	}
+	out.Sources = CountRange{effective, effective}
 	if !complete || out.Overflow || out.CounterOverflow {
 		out.Sources.Upper = p.ActivitySources.Full
 		if out.Sources.Lower > out.Sources.Upper {

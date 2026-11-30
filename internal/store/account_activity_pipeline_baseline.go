@@ -24,27 +24,29 @@ func (s *Store) ExcludeAccountActivityBaseline(ctx context.Context, accountID in
 	return err
 }
 
-// RecordAccountActivityBaseline admits only complete, finalized, quiet evidence.
-// A day is a fixed histogram, never a scan of raw connection history. Advancing
-// the checkpoint and its histogram is one transaction; rereads add no samples.
-func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot auditrisk.Snapshot, now time.Time) error {
+type baselineCandidate struct {
+	minute int64
+	day    int64
+	count  int
+}
+
+type preparedBaselineUpdate struct {
+	snapshot   auditrisk.Snapshot
+	candidates []baselineCandidate
+	daysNeeded map[int64]struct{}
+}
+
+func prepareBaselineUpdate(snapshot auditrisk.Snapshot, cutoff, oldest int64) (*preparedBaselineUpdate, error) {
 	if snapshot.AccountID <= 0 || snapshot.Versions.Source == "" || snapshot.Policy.Version == "" {
-		return ErrAccountActivityInvalid
+		return nil, ErrAccountActivityInvalid
 	}
 	if err := snapshot.Policy.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if snapshot.Activity == nil || snapshot.Activity.Upper >= 40 || (snapshot.Exposure != nil && snapshot.Exposure.Lower >= 40) || snapshot.Quality.TimeAligned.State != auditrisk.Satisfied || snapshot.Quality.SourceSetComplete.State != auditrisk.Satisfied {
-		return nil
+		return nil, nil
 	}
-	cutoff := now.UTC().Truncate(time.Minute).Unix() - 180
-	oldest := now.Unix() - 14*86400
-	type candidate struct {
-		minute int64
-		day    int64
-		count  int
-	}
-	candidates := make([]candidate, 0, len(snapshot.Features.Activity))
+	candidates := make([]baselineCandidate, 0, len(snapshot.Features.Activity))
 	daysNeeded := make(map[int64]struct{}, 2)
 	for _, minute := range snapshot.Features.Activity {
 		m := minute.Start.Unix()
@@ -56,49 +58,18 @@ func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot audi
 			continue
 		}
 		day := m / 86400 * 86400
-		candidates = append(candidates, candidate{minute: m, day: day, count: minute.Sources.Lower})
+		candidates = append(candidates, baselineCandidate{minute: m, day: day, count: minute.Sources.Lower})
 		daysNeeded[day] = struct{}{}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
+	return &preparedBaselineUpdate{snapshot: snapshot, candidates: candidates, daysNeeded: daysNeeded}, nil
+}
 
-	// Read-only preflight avoids opening a fsynced write transaction when every
-	// finalized minute is already recorded or excluded.
+func applyBaselineUpdateTx(ctx context.Context, tx *sql.Tx, item *preparedBaselineUpdate, minDay int64) error {
 	var excluded int64
-	err := s.db.QueryRowContext(ctx, `SELECT until_minute FROM account_activity_v1_baseline_exclusion WHERE account=?`, snapshot.AccountID).Scan(&excluded)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	existingLast := make(map[int64]int64, len(daysNeeded))
-	for day := range daysNeeded {
-		var last int64
-		err = s.db.QueryRowContext(ctx, `SELECT last_minute FROM account_activity_v1_baseline WHERE account=? AND day=? AND policy=? AND version=?`, snapshot.AccountID, day, baselinePolicyKey, snapshot.Versions.Source).Scan(&last)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		existingLast[day] = last
-	}
-	hasNew := false
-	for _, c := range candidates {
-		if c.minute > excluded && c.minute > existingLast[c.day] {
-			hasNew = true
-			break
-		}
-	}
-	if !hasNew {
-		return nil
-	}
-
-	tx, err := s.db.BeginCountedTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE account_activity_v1_clock SET now_seconds=MAX(now_seconds,?) WHERE id=1`, now.Unix()); err != nil {
-		return err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT until_minute FROM account_activity_v1_baseline_exclusion WHERE account=?`, snapshot.AccountID).Scan(&excluded)
+	err := tx.QueryRowContext(ctx, `SELECT until_minute FROM account_activity_v1_baseline_exclusion WHERE account=?`, item.snapshot.AccountID).Scan(&excluded)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -107,11 +78,11 @@ func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot audi
 		last    int64
 		changed bool
 	}
-	states := make(map[int64]*dayState, len(daysNeeded))
-	for day := range daysNeeded {
+	states := make(map[int64]*dayState, len(item.daysNeeded))
+	for day := range item.daysNeeded {
 		st := &dayState{}
 		var saved []byte
-		err = tx.QueryRowContext(ctx, `SELECT histogram,last_minute FROM account_activity_v1_baseline WHERE account=? AND day=? AND policy=? AND version=?`, snapshot.AccountID, day, baselinePolicyKey, snapshot.Versions.Source).Scan(&saved, &st.last)
+		err = tx.QueryRowContext(ctx, `SELECT histogram,last_minute FROM account_activity_v1_baseline WHERE account=? AND day=? AND policy=? AND version=?`, item.snapshot.AccountID, day, baselinePolicyKey, item.snapshot.Versions.Source).Scan(&saved, &st.last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -122,7 +93,7 @@ func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot audi
 		}
 		states[day] = st
 	}
-	for _, c := range candidates {
+	for _, c := range item.candidates {
 		if c.minute <= excluded {
 			continue
 		}
@@ -142,15 +113,115 @@ func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot audi
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_baseline VALUES(?,?,?,?,?,?) ON CONFLICT(account,day,policy,version) DO UPDATE SET histogram=excluded.histogram,last_minute=excluded.last_minute`, snapshot.AccountID, day, baselinePolicyKey, snapshot.Versions.Source, saved, st.last); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_baseline VALUES(?,?,?,?,?,?) ON CONFLICT(account,day,policy,version) DO UPDATE SET histogram=excluded.histogram,last_minute=excluded.last_minute`, item.snapshot.AccountID, day, baselinePolicyKey, item.snapshot.Versions.Source, saved, st.last); err != nil {
 			return err
 		}
 	}
 	// Per-account indexed delete (PK leading column is account) avoids scanning the whole table.
-	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_baseline WHERE account=? AND (day<? OR policy<>? OR version<>?)`, snapshot.AccountID, now.UTC().Truncate(24*time.Hour).Unix()-13*86400, baselinePolicyKey, snapshot.Versions.Source); err != nil {
-		return err
+	_, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_baseline WHERE account=? AND (day<? OR policy<>? OR version<>?)`, item.snapshot.AccountID, minDay, baselinePolicyKey, item.snapshot.Versions.Source)
+	return err
+}
+
+// RecordAccountActivityBaseline admits only complete, finalized, quiet evidence.
+// A day is a fixed histogram, never a scan of raw connection history. Advancing
+// the checkpoint and its histogram is one transaction; rereads add no samples.
+func (s *Store) RecordAccountActivityBaseline(ctx context.Context, snapshot auditrisk.Snapshot, now time.Time) error {
+	return s.RecordAccountActivityBaselineBatch(ctx, []auditrisk.Snapshot{snapshot}, now)
+}
+
+// RecordAccountActivityBaselineBatch performs read-only preflight across all
+// snapshots and commits every eligible baseline histogram update in a single
+// SQLite write transaction (zero write TXs when idle).
+func (s *Store) RecordAccountActivityBaselineBatch(ctx context.Context, snapshots []auditrisk.Snapshot, now time.Time) error {
+	if len(snapshots) == 0 {
+		return nil
 	}
-	return tx.Commit()
+	cutoff := now.UTC().Truncate(time.Minute).Unix() - 180
+	oldest := now.Unix() - 14*86400
+	minDay := now.UTC().Truncate(24*time.Hour).Unix() - 13*86400
+	pending := make([]*preparedBaselineUpdate, 0, len(snapshots))
+	var failures error
+	for _, snapshot := range snapshots {
+		prep, err := prepareBaselineUpdate(snapshot, cutoff, oldest)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if prep != nil {
+			pending = append(pending, prep)
+		}
+	}
+	if len(pending) == 0 {
+		return failures
+	}
+
+	// Read-only preflight avoids opening a fsynced write transaction when every
+	// finalized minute is already recorded or excluded.
+	toWrite := make([]*preparedBaselineUpdate, 0, len(pending))
+	for _, item := range pending {
+		var excluded int64
+		err := s.db.QueryRowContext(ctx, `SELECT until_minute FROM account_activity_v1_baseline_exclusion WHERE account=?`, item.snapshot.AccountID).Scan(&excluded)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		existingLast := make(map[int64]int64, len(item.daysNeeded))
+		dayErr := false
+		for day := range item.daysNeeded {
+			var last int64
+			err = s.db.QueryRowContext(ctx, `SELECT last_minute FROM account_activity_v1_baseline WHERE account=? AND day=? AND policy=? AND version=?`, item.snapshot.AccountID, day, baselinePolicyKey, item.snapshot.Versions.Source).Scan(&last)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				failures = errors.Join(failures, err)
+				dayErr = true
+				break
+			}
+			existingLast[day] = last
+		}
+		if dayErr {
+			continue
+		}
+		for _, c := range item.candidates {
+			if c.minute > excluded && c.minute > existingLast[c.day] {
+				toWrite = append(toWrite, item)
+				break
+			}
+		}
+	}
+	if len(toWrite) == 0 {
+		return failures
+	}
+
+	tx, err := s.db.BeginCountedTx(ctx, nil)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE account_activity_v1_clock SET now_seconds=MAX(now_seconds,?) WHERE id=1`, now.Unix()); err != nil {
+		return errors.Join(failures, err)
+	}
+	written := 0
+	for _, item := range toWrite {
+		if _, err = tx.ExecContext(ctx, `SAVEPOINT sp_base`); err != nil {
+			return errors.Join(failures, err)
+		}
+		if err = applyBaselineUpdateTx(ctx, tx.Tx, item, minDay); err != nil {
+			_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_base`)
+			_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT sp_base`)
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `RELEASE SAVEPOINT sp_base`); err != nil {
+			return errors.Join(failures, err)
+		}
+		written++
+	}
+	if written == 0 {
+		return failures
+	}
+	if err = tx.Commit(); err != nil {
+		return errors.Join(failures, err)
+	}
+	return failures
 }
 
 func (s *Store) LoadAccountActivityBaseline(ctx context.Context, accountID int64, asOf time.Time, _ string, sourceVersion string) (auditrisk.Baseline, error) {

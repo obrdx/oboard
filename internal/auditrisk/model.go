@@ -131,15 +131,49 @@ type Snapshot struct {
 	ActionBlockReasons      []string  `json:"action_block_reasons"`
 }
 
-func normalized(x int, s Scale) *big.Rat {
+// rat is a stack-allocated exact non-negative rational for bounded scoring
+// inputs (all denominators stay <= 61440, well within int64 cross-products).
+type rat struct {
+	num int64
+	den int64
+}
+
+func ratZero() rat { return rat{0, 1} }
+func ratOne() rat  { return rat{1, 1} }
+
+func (a rat) cmp(b rat) int {
+	lhs := a.num * b.den
+	rhs := b.num * a.den
+	if lhs < rhs {
+		return -1
+	}
+	if lhs > rhs {
+		return 1
+	}
+	return 0
+}
+
+func (a rat) mul(b rat) rat {
+	if a.num == 0 || b.num == 0 {
+		return ratZero()
+	}
+	return rat{a.num * b.num, a.den * b.den}
+}
+
+func normalizedRat(x int, s Scale) rat {
 	if x <= s.Start {
-		return new(big.Rat)
+		return ratZero()
 	}
 	if x >= s.Full {
-		return big.NewRat(1, 1)
+		return ratOne()
 	}
-	return big.NewRat(int64(x-s.Start), int64(s.Full-s.Start))
+	return rat{int64(x - s.Start), int64(s.Full - s.Start)}
 }
+
+func halfUpRat(r rat) int {
+	return int((r.num*200 + r.den) / (r.den * 2))
+}
+
 func halfUp(r *big.Rat) int {
 	n := new(big.Int).Mul(r.Num(), big.NewInt(200))
 	n.Add(n, r.Denom())
@@ -168,8 +202,18 @@ func score(lo, hi *big.Rat) *Score {
 	}
 	return &Score{Lower: l, Upper: h, Status: s, Level: v}
 }
-func activity(minutes [WindowMinutes]Minute, p Policy, upper bool) (*big.Rat, *Contribution) {
-	best := new(big.Rat)
+func scoreRat(lo, hi rat) *Score {
+	l, h := halfUpRat(lo), halfUpRat(hi)
+	s := "complete"
+	v := level(l)
+	if lo.cmp(hi) != 0 {
+		s = "range"
+		v = "uncertain"
+	}
+	return &Score{Lower: l, Upper: h, Status: s, Level: v}
+}
+func activity(minutes [WindowMinutes]Minute, p Policy, upper bool) (rat, *Contribution) {
+	best := ratZero()
 	var evidence *Contribution
 	for k := p.ActivitySources.Start + 1; k <= p.ActivitySources.Full; k++ {
 		d := 0
@@ -182,18 +226,18 @@ func activity(minutes [WindowMinutes]Minute, p Policy, upper bool) (*big.Rat, *C
 				d++
 			}
 		}
-		v := new(big.Rat).Mul(normalized(k, p.ActivitySources), normalized(d, p.ActivityMinutes))
-		if v.Cmp(best) > 0 {
+		v := normalizedRat(k, p.ActivitySources).mul(normalizedRat(d, p.ActivityMinutes))
+		if v.cmp(best) > 0 {
 			best = v
 			evidence = &Contribution{k, d, p.ActivitySources, p.ActivityMinutes}
 		}
 	}
 	return best, evidence
 }
-func activityBounds(m [WindowMinutes]Minute, p Policy) (*big.Rat, *big.Rat, *Score) {
+func activityBounds(m [WindowMinutes]Minute, p Policy) (rat, rat, *Score) {
 	lo, lc := activity(m, p, false)
 	hi, hc := activity(m, p, true)
-	s := score(lo, hi)
+	s := scoreRat(lo, hi)
 	s.LowerContribution = lc
 	s.UpperContribution = hc
 	return lo, hi, s
@@ -208,6 +252,12 @@ func validateMinutes(m [WindowMinutes]Minute, end time.Time, capacity int) error
 }
 func maxRat(a, b *big.Rat) *big.Rat {
 	if a.Cmp(b) >= 0 {
+		return a
+	}
+	return b
+}
+func maxSmallRat(a, b rat) rat {
+	if a.cmp(b) >= 0 {
 		return a
 	}
 	return b
@@ -262,21 +312,21 @@ func Evaluate(f Features, q Quality, p Policy, v Versions, asOf time.Time) (Snap
 	// Entirely unsupported collection cannot establish post-update activity.
 	// Partial capability uses the caller's per-minute conservative bounds.
 	if q.CapabilitySupported.State == Unsatisfied {
-		ml = new(big.Rat)
-		mh = big.NewRat(1, 1)
+		ml = ratZero()
+		mh = ratOne()
 	}
 	if q.HistoryComplete.State != Satisfied {
 		n.Lower = 0
 		n.Upper = p.ExposureSources.Full
 	}
-	exposure := func(n int, m *big.Rat) *big.Rat {
-		factor := new(big.Rat).Add(big.NewRat(1, 1), m)
-		factor.Quo(factor, big.NewRat(2, 1))
-		return factor.Mul(factor, normalized(n, p.ExposureSources))
+	exposure := func(n int, m rat) rat {
+		// (1 + m) / 2 = (m.den + m.num) / (2 * m.den)
+		factor := rat{m.den + m.num, 2 * m.den}
+		return factor.mul(normalizedRat(n, p.ExposureSources))
 	}
 	el, eh := exposure(n.Lower, ml), exposure(n.Upper, mh)
-	s.Exposure = score(el, eh)
-	s.Attention = score(maxRat(al, el), maxRat(ah, eh))
+	s.Exposure = scoreRat(el, eh)
+	s.Attention = scoreRat(maxSmallRat(al, el), maxSmallRat(ah, eh))
 	s.Status = "evaluated"
 	if q.Freshness.State != Satisfied {
 		s.Status = "stale"
@@ -288,14 +338,29 @@ func resource(ds []ResourceDimension) (*Score, error) {
 	if len(ds) > 3 {
 		return nil, errors.New("at most three resource dimensions")
 	}
-	lo, hi := new(big.Rat), new(big.Rat)
+	if len(ds) == 0 {
+		return nil, nil
+	}
+	var lo, hi *big.Rat
+	hiOne := false
 	known := 0
-	seen := map[string]bool{}
+	var seen uint8
 	for _, d := range ds {
-		if (d.Name != "request_rate" && d.Name != "connections" && d.Name != "traffic_rate") || d.Unit == "" || seen[d.Name] {
+		var bit uint8
+		switch d.Name {
+		case "request_rate":
+			bit = 1
+		case "connections":
+			bit = 2
+		case "traffic_rate":
+			bit = 4
+		default:
 			return nil, errors.New("invalid resource dimension")
 		}
-		seen[d.Name] = true
+		if d.Unit == "" || seen&bit != 0 {
+			return nil, errors.New("invalid resource dimension")
+		}
+		seen |= bit
 		if (d.Start == nil) != (d.Full == nil) {
 			return nil, errors.New("incomplete resource thresholds")
 		}
@@ -303,7 +368,7 @@ func resource(ds []ResourceDimension) (*Score, error) {
 			return nil, errors.New("invalid resource thresholds")
 		}
 		if d.Value == nil || d.Start == nil {
-			hi = big.NewRat(1, 1)
+			hiOne = true
 			continue
 		}
 		known++
@@ -313,13 +378,18 @@ func resource(ds []ResourceDimension) (*Score, error) {
 		} else if *d.Value > *d.Start {
 			r.SetFrac(new(big.Int).SetUint64(*d.Value-*d.Start), new(big.Int).SetUint64(*d.Full-*d.Start))
 		}
-		lo = maxRat(lo, r)
-		hi = maxRat(hi, r)
+		if lo == nil {
+			lo = r
+			hi = r
+		} else {
+			lo = maxRat(lo, r)
+			hi = maxRat(hi, r)
+		}
 	}
 	if known == 0 {
 		return nil, nil
 	}
-	if len(ds) < 3 {
+	if hiOne || len(ds) < 3 {
 		hi = big.NewRat(1, 1)
 	}
 	return score(lo, hi), nil

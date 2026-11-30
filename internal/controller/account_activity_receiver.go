@@ -162,16 +162,17 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 		batch.Items = append(batch.Items, store.AccountActivityBatchItem{
-			AccountID:      item.UserID,
-			InboundID:      item.InboundID,
-			PathID:         item.PathID,
-			SourceGroup:    group,
-			CounterSource:  counter,
-			NetworkCluster: cluster,
-			AddressFamily:  family,
-			ActivityBits:   item.ActivityBits,
-			UploadBytes:    uint64(item.UploadBytes),
-			DownloadBytes:  uint64(item.DownloadBytes),
+			AccountID:         item.UserID,
+			InboundID:         item.InboundID,
+			PathID:            item.PathID,
+			SourceGroup:       group,
+			CounterSource:     counter,
+			NetworkCluster:    cluster,
+			AddressFamily:     family,
+			ActivityBits:      item.ActivityBits,
+			UploadBytes:       uint64(item.UploadBytes),
+			DownloadBytes:     uint64(item.DownloadBytes),
+			ActiveConnections: item.ActiveConnections,
 		})
 	}
 	receipt, err := s.store.ReceiveAccountActivityBatch(r.Context(), batch, now)

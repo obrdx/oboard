@@ -98,7 +98,7 @@ func (s *Store) AccountAuditStatus(ctx context.Context, ids []int64, global bool
 	}
 	if global {
 		var n, bytes, stamp, perNode int64
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(n),0),COALESCE(SUM(size),0),COALESCE(MIN(minute),0),COALESCE(MAX(n),0) FROM (SELECT server,COUNT(*) n,SUM(size) size,MIN(minute) minute FROM (SELECT server,length(payload) size,minute FROM account_activity_v1_inbox WHERE payload IS NOT NULL ORDER BY minute LIMIT 4097) GROUP BY server)`).Scan(&n, &bytes, &stamp, &perNode)
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(n),0),COALESCE(SUM(size),0),COALESCE(MIN(minute),0),COALESCE(MAX(n),0) FROM (SELECT server,COUNT(*) n,SUM(size) size,MIN(minute) minute FROM (SELECT server,payload_bytes size,minute FROM account_activity_v1_inbox WHERE payload IS NOT NULL ORDER BY minute LIMIT 4097) GROUP BY server)`).Scan(&n, &bytes, &stamp, &perNode)
 		if err != nil {
 			return out, err
 		}

@@ -52,6 +52,7 @@ func (s *Store) ensureConnectionAuditHourlySchema(ctx context.Context) error {
 			primary key(user_id, utc_hour, dimension, value)
 		)`,
 		`create index if not exists idx_connection_audit_hourly_dimensions_window on connection_audit_hourly_dimensions(user_id, dimension, utc_hour)`,
+		`create index if not exists idx_connection_audit_hourly_dimensions_hour on connection_audit_hourly_dimensions(utc_hour)`,
 		`create table if not exists connection_audit_hourly_dirty (
 			user_id integer not null references users(id) on delete cascade,
 			utc_hour text not null,
@@ -59,6 +60,7 @@ func (s *Store) ensureConnectionAuditHourlySchema(ctx context.Context) error {
 			primary key(user_id, utc_hour)
 		)`,
 		`create index if not exists idx_connection_audit_hourly_dirty_at on connection_audit_hourly_dirty(dirty_at)`,
+		`create index if not exists idx_connection_audit_hourly_dirty_hour on connection_audit_hourly_dirty(utc_hour)`,
 		`create table if not exists audit_rollup_state (
 			id integer primary key check(id=1),
 			backfill_cursor text not null default '',
@@ -508,6 +510,9 @@ func (s *Store) PurgeConnectionAuditHourlyBefore(ctx context.Context, cutoff tim
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if _, err := s.history.ExecContext(ctx, `delete from connection_audit_hourly_dimensions where utc_hour<?`, key); err != nil {
+		return n, err
+	}
 	if _, err := s.history.ExecContext(ctx, `delete from connection_audit_hourly_dirty where utc_hour<?`, key); err != nil {
 		return n, err
 	}

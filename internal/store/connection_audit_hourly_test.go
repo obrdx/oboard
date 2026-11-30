@@ -346,3 +346,58 @@ func TestDirtyHourIsRepairedWithoutRereadingTheWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeConnectionAuditHourlyPrunesDimensions(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "hourly-purge.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	enableHistoricalAuditDetails(t, s)
+	user := &model.User{Username: "dimpurge", PasswordHash: "x", Role: model.RoleViewer, Status: "active"}
+	if err := s.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	server := &model.Server{Name: "s1", PublicIPv4: "1.2.3.4", Status: model.ServerOnline}
+	if err := s.CreateServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC)
+	newTime := time.Date(2026, 2, 1, 2, 0, 0, 0, time.UTC)
+	for _, ts := range []time.Time{oldTime, newTime} {
+		if _, err := s.AddConnectionAuditReportsResult(ctx, []model.ConnectionAuditReport{{
+			ReportID: "r-" + ts.Format("20060102150405"), ServerID: server.ID, UserID: user.ID,
+			SourceIP: "203.0.113.55", Network: "tcp", ConnectionCount: 3, BucketCapacity: 1,
+			CollectionStartedAt: ts, CollectionEndedAt: ts.Add(time.Minute),
+			StartedAt: ts, EndedAt: ts.Add(time.Minute), CreatedAt: ts,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirty, err := s.ListConnectionAuditHourlyDirty(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range dirty {
+		if err := s.RecomputeConnectionAuditHour(ctx, item.UserID, item.UTCHour, item.DirtyAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before int
+	if err := s.history.QueryRowContext(ctx, `select count(*) from connection_audit_hourly_dimensions`).Scan(&before); err != nil || before < 2 {
+		t.Fatalf("expected dimension rows before purge, got %d %v", before, err)
+	}
+	if _, err := s.PurgeConnectionAuditHourlyBefore(ctx, newTime); err != nil {
+		t.Fatal(err)
+	}
+	var oldRemaining, newRemaining int
+	oldKey := ConnectionAuditHourKey(oldTime)
+	if err := s.history.QueryRowContext(ctx, `select count(*) from connection_audit_hourly_dimensions where utc_hour=?`, oldKey).Scan(&oldRemaining); err != nil || oldRemaining != 0 {
+		t.Fatalf("expired dimension rows leaked: %d %v", oldRemaining, err)
+	}
+	newKey := ConnectionAuditHourKey(newTime)
+	if err := s.history.QueryRowContext(ctx, `select count(*) from connection_audit_hourly_dimensions where utc_hour=?`, newKey).Scan(&newRemaining); err != nil || newRemaining == 0 {
+		t.Fatalf("active dimension rows purged unexpectedly: %d %v", newRemaining, err)
+	}
+}

@@ -794,11 +794,12 @@ func (s *Store) ConnectionAuditUserRisk(ctx context.Context, userID int64, windo
 	}
 	item.SourceSubnetCount = len(subnets)
 	if err := s.history.QueryRowContext(ctx, `select count(*) from (
-		select r.source_ip from connection_audit_reports r
-		where r.user_id=? and r.ended_at>=? and exists(
-			select 1 from connection_audit_reports shared where shared.source_ip=r.source_ip and shared.user_id<>r.user_id and shared.ended_at>=?
-		) group by r.source_ip
-	)`, userID, sinceText, sinceText).Scan(&item.SharedSourceIPCount); err != nil {
+		select distinct source_ip from connection_audit_reports
+		where user_id=? and ended_at>=?
+	) r
+	where exists(
+		select 1 from connection_audit_reports shared where shared.source_ip=r.source_ip and shared.user_id<>? and shared.ended_at>=?
+	)`, userID, sinceText, userID, sinceText).Scan(&item.SharedSourceIPCount); err != nil {
 		return nil, err
 	}
 	for _, event := range presence {

@@ -1,7 +1,6 @@
 package auditrisk
 
 import (
-	"math/big"
 	"math/rand"
 	"testing"
 )
@@ -63,15 +62,15 @@ func TestLowDurationAndAbsentBusiness(t *testing.T) {
 func TestNormalizationAndFinalRoundingOnly(t *testing.T) {
 	for _, tc := range []struct {
 		x    int
-		want *big.Rat
-	}{{-1, big.NewRat(0, 1)}, {3, big.NewRat(0, 1)}, {4, big.NewRat(1, 5)}, {8, big.NewRat(1, 1)}, {100, big.NewRat(1, 1)}} {
-		if normalized(tc.x, Scale{3, 8}).Cmp(tc.want) != 0 {
+		want rat
+	}{{-1, rat{0, 1}}, {3, rat{0, 1}}, {4, rat{1, 5}}, {8, rat{1, 1}}, {100, rat{1, 1}}} {
+		if normalizedRat(tc.x, Scale{3, 8}).cmp(tc.want) != 0 {
 			t.Fatal(tc)
 		}
 	}
 	// 1/5 * 1/15 is rounded only after multiplication by 100.
-	r := new(big.Rat).Mul(normalized(4, Scale{3, 8}), normalized(6, Scale{5, 20}))
-	if halfUp(r) != 1 {
+	r := normalizedRat(4, Scale{3, 8}).mul(normalizedRat(6, Scale{5, 20}))
+	if halfUpRat(r) != 1 {
 		t.Fatal(r)
 	}
 	p := DefaultPolicy()

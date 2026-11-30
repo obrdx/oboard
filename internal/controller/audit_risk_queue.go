@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/auditrisk"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 var auditRiskQueueConfig = coalescedQueueConfig{name: "evaluate audit risks user", workers: 1, size: 256, debounce: 2 * time.Second, minInterval: 15 * time.Second, maxRetry: 5 * time.Minute}
@@ -36,24 +37,53 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 	if err != nil {
 		return after, err
 	}
+	if len(work) == 0 {
+		return 0, nil
+	}
 	var failures error
-	evaluated := 0
+	commits := make([]store.AccountAuditSnapshotCommit, 0, len(work))
 	for _, item := range work {
 		after = item.UserID
-		if err := s.evaluateAccountAuditItem(ctx, now, item.UserID, item.Revision, snap); err != nil {
-			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.UserID, err))
-		} else {
-			evaluated++
+		snapshot, ok, evalErr := s.buildAccountAuditSnapshot(ctx, now, item.UserID, snap)
+		if evalErr != nil {
+			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.UserID, evalErr))
+		} else if ok {
+			commits = append(commits, store.AccountAuditSnapshotCommit{Snapshot: snapshot, Revision: item.Revision})
 		}
 		if ctx.Err() != nil {
-			if evaluated > 0 {
-				s.publishRealtime("audit")
-			}
-			return after, errors.Join(failures, ctx.Err())
+			failures = errors.Join(failures, ctx.Err())
+			break
 		}
 	}
-	if evaluated > 0 {
-		s.publishRealtime("audit")
+	if len(commits) > 0 && s.auditSettingsState(ctx).Enabled {
+		saved, saveErr := s.store.SaveAccountAuditSnapshotsBatch(ctx, commits)
+		if saveErr != nil {
+			failures = errors.Join(failures, saveErr)
+		}
+		if len(saved) > 0 {
+			s.publishRealtime("audit")
+			userIDs := make([]int64, len(saved))
+			for i, c := range saved {
+				userIDs[i] = c.Snapshot.AccountID
+			}
+			eligible, eligErr := s.store.FilterAccountBaselineEligible(ctx, userIDs)
+			if eligErr != nil {
+				failures = errors.Join(failures, eligErr)
+			} else if len(eligible) > 0 {
+				baselineBatch := make([]auditrisk.Snapshot, 0, len(eligible))
+				for _, c := range saved {
+					if eligible[c.Snapshot.AccountID] {
+						baselineBatch = append(baselineBatch, c.Snapshot)
+					}
+				}
+				if baseErr := s.store.RecordAccountActivityBaselineBatch(ctx, baselineBatch, now); baseErr != nil {
+					failures = errors.Join(failures, baseErr)
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return after, failures
 	}
 	if len(work) < 64 {
 		after = 0
@@ -61,47 +91,37 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 	return after, failures
 }
 
-func (s *Server) evaluateAccountAuditItem(ctx context.Context, now time.Time, userID, revision int64, sourceSnap *accountAuditSourceSnapshot) error {
+func (s *Server) buildAccountAuditSnapshot(ctx context.Context, now time.Time, userID int64, sourceSnap *accountAuditSourceSnapshot) (auditrisk.Snapshot, bool, error) {
 	if !s.auditSettingsState(ctx).Enabled {
-		return nil
+		return auditrisk.Snapshot{}, false, nil
 	}
 	configured := sourceSnap.auditPolicy
 	sourceVersion := sourceSnap.policy.ID()
 	policy := configured.Policy
 	baseline, err := s.store.LoadAccountActivityBaseline(ctx, userID, now, policy.Version, sourceVersion)
 	if err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
 	policy, _, err = auditrisk.AdaptPolicy(policy, baseline)
 	if err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
-	features, quality, sourcesByMinute, err := s.store.LoadAccountAuditFeaturesWithSources(ctx, userID, now, policy, sourceVersion, &baseline)
+	features, quality, sourcesByMinute, lastMin, err := s.store.LoadAccountAuditFeaturesWithSources(ctx, userID, now, policy, sourceVersion, &baseline)
 	if err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
 	if err := s.attachAccountSubscriptionFeatures(ctx, &features, &quality, policy, sourceVersion, now, sourcesByMinute); err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
-	features.Resources, err = s.store.LoadAccountAuditResourceDimensions(ctx, userID, now, configured, quality)
+	features.Resources, err = s.store.LoadAccountAuditResourceDimensionsWithSummary(ctx, userID, now, configured, quality, &lastMin)
 	if err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
 	snapshot, err := auditrisk.Evaluate(features, quality, policy, auditrisk.Versions{Model: "account-risk-v1", Baseline: fmt.Sprintf("histogram-v1:%d:%d", policy.ActivitySources.Start, policy.ActivitySources.Full), Source: sourceVersion}, now)
 	if err != nil {
-		return err
+		return auditrisk.Snapshot{}, false, err
 	}
-	if !s.auditSettingsState(ctx).Enabled {
-		return nil
-	}
-	if err = s.store.SaveAccountAuditSnapshot(ctx, snapshot, revision); err != nil {
-		return err
-	}
-	eligible, err := s.store.AccountBaselineEligible(ctx, userID)
-	if err != nil || !eligible {
-		return err
-	}
-	return s.store.RecordAccountActivityBaseline(ctx, snapshot, now)
+	return snapshot, true, nil
 }
 
 func (s *Server) StartAuditRiskWorker(ctx context.Context) {

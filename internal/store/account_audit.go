@@ -262,6 +262,70 @@ func (s *Store) CountPendingAccountAuditEvents(ctx context.Context) (int, error)
 	return total, err
 }
 
+// FilterAccountBaselineEligible returns the subset of userIDs that are active,
+// not subscription-suspended, and have no open non-false-positive event
+// blocking baseline learning, using two batched indexed reads instead of 2*N queries.
+func (s *Store) FilterAccountBaselineEligible(ctx context.Context, userIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(userIDs))
+	seen := make(map[int64]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		args = append(args, id)
+	}
+	if len(args) == 0 {
+		return out, nil
+	}
+	slots := inClause(len(args))
+	rows, err := s.db.QueryContext(ctx, `SELECT u.id FROM users u LEFT JOIN subscription_access_states sa ON sa.user_id=u.id WHERE u.id IN (`+slots+`) AND u.status='active' AND COALESCE(sa.suspended,0)=0`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[id] = true
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(out) == 0 {
+		return out, nil
+	}
+	blockRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT e.user_id FROM account_audit_events e LEFT JOIN account_audit_workflow w ON w.event_id=e.id WHERE e.user_id IN (`+slots+`) AND e.status!='recovered' AND COALESCE(w.status,'pending')!='false_positive'`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for blockRows.Next() {
+		var id int64
+		if err = blockRows.Scan(&id); err != nil {
+			blockRows.Close()
+			return nil, err
+		}
+		delete(out, id)
+	}
+	if err = blockRows.Err(); err != nil {
+		blockRows.Close()
+		return nil, err
+	}
+	blockRows.Close()
+	return out, nil
+}
+
 // AccountBaselineEligible checks in one lightweight read whether userID is
 // active, not subscription-suspended, and has no open non-false-positive event
 // blocking baseline learning.
@@ -283,35 +347,112 @@ func (s *Store) AccountBaselineEligible(ctx context.Context, userID int64) (bool
 	return true, nil
 }
 
-// SaveAccountAuditSnapshot atomically persists the result and event transitions.
-// Revisions are monotonic and completed UTC minutes, not reads, drive debounce.
-func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk.Snapshot, revision int64) error {
+// AccountAuditSnapshotCommit pairs an evaluated snapshot with the dirty
+// revision it satisfies for batched persistence.
+type AccountAuditSnapshotCommit struct {
+	Snapshot auditrisk.Snapshot
+	Revision int64
+}
+
+func validateAndMarshalAccountAuditSnapshot(snapshot auditrisk.Snapshot, revision int64) ([]byte, error) {
 	if snapshot.AccountID <= 0 || revision <= 0 || snapshot.AsOf.IsZero() || snapshot.WindowEnd.IsZero() || snapshot.AutomaticActionEligible {
-		return errors.New("invalid account audit snapshot")
+		return nil, errors.New("invalid account audit snapshot")
 	}
 	if snapshot.WindowEnd.After(snapshot.AsOf) || !snapshot.WindowEnd.Equal(snapshot.WindowEnd.Truncate(time.Minute)) || !snapshot.WindowStart.Equal(snapshot.WindowEnd.Add(-30*time.Minute)) {
-		return errors.New("invalid account audit window")
+		return nil, errors.New("invalid account audit window")
 	}
 	for _, score := range []*auditrisk.Score{snapshot.Activity, snapshot.Exposure, snapshot.Resource, snapshot.Attention} {
 		if score != nil && (score.Lower < 0 || score.Upper > 100 || score.Upper < score.Lower) {
-			return errors.New("invalid account audit score")
+			return nil, errors.New("invalid account audit score")
 		}
 	}
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(raw) > 65536 {
-		return errors.New("audit snapshot capacity exceeded")
+		return nil, errors.New("audit snapshot capacity exceeded")
+	}
+	return raw, nil
+}
+
+// SaveAccountAuditSnapshot atomically persists the result and event transitions.
+// Revisions are monotonic and completed UTC minutes, not reads, drive debounce.
+func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk.Snapshot, revision int64) error {
+	raw, err := validateAndMarshalAccountAuditSnapshot(snapshot, revision)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveAccountAuditSnapshotTx(ctx, tx, snapshot, revision, raw); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveAccountAuditSnapshotsBatch commits a batch of evaluated snapshots in a
+// single SQLite write transaction using per-item SAVEPOINT isolation so one
+// stale or invalid account cannot roll back healthy peers while cutting WAL
+// fsyncs by up to 64x.
+func (s *Store) SaveAccountAuditSnapshotsBatch(ctx context.Context, items []AccountAuditSnapshotCommit) ([]AccountAuditSnapshotCommit, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	type prepared struct {
+		commit AccountAuditSnapshotCommit
+		raw    []byte
+	}
+	ready := make([]prepared, 0, len(items))
+	var failures error
+	for _, item := range items {
+		raw, err := validateAndMarshalAccountAuditSnapshot(item.Snapshot, item.Revision)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.Snapshot.AccountID, err))
+			continue
+		}
+		ready = append(ready, prepared{commit: item, raw: raw})
+	}
+	if len(ready) == 0 {
+		return nil, failures
+	}
+	tx, err := s.db.BeginCountedTx(ctx, nil)
+	if err != nil {
+		return nil, errors.Join(failures, err)
+	}
+	defer tx.Rollback()
+	saved := make([]AccountAuditSnapshotCommit, 0, len(ready))
+	for _, item := range ready {
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_audit_snap`); err != nil {
+			return nil, errors.Join(failures, err)
+		}
+		if err := saveAccountAuditSnapshotTx(ctx, tx.Tx, item.commit.Snapshot, item.commit.Revision, item.raw); err != nil {
+			_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_audit_snap`)
+			_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT sp_audit_snap`)
+			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.commit.Snapshot.AccountID, err))
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT sp_audit_snap`); err != nil {
+			return nil, errors.Join(failures, err)
+		}
+		saved = append(saved, item.commit)
+	}
+	if len(saved) == 0 {
+		return nil, failures
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errors.Join(failures, err)
+	}
+	return saved, failures
+}
+
+func saveAccountAuditSnapshotTx(ctx context.Context, tx *sql.Tx, snapshot auditrisk.Snapshot, revision int64, raw []byte) error {
 	var oldRevision int64
 	var oldTime string
-	err = tx.QueryRowContext(ctx, `SELECT revision,as_of FROM account_audit_snapshots WHERE user_id=?`, snapshot.AccountID).Scan(&oldRevision, &oldTime)
+	err := tx.QueryRowContext(ctx, `SELECT revision,as_of FROM account_audit_snapshots WHERE user_id=?`, snapshot.AccountID).Scan(&oldRevision, &oldTime)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -352,13 +493,16 @@ func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk
 	for _, risk := range []struct {
 		name  string
 		score *auditrisk.Score
-	}{{"activity", snapshot.Activity}, {"exposure", snapshot.Exposure}} {
+	}{{"activity", snapshot.Activity}, {"exposure", snapshot.Exposure}, {"resource", snapshot.Resource}} {
 		var last, cycle int64
 		var high, low, active int
 		var oldVersion string
 		err = tx.QueryRowContext(ctx, `SELECT last_minute,high_count,low_count,cycle,active,version FROM account_audit_event_state WHERE user_id=? AND risk_type=?`, snapshot.AccountID, risk.name).Scan(&last, &high, &low, &cycle, &active, &oldVersion)
 		if err != nil && err != sql.ErrNoRows {
 			return err
+		}
+		if risk.name == "resource" && risk.score == nil && errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
 		if minute <= last {
 			continue
@@ -453,8 +597,5 @@ func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM account_audit_dirty WHERE user_id=? AND revision<=?`, snapshot.AccountID, revision)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }

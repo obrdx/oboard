@@ -15,13 +15,14 @@ import (
 )
 
 type accountActivityWireItem struct {
-	UserID        int64  `json:"user_id"`
-	InboundID     int64  `json:"inbound_id"`
-	PathID        int64  `json:"path_id"`
-	SourcePrefix  string `json:"source_prefix"`
-	ActivityBits  uint16 `json:"activity_bits"`
-	UploadBytes   int64  `json:"upload_bytes"`
-	DownloadBytes int64  `json:"download_bytes"`
+	UserID            int64  `json:"user_id"`
+	InboundID         int64  `json:"inbound_id"`
+	PathID            int64  `json:"path_id"`
+	SourcePrefix      string `json:"source_prefix"`
+	ActivityBits      uint16 `json:"activity_bits"`
+	UploadBytes       int64  `json:"upload_bytes"`
+	DownloadBytes     int64  `json:"download_bytes"`
+	ActiveConnections uint32 `json:"active_connections,omitempty"`
 }
 
 type accountActivityWireReport struct {
@@ -46,7 +47,7 @@ func validateAccountActivityWire(r accountActivityWireReport) error {
 		return errors.New("invalid activity clock")
 	}
 	for _, item := range r.Items {
-		if item.UserID <= 0 || item.InboundID <= 0 || item.PathID < 0 || item.ActivityBits > 4095 || item.UploadBytes < 0 || item.DownloadBytes < 0 || item.UploadBytes > math.MaxInt64-item.DownloadBytes || (item.ActivityBits != 0 && item.UploadBytes+item.DownloadBytes == 0) {
+		if item.UserID <= 0 || item.InboundID <= 0 || item.PathID < 0 || item.ActivityBits > 4095 || item.UploadBytes < 0 || item.DownloadBytes < 0 || item.UploadBytes > math.MaxInt64-item.DownloadBytes || (item.ActivityBits != 0 && item.UploadBytes+item.DownloadBytes == 0) || item.ActiveConnections > 1000000 || (item.ActivityBits == 0 && item.ActiveConnections > 0) {
 			return errors.New("invalid activity item")
 		}
 	}

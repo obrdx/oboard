@@ -8,6 +8,7 @@ index account_activity_v1_dirty_pending on account_activity_v1_dirty
 index account_activity_v1_expected_account_minute on account_activity_v1_expected
 index account_activity_v1_expected_minute on account_activity_v1_expected
 index account_activity_v1_expected_stream on account_activity_v1_expected
+index account_activity_v1_inbox_pending_bytes on account_activity_v1_inbox
 index account_activity_v1_inbox_pending_stream on account_activity_v1_inbox
 index account_activity_v1_pending on account_activity_v1_inbox
 index account_activity_v1_quality_minute on account_activity_v1_quality
@@ -274,6 +275,7 @@ table account_activity_v1_inbox
     digest BLOB notnull=1 default=- pk=0
     payload BLOB notnull=0 default=- pk=0
     gap INTEGER notnull=1 default=- pk=0
+    payload_bytes INTEGER notnull=1 default=0 pk=0
 table account_activity_v1_quality
     account INTEGER notnull=1 default=- pk=1
     minute INTEGER notnull=1 default=- pk=2
@@ -287,6 +289,7 @@ table account_activity_v1_source
     bits INTEGER notnull=1 default=- pk=0
     cluster TEXT notnull=1 default='' pk=0
     family INTEGER notnull=1 default=0 pk=0
+    max_conns INTEGER notnull=1 default=0 pk=0
 table account_activity_v1_stream
     server INTEGER notnull=1 default=- pk=1
     stream TEXT notnull=1 default=- pk=2
