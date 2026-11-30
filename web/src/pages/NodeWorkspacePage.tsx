@@ -9,9 +9,13 @@ import { SubscriptionOutputsPanel } from '../components/node-workspace/Subscript
 import { errorText, loadSavedNodeLink, type Client, type LibraryNode, type Notify, type Workspace } from '../components/node-workspace/types'
 import { hasManagementAccess } from '../permissions'
 import { useRegisterPageRefresh } from '../page-refresh-context'
+import { readTabViewNumber, readTabViewOption, writeTabViewNumber, writeTabViewOption } from '../browser-storage'
 
 type AdminView = 'catalog' | 'distribution' | 'user'
 type WorkspaceTab = 'library' | 'groups' | 'outputs' | 'subscription'
+const adminViews: readonly AdminView[] = ['catalog', 'distribution', 'user']
+const workspaceTabsWithSubscription: readonly WorkspaceTab[] = ['library', 'groups', 'outputs', 'subscription']
+const workspaceTabsCompact: readonly WorkspaceTab[] = ['library', 'groups', 'outputs']
 
 const adminViewIntro: Partial<Record<AdminView, string>> = {
   catalog: '全部可分配节点及其套餐归属与授权用户。勾选节点可批量调整套餐。',
@@ -25,13 +29,32 @@ export function NodeWorkspacePage({ data, client, load, notify, legacySubscripti
   const role: string | undefined = data.session?.role || data.current_user?.role || sessionUser?.role || undefined
   const roleResolved = Boolean(role)
   const isAdmin = hasManagementAccess(role)
-  const [adminView, setAdminView] = React.useState<AdminView>('catalog')
-  const [userID, setUserID] = React.useState<number>(data.current_user?.id || data.account_user?.id || 0)
+  const [adminView, setAdminViewState] = React.useState<AdminView>(() => readTabViewOption('nodes.admin-view', adminViews, 'catalog'))
+  const setAdminView = (next: AdminView) => {
+    setAdminViewState(next)
+    writeTabViewOption('nodes.admin-view', next)
+  }
   const users = (data.users || []).filter((user: any) => user.status === 'active')
+  const [userID, setUserIDState] = React.useState<number>(() => {
+    const saved = readTabViewNumber('nodes.user-id')
+    if (saved > 0 && (!users.length || users.some((user: any) => user.id === saved))) return saved
+    return data.current_user?.id || data.account_user?.id || 0
+  })
+  const setUserID = (next: number) => {
+    setUserIDState(next)
+    writeTabViewNumber('nodes.user-id', next)
+  }
 
   React.useEffect(() => {
-    if (!userID) setUserID(Number(data.current_user?.id || data.account_user?.id || 0))
-  }, [data.current_user?.id, data.account_user?.id, userID])
+    const defaultUserID = Number(data.current_user?.id || data.account_user?.id || 0)
+    if (!userID) {
+      if (defaultUserID) setUserIDState(defaultUserID)
+      return
+    }
+    if (Array.isArray(data.users) && users.length > 0 && userID !== defaultUserID && !users.some((user: any) => user.id === userID)) {
+      setUserID(defaultUserID)
+    }
+  }, [data.current_user?.id, data.account_user?.id, data.users, users, userID])
 
   if (!roleResolved) return <div className="nw-page"><div className="nw-empty"><span>正在加载节点…</span></div></div>
 
@@ -83,7 +106,11 @@ function PersonalWorkspace({ data, client, notify, role, subjectID, subscription
   subscriptionPanel?: React.ReactNode
   compactTabs?: boolean
 }) {
-  const [tab, setTab] = React.useState<WorkspaceTab>('library')
+  const [tab, setTabState] = React.useState<WorkspaceTab>(() => readTabViewOption('nodes.workspace-tab', subscriptionPanel ? workspaceTabsWithSubscription : workspaceTabsCompact, 'library'))
+  const setTab = (next: WorkspaceTab) => {
+    setTabState(next)
+    writeTabViewOption('nodes.workspace-tab', next)
+  }
   const [workspace, setWorkspace] = React.useState<Workspace | null>(null)
   const [nodes, setNodes] = React.useState<LibraryNode[]>([])
   const [busy, setBusy] = React.useState(false)

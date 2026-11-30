@@ -1,3 +1,6 @@
+import { afterEach } from 'vitest'
+import { clearTabViewState } from './src/browser-storage'
+
 // Node defines its own experimental `localStorage` global, which resolves to
 // `undefined` unless the process was started with `--localstorage-file`. That
 // global is installed before the jsdom environment populates its own, and it
@@ -56,3 +59,7 @@ function install(name: 'localStorage' | 'sessionStorage') {
 
 install('localStorage')
 install('sessionStorage')
+
+afterEach(() => {
+  clearTabViewState()
+})

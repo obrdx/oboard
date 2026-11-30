@@ -9,6 +9,7 @@ import { AuditEventTimeline } from './audit-event-timeline'
 import { AuditEventEvidence } from './audit-event-evidence'
 import { AuditStatus } from './audit-status'
 import type { AuditClient } from './audit-changes'
+import { readTabViewOption, writeTabViewOption } from './browser-storage'
 
 export type AuditScore = { lower: number; upper: number; status: string; level: string; lower_contribution?: { sources: number; minutes: number; source_thresholds: { start: number; full: number }; duration_thresholds: { start: number; full: number } } }
 export type AccountSnapshot = {
@@ -57,7 +58,11 @@ export function AuditCenter({ client, isAdmin, enabled, settings, renderLogs }: 
   client: AuditClient
   isAdmin: boolean; enabled: boolean; settings: ReactNode; renderLogs: (rows: unknown[], loading: boolean) => ReactNode
 }) {
-  const [view, setView] = useState<View>('events')
+  const [view, setViewState] = useState<View>(() => readTabViewOption('audit.view', ['events', 'accounts', 'executions', 'operations'] as const, 'events'))
+  const setView = (next: View) => {
+    setViewState(next)
+    writeTabViewOption('audit.view', next)
+  }
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [offset, setOffset] = useState(0)
   const [revision, setRevision] = useState(0)

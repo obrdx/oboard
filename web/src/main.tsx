@@ -24,7 +24,7 @@ import { lazyDialog, lazySurface } from './components/ui/lazy-surface'
 import { useMobileNavigation } from './hooks/use-mobile-navigation'
 const ReturnLatencyPage = lazySurface(() => import('./components/server/ReturnLatencyPage').then(module => ({ default: module.ReturnLatencyPage })))
 const VPNGatePage = lazySurface(() => import('./components/vpngate/VPNGatePage').then(module => ({ default: module.VPNGatePage })))
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createPopoverPortal, ModalSurface } from './components/ui/modal-layer'
 import { createRoot } from 'react-dom/client'
@@ -38,7 +38,18 @@ import {
   watchSystemTheme,
 } from './theme'
 import { ThemeSelector } from './components/ui/ThemeSelector'
-import { readStoredValue, writeStoredValue } from './browser-storage'
+import {
+  clearTabViewState,
+  readSessionValue,
+  readStoredValue,
+  readTabViewNumber,
+  readTabViewOption,
+  SETTINGS_LOCATION_KEY,
+  writeSessionValue,
+  writeStoredValue,
+  writeTabViewNumber,
+  writeTabViewOption,
+} from './browser-storage'
 import ReactFlow, { Background, BackgroundVariant, BaseEdge, Connection, ConnectionLineType, Controls, Edge, EdgeChange, Handle, Node, NodeChange, Position, applyEdgeChanges, applyNodeChanges, getNodesBounds, getViewportForBounds } from 'reactflow'
 import type { EdgeProps, ReactFlowInstance } from 'reactflow'
 import 'reactflow/dist/style.css'
@@ -1678,6 +1689,7 @@ export function App() {
       sessionStorage.removeItem('oboard.token')
       sessionStorage.removeItem('oboard.user')
       sessionStorage.removeItem('oboard.csrf')
+      clearTabViewState()
       setToken('')
       setSessionUser(null)
       setData({})
@@ -2159,6 +2171,7 @@ export function App() {
         }))
         setLoading(true)
       }
+      if (next !== 'proxy-paths') setProxyInboundFocus(null)
       setTab(next)
     }
     window.addEventListener('popstate', onPopState)
@@ -2174,6 +2187,7 @@ export function App() {
       setIsSidebarOpen(false)
       return
     }
+    if (next !== 'proxy-paths') setProxyInboundFocus(null)
     // Foreground navigation wins over background prefetch. Keep a warm-up for
     // the target page so request coordination can promote/reuse it, but abort
     // unrelated speculative requests that would compete for HTTP/SQLite work.
@@ -2235,6 +2249,7 @@ export function App() {
       sessionStorage.removeItem('oboard.token')
       sessionStorage.removeItem('oboard.user')
       sessionStorage.removeItem('oboard.csrf')
+      clearTabViewState()
       setToken('')
       setSessionUser(null)
       setData({})
@@ -2903,7 +2918,11 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
   const isAdmin = canManageAdministratorAccounts(role)
   const isPluginsView = tab !== 'automation' || !isAdmin
   const pluginTab = tab === 'plugin-runs' ? tab : 'plugins'
-  const [view, setView] = useState<'access' | 'changes' | 'ai'>('access')
+  const [view, setViewState] = useState<'access' | 'changes' | 'ai'>(() => readTabViewOption('automation.view', ['access', 'changes', 'ai'] as const, 'access'))
+  const setView = (next: 'access' | 'changes' | 'ai') => {
+    setViewState(next)
+    writeTabViewOption('automation.view', next)
+  }
   const [working, setWorking] = useState('')
   const [snapshot, setSnapshot] = useState<any>({ changesets: [], providers: [], audits: [] })
   const [connectDialogOpen, setConnectDialogOpen] = useState(false)
@@ -3341,12 +3360,10 @@ const settingsCategories: Array<{ key: SettingsCategory; label: string; icon: an
   ] },
 ]
 
-const SETTINGS_LOCATION_KEY = 'oboard.settings.location'
-
 function storedSettingsLocation(): { category: SettingsCategory; sections: Record<SettingsCategory, string> } {
   const sections = Object.fromEntries(settingsCategories.map(item => [item.key, item.sections[0]?.key || ''])) as Record<SettingsCategory, string>
   let stored: any = null
-  try { stored = JSON.parse(readStoredValue(SETTINGS_LOCATION_KEY) || 'null') } catch { stored = null }
+  try { stored = JSON.parse(readSessionValue(SETTINGS_LOCATION_KEY) || 'null') } catch { stored = null }
   const category = settingsCategories.find(item => item.key === stored?.category)?.key || 'panel'
   for (const item of settingsCategories) {
     const saved = stored?.sections?.[item.key]
@@ -3364,7 +3381,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
     const sections = section ? { ...activeSections, [category]: section } : activeSections
     setActiveCategory(category)
     setActiveSections(sections)
-    writeStoredValue(SETTINGS_LOCATION_KEY, JSON.stringify({ category, sections }))
+    writeSessionValue(SETTINGS_LOCATION_KEY, JSON.stringify({ category, sections }))
   }
   const showing = (category: SettingsCategory, section?: string) => activeCategory === category && (!section || activeSection === section)
   const currentOrigin = appControllerURL()
@@ -4964,13 +4981,25 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
   const dialogs = useDialogs()
   const credentials: DNSCredential[] = data.dns_credentials || []
   const servers: Server[] = data.servers || []
-  const [activeTab, setActiveTab] = useState<'records' | 'settings'>('records')
+  const [activeTab, setActiveTabState] = useState<'records' | 'settings'>(() => readTabViewOption('dns-records.tab', ['records', 'settings'] as const, 'records'))
+  const setActiveTab = (next: 'records' | 'settings') => {
+    setActiveTabState(next)
+    writeTabViewOption('dns-records.tab', next)
+  }
   const [editingID, setEditingID] = useState(0)
   const [credentialDialogOpen, setCredentialDialogOpen] = useState(false)
   const [recordDialogOpen, setRecordDialogOpen] = useState(false)
   const [draft, setDraft] = useState<any>(emptyDNSCredentialDraft())
   const zoneOptions = useMemo(() => credentials.flatMap(credential => (credential.zones || []).map(zone => ({ credential, zone }))), [credentials])
-  const [selectedZoneID, setSelectedZoneID] = useState(Number(zoneOptions[0]?.zone.id || 0))
+  const [selectedZoneID, setSelectedZoneIDState] = useState(() => {
+    const saved = readTabViewNumber('dns-records.zone')
+    if (saved > 0 && (!zoneOptions.length || zoneOptions.some(item => item.zone.id === saved))) return saved
+    return Number(zoneOptions[0]?.zone.id || 0)
+  })
+  const setSelectedZoneID = (next: number) => {
+    setSelectedZoneIDState(next)
+    writeTabViewNumber('dns-records.zone', next)
+  }
   const [recordDialogZoneID, setRecordDialogZoneID] = useState(Number(zoneOptions[0]?.zone.id || 0))
   const [records, setRecords] = useState<DNSRecord[]>([])
   const [recordDraft, setRecordDraft] = useState(emptyDNSRecordDraft())
@@ -5019,8 +5048,9 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
     setRecordProxyFilters([])
   }
   useEffect(() => {
+    if (!Array.isArray(data.dns_credentials)) return
     if (!zoneOptions.some(item => item.zone.id === selectedZoneID)) setSelectedZoneID(Number(zoneOptions[0]?.zone.id || 0))
-  }, [zoneOptions, selectedZoneID])
+  }, [data.dns_credentials, zoneOptions, selectedZoneID])
   useEffect(() => {
     const availableTypes = new Set(recordTypeOptions.map(option => option.value))
     setRecordTypeFilters(current => current.every(value => availableTypes.has(value)) ? current : current.filter(value => availableTypes.has(value)))
@@ -9311,7 +9341,7 @@ function inboundEntryAddress(data: any, entry: Inbound) {
 
 type ProxyToolAction = 'server' | 'entry' | 'imported' | 'direct' | 'warp' | 'vpngate' | 'routing' | 'family_split_template'
 
-function ProxyPathsWorkspace({ data, client, load, loading, topbarTarget, patchPageData, focusRequest, notify }: any) {
+export function ProxyPathsWorkspace({ data, client, load, loading, topbarTarget, patchPageData, focusRequest, notify }: any) {
   const [servers, setServers] = useState<Server[]>(data.servers || [])
   useEffect(() => { setServers(data.servers || []) }, [data.servers])
   const visibleData = useMemo(() => ({ ...data, servers }), [data, servers])
@@ -9319,7 +9349,19 @@ function ProxyPathsWorkspace({ data, client, load, loading, topbarTarget, patchP
   const preferredRoot = servers.find((server: Server) => server.id === requestedInbound?.server_id)
     || servers.find((server: Server) => (visibleData.inbounds || []).some((entry: Inbound) => entry.server_id === server.id && entry.enabled !== false))
     || servers[0]
-  const [selectedServer, setSelectedServer] = useState<number>(preferredRoot?.id || 0)
+  const [selectedServer, setSelectedServerState] = useState<number>(() => {
+    if (requestedInbound?.server_id) return requestedInbound.server_id
+    const saved = readTabViewNumber('proxy-paths.server')
+    if (saved > 0 && (!servers.length || servers.some(server => server.id === saved))) return saved
+    return preferredRoot?.id || 0
+  })
+  const setSelectedServer = useCallback((next: number | ((current: number) => number)) => {
+    setSelectedServerState(current => {
+      const resolved = typeof next === 'function' ? next(current) : next
+      if (resolved > 0) writeTabViewNumber('proxy-paths.server', resolved)
+      return resolved
+    })
+  }, [])
   const handledRootFocus = useRef<number | null>(null)
   useEffect(() => {
     if (requestedInbound && focusRequest?.requestID !== handledRootFocus.current) {
@@ -9327,17 +9369,24 @@ function ProxyPathsWorkspace({ data, client, load, loading, topbarTarget, patchP
       setSelectedServer(requestedInbound.server_id)
       return
     }
-    if (selectedServer && servers.some(server => server.id === selectedServer)) return
+    if (selectedServer && servers.some(server => server.id === selectedServer)) {
+      writeTabViewNumber('proxy-paths.server', selectedServer)
+      return
+    }
+    if (!servers.length) return
     const next = servers.find(server => (visibleData.inbounds || []).some((entry: Inbound) => entry.server_id === server.id && entry.enabled !== false)) || servers[0]
     if (next) setSelectedServer(next.id)
-  }, [servers, visibleData.inbounds, selectedServer, requestedInbound?.server_id, focusRequest?.requestID])
+  }, [servers, visibleData.inbounds, selectedServer, requestedInbound?.server_id, focusRequest?.requestID, setSelectedServer])
+  const effectiveSelectedServer = servers.length > 0 && !servers.some(server => server.id === selectedServer)
+    ? (preferredRoot?.id || 0)
+    : selectedServer
   if (loading && !servers.length) return <Panel className="proxy-path-panel"><DashboardSkeleton /></Panel>
   const conflicts = deploymentConflicts(visibleData)
   return <Panel className="proxy-path-panel">
     {conflicts.length > 0 && <div className="error"><strong>下发前需要处理：</strong>{conflicts.map((x, i) => <div key={i}>{x}</div>)}</div>}
     <div className="proxy-shell">
       <ProxyGraphBoundary onRetry={load}>
-        <ProxyOverview notify={notify} data={visibleData} client={client} load={load} selectedServer={selectedServer} setSelectedServer={setSelectedServer} topbarTarget={topbarTarget} patchPageData={patchPageData} focusRequest={focusRequest} onServerSnapshot={(server: Server) => setServers(current => upsertServerSnapshot(current, server))} />
+        <ProxyOverview notify={notify} data={visibleData} client={client} load={load} selectedServer={effectiveSelectedServer} setSelectedServer={setSelectedServer} topbarTarget={topbarTarget} patchPageData={patchPageData} focusRequest={focusRequest} onServerSnapshot={(server: Server) => setServers(current => upsertServerSnapshot(current, server))} />
       </ProxyGraphBoundary>
     </div>
   </Panel>
@@ -17401,7 +17450,19 @@ export function UserManagement({ data, client, load, notify }: any) {
   const [createOpen, setCreateOpen] = useState(false)
   const [groupCreateOpen, setGroupCreateOpen] = useState(false)
   const [managingGroupID, setManagingGroupID] = useState<number | null>(null)
-  const [selectedScope, setSelectedScope] = useState<UserScopeKey>('all')
+  const [selectedScope, setSelectedScopeState] = useState<UserScopeKey>(() => {
+    const raw = readSessionValue('oboard.tab-view.users.scope')
+    if (raw === 'ungrouped') return 'ungrouped'
+    if (raw && raw.startsWith('group:')) {
+      const id = Number(raw.slice('group:'.length))
+      if (Number.isSafeInteger(id) && id > 0) return id
+    }
+    return 'all'
+  })
+  const setSelectedScope = (next: UserScopeKey) => {
+    setSelectedScopeState(next)
+    writeSessionValue('oboard.tab-view.users.scope', typeof next === 'number' ? `group:${next}` : next)
+  }
   const [passwordUser, setPasswordUser] = useState<User | null>(null)
   const [credentialsUser, setCredentialsUser] = useState<User | null>(null)
   const [planUser, setPlanUser] = useState<User | null>(null)

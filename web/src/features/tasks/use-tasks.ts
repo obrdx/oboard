@@ -1,13 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useRegisterPageRefresh } from '../../page-refresh-context'
-import type { TaskCategory } from '../../task-groups'
+import { taskCategories, type TaskCategory } from '../../task-groups'
+import { readTabViewOption, writeTabViewOption } from '../../browser-storage'
 import type { Task } from './types'
 import type { APIClient } from '../../shared/api-client'
 import { fetchTasks } from './api'
 
+const taskCategoryIDs = taskCategories.map(item => item.id) as readonly TaskCategory[]
+
 export function useTasks(tasks: Task[] | undefined, client: APIClient) {
   const [rows, setRows] = useState<Task[]>(tasks || [])
-  const [category, setCategory] = useState<TaskCategory>('deployment')
+  const [category, setCategoryState] = useState<TaskCategory>(() => readTabViewOption('tasks.category', taskCategoryIDs, 'deployment'))
+  const setCategory = (next: TaskCategory) => {
+    setCategoryState(next)
+    writeTabViewOption('tasks.category', next)
+  }
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null)
   const requestInFlightRef = useRef(false)

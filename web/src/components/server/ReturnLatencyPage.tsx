@@ -10,6 +10,7 @@ import { ReturnLatencySettings, type LatencyProbeTaskAssignmentChange } from './
 import { ReturnLatencyTaskForm, familyApplicable, familyName, targetLabel } from './ReturnLatencyTaskForm'
 import { RegionFlag, serverRegionCode } from '../ui/RegionFlag'
 import { useRegisterPageRefresh } from '../../page-refresh-context'
+import { readTabViewOption, writeTabViewOption } from '../../browser-storage'
 
 type Client = { request: (path: string, init?: RequestInit) => Promise<any>; requestV2?: (path: string, init?: RequestInit) => Promise<any> }
 type Notice = { kind: 'success' | 'error'; text: string }
@@ -42,7 +43,11 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
   const [editing, setEditing] = useState<{ open: boolean; task: LatencyProbeTask | null }>({ open: false, task: null })
   const [settingsServer, setSettingsServer] = useState<Server | null>(null)
   const [historyID, setHistoryID] = useState<number | null>(null)
-  const [view, setView] = useState<ProbeTab>('targets')
+  const [view, setViewState] = useState<ProbeTab>(() => readTabViewOption('return-latency.view', probeTabs, 'targets'))
+  const setView = (next: ProbeTab) => {
+    setViewState(next)
+    writeTabViewOption('return-latency.view', next)
+  }
   const [monitorToolbar, setMonitorToolbar] = useState<HTMLDivElement | null>(null)
   const monitorView = view === 'routes' || view === 'quality'
   const [taskQuery, setTaskQuery] = useState('')

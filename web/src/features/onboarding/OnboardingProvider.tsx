@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, m } from 'motion/react'
 import { ListChecks, X } from 'lucide-react'
-import { writeStoredValue } from '../../browser-storage'
+import { SETTINGS_LOCATION_KEY, writeSessionValue } from '../../browser-storage'
 import { actOnboarding, fetchOnboarding, recordTour } from './api'
 import { firstOpenRequired, guideTracked, type OnboardingTarget } from './content'
 import type { OnboardingAction, OnboardingClient, OnboardingItemKey, OnboardingView } from './types'
@@ -26,7 +26,6 @@ export function useOnboarding() {
   return useContext(OnboardingContext)
 }
 
-const SETTINGS_LOCATION_KEY = 'oboard.settings.location'
 const RESUMED_KEY = 'oboard.onboarding.resumed'
 const RESUME_HIDDEN_KEY = 'oboard.onboarding.resume-hidden'
 
@@ -106,7 +105,7 @@ export function OnboardingProvider({ client, isAdmin, navigate, notify, realtime
 
   const go = useCallback((target: OnboardingTarget) => {
     if ('category' in target) {
-      writeStoredValue(SETTINGS_LOCATION_KEY, JSON.stringify({ category: target.category, sections: { [target.category]: target.section } }))
+      writeSessionValue(SETTINGS_LOCATION_KEY, JSON.stringify({ category: target.category, sections: { [target.category]: target.section } }))
     }
     setGuide(null)
     if (guideTracked(view)) setResumeVisible(true)
