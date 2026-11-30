@@ -126,6 +126,10 @@ type globalProbePlan struct {
 	runID       int64
 	excluded    []globalProbeExcluded
 	measuredSet map[int64]model.Server
+	// ports holds the TCP port measured on each server in a TCP best path;
+	// destPort is the destination's port. Both stay empty for ICMP.
+	ports    map[int64]int
+	destPort int
 }
 
 type globalProbeExcluded struct {
@@ -657,6 +661,7 @@ type globalPathNode struct {
 	ServerID int64  `json:"server_id,omitempty"`
 	Name     string `json:"name"`
 	Address  string `json:"address"`
+	Port     int    `json:"port,omitempty"`
 }
 
 type globalPathLeg struct {
@@ -690,6 +695,7 @@ type globalPathTrace struct {
 
 type globalBestPathResult struct {
 	Family      string                `json:"family"`
+	Mode        string                `json:"mode"`
 	Source      globalPathNode        `json:"source"`
 	Destination globalPathNode        `json:"destination"`
 	MaxRelays   int                   `json:"max_relays"`
@@ -734,11 +740,21 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 		relays[key] = server
 		relayKeys = append(relayKeys, key)
 	}
-	result := globalBestPathResult{Family: plan.family, Source: globalPathNode{Kind: "server", ServerID: source.ID, Name: source.Name, Address: globalServerAddress(source, plan.family)}, MaxRelays: request.MaxRelays, PenaltyMS: plan.penaltyMS, Routes: []globalPathRoute{}, Traces: []globalPathTrace{}, Candidates: len(plan.servers), Excluded: plan.excluded, Untrusted: []globalProbeExcluded{}, Unreachable: []globalProbeExcluded{}, RouteLimit: globalProbeRouteLimit}
+	mode := request.Mode
+	portOf := func(key string) int {
+		if key == globalProbeTargetKey {
+			return plan.destPort
+		}
+		if key == globalServerKey(source.ID) {
+			return plan.ports[source.ID]
+		}
+		return plan.ports[relays[key].ID]
+	}
+	result := globalBestPathResult{Family: plan.family, Mode: mode, Source: globalPathNode{Kind: "server", ServerID: source.ID, Name: source.Name, Address: globalServerAddress(source, plan.family), Port: plan.ports[source.ID]}, MaxRelays: request.MaxRelays, PenaltyMS: plan.penaltyMS, Routes: []globalPathRoute{}, Traces: []globalPathTrace{}, Candidates: len(plan.servers), Excluded: plan.excluded, Untrusted: []globalProbeExcluded{}, Unreachable: []globalProbeExcluded{}, RouteLimit: globalProbeRouteLimit}
 	if plan.destServer != nil {
-		result.Destination = globalPathNode{Kind: "server", ServerID: plan.destServer.ID, Name: plan.destServer.Name, Address: plan.destTarget}
+		result.Destination = globalPathNode{Kind: "server", ServerID: plan.destServer.ID, Name: plan.destServer.Name, Address: plan.destTarget, Port: plan.destPort}
 	} else {
-		result.Destination = globalPathNode{Kind: "target", Name: plan.destName, Address: plan.destTarget}
+		result.Destination = globalPathNode{Kind: "target", Name: plan.destName, Address: plan.destTarget, Port: plan.destPort}
 	}
 	meshFamily := plan.family
 	var suspectMu sync.Mutex
@@ -753,16 +769,16 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 	const interceptedReason = "出口疑似透明代理：远端主机不可能回应的探测得到了回应"
 
 	// Phase 1: the source measures the destination and every candidate.
-	targets := []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget}}
+	targets := []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget, Port: plan.destPort}}
 	for _, key := range relayKeys {
-		targets = append(targets, model.NetworkPingBatchTarget{ID: key, Target: globalServerAddress(relays[key], meshFamily)})
+		targets = append(targets, model.NetworkPingBatchTarget{ID: key, Target: globalServerAddress(relays[key], meshFamily), Port: portOf(key)})
 	}
 	chunks := (len(targets) + model.PingBatchMaxTargets - 1) / model.PingBatchMaxTargets
 	s.globalProbeStep(ctx, plan, chunks, 0)
 	sourceKey := globalServerKey(source.ID)
 	for start := 0; start < len(targets); start += model.PingBatchMaxTargets {
 		end := min(start+model.PingBatchMaxTargets, len(targets))
-		items, err := s.globalProbeBatch(ctx, source, model.PingBatchModeICMP, meshFamily, request.Count, globalProbeMeshTimeout, targets[start:end])
+		items, err := s.globalProbeBatch(ctx, source, mode, meshFamily, request.Count, globalProbeMeshTimeout, targets[start:end])
 		s.globalProbeStep(ctx, plan, 0, 1)
 		if err != nil {
 			return model.GlobalProbeFailed, "出发服务器测量失败：" + err.Error(), nil
@@ -794,7 +810,11 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 	s.globalProbeStep(ctx, plan, len(reached), 0)
 	s.globalProbeParallel(ctx, reached, func(key string) {
 		defer s.globalProbeStep(ctx, plan, 0, 1)
-		items, err := s.globalProbeBatch(ctx, relays[key], model.PingBatchModeICMP, meshFamily, request.Count, globalProbeMeshTimeout, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget}, {ID: sourceKey, Target: result.Source.Address}})
+		back := []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget, Port: plan.destPort}}
+		if mode == model.PingBatchModeICMP || result.Source.Port > 0 {
+			back = append(back, model.NetworkPingBatchTarget{ID: sourceKey, Target: result.Source.Address, Port: result.Source.Port})
+		}
+		items, err := s.globalProbeBatch(ctx, relays[key], mode, meshFamily, request.Count, globalProbeMeshTimeout, back)
 		if err != nil {
 			return
 		}
@@ -824,10 +844,10 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 				peers := []model.NetworkPingBatchTarget{}
 				for _, other := range mesh {
 					if other != key {
-						peers = append(peers, model.NetworkPingBatchTarget{ID: other, Target: globalServerAddress(relays[other], meshFamily)})
+						peers = append(peers, model.NetworkPingBatchTarget{ID: other, Target: globalServerAddress(relays[other], meshFamily), Port: portOf(other)})
 					}
 				}
-				items, err := s.globalProbeBatch(ctx, relays[key], model.PingBatchModeICMP, meshFamily, request.Count, globalProbeMeshTimeout, peers)
+				items, err := s.globalProbeBatch(ctx, relays[key], mode, meshFamily, request.Count, globalProbeMeshTimeout, peers)
 				if err != nil {
 					return
 				}
@@ -877,7 +897,7 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 			return result.Destination
 		}
 		server := relays[key]
-		return globalPathNode{Kind: "server", ServerID: server.ID, Name: server.Name, Address: globalServerAddress(server, meshFamily)}
+		return globalPathNode{Kind: "server", ServerID: server.ID, Name: server.Name, Address: globalServerAddress(server, meshFamily), Port: portOf(key)}
 	}
 	for index, route := range routes {
 		item := globalPathRoute{Rank: index + 1, Direct: route.Relays == 0, TotalMS: route.TotalMS, Score: route.Score, Relays: route.Relays}
@@ -939,9 +959,9 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 		if from.ServerID != source.ID {
 			origin = relays[globalServerKey(from.ServerID)]
 		}
-		if status, message := globalProbeServerReady(origin, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceICMP); status != "" {
+		if status, message := globalProbeServerReady(origin, model.AgentCapabilityRouteMonitor, globalTraceCapability(mode)); status != "" {
 			item.Status, item.Error = status, message
-		} else if trace, err := s.globalProbeTrace(ctx, origin, to.Address, meshFamily, model.TraceModeICMP, 0); err != nil {
+		} else if trace, err := s.globalProbeTrace(ctx, origin, to.Address, meshFamily, mode, to.Port); err != nil {
 			item.Status, item.Error = globalProbeErrorStatus(err), err.Error()
 		} else {
 			item.Status, item.Trace = "ok", &trace

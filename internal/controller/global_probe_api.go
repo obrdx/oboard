@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,8 +109,30 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 		}
 		plan.servers = selected
 	case model.GlobalProbeKindBestPath:
-		if request.Target != "" || request.Port != 0 || request.Mode != model.PingBatchModeICMP {
-			return nil, errors.New("最优路径只使用 ICMP，终点请填写在 destination")
+		if request.Target != "" {
+			return nil, errors.New("最优路径的终点请填写在 destination")
+		}
+		switch request.Mode {
+		case model.PingBatchModeICMP:
+			if request.Port != 0 || request.RelayPort != 0 {
+				return nil, errors.New("ICMP 模式不需要端口")
+			}
+		case model.PingBatchModeTCP:
+			if request.Port < 0 || request.Port > 65535 || request.RelayPort < 0 || request.RelayPort > 65535 {
+				return nil, errors.New("端口必须在 1-65535 之间")
+			}
+			inbounds, err := s.store.ListInbounds(ctx)
+			if err != nil {
+				return nil, err
+			}
+			plan.ports = globalTCPInboundPorts(inbounds)
+			if request.RelayPort > 0 {
+				for id := range byID {
+					plan.ports[id] = request.RelayPort
+				}
+			}
+		default:
+			return nil, errors.New("mode 必须是 icmp 或 tcp")
 		}
 		if request.Count == 0 {
 			request.Count = globalProbeMeshCount
@@ -175,6 +198,15 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 			if plan.destTarget == "" || globalServerAddress(source, plan.family) == "" {
 				return nil, fmt.Errorf("出发或终点服务器没有 %s 公网地址", globalFamilyLabel(plan.family))
 			}
+			if request.Mode == model.PingBatchModeTCP {
+				plan.destPort = request.Port
+				if plan.destPort == 0 {
+					plan.destPort = plan.ports[dest.ID]
+				}
+				if plan.destPort == 0 {
+					return nil, errors.New("终点服务器没有可测的 TCP 入站，请填写终点端口")
+				}
+			}
 		case model.GlobalProbeDestinationTarget:
 			if destination.ServerID != 0 {
 				return nil, errors.New("终点为 IP 或域名时不填写 server_id")
@@ -185,6 +217,12 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 			}
 			destination.Target = target
 			plan.destTarget, plan.destName = target, target
+			if request.Mode == model.PingBatchModeTCP {
+				if request.Port < 1 {
+					return nil, errors.New("TCP 模式需要填写终点端口")
+				}
+				plan.destPort = request.Port
+			}
 			literal := globalTargetFamily(target)
 			switch {
 			case request.IPFamily != model.NetworkFamilyAuto:
@@ -218,6 +256,8 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 				reason = message
 			} else if globalServerAddress(server, plan.family) == "" {
 				reason = "没有 " + globalFamilyLabel(plan.family) + " 公网地址"
+			} else if request.Mode == model.PingBatchModeTCP && plan.ports[server.ID] == 0 {
+				reason = "没有可测的 TCP 入站端口"
 			}
 			if reason != "" {
 				plan.excluded = append(plan.excluded, globalProbeExcluded{ServerID: server.ID, Name: globalProbeServerName(server), Reason: reason})
@@ -785,4 +825,30 @@ func (s *Server) apiGlobalProbePathCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	v2Write(w, r, 200, json.RawMessage(result.Operations[0].Result), nil)
+}
+
+// globalTCPProtocols are proxy inbounds that accept plain TCP connections on
+// their listen port, so a TCP connect measures the path a proxy chain uses.
+var globalTCPProtocols = map[model.Protocol]bool{model.ProtocolVLESS: true, model.ProtocolAnyTLS: true, model.ProtocolSS: true, model.ProtocolSocks: true, model.ProtocolSnell: true}
+
+// globalTCPInboundPorts picks, per server, the lowest-ID enabled public TCP
+// proxy inbound port. Loopback-only inbounds (trusted forward receivers)
+// are not reachable from other servers and are skipped.
+func globalTCPInboundPorts(inbounds []model.Inbound) map[int64]int {
+	ports := map[int64]int{}
+	chosen := map[int64]int64{}
+	for _, inbound := range inbounds {
+		if !inbound.Enabled || inbound.Port <= 0 || !globalTCPProtocols[inbound.Protocol] {
+			continue
+		}
+		if ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(inbound.ListenIP), "[]")); err == nil && ip.IsLoopback() {
+			continue
+		}
+		if current, ok := chosen[inbound.ServerID]; ok && current < inbound.ID {
+			continue
+		}
+		chosen[inbound.ServerID] = inbound.ID
+		ports[inbound.ServerID] = inbound.Port
+	}
+	return ports
 }

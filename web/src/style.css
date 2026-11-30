@@ -26209,7 +26209,8 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 /* start form */
 .gp-form .return-latency-fields { display: grid; gap: 16px; }
 .gp-kind-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.gp-kind-card { display: grid; justify-items: start; align-content: start; gap: 6px; height: auto; min-height: 0; padding: 12px; text-align: left; white-space: normal; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-solid); color: var(--text); }
+.gp-kind-card { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; justify-items: start; align-content: start; align-items: start; gap: 6px; height: auto; min-height: 0; padding: 12px; text-align: left; white-space: normal; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-solid); color: var(--text); }
+.gp-kind-card > * { justify-self: start; text-align: left; }
 .gp-kind-card small { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
 .gp-kind-card:hover { border-color: var(--border-strong); }
 .gp-kind-card.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
@@ -26294,6 +26295,7 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 .gp-disclosure[open] > .gp-caret, .gp-disclosure[open] > summary > .gp-caret { transform: rotate(90deg); }
 .gp-disclosure > .network-probe-table-scroll { margin: 0 14px 12px; }
 .gp-leg-name { font-weight: 500; }
+.gp-trace-rtt { min-width: 72px; text-align: right; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .gp-hops { min-width: 600px; }
 .gp-hops td:first-child { width: 44px; color: var(--muted); }
 .gp-hops tr.is-muted td { color: var(--muted); }

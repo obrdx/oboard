@@ -54,3 +54,37 @@ it("shows ranked routes, leg routes, and opens the path dialog with a preview", 
   await vi.waitFor(async () => { await settle(); expect(document.body.textContent).toContain("可以创建") }, { timeout: 3000 })
   expect(JSON.parse(String(requestV2.mock.calls.filter(([path]) => String(path).endsWith("/preview")).pop()![1]?.body))).toMatchObject({ entry_inbound_id: 11 })
 })
+
+it("sorts route traces by latency, fastest group first", async () => {
+  const trace = (rtt: number, reached = true) => ({ target: "t", reached, truncated: false, hops: [{ hop: 1, address: "100.64.0.1", rtt_ms: 1, timeout: false }, { hop: 2, address: "9.9.9.9", rtt_ms: rtt, timeout: false }] })
+  const run = { id: 5, kind: "trace", request: { kind: "trace", target: "9.9.9.9", mode: "icmp" }, status: "completed", progress: { done: 3, total: 3 }, server_ids: [1, 2, 3], requested_by: "admin", created_at: "2026-12-01T00:00:00Z",
+    result: { route_groups: [{ asn_path: ["AS1"], server_ids: [1, 2], reached: 2 }, { asn_path: ["AS2"], server_ids: [3], reached: 1 }] },
+    server_results: [{ server_id: 1, server_name: "Tokyo", status: "ok", result: trace(50) }, { server_id: 2, server_name: "HK", status: "ok", result: trace(10) }, { server_id: 3, server_name: "LA", status: "ok", result: trace(5) }] }
+  const requestV2 = vi.fn(async (path: string) => path === "/global-probes" ? { runs: [run] } : { run })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  await act(async () => button("结果").click())
+  const order = [...document.querySelectorAll(".gp-trace-servers .probe-monitor-server")].map(item => item.textContent)
+  expect(order).toEqual(["LA", "HK", "Tokyo"])
+  expect(document.body.textContent).toContain("最快到达")
+})
+
+it("sends a TCP best path with the destination port", async () => {
+  const requestV2 = vi.fn(async (path: string, init?: RequestInit) => init?.method === "POST" ? { id: 9, status: "running" } : path === "/global-probes" ? { runs: [] } : { run: { id: 9, kind: "best_path", request: {}, status: "running", progress: { done: 0, total: 1 }, server_ids: [], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" } })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  await act(async () => button("发起拨测").click())
+  await choose("拨测类型", "最优路径")
+  await choose("出发服务器", "Tokyo")
+  await choose("终点类型", "IP / 域名")
+  await choose("最优路径协议", "TCP")
+  const setInput = async (label: string, value: string) => {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })) })
+  }
+  await setInput("终点 IP / 域名", "1.1.1.1")
+  await act(async () => button("开始拨测").click())
+  expect(document.body.textContent).toContain("TCP 模式请填写 1-65535 的终点端口")
+  await setInput("终点端口", "443")
+  await act(async () => button("开始拨测").click())
+  const call = requestV2.mock.calls.find(([, init]) => init?.method === "POST")!
+  expect(JSON.parse(String(call[1]?.body)).input).toMatchObject({ kind: "best_path", mode: "tcp", port: 443, relay_port: 0, destination: { kind: "target", target: "1.1.1.1" } })
+})

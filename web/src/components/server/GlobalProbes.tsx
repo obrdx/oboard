@@ -13,18 +13,18 @@ import { RegionFlag, serverRegionCode } from "../ui/RegionFlag"
 type Client = { request: (path: string, init?: RequestInit) => Promise<any>; requestV2?: (path: string, init?: RequestInit) => Promise<any> }
 type Kind = "ping" | "trace" | "best_path"
 type Destination = { kind: "server" | "target"; server_id?: number; target?: string }
-type ProbeRequest = { kind: Kind; target?: string; ip_family?: string; mode?: string; port?: number; all_servers?: boolean; server_ids?: number[]; source_server_id?: number; destination?: Destination; max_relays?: number; relay_penalty_ms?: number; count?: number }
+type ProbeRequest = { kind: Kind; target?: string; ip_family?: string; mode?: string; port?: number; all_servers?: boolean; server_ids?: number[]; source_server_id?: number; destination?: Destination; max_relays?: number; relay_penalty_ms?: number; relay_port?: number; count?: number }
 type ServerResult = { server_id: number; server_name: string; status: string; error?: string; result?: any; finished_at: string }
 export type GlobalProbeRun = { id: number; kind: Kind; request: ProbeRequest; status: string; error?: string; progress: { done: number; total: number }; result?: any; server_ids: number[]; requested_by: string; created_at: string; finished_at?: string; server_results?: ServerResult[] }
 type TraceHop = { hop: number; address?: string; rtt_ms?: number; timeout: boolean; asn?: string; owner?: string; isp?: string; country?: string; province?: string; city?: string; source?: string }
 type TraceSummary = { target: string; resolved_ip?: string; reached: boolean; truncated: boolean; hops: TraceHop[]; asn_path?: string[]; intercepted?: boolean }
-type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string }
+type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string; port?: number }
 type PathLeg = { from: number; to: number; avg_rtt_ms: number; loss_percent: number }
 type Tier = "excellent" | "good" | "fair"
 type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathLeg[]; total_ms: number; score: number; relays: number; improvement_ms?: number; tier?: Tier }
 type Excluded = { server_id: number; name: string; reason: string }
 type PathTrace = { leg: number; server_id: number; status: string; error?: string; trace?: TraceSummary }
-type BestPathResult = { family: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: Excluded[]; untrusted?: Excluded[]; unreachable?: Excluded[]; route_limit?: number; measured_at: string }
+type BestPathResult = { family: string; mode?: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: Excluded[]; untrusted?: Excluded[]; unreachable?: Excluded[]; route_limit?: number; measured_at: string }
 
 const kindMeta: Record<Kind, { title: string; description: string; icon: typeof Activity }> = {
   ping: { title: "Ping", description: "多台服务器同时测到目标的延迟与丢包", icon: Activity },
@@ -56,7 +56,7 @@ function runTarget(run: GlobalProbeRun, serverName: (id: number) => string) {
   const r = run.request
   if (run.kind === "best_path") {
     const dest = r.destination?.kind === "server" ? serverName(r.destination.server_id || 0) : r.destination?.target
-    return `${serverName(r.source_server_id || 0)} → ${dest || "—"}`
+    return `${serverName(r.source_server_id || 0)} → ${dest || "—"}${r.mode === "tcp" ? ` · TCP${r.port ? ` :${r.port}` : ""}` : ""}`
   }
   return `${r.target}${r.mode === "tcp" ? `:${r.port} · TCP` : " · ICMP"}`
 }
@@ -212,19 +212,26 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const [destServer, setDestServer] = useState(0)
   const [maxRelays, setMaxRelays] = useState(3)
   const [penalty, setPenalty] = useState(2)
+  const [destPort, setDestPort] = useState("")
+  const [relayPort, setRelayPort] = useState("")
   const [attempted, setAttempted] = useState(false)
   const best = kind === "best_path"
   const portInvalid = !best && mode === "tcp" && (!Number.isInteger(port) || port < 1 || port > 65535)
   const penaltyInvalid = !(penalty >= 0 && penalty <= 100)
   const scopeInvalid = !all && selected.length === 0
+  const validPort = (value: string, required: boolean) => value.trim() === "" ? !required : Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 65535
+  const tcpBest = best && mode === "tcp"
+  const destPortInvalid = tcpBest && !validPort(destPort, destKind === "target")
+  const relayPortInvalid = tcpBest && !validPort(relayPort, false)
+  const destinationProblem = destKind === "server" ? (!destServer ? "请选择终点服务器" : destServer === source ? "终点不能是出发服务器" : "") : !target.trim() ? "请填写终点 IP 或域名" : ""
   const problem = best
-    ? !source ? "请选择出发服务器" : destKind === "server" ? (!destServer ? "请选择终点服务器" : destServer === source ? "终点不能是出发服务器" : "") : !target.trim() ? "请填写终点 IP 或域名" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
+    ? !source ? "请选择出发服务器" : destinationProblem ? destinationProblem : destPortInvalid ? (destKind === "target" ? "TCP 模式请填写 1-65535 的终点端口" : "终点端口需在 1-65535 之间") : relayPortInvalid ? "中转端口需在 1-65535 之间" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
     : !target.trim() ? "请填写目标 IP 或域名" : portInvalid ? "请填写 1-65535 的端口" : scopeInvalid ? "请至少选择一台服务器" : !(count >= 1 && count <= 5) ? "次数需在 1-5 之间" : ""
   const submit = () => {
     setAttempted(true)
     if (problem || busy) return
     const scope = all ? { all_servers: true } : { server_ids: selected }
-    if (best) onSubmit({ kind, ip_family: family, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
+    if (best) onSubmit({ kind, ip_family: family, mode, ...(tcpBest ? { port: Number(destPort) || 0, relay_port: Number(relayPort) || 0 } : {}), source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
     else onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
   }
   const serverOptions = (exclude: number) => servers.filter(server => server.id !== exclude).map(server => <option key={server.id} value={server.id}>{server.name}{isOnline(server) ? "" : "（离线）"}</option>)
@@ -249,6 +256,19 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
               </Select> : <input aria-label="终点 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />}
             </div>
           </FormField>
+        </div>
+        <div className="gp-form-grid">
+          <FormField label="协议" hint="TCP 测量连接建立时间，更接近代理实际体验；中转与终点服务器默认测各自的 TCP 代理入站端口。">
+            <Select variant="segmented" aria-label="最优路径协议" value={mode} onChange={event => setMode(event.target.value)}>
+              <option value="icmp">ICMP</option><option value="tcp">TCP</option>
+            </Select>
+          </FormField>
+          {tcpBest && <FormField label="终点端口" required={destKind === "target"} hint={destKind === "server" ? "留空使用终点服务器的入站端口。" : undefined}>
+            <input aria-label="终点端口" aria-invalid={attempted && destPortInvalid} type="number" min={1} max={65535} placeholder={destKind === "server" ? "自动" : "443"} value={destPort} onChange={event => setDestPort(event.target.value)} />
+          </FormField>}
+          {tcpBest && <FormField label="中转测量端口" hint="留空使用每台服务器自己的 TCP 代理入站端口；没有的服务器不参与。">
+            <input aria-label="中转测量端口" aria-invalid={attempted && relayPortInvalid} type="number" min={1} max={65535} placeholder="自动" value={relayPort} onChange={event => setRelayPort(event.target.value)} />
+          </FormField>}
         </div>
         <div className="gp-form-grid">
           <FormField label="最多中转" hint="中转服务器数量上限，默认 3。">
@@ -293,7 +313,7 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
         </div>
       </div>}
       <ServerPicker servers={best ? servers.filter(server => server.id !== source && server.id !== destServer) : servers} all={all} selected={selected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
-      <p className="muted gp-note">{best ? "出发服务器先测终点与候选，候选再测终点，表现最好的候选之间互测，最后追踪最优路径每一段的路由。ICMP 延迟不含中转处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌时稍后重试。只保存结果摘要。"}</p>
+      <p className="muted gp-note">{best ? "出发服务器先测终点与候选，候选再测终点，表现最好的候选之间互测，最后追踪最优路径每一段的路由。测得的延迟不含中转处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌时稍后重试。只保存结果摘要。"}</p>
       {attempted && problem && <p className="danger-text" role="alert">{problem}</p>}
     </fieldset>
   </form>
@@ -325,6 +345,7 @@ function RunDetail({ id, request, serverByID, canManage, serverName, notify, onC
       <div className="gp-meta">
         <RunStatus run={run} />
         <span>{run.kind === "best_path" && run.result?.family ? familyText[run.result.family] : familyText[run.request.ip_family || "auto"]}</span>
+        <span>{(run.request.mode || "icmp").toUpperCase()}{run.request.mode === "tcp" && run.kind !== "best_path" && run.request.port ? ` :${run.request.port}` : ""}</span>
         <span title={date(run.created_at)}>{date(run.created_at)}</span>
         {duration !== null && <span>用时 {duration} 秒</span>}
         <span>{run.requested_by}</span>
@@ -412,6 +433,15 @@ function TraceHops({ trace }: { trace: TraceSummary }) {
   </table></div>
 }
 
+// traceLatency is the RTT to the target for a trace that reached it; a trace
+// that did not reach the target sorts after every one that did.
+const traceLatency = (trace?: TraceSummary) => {
+  if (!trace) return Number.POSITIVE_INFINITY
+  const last = [...trace.hops].reverse().find(hop => !hop.timeout && hop.rtt_ms)
+  if (!last) return Number.POSITIVE_INFINITY
+  return trace.reached ? last.rtt_ms! : 1e9 + last.rtt_ms!
+}
+
 function TraceResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Map<number, Server> }) {
   const rows = run.server_results || []
   const groups = (run.result?.route_groups || []) as { asn_path: string[]; server_ids: number[]; reached: number }[]
@@ -420,22 +450,27 @@ function TraceResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Ma
   const intercepted = rows.filter(row => row.status === "intercepted")
   if (!rows.length) return <p className="muted">{run.status === "running" ? "等待服务器返回结果…" : "没有结果。"}</p>
   const ok = rows.filter(row => row.status === "ok")
-  const shownGroups = groups.length ? groups : ok.length ? [{ asn_path: [], server_ids: ok.map(row => row.server_id), reached: 0 }] : []
+  const latencyOf = (id: number) => traceLatency(byServer.get(id)?.result as TraceSummary | undefined)
+  const shownGroups = (groups.length ? groups : ok.length ? [{ asn_path: [], server_ids: ok.map(row => row.server_id), reached: 0 }] : [])
+    .map(group => ({ ...group, server_ids: [...group.server_ids].sort((a, b) => latencyOf(a) - latencyOf(b)) }))
+    .sort((a, b) => latencyOf(a.server_ids[0]) - latencyOf(b.server_ids[0]))
+  const fastest = ok.map(row => ({ row, latency: traceLatency(row.result as TraceSummary) })).filter(item => item.latency < 1e9).sort((a, b) => a.latency - b.latency)[0]
   return <div className="gp-section">
     <div className="gp-stats">
       <Stat label="完成" value={`${ok.length}/${rows.length}`} />
+      <Stat label="最快到达" value={fastest ? ms(fastest.latency) : "—"} hint={fastest?.row.server_name} tone={fastest ? tone(fastest.latency) : undefined} />
       <Stat label="不同 ASN 路径" value={groups.length || "—"} />
       <Stat label="到达目标" value={groups.length ? `${groups.reduce((sum, group) => sum + group.reached, 0)} 台` : "—"} />
     </div>
     {shownGroups.map((group, index) => <section key={index} className="gp-card">
-      <header className="gp-card-head"><ASNChips path={group.asn_path} empty={groups.length ? "ASN 路径未知" : "已返回的路由"} /><small className="muted">{group.server_ids.length} 台{groups.length ? ` · ${group.reached} 台到达` : ""}</small></header>
+      <header className="gp-card-head"><ASNChips path={group.asn_path} empty={groups.length ? "ASN 路径未知" : "已返回的路由"} /><small className="muted">{group.server_ids.length} 台{groups.length ? ` · ${group.reached} 台到达` : ""}{latencyOf(group.server_ids[0]) < 1e9 ? ` · 最快 ${ms(latencyOf(group.server_ids[0]))}` : ""}</small></header>
       <div className="gp-trace-servers">{group.server_ids.map(id => {
         const row = byServer.get(id)
         const trace = row?.result as TraceSummary | undefined
         if (!row || !trace) return null
         const last = [...trace.hops].reverse().find(hop => !hop.timeout)
         return <details key={id} className="gp-disclosure">
-          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><ServerName id={id} name={row.server_name} serverByID={serverByID} /><span className={`probe-task-badge ${trace.reached ? "online" : "warning"}`}>{trace.reached ? "已到达" : "未到达"}</span><small className="muted gp-push">{trace.hops.length} 跳{last ? ` · ${ms(last.rtt_ms)}` : ""}</small></summary>
+          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><ServerName id={id} name={row.server_name} serverByID={serverByID} /><span className={`probe-task-badge ${trace.reached ? "online" : "warning"}`}>{trace.reached ? "已到达" : "未到达"}</span><small className="muted gp-push">{trace.hops.length} 跳</small><strong className={`gp-trace-rtt ${trace.reached && last ? `gp-tone ${tone(last.rtt_ms || 0)}` : "muted"}`}>{last ? (trace.reached ? ms(last.rtt_ms) : `末跳 ${ms(last.rtt_ms)}`) : "—"}</strong></summary>
           <TraceHops trace={trace} />
         </details>
       })}</div>
@@ -457,7 +492,7 @@ function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<nu
     {route.nodes.map((node, index) => <li key={index} className="gp-path-item">
       <span className={`gp-node${index === 0 ? " source" : index === route.nodes.length - 1 ? " dest" : " relay"}`}>
         {node.kind === "server" ? <RegionFlag code={serverRegionCode(serverByID.get(node.server_id || 0))} size={16} /> : <Globe size={14} aria-hidden="true" />}
-        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}</small></span>
+        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}{node.port ? ` · :${node.port}` : ""}</small></span>
       </span>
       {index < route.legs.length && <span className={`gp-link ${tone(route.legs[index].avg_rtt_ms)}`}>
         <span className="gp-link-label">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <em> · 丢 {loss(route.legs[index].loss_percent)}</em>}</span>

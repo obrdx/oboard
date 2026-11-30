@@ -51,7 +51,11 @@ type GlobalProbeRequest struct {
 	Destination    *GlobalProbeDestination `json:"destination,omitempty"`
 	MaxRelays      int                     `json:"max_relays,omitempty"`
 	RelayPenaltyMS *float64                `json:"relay_penalty_ms,omitempty"`
-	Count          int                     `json:"count,omitempty"`
+	// RelayPort overrides the TCP port measured on every relay and on a
+	// destination server in a TCP best path; 0 uses each server's own
+	// enabled TCP proxy inbound port.
+	RelayPort int `json:"relay_port,omitempty"`
+	Count     int `json:"count,omitempty"`
 }
 
 type GlobalProbeProgress struct {

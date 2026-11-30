@@ -398,3 +398,85 @@ func TestGlobalProbeMarksInterceptedPingAndTrace(t *testing.T) {
 		t.Fatalf("fake=%v real=%v", fake.Intercepted, real.Intercepted)
 	}
 }
+
+func TestGlobalProbeBestPathTCPMeasuresInboundPorts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-tcp-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "99999999-9999-4999-8999-999999999999", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceTCP}
+	source := globalProbeTestServer(t, app, "gt-source", "198.51.100.41", caps...)
+	relay := globalProbeTestServer(t, app, "gt-relay", "198.51.100.42", caps...)
+	bare := globalProbeTestServer(t, app, "gt-bare", "198.51.100.43", caps...)
+	for _, inbound := range []*model.Inbound{
+		{ServerID: source.ID, Name: "src", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 10443, ConfigJSON: "{}", Enabled: true},
+		{ServerID: relay.ID, Name: "relay-hy2", Protocol: model.ProtocolHY2, ListenIP: "0.0.0.0", Port: 20443, ConfigJSON: "{}", Enabled: true},
+		{ServerID: relay.ID, Name: "relay-ss", Protocol: model.ProtocolSS, ListenIP: "0.0.0.0", Port: 20444, ConfigJSON: "{}", Enabled: true},
+		{ServerID: bare.ID, Name: "bare-loopback", Protocol: model.ProtocolVLESS, ListenIP: "127.0.0.1", Port: 30443, ConfigJSON: "{}", Enabled: true},
+	} {
+		if err := db.CreateInbound(ctx, inbound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeGlobalProbeAgents(ctx, t, app, func(from int64, to string) float64 {
+		switch {
+		case from == source.ID && to == "9.9.9.9":
+			return 150
+		case to == "9.9.9.9":
+			return 20
+		default:
+			return 30
+		}
+	})
+	if _, err := app.buildGlobalProbePlan(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: "9.9.9.9"}, AllServers: true}); err == nil {
+		t.Fatal("a TCP best path to an IP needs the destination port")
+	}
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, Port: 443, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: "9.9.9.9"}, AllServers: true, MaxRelays: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitGlobalProbe(t, app, run.ID)
+	var result globalBestPathResult
+	if err := json.Unmarshal(done.Result, &result); err != nil || done.Status != model.GlobalProbeCompleted {
+		t.Fatalf("status=%s error=%s err=%v", done.Status, done.Error, err)
+	}
+	if result.Mode != model.PingBatchModeTCP || len(result.Routes) == 0 || result.Routes[0].Nodes[1].ServerID != relay.ID || result.Routes[0].Nodes[1].Port != 20444 || result.Routes[0].Nodes[2].Port != 443 {
+		t.Fatalf("routes = %+v", result.Routes)
+	}
+	if len(result.Excluded) != 1 || result.Excluded[0].ServerID != bare.ID || !strings.Contains(result.Excluded[0].Reason, "TCP") {
+		t.Fatalf("excluded = %+v", result.Excluded)
+	}
+	tasks, err := db.ListTasks(ctx, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, task := range tasks {
+		switch task.Type {
+		case model.AgentTaskTypeNetworkPingBatch:
+			var payload model.NetworkPingBatchTaskPayload
+			_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+			if payload.Mode != model.PingBatchModeTCP {
+				t.Fatalf("batch mode = %s", payload.Mode)
+			}
+			for _, target := range payload.Targets {
+				seen[fmt.Sprintf("%s:%d", target.Target, target.Port)] = true
+			}
+		case model.AgentTaskTypeNetworkTrace:
+			var payload model.NetworkTraceTaskPayload
+			_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+			if payload.Mode != model.TraceModeTCP || payload.Port == 0 {
+				t.Fatalf("trace payload = %+v", payload)
+			}
+		}
+	}
+	if !seen["9.9.9.9:443"] || !seen["198.51.100.42:20444"] || !seen["198.51.100.41:10443"] {
+		t.Fatalf("measured targets = %v", seen)
+	}
+}
