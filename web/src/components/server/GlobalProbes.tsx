@@ -1,7 +1,7 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { ListTree, Loader2, Plus, Route as RouteIcon, Search, Square } from "lucide-react"
+import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, Sparkles, Square, Waypoints } from "lucide-react"
 import { useRegisterPageRefresh } from "../../page-refresh-context"
 import { Dialog } from "../ui/dialog"
 import { FormField } from "../ui/form-field"
@@ -24,14 +24,29 @@ type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathL
 type PathTrace = { leg: number; server_id: number; status: string; error?: string; trace?: TraceSummary }
 type BestPathResult = { family: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: { server_id: number; name: string; reason: string }[]; measured_at: string }
 
-const kindText: Record<Kind, string> = { ping: "Ping", trace: "路由追踪", best_path: "最优路径" }
+const kindMeta: Record<Kind, { title: string; description: string; icon: typeof Activity }> = {
+  ping: { title: "Ping", description: "多台服务器同时测到目标的延迟与丢包", icon: Activity },
+  trace: { title: "路由追踪", description: "逐跳路由与 ASN 归属，按路径归类", icon: Waypoints },
+  best_path: { title: "最优路径", description: "经中转找到延迟最低的路线", icon: Sparkles },
+}
 const runStatusText: Record<string, string> = { running: "进行中", completed: "已完成", partial: "部分完成", failed: "失败", cancelled: "已取消" }
 const runStatusTone: Record<string, string> = { completed: "online", partial: "warning", failed: "offline" }
 const serverStatusText: Record<string, string> = { ok: "完成", failed: "失败", offline: "服务器离线", unsupported: "需要更新 Agent", busy: "诊断繁忙", timeout: "超时", cancelled: "已取消" }
 const familyText: Record<string, string> = { auto: "自动", ipv4: "IPv4", ipv6: "IPv6" }
+const protocolText: Record<string, string> = { shadowsocks: "Shadowsocks", vless: "VLESS Reality", mieru: "Mieru", socks: "SOCKS5" }
 const date = (value?: string) => value ? new Date(value).toLocaleString() : "—"
 const ms = (value?: number) => value === undefined || value === null ? "—" : `${Math.round(value * 10) / 10} ms`
 const loss = (value?: number) => value === undefined ? "—" : `${Math.round(value * 10) / 10}%`
+const tone = (value: number) => value < 80 ? "good" : value < 200 ? "fair" : "slow"
+const relative = (value: string) => {
+  const seconds = Math.round((Date.now() - new Date(value).getTime()) / 1000)
+  if (!Number.isFinite(seconds) || seconds < 0) return date(value)
+  if (seconds < 60) return "刚刚"
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
+  return date(value)
+}
+const isOnline = (server?: Server) => Boolean(server?.agent_id) && server?.status === "online"
 
 function runTarget(run: GlobalProbeRun, serverName: (id: number) => string) {
   const r = run.request
@@ -67,7 +82,8 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(abort.signal) }, anyRunning ? 3000 : 15000)
     return () => { abort.abort(); window.clearInterval(timer) }
   }, [refresh, anyRunning])
-  const serverName = useCallback((id: number) => servers.find(server => server.id === id)?.name || `#${id}`, [servers])
+  const serverByID = useMemo(() => new Map(servers.map(server => [server.id, server])), [servers])
+  const serverName = useCallback((id: number) => serverByID.get(id)?.name || `#${id}`, [serverByID])
 
   const guard = async (action: () => Promise<void>) => {
     if (busyRef.current) return
@@ -88,68 +104,97 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
   })
 
   const needle = query.trim().toLowerCase()
-  const visible = needle ? runs.filter(run => `${kindText[run.kind]} ${runTarget(run, serverName)} ${run.requested_by}`.toLowerCase().includes(needle)) : runs
+  const visible = needle ? runs.filter(run => `${kindMeta[run.kind].title} ${runTarget(run, serverName)} ${run.requested_by}`.toLowerCase().includes(needle)) : runs
   const toolbar = <button type="button" className="primary" disabled={!canManage} onClick={() => { setError(""); setCreating(true) }}><Plus size={15} aria-hidden="true" />发起拨测</button>
 
-  return <section aria-label="全球拨测" aria-busy={loading} className="return-latency-tasks global-probes">
+  return <section aria-label="全球拨测" aria-busy={loading} className="return-latency-tasks gp">
     {toolbarSlot ? createPortal(toolbar, toolbarSlot) : <div className="return-latency-toolbar">{toolbar}</div>}
     {runs.length > 0 && <div className="return-latency-filters">
       <div className="return-latency-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索拨测记录" placeholder="搜索目标、服务器或发起人" value={query} onChange={event => setQuery(event.target.value)} /></div>
     </div>}
-    {loading && !runs.length ? <p className="muted" role="status">正在加载拨测记录…</p> : !runs.length ? <div className="latency-empty-state">
-      <p>还没有拨测记录</p>
-      <p className="muted">一次性从全部或选定服务器 Ping、追踪路由，或从一台服务器出发找出延迟最低的中转路径。结果按监控数据保留天数保存。</p>
+    {loading && !runs.length ? <p className="muted" role="status">正在加载拨测记录…</p> : !runs.length ? <div className="gp-empty">
+      <div className="gp-empty-kinds">{(Object.keys(kindMeta) as Kind[]).map(kind => { const Icon = kindMeta[kind].icon; return <div key={kind} className="gp-empty-kind"><span className="gp-kind-icon"><Icon size={16} aria-hidden="true" /></span><strong>{kindMeta[kind].title}</strong><small className="muted">{kindMeta[kind].description}</small></div> })}</div>
+      <p className="muted">一次性发起，不定时执行；结果按监控数据保留天数保存。</p>
       <button type="button" className="primary" disabled={!canManage} onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />发起拨测</button>
-    </div> : !visible.length ? <div className="latency-empty-state"><p>没有匹配的记录</p><button type="button" className="ghost" onClick={() => setQuery("")}>清除筛选</button></div> : <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="拨测记录"><table className="network-probe-table">
-      <thead><tr><th scope="col">类型 / 目标</th><th scope="col">服务器</th><th scope="col">状态</th><th scope="col">发起</th><th scope="col" className="network-probe-actions-heading">操作</th></tr></thead>
-      <tbody>{visible.map(run => <tr key={run.id} className="probe-task-card">
-        <td><strong>{kindText[run.kind]}</strong><span className="probe-task-target">{runTarget(run, serverName)}</span></td>
-        <td data-label="服务器">{run.server_ids.length} 台</td>
+    </div> : !visible.length ? <div className="latency-empty-state"><p>没有匹配的记录</p><button type="button" className="ghost" onClick={() => setQuery("")}>清除筛选</button></div> : <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="拨测记录"><table className="network-probe-table gp-runs">
+      <thead><tr><th scope="col">拨测</th><th scope="col">范围</th><th scope="col">状态</th><th scope="col">发起</th><th scope="col" className="network-probe-actions-heading">操作</th></tr></thead>
+      <tbody>{visible.map(run => { const Icon = kindMeta[run.kind].icon; return <tr key={run.id} className="probe-task-card gp-run-row" onClick={event => { if (!(event.target as HTMLElement).closest("button")) setDetailID(run.id) }}>
+        <td><div className="gp-run-title"><span className="gp-kind-icon"><Icon size={16} aria-hidden="true" /></span><span><strong>{kindMeta[run.kind].title}</strong><span className="probe-task-target">{runTarget(run, serverName)}</span></span></div></td>
+        <td data-label="范围">{run.server_ids.length} 台</td>
         <td data-label="状态"><RunStatus run={run} /></td>
-        <td data-label="发起">{date(run.created_at)}<small className="muted">{run.requested_by}</small></td>
+        <td data-label="发起"><span title={date(run.created_at)}>{relative(run.created_at)}</span><small className="muted gp-block">{run.requested_by}</small></td>
         <td><div className="probe-task-card-actions">
-          <button type="button" className="ghost" aria-label={`查看拨测 #${run.id} 的结果`} onClick={() => setDetailID(run.id)}><ListTree size={14} aria-hidden="true" />结果</button>
           {run.status === "running" && <button type="button" className="ghost danger" disabled={!canManage || busy} onClick={() => void cancel(run)}><Square size={14} aria-hidden="true" />取消</button>}
+          <button type="button" className="ghost" aria-label={`查看拨测 #${run.id} 的结果`} onClick={() => setDetailID(run.id)}>结果<ChevronRight size={14} aria-hidden="true" /></button>
         </div></td>
-      </tr>)}</tbody>
+      </tr> })}</tbody>
     </table></div>}
 
-    <Dialog isOpen={creating} onClose={() => { if (!busy) setCreating(false) }} title="发起拨测" size="lg" className="probe-task-dialog" busy={busy}>
-      {creating && <ProbeForm servers={servers} busy={busy} onCancel={() => setCreating(false)} onSubmit={input => void start(input)} />}
+    <Dialog isOpen={creating} onClose={() => { if (!busy) setCreating(false) }} title="发起拨测" size="lg" className="probe-task-dialog gp-form-dialog" busy={busy} footer={<>
+      <button type="button" className="ghost" disabled={busy} onClick={() => setCreating(false)}>取消</button>
+      <button type="submit" form="gp-probe-form" className="primary" disabled={busy}>{busy && <Loader2 size={15} className="spin" aria-hidden="true" />}{busy ? "正在发起…" : "开始拨测"}</button>
+    </>}>
+      {creating && <ProbeForm servers={servers} busy={busy} onSubmit={input => void start(input)} />}
     </Dialog>
-    {detailID !== null && <RunDetail id={detailID} request={request} servers={servers} canManage={canManage} serverName={serverName} notify={notify} onClose={() => setDetailID(null)} />}
+    {detailID !== null && <RunDetail id={detailID} request={request} serverByID={serverByID} canManage={canManage} serverName={serverName} notify={notify} onClose={() => setDetailID(null)} />}
   </section>
 }
 
 function RunStatus({ run }: { run: GlobalProbeRun }) {
-  return <span className="global-probe-status">
-    <span className={`probe-task-badge ${runStatusTone[run.status] || ""}`.trim()}>{run.status === "running" && <Loader2 size={12} className="spin" aria-hidden="true" />}{runStatusText[run.status] || run.status}</span>
-    {run.status === "running" && run.progress.total > 0 && <small className="muted">{run.progress.done}/{run.progress.total}</small>}
-    {run.error && run.status !== "running" && <small className="muted">{run.error}</small>}
+  if (run.status === "running") {
+    const percent = run.progress.total > 0 ? Math.round(run.progress.done / run.progress.total * 100) : 0
+    return <span className="gp-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label="拨测进度">
+      <span className="gp-progress-label"><Loader2 size={12} className="spin" aria-hidden="true" />进行中<small className="muted">{run.progress.done}/{run.progress.total || "…"}</small></span>
+      <span className="gp-progress-track"><span style={{ width: `${Math.max(percent, 4)}%` }} /></span>
+    </span>
+  }
+  return <span className="gp-status">
+    <span className={`probe-task-badge ${runStatusTone[run.status] || ""}`.trim()}>{runStatusText[run.status] || run.status}</span>
+    {run.error && <small className="muted">{run.error}</small>}
   </span>
+}
+
+function KindPicker({ value, onChange }: { value: Kind; onChange: (kind: Kind) => void }) {
+  return <div className="gp-kind-grid" role="radiogroup" aria-label="拨测类型">
+    {(Object.keys(kindMeta) as Kind[]).map(kind => { const meta = kindMeta[kind]; const Icon = meta.icon; return <button key={kind} type="button" role="radio" aria-checked={value === kind} className={`gp-kind-card${value === kind ? " active" : ""}`} onClick={() => onChange(kind)}>
+      <span className="gp-kind-icon"><Icon size={16} aria-hidden="true" /></span>
+      <strong>{meta.title}</strong>
+      <small>{meta.description}</small>
+    </button> })}
+  </div>
 }
 
 function ServerPicker({ servers, all, selected, onAll, onSelected, label }: { servers: Server[]; all: boolean; selected: number[]; onAll: (all: boolean) => void; onSelected: (ids: number[]) => void; label: string }) {
   const [filter, setFilter] = useState("")
   const needle = filter.trim().toLowerCase()
   const shown = servers.filter(server => !needle || `${server.name} ${server.public_ipv4 || ""} ${server.public_ipv6 || ""}`.toLowerCase().includes(needle))
-  const online = (server: Server) => Boolean(server.agent_id) && server.status === "online"
+  const onlineCount = servers.filter(isOnline).length
   return <FormField label={label} required full>
-    <Select variant="segmented" className="full-width" aria-label={`${label}范围`} value={all ? "all" : "selected"} onChange={event => onAll(event.target.value === "all")}>
-      <option value="all">全部服务器</option><option value="selected">选择服务器</option>
-    </Select>
-    {!all && <div className="global-probe-picker">
-      <div className="return-latency-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索服务器" placeholder="搜索名称或 IP" value={filter} onChange={event => setFilter(event.target.value)} /></div>
-      <div className="global-probe-picker-actions"><button type="button" className="ghost" onClick={() => onSelected(Array.from(new Set([...selected, ...shown.filter(online).map(server => server.id)])))}>选中在线</button><button type="button" className="ghost" onClick={() => onSelected([])}>清空</button><small className="muted">已选 {selected.length} 台</small></div>
-      <ul className="global-probe-picker-list">{shown.map(server => <li key={server.id}><label>
-        <input type="checkbox" checked={selected.includes(server.id)} onChange={event => onSelected(event.target.checked ? [...selected, server.id] : selected.filter(id => id !== server.id))} />
-        <RegionFlag code={serverRegionCode(server)} size={16} /><span>{server.name}</span>{!online(server) && <small className="muted">离线</small>}
-      </label></li>)}</ul>
-    </div>}
+    <div className="gp-picker">
+      <div className="gp-picker-head">
+        <Select variant="segmented" aria-label={`${label}范围`} value={all ? "all" : "selected"} onChange={event => onAll(event.target.value === "all")}>
+          <option value="all">全部</option><option value="selected">手动选择</option>
+        </Select>
+        <small className="muted">{all ? `${onlineCount} 台在线参与${servers.length > onlineCount ? `，${servers.length - onlineCount} 台离线将跳过` : ""}` : `已选 ${selected.length} 台`}</small>
+      </div>
+      {!all && <>
+        <div className="gp-picker-tools">
+          <div className="return-latency-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索服务器" placeholder="搜索名称或 IP" value={filter} onChange={event => setFilter(event.target.value)} /></div>
+          <button type="button" className="ghost" onClick={() => onSelected(Array.from(new Set([...selected, ...shown.filter(isOnline).map(server => server.id)])))}>选中在线</button>
+          <button type="button" className="ghost" disabled={!selected.length} onClick={() => onSelected([])}>清空</button>
+        </div>
+        <div className="gp-chip-grid">{shown.map(server => { const checked = selected.includes(server.id); return <label key={server.id} className={`gp-server-chip${checked ? " checked" : ""}${isOnline(server) ? "" : " offline"}`}>
+          <input type="checkbox" checked={checked} onChange={event => onSelected(event.target.checked ? [...selected, server.id] : selected.filter(id => id !== server.id))} />
+          <RegionFlag code={serverRegionCode(server)} size={16} />
+          <span className="gp-chip-name">{server.name}</span>
+          <span className={`gp-dot${isOnline(server) ? " on" : ""}`} aria-label={isOnline(server) ? "在线" : "离线"} />
+        </label> })}{!shown.length && <p className="muted">没有匹配的服务器</p>}</div>
+      </>}
+    </div>
   </FormField>
 }
 
-function ProbeForm({ servers, busy, onCancel, onSubmit }: { servers: Server[]; busy: boolean; onCancel: () => void; onSubmit: (input: ProbeRequest) => void }) {
+function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boolean; onSubmit: (input: ProbeRequest) => void }) {
   const [kind, setKind] = useState<Kind>("ping")
   const [target, setTarget] = useState("")
   const [mode, setMode] = useState("icmp")
@@ -163,88 +208,94 @@ function ProbeForm({ servers, busy, onCancel, onSubmit }: { servers: Server[]; b
   const [destServer, setDestServer] = useState(0)
   const [maxRelays, setMaxRelays] = useState(3)
   const [penalty, setPenalty] = useState(2)
+  const [attempted, setAttempted] = useState(false)
   const best = kind === "best_path"
   const portInvalid = !best && mode === "tcp" && (!Number.isInteger(port) || port < 1 || port > 65535)
-  const relaysInvalid = !Number.isInteger(maxRelays) || maxRelays < 1 || maxRelays > 5
   const penaltyInvalid = !(penalty >= 0 && penalty <= 100)
   const scopeInvalid = !all && selected.length === 0
-  const valid = best
-    ? source > 0 && (destKind === "server" ? destServer > 0 && destServer !== source : target.trim() !== "") && !relaysInvalid && !penaltyInvalid && !scopeInvalid
-    : target.trim() !== "" && !portInvalid && !scopeInvalid && count >= 1 && count <= 5
+  const problem = best
+    ? !source ? "请选择出发服务器" : destKind === "server" ? (!destServer ? "请选择终点服务器" : destServer === source ? "终点不能是出发服务器" : "") : !target.trim() ? "请填写终点 IP 或域名" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
+    : !target.trim() ? "请填写目标 IP 或域名" : portInvalid ? "请填写 1-65535 的端口" : scopeInvalid ? "请至少选择一台服务器" : !(count >= 1 && count <= 5) ? "次数需在 1-5 之间" : ""
   const submit = () => {
+    setAttempted(true)
+    if (problem || busy) return
     const scope = all ? { all_servers: true } : { server_ids: selected }
-    if (best) {
-      onSubmit({ kind, ip_family: family, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
-    } else {
-      onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
-    }
+    if (best) onSubmit({ kind, ip_family: family, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
+    else onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
   }
-  return <form className="probe-task-form" onSubmit={event => { event.preventDefault(); if (valid && !busy) submit() }}>
+  const serverOptions = (exclude: number) => servers.filter(server => server.id !== exclude).map(server => <option key={server.id} value={server.id}>{server.name}{isOnline(server) ? "" : "（离线）"}</option>)
+  return <form id="gp-probe-form" className="probe-task-form gp-form" onSubmit={event => { event.preventDefault(); submit() }}>
     <fieldset disabled={busy} className="return-latency-fields">
-      <div className="probe-task-form-grid">
-        <FormField label="拨测类型" required full>
-          <Select variant="segmented" className="full-width" aria-label="拨测类型" value={kind} onChange={event => setKind(event.target.value as Kind)}>
-            <option value="ping">Ping</option><option value="trace">路由追踪</option><option value="best_path">最优路径</option>
-          </Select>
-        </FormField>
-        {best ? <>
+      <KindPicker value={kind} onChange={setKind} />
+      {best ? <div className="gp-form-section">
+        <div className="gp-route-row">
           <FormField label="出发服务器" required>
             <Select aria-label="出发服务器" value={String(source)} onChange={event => setSource(Number(event.target.value))}>
-              <option value="0">请选择服务器</option>
-              {servers.map(server => <option key={server.id} value={server.id}>{server.name}</option>)}
+              <option value="0">选择服务器</option>{serverOptions(0)}
             </Select>
           </FormField>
-          <FormField label="终点类型" required>
-            <Select variant="segmented" className="full-width" aria-label="终点类型" value={destKind} onChange={event => setDestKind(event.target.value as "server" | "target")}>
-              <option value="server">服务器</option><option value="target">IP 或域名</option>
+          <span className="gp-route-arrow" aria-hidden="true"><ArrowRight size={16} /></span>
+          <FormField label="终点" required>
+            <div className="gp-dest">
+              <Select variant="segmented" aria-label="终点类型" value={destKind} onChange={event => setDestKind(event.target.value as "server" | "target")}>
+                <option value="server">服务器</option><option value="target">IP / 域名</option>
+              </Select>
+              {destKind === "server" ? <Select aria-label="终点服务器" value={String(destServer)} onChange={event => setDestServer(Number(event.target.value))}>
+                <option value="0">选择服务器</option>{serverOptions(source)}
+              </Select> : <input aria-label="终点 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />}
+            </div>
+          </FormField>
+        </div>
+        <div className="gp-form-grid">
+          <FormField label="最多中转" hint="中转服务器数量上限，默认 3。">
+            <Select variant="segmented" aria-label="最多中转" value={String(maxRelays)} onChange={event => setMaxRelays(Number(event.target.value))}>
+              {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}</option>)}
             </Select>
           </FormField>
-          {destKind === "server" ? <FormField label="终点服务器" required full>
-            <Select aria-label="终点服务器" value={String(destServer)} onChange={event => setDestServer(Number(event.target.value))}>
-              <option value="0">请选择服务器</option>
-              {servers.filter(server => server.id !== source).map(server => <option key={server.id} value={server.id}>{server.name}</option>)}
+          <FormField label="每个中转加计" hint="代表中转处理开销；延迟接近时优先少中转。">
+            <div className="gp-unit-input"><input aria-label="每个中转加计" aria-invalid={attempted && penaltyInvalid} type="number" min={0} max={100} step={0.5} value={penalty} onChange={event => setPenalty(Number(event.target.value))} /><span>ms</span></div>
+          </FormField>
+          <FormField label="IP 协议">
+            <Select variant="segmented" aria-label="IP 协议" value={family} onChange={event => setFamily(event.target.value)}>
+              <option value="auto">自动</option><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option>
             </Select>
-          </FormField> : <FormField label="终点 IP / 域名" required full hint="只接受公网地址。">
-            <input aria-label="终点 IP / 域名" maxLength={253} placeholder="例如 example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />
-          </FormField>}
-          <FormField label="最多中转" required hint="1-5 台，默认 3。">
-            <input aria-label="最多中转" aria-invalid={relaysInvalid} type="number" min={1} max={5} value={maxRelays} onChange={event => setMaxRelays(Number(event.target.value))} />
           </FormField>
-          <FormField label="每个中转加计（ms）" hint="代表中转处理开销，延迟接近时优先少中转。">
-            <input aria-label="每个中转加计" aria-invalid={penaltyInvalid} type="number" min={0} max={100} step={0.5} value={penalty} onChange={event => setPenalty(Number(event.target.value))} />
+        </div>
+      </div> : <div className="gp-form-section">
+        <div className="gp-target-row">
+          <FormField label="目标" required hint="只接受公网 IP 或域名。">
+            <input aria-label="目标 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />
           </FormField>
-        </> : <>
-          <FormField label="目标 IP / 域名" required full hint="只接受公网地址。">
-            <input aria-label="目标 IP / 域名" maxLength={253} placeholder="例如 example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />
-          </FormField>
-          <FormField label="协议" required>
-            <Select variant="segmented" className="full-width" aria-label="协议" value={mode} onChange={event => setMode(event.target.value)}>
+          <FormField label="协议">
+            <Select variant="segmented" aria-label="协议" value={mode} onChange={event => setMode(event.target.value)}>
               <option value="icmp">ICMP</option><option value="tcp">TCP</option>
             </Select>
           </FormField>
-          {mode === "tcp" ? <FormField label="TCP 端口" required>
-            <input aria-label="TCP 端口" aria-invalid={portInvalid} type="number" min={1} max={65535} value={port || ""} onChange={event => setPort(Number(event.target.value))} />
-          </FormField> : kind === "ping" ? <FormField label="每台次数" hint="1-5 次。">
-            <input aria-label="每台次数" type="number" min={1} max={5} value={count} onChange={event => setCount(Number(event.target.value))} />
-          </FormField> : null}
-        </>}
-        <FormField label="IP 协议">
-          <Select aria-label="IP 协议" value={family} onChange={event => setFamily(event.target.value)}>
-            <option value="auto">自动</option><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option>
-          </Select>
-        </FormField>
-        <ServerPicker servers={best ? servers.filter(server => server.id !== source && server.id !== destServer) : servers} all={all} selected={selected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转服务器" : "拨测服务器"} />
-      </div>
-      <p className="muted">{best ? "出发服务器先测到终点与各候选的延迟，再让候选测到终点，并在表现最好的候选之间互测，最后对最优路径的每一段做路由追踪。ICMP 延迟不含中转节点处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌的服务器会稍后重试。只保存结果摘要，不保存逐包数据。"}</p>
-      <div className="return-latency-form-actions">
-        <button type="button" className="ghost" onClick={onCancel}>取消</button>
-        <button type="submit" className="primary" disabled={!valid || busy}>{busy && <Loader2 size={15} className="spin" aria-hidden="true" />}{busy ? "正在发起…" : "开始拨测"}</button>
-      </div>
+        </div>
+        <div className="gp-form-grid">
+          {mode === "tcp" && <FormField label="TCP 端口" required>
+            <input aria-label="TCP 端口" aria-invalid={attempted && portInvalid} type="number" min={1} max={65535} value={port || ""} onChange={event => setPort(Number(event.target.value))} />
+          </FormField>}
+          {kind === "ping" && <FormField label="每台次数">
+            <Select variant="segmented" aria-label="每台次数" value={String(count)} onChange={event => setCount(Number(event.target.value))}>
+              {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}</option>)}
+            </Select>
+          </FormField>}
+          <FormField label="IP 协议">
+            <Select variant="segmented" aria-label="IP 协议" value={family} onChange={event => setFamily(event.target.value)}>
+              <option value="auto">自动</option><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option>
+            </Select>
+          </FormField>
+        </div>
+      </div>}
+      <ServerPicker servers={best ? servers.filter(server => server.id !== source && server.id !== destServer) : servers} all={all} selected={selected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
+      <p className="muted gp-note">{best ? "出发服务器先测终点与候选，候选再测终点，表现最好的候选之间互测，最后追踪最优路径每一段的路由。ICMP 延迟不含中转处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌时稍后重试。只保存结果摘要。"}</p>
+      {attempted && problem && <p className="danger-text" role="alert">{problem}</p>}
     </fieldset>
   </form>
 }
 
-function RunDetail({ id, request, servers, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit) => Promise<any>; servers: Server[]; canManage: boolean; serverName: (id: number) => string; notify?: ToastNotify; onClose: () => void }) {
+function RunDetail({ id, request, serverByID, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit) => Promise<any>; serverByID: Map<number, Server>; canManage: boolean; serverName: (id: number) => string; notify?: ToastNotify; onClose: () => void }) {
   const [run, setRun] = useState<GlobalProbeRun | null>(null)
   const [, setError] = useErrorToast(notify)
   const [pathRank, setPathRank] = useState<number | null>(null)
@@ -262,128 +313,180 @@ function RunDetail({ id, request, servers, canManage, serverName, notify, onClos
     void load()
     return () => { abort.abort(); window.clearTimeout(timer) }
   }, [id, request, setError])
-  const title = run ? `${kindText[run.kind]} · ${runTarget(run, serverName)}` : "拨测结果"
-  return <Dialog isOpen onClose={onClose} title={title} size="xl" className="probe-monitor-detail-dialog">
-    {!run ? <p className="muted" role="status">正在加载…</p> : <div className="probe-monitor-detail">
-      <dl className="probe-monitor-meta">
-        <div><dt>状态</dt><dd><RunStatus run={run} /></dd></div>
-        <div><dt>IP 协议</dt><dd>{run.kind === "best_path" && run.result?.family ? familyText[run.result.family] : familyText[run.request.ip_family || "auto"]}</dd></div>
-        <div><dt>发起</dt><dd>{date(run.created_at)}</dd></div>
-        <div><dt>完成</dt><dd>{date(run.finished_at)}</dd></div>
-      </dl>
-      {run.kind === "ping" && <PingResults run={run} servers={servers} />}
-      {run.kind === "trace" && <TraceResults run={run} servers={servers} />}
-      {run.kind === "best_path" && <BestPathResults run={run} canManage={canManage} onCreatePath={setPathRank} />}
+  const Icon = run ? kindMeta[run.kind].icon : Activity
+  const title = run ? <span className="gp-drawer-title"><span className="gp-kind-icon"><Icon size={16} aria-hidden="true" /></span><span>{kindMeta[run.kind].title}<small className="muted gp-block">{runTarget(run, serverName)}</small></span></span> : "拨测结果"
+  const duration = run?.finished_at ? Math.max(0, Math.round((new Date(run.finished_at).getTime() - new Date(run.created_at).getTime()) / 1000)) : null
+  return <Dialog isOpen onClose={onClose} title={title} size="xl" placement="right" drawerSize="wide" className="gp-drawer">
+    {!run ? <p className="muted" role="status">正在加载…</p> : <div className="gp-detail">
+      <div className="gp-meta">
+        <RunStatus run={run} />
+        <span>{run.kind === "best_path" && run.result?.family ? familyText[run.result.family] : familyText[run.request.ip_family || "auto"]}</span>
+        <span title={date(run.created_at)}>{date(run.created_at)}</span>
+        {duration !== null && <span>用时 {duration} 秒</span>}
+        <span>{run.requested_by}</span>
+      </div>
+      {run.kind === "ping" && <PingResults run={run} serverByID={serverByID} />}
+      {run.kind === "trace" && <TraceResults run={run} serverByID={serverByID} />}
+      {run.kind === "best_path" && <BestPathResults run={run} serverByID={serverByID} canManage={canManage} onCreatePath={setPathRank} />}
     </div>}
-    {run && pathRank !== null && <CreatePathDialog run={run} rank={pathRank} request={request} notify={notify} onClose={() => setPathRank(null)} />}
+    {run && pathRank !== null && <CreatePathDialog run={run} rank={pathRank} request={request} serverByID={serverByID} notify={notify} onClose={() => setPathRank(null)} />}
   </Dialog>
 }
 
-function ServerLabel({ id, name, servers }: { id: number; name: string; servers: Server[] }) {
-  return <span className="probe-monitor-server"><RegionFlag code={serverRegionCode(servers.find(server => server.id === id))} size={16} />{name}</span>
+function ServerName({ id, name, serverByID }: { id: number; name: string; serverByID: Map<number, Server> }) {
+  return <span className="probe-monitor-server"><RegionFlag code={serverRegionCode(serverByID.get(id))} size={16} />{name}</span>
 }
 
-function PingResults({ run, servers }: { run: GlobalProbeRun; servers: Server[] }) {
-  const rows = [...(run.server_results || [])].sort((a, b) => {
-    const av = a.status === "ok" && a.result?.received ? a.result.avg_rtt_ms : Number.POSITIVE_INFINITY
-    const bv = b.status === "ok" && b.result?.received ? b.result.avg_rtt_ms : Number.POSITIVE_INFINITY
-    return av - bv || a.server_name.localeCompare(b.server_name)
-  })
+function Stat({ label, value, hint, tone: toneName }: { label: string; value: ReactNode; hint?: ReactNode; tone?: string }) {
+  return <div className={`gp-stat${toneName ? ` ${toneName}` : ""}`}><span>{label}</span><strong>{value}</strong>{hint && <small className="muted">{hint}</small>}</div>
+}
+
+function PingResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Map<number, Server> }) {
+  const rows = run.server_results || []
+  const measured = rows.filter(row => row.status === "ok" && row.result?.received > 0).sort((a, b) => a.result.avg_rtt_ms - b.result.avg_rtt_ms)
+  const silent = rows.filter(row => row.status === "ok" && !(row.result?.received > 0))
+  const failed = rows.filter(row => row.status !== "ok")
   if (!rows.length) return <p className="muted">{run.status === "running" ? "等待服务器返回结果…" : "没有结果。"}</p>
-  return <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="Ping 结果"><table className="network-probe-table">
-    <thead><tr><th scope="col">服务器</th><th scope="col">解析 IP</th><th scope="col">丢包</th><th scope="col">最小 / 平均 / 最大</th><th scope="col">状态</th></tr></thead>
-    <tbody>{rows.map(row => <tr key={row.server_id}>
-      <td><ServerLabel id={row.server_id} name={row.server_name} servers={servers} /></td>
-      <td data-label="解析 IP">{row.result?.resolved_ip || "—"}</td>
-      <td data-label="丢包">{row.result ? loss(row.result.loss_percent) : "—"}</td>
-      <td data-label="延迟">{row.result?.received ? `${ms(row.result.min_rtt_ms)} / ${ms(row.result.avg_rtt_ms)} / ${ms(row.result.max_rtt_ms)}` : row.result ? "无回应" : "—"}</td>
-      <td data-label="状态"><span className={`probe-task-badge ${row.status === "ok" ? "online" : row.status === "failed" || row.status === "offline" ? "offline" : ""}`.trim()}>{serverStatusText[row.status] || row.status}</span>{row.error && <small className="muted">{row.error}</small>}</td>
-    </tr>)}</tbody>
-  </table></div>
+  const max = Math.max(...measured.map(row => row.result.max_rtt_ms || row.result.avg_rtt_ms), 1)
+  const median = measured.length ? measured[Math.floor((measured.length - 1) / 2)].result.avg_rtt_ms : undefined
+  const lossy = measured.filter(row => row.result.loss_percent > 0).length + silent.length
+  return <div className="gp-section">
+    <div className="gp-stats">
+      <Stat label="有回应" value={`${measured.length}/${rows.length}`} hint={failed.length ? `${failed.length} 台未完成` : undefined} />
+      <Stat label="最快" value={measured[0] ? ms(measured[0].result.avg_rtt_ms) : "—"} hint={measured[0]?.server_name} tone={measured[0] ? tone(measured[0].result.avg_rtt_ms) : undefined} />
+      <Stat label="中位数" value={ms(median)} />
+      <Stat label="有丢包" value={`${lossy} 台`} tone={lossy ? "fair" : "good"} />
+    </div>
+    <ol className="gp-ping-list" aria-label="Ping 结果">
+      {measured.map(row => { const r = row.result; return <li key={row.server_id}>
+        <div className="gp-ping-name"><ServerName id={row.server_id} name={row.server_name} serverByID={serverByID} /><small className="muted">{r.resolved_ip}</small></div>
+        <div className="gp-bar" title={`最小 ${ms(r.min_rtt_ms)} · 最大 ${ms(r.max_rtt_ms)}`}>
+          <span className="gp-bar-range" style={{ left: `${r.min_rtt_ms / max * 100}%`, width: `${Math.max((r.max_rtt_ms - r.min_rtt_ms) / max * 100, 0.6)}%` }} />
+          <span className={`gp-bar-avg ${tone(r.avg_rtt_ms)}`} style={{ left: `${r.avg_rtt_ms / max * 100}%` }} />
+        </div>
+        <div className="gp-ping-value"><strong className={`gp-tone ${tone(r.avg_rtt_ms)}`}>{ms(r.avg_rtt_ms)}</strong><small className="muted">{ms(r.min_rtt_ms)} – {ms(r.max_rtt_ms)}</small></div>
+        <div className="gp-ping-loss">{r.loss_percent > 0 ? <span className="probe-task-badge warning">丢包 {loss(r.loss_percent)}</span> : <span className="muted">无丢包</span>}</div>
+      </li> })}
+      {silent.map(row => <li key={row.server_id} className="is-muted">
+        <div className="gp-ping-name"><ServerName id={row.server_id} name={row.server_name} serverByID={serverByID} /><small className="muted">{row.result?.resolved_ip}</small></div>
+        <div className="gp-bar empty" />
+        <div className="gp-ping-value"><strong>无回应</strong></div>
+        <div className="gp-ping-loss"><span className="probe-task-badge offline">丢包 100%</span></div>
+      </li>)}
+      {failed.map(row => <li key={row.server_id} className="is-muted">
+        <div className="gp-ping-name"><ServerName id={row.server_id} name={row.server_name} serverByID={serverByID} /></div>
+        <div className="gp-ping-reason">{row.error || serverStatusText[row.status] || row.status}</div>
+        <div className="gp-ping-loss"><span className="probe-task-badge">{serverStatusText[row.status] || row.status}</span></div>
+      </li>)}
+    </ol>
+  </div>
+}
+
+function ASNChips({ path, empty = "ASN 路径未知" }: { path?: string[]; empty?: string }) {
+  if (!path?.length) return <span className="muted">{empty}</span>
+  return <span className="gp-asn-path">{path.map((asn, index) => <span key={`${asn}-${index}`} className="gp-asn-step">{index > 0 && <ChevronRight size={12} aria-hidden="true" />}<span className="gp-asn">{asn}</span></span>)}</span>
 }
 
 function TraceHops({ trace }: { trace: TraceSummary }) {
-  return <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="路由跳数明细"><table className="network-probe-table probe-route-hops">
-    <thead><tr><th scope="col">跳</th><th scope="col">IP</th><th scope="col">延迟</th><th scope="col">ASN / 运营商</th><th scope="col">位置</th></tr></thead>
-    <tbody>{trace.hops.map(hop => <tr key={hop.hop}>
+  return <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="路由跳数明细"><table className="network-probe-table gp-hops">
+    <thead><tr><th scope="col">跳</th><th scope="col">地址</th><th scope="col">延迟</th><th scope="col">归属</th><th scope="col">位置</th></tr></thead>
+    <tbody>{trace.hops.map(hop => <tr key={hop.hop} className={hop.timeout && !hop.address ? "is-muted" : ""}>
       <td data-label="跳">{hop.hop}</td>
-      <td data-label="IP">{hop.address || <span className="muted">未回应</span>}</td>
-      <td data-label="延迟">{hop.timeout ? "超时" : ms(hop.rtt_ms)}</td>
-      <td data-label="ASN / 运营商">{[hop.asn, hop.owner, hop.isp].filter(Boolean).join(" · ") || <span className="muted">未知</span>}</td>
-      <td data-label="位置">{[hop.country, hop.province, hop.city].filter(Boolean).join(" · ") || <span className="muted">未知</span>}</td>
+      <td data-label="地址" className="gp-mono">{hop.address || <span className="muted">*</span>}</td>
+      <td data-label="延迟">{hop.timeout ? <span className="muted">超时</span> : <span className={`gp-tone ${tone(hop.rtt_ms || 0)}`}>{ms(hop.rtt_ms)}</span>}</td>
+      <td data-label="归属">{hop.asn ? <><span className="gp-asn">{hop.asn}</span> <span>{hop.owner || hop.isp}</span></> : <span className="muted">—</span>}</td>
+      <td data-label="位置">{[hop.country, hop.province, hop.city].filter(Boolean).join(" · ") || <span className="muted">—</span>}</td>
     </tr>)}</tbody>
   </table></div>
 }
 
-function TraceResults({ run, servers }: { run: GlobalProbeRun; servers: Server[] }) {
+function TraceResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Map<number, Server> }) {
   const rows = run.server_results || []
   const groups = (run.result?.route_groups || []) as { asn_path: string[]; server_ids: number[]; reached: number }[]
   const byServer = new Map(rows.map(row => [row.server_id, row]))
   const failed = rows.filter(row => row.status !== "ok")
   if (!rows.length) return <p className="muted">{run.status === "running" ? "等待服务器返回结果…" : "没有结果。"}</p>
-  const pending = run.status === "running" ? rows.filter(row => row.status === "ok") : []
-  const shownGroups = groups.length ? groups : pending.length ? [{ asn_path: [], server_ids: pending.map(row => row.server_id), reached: 0 }] : []
-  return <div className="probe-route-history">
-    <h4>{groups.length ? "按 ASN 路径归类" : "已返回的路由"}</h4>
-    {shownGroups.map((group, index) => <details key={index} className="probe-route-version" open={index === 0}>
-      <summary><span className="probe-route-path">{group.asn_path.length ? group.asn_path.join(" → ") : "ASN 路径未知"}</span><small className="muted">{group.server_ids.length} 台服务器{groups.length ? ` · ${group.reached} 台到达目标` : ""}</small></summary>
-      {group.server_ids.map(id => {
+  const ok = rows.filter(row => row.status === "ok")
+  const shownGroups = groups.length ? groups : ok.length ? [{ asn_path: [], server_ids: ok.map(row => row.server_id), reached: 0 }] : []
+  return <div className="gp-section">
+    <div className="gp-stats">
+      <Stat label="完成" value={`${ok.length}/${rows.length}`} />
+      <Stat label="不同 ASN 路径" value={groups.length || "—"} />
+      <Stat label="到达目标" value={groups.length ? `${groups.reduce((sum, group) => sum + group.reached, 0)} 台` : "—"} />
+    </div>
+    {shownGroups.map((group, index) => <section key={index} className="gp-card">
+      <header className="gp-card-head"><ASNChips path={group.asn_path} empty={groups.length ? "ASN 路径未知" : "已返回的路由"} /><small className="muted">{group.server_ids.length} 台{groups.length ? ` · ${group.reached} 台到达` : ""}</small></header>
+      <div className="gp-trace-servers">{group.server_ids.map(id => {
         const row = byServer.get(id)
         const trace = row?.result as TraceSummary | undefined
-        return trace ? <details key={id} className="probe-route-version">
-          <summary><ServerLabel id={id} name={row!.server_name} servers={servers} /><small className="muted">{trace.reached ? "已到达" : "未到达"} · {trace.hops.length} 跳</small></summary>
+        if (!row || !trace) return null
+        const last = [...trace.hops].reverse().find(hop => !hop.timeout)
+        return <details key={id} className="gp-disclosure">
+          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><ServerName id={id} name={row.server_name} serverByID={serverByID} /><span className={`probe-task-badge ${trace.reached ? "online" : "warning"}`}>{trace.reached ? "已到达" : "未到达"}</span><small className="muted gp-push">{trace.hops.length} 跳{last ? ` · ${ms(last.rtt_ms)}` : ""}</small></summary>
           <TraceHops trace={trace} />
-        </details> : null
-      })}
-    </details>)}
-    {failed.length > 0 && <p className="muted">未完成：{failed.map(row => `${row.server_name}（${serverStatusText[row.status] || row.status}）`).join("、")}</p>}
+        </details>
+      })}</div>
+    </section>)}
+    {failed.length > 0 && <p className="muted">未完成：{failed.map(row => `${row.server_name}（${row.error || serverStatusText[row.status] || row.status}）`).join("、")}</p>}
   </div>
 }
 
-function RouteChain({ route }: { route: PathRoute }) {
-  return <ol className="global-probe-chain">
-    {route.nodes.map((node, index) => <li key={index}>
-      <span className="global-probe-node"><strong>{node.name}</strong><small className="muted">{node.address}</small></span>
-      {index < route.legs.length && <span className="global-probe-leg">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <small className="muted"> · 丢包 {loss(route.legs[index].loss_percent)}</small>}</span>}
+function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<number, Server> }) {
+  return <ol className="gp-path" aria-label="路径">
+    {route.nodes.map((node, index) => <li key={index} className="gp-path-item">
+      <span className={`gp-node${index === 0 ? " source" : index === route.nodes.length - 1 ? " dest" : " relay"}`}>
+        {node.kind === "server" ? <RegionFlag code={serverRegionCode(serverByID.get(node.server_id || 0))} size={16} /> : <Globe size={14} aria-hidden="true" />}
+        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}</small></span>
+      </span>
+      {index < route.legs.length && <span className={`gp-link ${tone(route.legs[index].avg_rtt_ms)}`}>
+        <span className="gp-link-label">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <em> · 丢 {loss(route.legs[index].loss_percent)}</em>}</span>
+        <span className="gp-link-line" aria-hidden="true" />
+      </span>}
     </li>)}
   </ol>
 }
 
-function BestPathResults({ run, canManage, onCreatePath }: { run: GlobalProbeRun; canManage: boolean; onCreatePath: (rank: number) => void }) {
+function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: GlobalProbeRun; serverByID: Map<number, Server>; canManage: boolean; onCreatePath: (rank: number) => void }) {
   const result = run.result as BestPathResult | undefined
-  if (!result) return <p className="muted">{run.status === "running" ? `正在测量…（${run.progress.done}/${run.progress.total}）` : run.error || "没有结果。"}</p>
+  if (!result) return run.status === "running" ? <div className="gp-waiting"><Loader2 size={18} className="spin" aria-hidden="true" /><p>正在测量候选与中转…</p><small className="muted">{run.progress.done}/{run.progress.total || "…"} 项任务已完成</small></div> : <p className="muted">{run.error || "没有结果。"}</p>
   const best = result.routes[0]
-  return <div className="probe-route-history">
-    <p className="muted">候选 {result.candidates} 台，出发服务器可达 {result.measured} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；直连 {result.direct && result.direct.loss_percent < 100 ? ms(result.direct.avg_ms) : "不可达"}。最多 {result.max_relays} 个中转，每个中转加计 {result.relay_penalty_ms} ms。</p>
-    <div className="global-probe-routes">{result.routes.map(route => <section key={route.rank} className="global-probe-route" aria-label={`第 ${route.rank} 条路径`}>
-      <header>
-        <strong>#{route.rank} {route.direct ? "直连" : `经 ${route.relays} 个中转`}</strong>
-        <span className="probe-task-badge online">{ms(route.total_ms)}</span>
-        {route.improvement_ms !== undefined && <small className={route.improvement_ms > 0 ? "" : "muted"}>{route.improvement_ms > 0 ? `比直连快 ${ms(route.improvement_ms)}` : `比直连慢 ${ms(-route.improvement_ms)}`}</small>}
-        <button type="button" className="ghost" disabled={!canManage} onClick={() => onCreatePath(route.rank)}><RouteIcon size={14} aria-hidden="true" />创建代理路径</button>
+  const direct = result.direct && result.direct.loss_percent < 100 ? result.direct.avg_ms : undefined
+  const gain = best && direct !== undefined && !best.direct ? direct - best.total_ms : undefined
+  return <div className="gp-section">
+    {best && <div className="gp-hero">
+      <div><span>最优路线</span><strong>{ms(best.total_ms)}</strong><small className="muted">{best.direct ? "直连最快" : `经 ${best.relays} 个中转`}</small></div>
+      <div><span>直连</span><strong>{direct !== undefined ? ms(direct) : "不可达"}</strong><small className="muted">{result.direct?.loss_percent ? `丢包 ${loss(result.direct.loss_percent)}` : "无丢包"}</small></div>
+      <div><span>提升</span><strong className={gain && gain > 0 ? "gp-tone good" : ""}>{gain !== undefined ? (gain > 0 ? `−${ms(gain)}` : "—") : "—"}</strong><small className="muted">{gain && gain > 0 && direct ? `快 ${Math.round(gain / direct * 100)}%` : "没有更快的中转"}</small></div>
+    </div>}
+    <div className="gp-routes">{result.routes.map(route => <section key={route.rank} className={`gp-card gp-route${route.rank === 1 ? " is-best" : ""}`} aria-label={`第 ${route.rank} 条路径`}>
+      <header className="gp-card-head">
+        <span className="gp-rank">{route.rank}</span>
+        <strong>{route.direct ? "直连" : `经 ${route.relays} 个中转`}</strong>
+        <span className="gp-total">{ms(route.total_ms)}</span>
+        {route.improvement_ms !== undefined && <span className={`probe-task-badge ${route.improvement_ms > 0 ? "online" : ""}`.trim()}>{route.improvement_ms > 0 ? `比直连快 ${ms(route.improvement_ms)}` : `比直连慢 ${ms(-route.improvement_ms)}`}</span>}
+        <button type="button" className={`${route.rank === 1 ? "primary" : "ghost"} gp-push`} disabled={!canManage} onClick={() => onCreatePath(route.rank)}><RouteIcon size={14} aria-hidden="true" />创建代理路径</button>
       </header>
-      <RouteChain route={route} />
+      <PathStrip route={route} serverByID={serverByID} />
     </section>)}</div>
-    {best && result.traces.length > 0 && <>
-      <h4>最优路径各段路由</h4>
-      {result.traces.map(item => {
+    {best && result.traces.length > 0 && <section className="gp-card">
+      <header className="gp-card-head"><strong>最优路线各段路由</strong></header>
+      <div className="gp-trace-servers">{result.traces.map(item => {
         const leg = best.legs[item.leg]
-        return <details key={item.leg} className="probe-route-version" open={item.leg === 0}>
-          <summary><span className="probe-route-path">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span><small className="muted">{item.trace?.asn_path?.length ? item.trace.asn_path.join(" → ") : serverStatusText[item.status] || item.status}{item.error ? ` · ${item.error}` : ""}</small></summary>
+        return <details key={item.leg} className="gp-disclosure" open={item.leg === 0}>
+          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
           {item.trace && <TraceHops trace={item.trace} />}
         </details>
-      })}
-    </>}
-    {result.excluded.length > 0 && <p className="muted">未参与：{result.excluded.map(item => `${item.name}（${item.reason}）`).join("、")}</p>}
+      })}</div>
+    </section>}
+    <p className="muted gp-note">候选 {result.candidates} 台，出发服务器可达 {result.measured} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；最多 {result.max_relays} 个中转，每个中转加计 {result.relay_penalty_ms} ms。测量于 {date(result.measured_at)}。{result.excluded.length > 0 && <> 未参与：{result.excluded.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}</p>
   </div>
 }
 
 type HopSettings = { server_id?: number; target_kind?: string; target_inbound_id?: number; chain_protocol?: string; transport_mode?: string; tunnel_type?: string; ssh_port?: number; address_family?: string }
 type InboundOption = { id: number; name: string; protocol: string; port: number; enabled: boolean }
 type Preview = { route: PathRoute; hops: { server_id: number; name: string; exit: boolean; inbounds: InboundOption[]; avg_rtt_ms: number; loss_percent: number }[]; options: { entry_inbounds: InboundOption[] }; validation: { ok: boolean; error?: string; impact?: { affected_servers?: number[]; warnings?: string[] } }; measured_at: string; stale: boolean; exit_note: string }
-const protocolText: Record<string, string> = { shadowsocks: "Shadowsocks", vless: "VLESS Reality", mieru: "Mieru", socks: "SOCKS5" }
 
-function CreatePathDialog({ run, rank, request, notify, onClose }: { run: GlobalProbeRun; rank: number; request: (path: string, init?: RequestInit) => Promise<any>; notify?: ToastNotify; onClose: () => void }) {
+function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: { run: GlobalProbeRun; rank: number; request: (path: string, init?: RequestInit) => Promise<any>; serverByID: Map<number, Server>; notify?: ToastNotify; onClose: () => void }) {
   const [entry, setEntry] = useState(0)
   const [defaults, setDefaults] = useState<HopSettings>({ target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox", tunnel_type: "ssh", address_family: "" })
   const [hops, setHops] = useState<Record<number, HopSettings>>({})
@@ -393,6 +496,7 @@ function CreatePathDialog({ run, rank, request, notify, onClose }: { run: Global
   const [exitCode, setExitCode] = useState("")
   const [preview, setPreview] = useState<Preview | null>(null)
   const [previewError, setPreviewError] = useState("")
+  const [checking, setChecking] = useState(true)
   const [busy, setBusy] = useState(false)
   const selection = useMemo(() => {
     const clean = (value: HopSettings) => Object.fromEntries(Object.entries(value).filter(([key, v]) => v !== "" && v !== undefined && v !== 0 && !(key === "tunnel_type" && value.transport_mode !== "tunnel") && !(key === "ssh_port" && value.transport_mode !== "tunnel")))
@@ -400,10 +504,12 @@ function CreatePathDialog({ run, rank, request, notify, onClose }: { run: Global
   }, [entry, defaults, hops, name, enabled, exitMode, exitCode])
   useEffect(() => {
     const abort = new AbortController()
+    setChecking(true)
     const timer = window.setTimeout(() => {
       void request(`/global-probes/${run.id}/paths/${rank}/preview`, { method: "POST", body: JSON.stringify(selection), signal: abort.signal })
         .then(result => { if (!abort.signal.aborted) { setPreview(result); setPreviewError("") } })
         .catch(e => { if (!abort.signal.aborted) setPreviewError(e.message || "预览失败") })
+        .finally(() => { if (!abort.signal.aborted) setChecking(false) })
     }, 250)
     return () => { abort.abort(); window.clearTimeout(timer) }
   }, [request, run.id, rank, selection])
@@ -420,93 +526,89 @@ function CreatePathDialog({ run, rank, request, notify, onClose }: { run: Global
   }
   const setHop = (id: number, patch: HopSettings) => setHops(current => ({ ...current, [id]: { ...current[id], ...patch } }))
   const tunnel = defaults.transport_mode === "tunnel"
-  const ok = preview?.validation.ok && !busy
-  return <Dialog isOpen onClose={() => { if (!busy) onClose() }} title={`从第 ${rank} 条路径创建代理路径`} size="xl" className="probe-task-dialog global-probe-path-dialog" busy={busy} footer={<>
+  const ok = preview?.validation.ok && !busy && !checking
+  const callout = previewError ? { kind: "error", text: previewError } : !preview || checking ? { kind: "pending", text: "正在校验…" } : preview.validation.ok ? { kind: "ok", text: `可以创建 · 涉及 ${preview.validation.impact?.affected_servers?.length || 0} 台服务器，创建后需要部署才会生效。` } : { kind: "error", text: preview.validation.error || "无法创建" }
+  return <Dialog isOpen onClose={() => { if (!busy) onClose() }} title={`从第 ${rank} 条路径创建代理路径`} size="xl" className="probe-task-dialog gp-path-dialog" busy={busy} footer={<>
+    <div className={`gp-callout ${callout.kind}`} role={callout.kind === "error" ? "alert" : "status"}>{callout.kind === "pending" && <Loader2 size={14} className="spin" aria-hidden="true" />}{callout.kind === "ok" && <span className="probe-task-badge online">可以创建</span>}<span>{callout.kind === "ok" ? callout.text.replace(/^可以创建 · /, "") : callout.text}</span></div>
     <button type="button" className="ghost" disabled={busy} onClick={onClose}>取消</button>
     <button type="button" className="primary" disabled={!ok} onClick={() => void create()}>{busy && <Loader2 size={15} className="spin" aria-hidden="true" />}{busy ? "创建中…" : "创建代理路径"}</button>
   </>}>
-    <div className="probe-task-form">
-      {preview && <RouteChain route={preview.route} />}
-      {preview?.stale && <p className="warning-text" role="status">测量时间为 {date(preview.measured_at)}，延迟数据可能已过期。</p>}
-      {preview?.exit_note && <p className="muted">{preview.exit_note}</p>}
-      <div className="probe-task-form-grid">
-        <FormField label="入口" required full hint="出发服务器上的入站，用户从这里接入。">
+    <div className="probe-task-form gp-path-form">
+      {preview && <div className="gp-card gp-path-preview"><PathStrip route={preview.route} serverByID={serverByID} />{(preview.exit_note || preview.stale) && <p className="muted gp-note">{preview.exit_note}{preview.stale && <span className="warning-text"> 测量于 {date(preview.measured_at)}，延迟数据可能已过期。</span>}</p>}</div>}
+      <section className="gp-form-section">
+        <h4>入口</h4>
+        <FormField label="出发服务器上的入站" required full hint="用户从这里接入代理路径。">
           <Select aria-label="入口" value={String(entry)} onChange={event => setEntry(Number(event.target.value))}>
             <option value="0">请选择入口</option>
             {preview?.options.entry_inbounds.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>{item.name} · {item.protocol} :{item.port}{item.enabled ? "" : "（已停用）"}</option>)}
           </Select>
           {preview && !preview.options.entry_inbounds.length && <small className="muted">出发服务器还没有入站，请先在入站管理中创建。</small>}
         </FormField>
-        {preview && preview.hops.length > 0 && <>
-          <FormField label="中转方式" hint="默认为每一跳自动生成链路服务，可逐跳改用已有入站。">
+      </section>
+      {preview && preview.hops.length > 0 && <section className="gp-form-section">
+        <h4>中转</h4>
+        <div className="gp-form-grid">
+          <FormField label="自动生成协议">
             <Select aria-label="链路协议" value={defaults.chain_protocol} onChange={event => setDefaults({ ...defaults, chain_protocol: event.target.value })}>
               {Object.entries(protocolText).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </Select>
           </FormField>
           <FormField label="传输">
-            <Select variant="segmented" className="full-width" aria-label="传输" value={defaults.transport_mode} onChange={event => setDefaults({ ...defaults, transport_mode: event.target.value })}>
+            <Select variant="segmented" aria-label="传输" value={defaults.transport_mode} onChange={event => setDefaults({ ...defaults, transport_mode: event.target.value })}>
               <option value="singbox">sing-box</option><option value="tunnel">隧道</option>
             </Select>
           </FormField>
-          {tunnel && <FormField label="隧道类型">
-            <Select aria-label="隧道类型" value={defaults.tunnel_type} onChange={event => setDefaults({ ...defaults, tunnel_type: event.target.value })}>
-              <option value="ssh">SSH</option><option value="wireguard">WireGuard</option>
-            </Select>
-          </FormField>}
-          {tunnel && defaults.tunnel_type === "ssh" && <FormField label="SSH 隧道端口" required hint="目标服务器上 OBoard 隧道服务使用的端口。">
-            <input aria-label="SSH 隧道端口" type="number" min={1} max={65535} value={defaults.ssh_port || ""} onChange={event => setDefaults({ ...defaults, ssh_port: Number(event.target.value) })} />
-          </FormField>}
           <FormField label="上一跳连接方式">
             <Select aria-label="上一跳连接方式" value={defaults.address_family} onChange={event => setDefaults({ ...defaults, address_family: event.target.value })}>
               <option value="">自动</option><option value="prefer_ipv4">优先 IPv4</option><option value="prefer_ipv6">优先 IPv6</option><option value="ipv4_only">仅 IPv4</option><option value="ipv6_only">仅 IPv6</option>
             </Select>
           </FormField>
-        </>}
-      </div>
-      {preview && preview.hops.length > 0 && <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="逐跳设置"><table className="network-probe-table">
-        <thead><tr><th scope="col">跳</th><th scope="col">服务器</th><th scope="col">延迟</th><th scope="col">目标</th><th scope="col">传输</th></tr></thead>
-        <tbody>{preview.hops.map((hop, index) => {
+          {tunnel && <FormField label="隧道类型">
+            <Select variant="segmented" aria-label="隧道类型" value={defaults.tunnel_type} onChange={event => setDefaults({ ...defaults, tunnel_type: event.target.value })}>
+              <option value="ssh">SSH</option><option value="wireguard">WireGuard</option>
+            </Select>
+          </FormField>}
+          {tunnel && defaults.tunnel_type === "ssh" && <FormField label="SSH 隧道端口" required hint="目标服务器上 OBoard 隧道服务的端口。">
+            <input aria-label="SSH 隧道端口" type="number" min={1} max={65535} value={defaults.ssh_port || ""} onChange={event => setDefaults({ ...defaults, ssh_port: Number(event.target.value) })} />
+          </FormField>}
+        </div>
+        <ol className="gp-hop-list" aria-label="逐跳设置">{preview.hops.map((hop, index) => {
           const own = hops[hop.server_id] || {}
           const target = own.target_kind === "existing" && own.target_inbound_id ? String(own.target_inbound_id) : own.target_kind === "generated" ? "generated" : ""
-          return <tr key={hop.server_id}>
-            <td data-label="跳">{index + 1}{hop.exit && <small className="muted"> 出口</small>}</td>
-            <td data-label="服务器">{hop.name}</td>
-            <td data-label="延迟">{ms(hop.avg_rtt_ms)}</td>
-            <td data-label="目标"><Select aria-label={`${hop.name} 的目标`} value={target} onChange={event => {
+          return <li key={hop.server_id}>
+            <span className="gp-rank">{index + 1}</span>
+            <div className="gp-hop-name"><ServerName id={hop.server_id} name={hop.name} serverByID={serverByID} /><small className="muted">{hop.exit ? "出口 · " : ""}上一段 {ms(hop.avg_rtt_ms)}</small></div>
+            <Select aria-label={`${hop.name} 的目标`} value={target} onChange={event => {
               const value = event.target.value
               setHop(hop.server_id, value === "" ? { target_kind: "", target_inbound_id: 0 } : value === "generated" ? { target_kind: "generated", target_inbound_id: 0 } : { target_kind: "existing", target_inbound_id: Number(value) })
             }}>
-              <option value="">跟随默认（自动生成 {protocolText[defaults.chain_protocol || "shadowsocks"]}）</option>
+              <option value="">默认：自动生成 {protocolText[defaults.chain_protocol || "shadowsocks"]}</option>
               <option value="generated">自动生成链路服务</option>
-              {hop.inbounds.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>已有：{item.name} · {item.protocol} :{item.port}</option>)}
-            </Select></td>
-            <td data-label="传输"><Select aria-label={`${hop.name} 的传输`} value={own.transport_mode || ""} onChange={event => setHop(hop.server_id, { transport_mode: event.target.value })}>
-              <option value="">跟随默认</option><option value="singbox">sing-box</option><option value="tunnel">隧道</option>
-            </Select></td>
-          </tr>
-        })}</tbody>
-      </table></div>}
-      <div className="probe-task-form-grid">
-        <FormField label="路径名称" hint="留空自动命名。">
-          <input aria-label="路径名称" maxLength={128} value={name} onChange={event => setName(event.target.value)} />
-        </FormField>
-        <FormField label="出口地区">
-          <div className="global-probe-inline">
-            <Select aria-label="出口地区" value={exitMode} onChange={event => setExitMode(event.target.value)}><option value="auto">自动检测</option><option value="manual">手动指定</option></Select>
-            {exitMode === "manual" && <input aria-label="地区代码" maxLength={2} placeholder="如 JP" value={exitCode} onChange={event => setExitCode(event.target.value)} />}
-          </div>
-        </FormField>
-      </div>
-      <label className="return-latency-switch-row">
-        <span><strong>创建后启用</strong><small className="muted">关闭时只保存路径，不影响现有流量。分流规则请在代理路径页绑定。</small></span>
-        <Switch checked={enabled} ariaLabel="创建后启用" onChange={setEnabled} />
-      </label>
-      <section className="global-probe-preview" aria-live="polite">
-        <h4>预览</h4>
-        {previewError ? <p className="danger-text" role="alert">{previewError}</p> : !preview ? <p className="muted">正在校验…</p> : preview.validation.ok ? <>
-          <p><span className="probe-task-badge online">可以创建</span> 涉及 {preview.validation.impact?.affected_servers?.length || 0} 台服务器，创建后需要部署才会生效。</p>
-          {!!preview.validation.impact?.warnings?.length && <ul className="muted">{preview.validation.impact.warnings.map(item => <li key={item}>{item}</li>)}</ul>}
-        </> : <p className="danger-text" role="alert">{preview.validation.error}</p>}
+              {hop.inbounds.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>已有入站：{item.name} · {item.protocol} :{item.port}</option>)}
+            </Select>
+            <Select aria-label={`${hop.name} 的传输`} value={own.transport_mode || ""} onChange={event => setHop(hop.server_id, { transport_mode: event.target.value })}>
+              <option value="">默认传输</option><option value="singbox">sing-box</option><option value="tunnel">隧道</option>
+            </Select>
+          </li>
+        })}</ol>
+      </section>}
+      <section className="gp-form-section">
+        <h4>路径</h4>
+        <div className="gp-form-grid">
+          <FormField label="名称" hint="留空自动命名。">
+            <input aria-label="路径名称" maxLength={128} value={name} onChange={event => setName(event.target.value)} />
+          </FormField>
+          <FormField label="出口地区">
+            <div className="gp-inline">
+              <Select aria-label="出口地区" value={exitMode} onChange={event => setExitMode(event.target.value)}><option value="auto">自动检测</option><option value="manual">手动指定</option></Select>
+              {exitMode === "manual" && <input aria-label="地区代码" maxLength={2} placeholder="JP" value={exitCode} onChange={event => setExitCode(event.target.value)} />}
+            </div>
+          </FormField>
+        </div>
+        <label className="return-latency-switch-row">
+          <span><strong>创建后启用</strong><small className="muted">关闭时只保存路径，不影响现有流量；分流规则请在代理路径页绑定。</small></span>
+          <Switch checked={enabled} ariaLabel="创建后启用" onChange={setEnabled} />
+        </label>
       </section>
     </div>
   </Dialog>

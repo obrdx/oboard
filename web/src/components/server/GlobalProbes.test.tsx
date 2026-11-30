@@ -14,7 +14,7 @@ const button = (name: string) => [...document.body.querySelectorAll<HTMLButtonEl
 const choose = async (label: string, option: string) => {
   const segmented = document.querySelector<HTMLElement>(`[role="radiogroup"][aria-label="${label}"]`)
   if (segmented) {
-    await act(async () => [...segmented.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent === option)!.click())
+    await act(async () => [...segmented.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.startsWith(option))!.click())
     return
   }
   await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
@@ -43,13 +43,12 @@ it("shows ranked routes, leg routes, and opens the path dialog with a preview", 
   expect(document.body.textContent).toContain("比直连快 135 ms")
   expect(document.body.textContent).toContain("Tokyo → HK")
   expect(document.body.textContent).toContain("AS9929")
-  vi.useFakeTimers()
   await act(async () => button("创建代理路径").click())
-  await act(async () => { vi.advanceTimersByTime(300) })
-  vi.useRealTimers()
-  await act(async () => { await Promise.resolve() })
+  const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)) }) }
+  await vi.waitFor(async () => { await settle(); expect(requestV2.mock.calls.some(([path]) => String(path).endsWith("/preview"))).toBe(true) }, { timeout: 2000 })
   const previewCall = requestV2.mock.calls.find(([path]) => String(path).endsWith("/preview"))!
   expect(previewCall[0]).toBe("/global-probes/4/paths/1/preview")
   expect(JSON.parse(String(previewCall[1]?.body))).toMatchObject({ defaults: { target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox" }, enabled: false })
-  expect(document.body.textContent).toContain("可以创建")
+  await vi.waitFor(async () => { await settle(); expect(document.body.textContent).toContain("可以创建") }, { timeout: 3000 })
+  expect(JSON.parse(String(requestV2.mock.calls.filter(([path]) => String(path).endsWith("/preview")).pop()![1]?.body))).toMatchObject({ entry_inbound_id: 11 })
 })
