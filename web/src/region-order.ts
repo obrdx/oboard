@@ -17,7 +17,10 @@ export function regionPoints(code: string) {
   return POINTED_REGION_CODES.has(code) ? REGION_POINTS : 0
 }
 
-function regionCodeOf(server: RegionServer) {
+// regionCodeOf is the region the weighting counts a server or node under.
+// Rank items with this same function so they line up with the weighted
+// region order.
+export function regionCodeOf(server: RegionServer) {
   const value = String((server.region_mode === 'manual' ? server.region_code : (server.effective_region_code || server.detected_region_code || server.region_code)) || '').trim().toUpperCase()
   return REGION_CODE_PATTERN.test(value) ? value : ''
 }

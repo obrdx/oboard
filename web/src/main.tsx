@@ -235,7 +235,7 @@ import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-imp
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
 import { applyServerExpiryExtension, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, type ServerExpiryExtension, type ServerExpiryTone } from './server-expiry'
-import { collectRegionStats, orderRegions, orderServerRegions, sortByRegionOrder } from './region-order'
+import { collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, sortByRegionOrder } from './region-order'
 import {
   CONTROLLER_UPDATE_FORCE_FINISH_PHRASE,
   controllerUpdateDisplayPhase,
@@ -12541,8 +12541,8 @@ function ProxyGraphNodePicker({ selected, servers, importedNodes, open: nodePick
 
   const filteredServers = useMemo(() => {
     if (nodeTypeFilter === 'imported') return []
-    return sortByRegionOrder(availableServers, serverRegionCode, nodeRegions).filter(server => {
-      const code = serverRegionCode(server)
+    return sortByRegionOrder(availableServers, regionCodeOf, nodeRegions).filter(server => {
+      const code = regionCodeOf(server)
       if (nodeRegion !== 'all' && (nodeRegion === '' ? Boolean(code) : code !== nodeRegion)) return false
       if (nodeStatusFilter === 'online' && server.status?.toLowerCase() !== 'online') return false
       if (nodeStatusFilter === 'offline' && server.status?.toLowerCase() === 'online') return false
@@ -12554,8 +12554,8 @@ function ProxyGraphNodePicker({ selected, servers, importedNodes, open: nodePick
 
   const filteredImportedNodes = useMemo(() => {
     if (nodeTypeFilter === 'server') return []
-    return sortByRegionOrder(importedNodes, nodeRegionCode, nodeRegions).filter(node => {
-      const code = nodeRegionCode(node)
+    return sortByRegionOrder(importedNodes, regionCodeOf, nodeRegions).filter(node => {
+      const code = regionCodeOf(node)
       if (nodeRegion !== 'all' && (nodeRegion === '' ? Boolean(code) : code !== nodeRegion)) return false
       if (nodeStatusFilter !== 'all') return false
       if (!normalizedQuery) return true

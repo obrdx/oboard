@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POPULAR_REGION_CODES, collectRegionStats, orderRegions, orderServerRegions, regionPoints, sortByRegionOrder } from './region-order'
+import { POPULAR_REGION_CODES, collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, regionPoints, sortByRegionOrder } from './region-order'
 
 describe('region points', () => {
   it('grants the fixed default points to the popular regions and zero to others', () => {
@@ -109,5 +109,19 @@ describe('sortByRegionOrder', () => {
     ]
     const sorted = sortByRegionOrder(items, item => item.code, [{ code: 'HK' }, { code: 'JP' }, { code: 'DE' }, { code: '' }])
     expect(sorted.map(item => item.name)).toEqual(['HKT', 'CDT', 'OPTAGE', 'Softbank', '9929', 'unknown'])
+  })
+})
+
+describe('sortByRegionOrder with the weighted region order', () => {
+  it('ranks servers by the same region the weighting counted them under', () => {
+    const servers = [
+      { name: 'my', region_code: 'MY', status: 'online' },
+      { name: 'effective-hk', effective_region_code: 'HK', status: 'online' },
+      { name: 'jp', detected_region_code: 'JP', status: 'offline' },
+      { name: 'manual-us', region_mode: 'manual', region_code: 'US', detected_region_code: 'JP', status: 'online' },
+    ]
+    const regions = orderServerRegions(servers)
+    expect(regions.map(region => region.code)).toEqual(['HK', 'US', 'JP', 'MY'])
+    expect(sortByRegionOrder(servers, regionCodeOf, regions).map(server => server.name)).toEqual(['effective-hk', 'manual-us', 'jp', 'my'])
   })
 })
