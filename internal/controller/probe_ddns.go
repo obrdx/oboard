@@ -262,11 +262,20 @@ func (s *Server) syncProbeDDNS(ctx context.Context, record model.ProbeDDNSRecord
 		return s.failProbeDDNS(ctx, record, nil, err)
 	}
 	if record.InterfaceBound() {
+		if reason := probeDDNSServerOffline(*server); reason != "" {
+			return s.holdProbeDDNS(ctx, record, "offline", reason)
+		}
 		if err := s.refreshProbeDDNSInventory(ctx, *server); err != nil {
 			return s.failProbeDDNS(ctx, record, server, err)
 		}
 	}
 	targets, err := s.probeDDNSPublishTargets(ctx, *server, record)
+	if errors.Is(err, core.ErrProbeDDNSNoServerAddress) {
+		if reason := probeDDNSServerOffline(*server); reason != "" {
+			return s.holdProbeDDNS(ctx, record, "offline", reason)
+		}
+		return s.holdProbeDDNS(ctx, record, "waiting", "服务器在线，但尚未上报可发布的公网地址，保留原解析，上报后自动更新")
+	}
 	if err != nil {
 		return s.failProbeDDNS(ctx, record, server, err)
 	}
@@ -282,6 +291,24 @@ func (s *Server) syncProbeDDNS(ctx context.Context, record model.ProbeDDNSRecord
 		return nil
 	}
 	return nil
+}
+
+// probeDDNSServerOffline explains why the record cannot be evaluated now
+// because its server is not reachable. Empty means the server is online.
+func probeDDNSServerOffline(server model.Server) string {
+	if strings.TrimSpace(server.AgentID) == "" {
+		return "服务器尚未接入 Agent，保留原解析，接入并上报地址后自动更新"
+	}
+	if server.Status != model.ServerOnline && server.Status != model.ServerDegraded {
+		return "服务器离线，保留原解析，恢复在线后自动更新"
+	}
+	return ""
+}
+
+// holdProbeDDNS records a waiting state that keeps the published records and
+// is neither counted as a failure nor notified.
+func (s *Server) holdProbeDDNS(ctx context.Context, record model.ProbeDDNSRecord, status, message string) error {
+	return s.store.FinishProbeDDNS(ctx, record, status, message, record.CurrentAddress, record.LastSyncedAt)
 }
 
 func (s *Server) failProbeDDNS(ctx context.Context, record model.ProbeDDNSRecord, server *model.Server, syncErr error) error {

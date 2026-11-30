@@ -113,3 +113,44 @@ func TestProbeDDNSRefreshInventory(t *testing.T) {
 		t.Fatal("offline inventory published")
 	}
 }
+
+func TestProbeDDNSWithoutServerAddressIsHeldNotFailed(t *testing.T) {
+	ctx := context.Background()
+	db := openControllerAutomationTestStore(t)
+	srv := newTestServer(db, "test-secret", "")
+	verified := time.Now().UTC()
+	cred := &model.DNSCredential{Name: "cf", Provider: model.DNSProviderCloudflare, Enabled: true, VerifiedAt: &verified, ConfigEncrypted: "enc", Zones: []model.DNSCredentialZone{{ZoneName: "example.com", ProviderZoneID: "zone"}}}
+	if err := db.CreateDNSCredential(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		server model.Server
+		status string
+	}{
+		{name: "unenrolled", server: model.Server{Name: "new", Status: model.ServerUnknown}, status: "offline"},
+		{name: "offline", server: model.Server{Name: "down", AgentID: "agent-down", Status: model.ServerOffline}, status: "offline"},
+		{name: "online without address", server: model.Server{Name: "up", AgentID: "agent-up", Status: model.ServerOnline}, status: "waiting"},
+	}
+	for _, tc := range cases {
+		node := tc.server
+		if err := db.CreateServer(ctx, &node); err != nil {
+			t.Fatal(err)
+		}
+		record := model.ProbeDDNSRecord{ServerID: node.ID, Name: tc.name, DNSCredentialID: &cred.ID, Domain: fmt.Sprintf("n%d.example.com", node.ID), RecordTypes: "a", IntervalSeconds: 300, Enabled: true, ExcludePrivate: true}
+		if err := db.SaveProbeDDNS(ctx, node, &record); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.syncProbeDDNS(ctx, record); err != nil {
+			t.Fatalf("%s: held record returned error %v", tc.name, err)
+		}
+		saved, err := db.GetProbeDDNS(ctx, record.ID)
+		if err != nil || saved.Status != tc.status || saved.Error == "" {
+			t.Fatalf("%s: record=%+v err=%v", tc.name, saved, err)
+		}
+	}
+	pending, err := db.ListPendingNotificationDeliveries(ctx, time.Now().Add(time.Hour), 50)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("held DDNS must not notify: %+v %v", pending, err)
+	}
+}

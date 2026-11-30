@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -12,6 +13,10 @@ import (
 // ProbeDDNSInventoryMaxAge is how long a list_network_interfaces result may
 // be used to publish a bound address.
 const ProbeDDNSInventoryMaxAge = 24 * time.Hour
+
+// ErrProbeDDNSNoServerAddress means the server has not reported any address of
+// the families the record publishes. It is a waiting state, not a failure.
+var ErrProbeDDNSNoServerAddress = errors.New("服务器尚未上报公网地址")
 
 // ProbeDDNSTarget is one A or AAAA value to publish.
 type ProbeDDNSTarget struct {
@@ -44,6 +49,10 @@ func resolvePublicProbeDDNS(record model.ProbeDDNSRecord, server model.Server) (
 	want4, want6, err := probeDDNSFamilies(record.RecordTypes, record.AddressFamily)
 	if err != nil {
 		return nil, err
+	}
+	reported := (want4 && strings.TrimSpace(server.PublicIPv4) != "") || (want6 && ServerEntryIPv6(server) != "")
+	if !reported {
+		return nil, ErrProbeDDNSNoServerAddress
 	}
 	var out []ProbeDDNSTarget
 	if want4 {

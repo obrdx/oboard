@@ -41,7 +41,8 @@ const emptyRecord = (serverID = 0, recordTypes: ProbeDDNSRecord['record_types'] 
   interval_seconds: 300, enabled: true, address_family: '', exclude_private: false,
 })
 
-const statusText: Record<string, string> = { pending: '等待更新', running: '更新中', ok: '已更新', failed: '更新失败' }
+const statusText: Record<string, string> = { pending: '等待更新', running: '更新中', ok: '已更新', failed: '更新失败', offline: '服务器离线', waiting: '等待地址' }
+const heldStatuses = new Set(['offline', 'waiting'])
 
 async function v2(client: Client, path: string, init?: RequestInit) {
   if (client.requestV2) return client.requestV2(path, init)
@@ -194,7 +195,7 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
                 <small className="muted probe-ddns-source">{record.interface_prefix ? record.interface_name + ' · 前缀 ' + record.interface_prefix : record.interface_address ? `${record.interface_name} · ${record.interface_address}` : '服务器公网地址'}</small>
               </div>
               <div className="probe-ddns-cell"><span className="probe-ddns-label">检查间隔</span>{formatInterval(record.interval_seconds)}</div>
-              <div className="probe-ddns-cell"><span className="probe-ddns-label">状态</span><span className={`probe-task-badge${record.enabled && record.status === 'ok' ? ' is-on' : ''}`}>{record.enabled ? (statusText[record.status || 'pending'] || record.status) : '已停用'}</span>{record.error ? <small className="danger-text">{record.error}</small> : null}</div>
+              <div className="probe-ddns-cell"><span className="probe-ddns-label">状态</span><span className={`probe-task-badge${record.enabled && record.status === 'ok' ? ' is-on' : ''}`}>{record.enabled ? (statusText[record.status || 'pending'] || record.status) : '已停用'}</span>{record.error ? <small className={heldStatuses.has(record.status || '') ? 'muted' : 'danger-text'}>{record.error}</small> : null}</div>
               <div className="probe-ddns-cell is-actions"><div className="probe-task-card-actions">
                 <button type="button" className="ghost" aria-label={`编辑 ${record.name}`} disabled={!canManage || busy} onClick={() => setEditing({ record, serverLocked: false })}><Pencil size={14} aria-hidden="true" />编辑</button>
                 <button type="button" className="ghost" disabled={!canManage || busy || !record.enabled} onClick={() => void mutate('run', record)}>立即更新</button>
@@ -294,7 +295,7 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
           <span className={`probe-task-badge${selected.record_types === 'both' ? ' is-on' : ''}`}>{ddnsRecordTypeLabels[selected.record_types]}</span>
           <span>{selected.record_types === 'both' ? '客户端可同时走 IPv4 与 IPv6' : selected.record_types === 'a' ? '仅 IPv4 客户端可用，建议改为 A + AAAA' : '仅 IPv6 客户端可用，建议改为 A + AAAA'}</span>
         </div> : null}
-        {selected?.error ? <p className="ss-error">最近一次更新失败：{selected.error}</p> : null}
+        {selected?.error ? (heldStatuses.has(selected.status || '') ? <p className="field-hint">{selected.error}</p> : <p className="ss-error">最近一次更新失败：{selected.error}</p>) : null}
         {!selected && domain ? <p className="ss-error">已选记录暂时不在这台服务器的列表中。</p> : null}
       </div>
       {createDialog}
@@ -307,7 +308,7 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
     <div className="inline-field-action inbound-ddns-action">
       <button type="button" className="ghost" disabled={!serverID || disabled} onClick={() => setCreating(true)}>新建 DDNS</button>
     </div>
-    {selected && <p className="field-hint">当前 Host 将使用 {selected.domain}（{ddnsRecordTypeLabels[selected.record_types]}）。{selected.error ? ` 最近一次更新失败：${selected.error}` : ''}</p>}
+    {selected && <p className="field-hint">当前 Host 将使用 {selected.domain}（{ddnsRecordTypeLabels[selected.record_types]}）。{selected.error ? (heldStatuses.has(selected.status || '') ? ` ${selected.error}` : ` 最近一次更新失败：${selected.error}`) : ''}</p>}
     {!selected && domain && <p className="field-hint">已选记录暂时不在这台服务器的列表中。</p>}
     {createDialog}
   </div>

@@ -38,6 +38,11 @@ func TestResolveProbeDDNSTargets(t *testing.T) {
 			wantErr: "排除内网地址",
 		},
 		{
+			name:    "public not reported yet",
+			req:     ProbeDDNSAddressRequest{Record: model.ProbeDDNSRecord{RecordTypes: "a", ExcludePrivate: true}, Server: model.Server{PublicIPv6: "2001:db8::10"}, Now: now},
+			wantErr: ErrProbeDDNSNoServerAddress.Error(),
+		},
+		{
 			name: "bound public address",
 			req: ProbeDDNSAddressRequest{
 				Record:      model.ProbeDDNSRecord{RecordTypes: "a", AddressFamily: "ipv4", InterfaceName: "eth0", InterfaceAddress: "203.0.113.8/24", ExcludePrivate: true},
