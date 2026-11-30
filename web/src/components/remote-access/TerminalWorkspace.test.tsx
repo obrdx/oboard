@@ -9,7 +9,8 @@ vi.mock('@xterm/xterm', () => ({
     cols = 120
     rows = 32
     textarea = document.createElement('textarea')
-    loadAddon() {}
+    options: Record<string, unknown> = {}
+    loadAddon(addon: { activate?: () => void }) { addon.activate?.() }
     open() {}
     dispose() {}
     write() {}
@@ -21,6 +22,14 @@ vi.mock('@xterm/xterm', () => ({
 }))
 
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
+const liveWebgl = vi.hoisted(() => new Set<object>())
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    activate() { liveWebgl.add(this) }
+    dispose() { liveWebgl.delete(this) }
+    onContextLoss() { return { dispose() {} } }
+  },
+}))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 import { TerminalWorkspace, maxTerminalSessions } from './TerminalWorkspace'
@@ -287,6 +296,8 @@ describe('TerminalWorkspace', () => {
     // Picker lists by weighted region order: US and SG tie on score, 美国 sorts first.
     expect(created).toEqual(['/servers/20/terminal/sessions', '/servers/10/terminal/sessions'])
     expect(document.querySelectorAll('.rt-session')).toHaveLength(2)
+    // Only the visible session holds a WebGL renderer.
+    expect(liveWebgl.size).toBe(1)
   })
 
   it('orders batch servers by region weight and filters them by region', () => {

@@ -179,14 +179,32 @@ export function TerminalWorkspace({
     return enqueueAuth([serverId])
   }, [passwordConfirmationRequired])
 
-  const registerHandle = (key: string, handle: TerminalPaneHandle | null) => {
-    if (handle) handlesRef.current.set(key, handle)
-    else handlesRef.current.delete(key)
+  // Panes are memoized, so every prop they receive stays stable across workspace renders:
+  // realtime server updates then re-render the lists without touching any open terminal.
+  const paneCallbacksRef = useRef(new Map<string, {
+    ref: (handle: TerminalPaneHandle | null) => void
+    onState: (state: TerminalPaneState) => void
+  }>())
+  const paneCallbacks = (key: string) => {
+    let callbacks = paneCallbacksRef.current.get(key)
+    if (!callbacks) {
+      callbacks = {
+        ref: handle => {
+          if (handle) handlesRef.current.set(key, handle)
+          else handlesRef.current.delete(key)
+        },
+        onState: state => setSessions(current => current.map(entry => (entry.key === key ? { ...entry, state } : entry))),
+      }
+      paneCallbacksRef.current.set(key, callbacks)
+    }
+    return callbacks
   }
-
-  const updateSessionState = (key: string, state: TerminalPaneState) => {
-    setSessions(current => current.map(entry => (entry.key === key ? { ...entry, state } : entry)))
-  }
+  const clientRef = useRef(client)
+  clientRef.current = client
+  const stableClient = useMemo(() => ({ request: (path: string, init?: RequestInit) => clientRef.current.request(path, init) }), [])
+  const websocketURLRef = useRef(websocketURL)
+  websocketURLRef.current = websocketURL
+  const stableWebsocketURL = React.useCallback((serverId: number, sessionId: string) => websocketURLRef.current(serverId, sessionId), [])
 
   const openSession = (server: TerminalServer, options?: { command?: string; batch?: boolean; focus?: boolean }) => {
     const key = `pane-${server.id}-${++sessionCounter.current}`
@@ -225,6 +243,7 @@ export function TerminalWorkspace({
   const closeSession = async (key: string) => {
     const handle = handlesRef.current.get(key)
     handlesRef.current.delete(key)
+    paneCallbacksRef.current.delete(key)
     const remaining = sessions.filter(entry => entry.key !== key)
     setSessions(remaining)
     if (activeKey === key) setActiveKey(remaining.length ? remaining[remaining.length - 1].key : '')
@@ -235,6 +254,7 @@ export function TerminalWorkspace({
   const closeAllSessions = async () => {
     const handles = Array.from(handlesRef.current.values())
     handlesRef.current.clear()
+    paneCallbacksRef.current.clear()
     setSessions([])
     setActiveKey('')
     setView('picker')
@@ -663,14 +683,14 @@ export function TerminalWorkspace({
                 {sessions.map(entry => (
                   <div key={entry.key} className="rt-pane-slot" hidden={entry.key !== activeKey}>
                     <TerminalSessionPane
-                      ref={handle => registerHandle(entry.key, handle)}
+                      ref={paneCallbacks(entry.key).ref}
                       serverId={entry.serverId}
-                      client={client}
-                      websocketURL={websocketURL}
+                      client={stableClient}
+                      websocketURL={stableWebsocketURL}
                       acquireToken={acquireToken}
                       active={entry.key === activeKey && view === 'sessions'}
                       autoCommand={entry.command}
-                      onState={state => updateSessionState(entry.key, state)}
+                      onState={paneCallbacks(entry.key).onState}
                     />
                   </div>
                 ))}

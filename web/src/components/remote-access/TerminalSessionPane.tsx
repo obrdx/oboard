@@ -1,6 +1,7 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { ClipboardPaste, Copy, CornerDownLeft, Square } from 'lucide-react'
 import {
@@ -123,13 +124,14 @@ type PaneProps = {
   onState: (state: TerminalPaneState) => void
 }
 
-export const TerminalSessionPane = forwardRef<TerminalPaneHandle, PaneProps>(function TerminalSessionPane(
+export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps>(function TerminalSessionPane(
   { serverId, client, websocketURL, acquireToken, active, autoCommand, onState },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const webglRef = useRef<WebglAddon | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const dataDisposableRef = useRef<{ dispose: () => void } | null>(null)
   const sessionRef = useRef('')
@@ -308,7 +310,7 @@ export const TerminalSessionPane = forwardRef<TerminalPaneHandle, PaneProps>(fun
     if (!hostRef.current || termRef.current) return
     const host = hostRef.current
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: false,
       fontFamily: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
       fontSize: 13,
       lineHeight: 1.25,
@@ -349,6 +351,7 @@ export const TerminalSessionPane = forwardRef<TerminalPaneHandle, PaneProps>(fun
       dataDisposableRef.current?.dispose()
       dataDisposableRef.current = null
       detachSocket()
+      disposeWebgl()
       term.dispose()
       termRef.current = null
       fitRef.current = null
@@ -363,6 +366,34 @@ export const TerminalSessionPane = forwardRef<TerminalPaneHandle, PaneProps>(fun
       connectGen.current += 1
     }
   }, [termReady])
+
+  // Only the visible session draws through WebGL: browsers cap live WebGL contexts at about
+  // the session limit, and hidden sessions do not paint anyway. Without WebGL, or after a lost
+  // context, xterm keeps its DOM renderer.
+  const disposeWebgl = () => {
+    const addon = webglRef.current
+    webglRef.current = null
+    try { addon?.dispose() } catch { /* already disposed with the terminal */ }
+  }
+
+  useEffect(() => {
+    const term = termRef.current
+    if (!term || !termReady) return
+    term.options.cursorBlink = active
+    if (!active) {
+      disposeWebgl()
+      return
+    }
+    if (webglRef.current) return
+    try {
+      const addon = new WebglAddon()
+      addon.onContextLoss(() => { if (webglRef.current === addon) disposeWebgl() })
+      term.loadAddon(addon)
+      webglRef.current = addon
+    } catch {
+      webglRef.current = null
+    }
+  }, [active, termReady])
 
   useEffect(() => {
     if (!active) return
@@ -514,4 +545,4 @@ export const TerminalSessionPane = forwardRef<TerminalPaneHandle, PaneProps>(fun
       ) : null}
     </div>
   )
-})
+}))
