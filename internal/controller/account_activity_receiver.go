@@ -1,13 +1,15 @@
 package controller
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"time"
 
-	"github.com/OboardProject/oboard/internal/core"
+	"github.com/OboardProject/oboard/internal/auditactivity"
 	"github.com/OboardProject/oboard/internal/store"
 )
 
@@ -66,12 +68,31 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	allowed := routing.allowedAccessPairs()
-	_, sourcePolicy, err := s.accountAuditSourcePolicy(r.Context())
+	accounting := routing.accountingLookup()
+	sourceSnap, err := s.accountAuditSourceSnapshot(r.Context())
 	if err != nil {
 		fail(w, err, 500)
 		return
 	}
-	batch := store.AccountActivityBatch{ReceiptDigest: accountActivityReceiptDigest(s.sessionSecret, report), ServerID: server.ID, CollectorBootID: report.CollectorBootID, CollectorStartedAt: report.CollectorStartedAt, StreamType: report.StreamType, Sequence: report.Sequence, MinuteUnix: report.MinuteUnix, SourceVersion: sourcePolicy.ID(), Complete: report.Complete, ClockState: report.ClockState, DroppedUpdates: report.DroppedUpdates, UnknownSourceUpdates: report.UnknownSourceUpdates}
+	sourcePolicy := sourceSnap.policy
+	defaultPolicy := sourceSnap.defaultPolicy
+	mac := hmac.New(sha256.New, sourceSnap.key)
+
+	batch := store.AccountActivityBatch{
+		ReceiptDigest:        accountActivityReceiptDigest(s.sessionSecret, report),
+		ServerID:             server.ID,
+		CollectorBootID:      report.CollectorBootID,
+		CollectorStartedAt:   report.CollectorStartedAt,
+		StreamType:           report.StreamType,
+		Sequence:             report.Sequence,
+		MinuteUnix:           report.MinuteUnix,
+		SourceVersion:        sourcePolicy.ID(),
+		Complete:             report.Complete,
+		ClockState:           report.ClockState,
+		DroppedUpdates:       report.DroppedUpdates,
+		UnknownSourceUpdates: report.UnknownSourceUpdates,
+		Items:                make([]store.AccountActivityBatchItem, 0, len(report.Items)),
+	}
 	for _, item := range report.Items {
 		inbound, exists := routing.inboundsByID[item.InboundID]
 		if !exists {
@@ -89,12 +110,12 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 				fail(w, errors.New("activity path ownership mismatch"), 403)
 				return
 			}
-			location = core.IsProxyPathAccountingLocation(server.ID, inbound.ID, path.ID, routing.data.ProxyPaths, routing.data.ProxyPathSteps, routing.data.Inbounds)
+			location = accounting.isPathLocation(server.ID, path.ID)
 			if !path.Enabled {
 				terminal("subject_removed")
 				return
 			}
-		} else if core.ProxyPathRequiresAccountingPathID(inbound.ID, routing.data.ProxyPaths, routing.data.ProxyPathSteps, routing.data.Inbounds) {
+		} else if accounting.requiresPathID[inbound.ID] {
 			fail(w, errors.New("activity accounting path required"), 403)
 			return
 		}
@@ -115,17 +136,43 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 			terminal("subject_removed")
 			return
 		}
-		group, err := accountActivitySourceGroup(s.sessionSecret, item.UserID, item.SourcePrefix, sourcePolicy)
+		prefix, err := parseActivityWirePrefix(item.SourcePrefix)
 		if err != nil {
 			fail(w, err, 400)
 			return
 		}
-		counter, err := accountActivitySourceGroup(s.sessionSecret, item.UserID, item.SourcePrefix)
+		group, err := auditactivity.SourceGroupFromPrefix(mac, item.UserID, prefix, sourcePolicy)
 		if err != nil {
 			fail(w, err, 400)
 			return
 		}
-		batch.Items = append(batch.Items, store.AccountActivityBatchItem{AccountID: item.UserID, InboundID: item.InboundID, PathID: item.PathID, SourceGroup: group, CounterSource: counter, ActivityBits: item.ActivityBits, UploadBytes: uint64(item.UploadBytes), DownloadBytes: uint64(item.DownloadBytes)})
+		counter, err := auditactivity.SourceGroupFromPrefix(mac, item.UserID, prefix, defaultPolicy)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		family := uint8(6)
+		if prefix.Addr().Is4() {
+			family = 4
+		}
+		cluster := ""
+		if s.geoIP != nil {
+			if geo, geoErr := s.geoIP.Lookup(prefix.Addr().String()); geoErr == nil && geo.CountryCode != "" && geo.ISP != "" {
+				cluster = auditactivity.SourceClusterDigest(mac, item.UserID, geo.CountryCode+"|"+geo.Province+"|"+geo.ISP, sourcePolicy)
+			}
+		}
+		batch.Items = append(batch.Items, store.AccountActivityBatchItem{
+			AccountID:      item.UserID,
+			InboundID:      item.InboundID,
+			PathID:         item.PathID,
+			SourceGroup:    group,
+			CounterSource:  counter,
+			NetworkCluster: cluster,
+			AddressFamily:  family,
+			ActivityBits:   item.ActivityBits,
+			UploadBytes:    uint64(item.UploadBytes),
+			DownloadBytes:  uint64(item.DownloadBytes),
+		})
 	}
 	receipt, err := s.store.ReceiveAccountActivityBatch(r.Context(), batch, now)
 	switch {

@@ -189,7 +189,7 @@ func TestNoSplicedPeakAndDuration(t *testing.T) {
 }
 func TestAggregateMinute(t *testing.T) {
 	p := DefaultPolicy()
-	rows := []SourceActivity{{"a", 1, 8192}, {"a", 6, 8192}, {"b", 7, 16384}, {"c", 7, 16383}}
+	rows := []SourceActivity{{SourceGroup: "a", Bitmap: 1, Bytes: 8192}, {SourceGroup: "a", Bitmap: 6, Bytes: 8192}, {SourceGroup: "b", Bitmap: 7, Bytes: 16384}, {SourceGroup: "c", Bitmap: 7, Bytes: 16383}}
 	a, err := AggregateMinute(rows, true, p)
 	if err != nil || a.Sources != (CountRange{2, 2}) {
 		t.Fatal(a, err)
@@ -207,17 +207,17 @@ func TestAggregateMinute(t *testing.T) {
 	}
 	rows = nil
 	for i := 0; i < 33; i++ {
-		rows = append(rows, SourceActivity{string(rune('a' + i)), 7, 16384})
+		rows = append(rows, SourceActivity{SourceGroup: string(rune('a' + i)), Bitmap: 7, Bytes: 16384})
 	}
 	a, _ = AggregateMinute(rows, true, p)
 	if !a.Overflow || a.Sources.Lower != 32 {
 		t.Fatal(a)
 	}
-	_, err = AggregateMinute([]SourceActivity{{"a", 0x1000, 1}}, true, p)
+	_, err = AggregateMinute([]SourceActivity{{SourceGroup: "a", Bitmap: 0x1000, Bytes: 1}}, true, p)
 	if err == nil {
 		t.Fatal("invalid bitmap accepted")
 	}
-	a, err = AggregateMinute([]SourceActivity{{"a", 7, ^uint64(0)}, {"a", 7, 1}}, true, p)
+	a, err = AggregateMinute([]SourceActivity{{SourceGroup: "a", Bitmap: 7, Bytes: ^uint64(0)}, {SourceGroup: "a", Bitmap: 7, Bytes: 1}}, true, p)
 	if err != nil || !a.CounterOverflow {
 		t.Fatal(a, err)
 	}
@@ -255,12 +255,39 @@ func BenchmarkAggregateMinute(b *testing.B) {
 	p := DefaultPolicy()
 	rows := make([]SourceActivity, 32)
 	for i := range rows {
-		rows[i] = SourceActivity{string(rune('a' + i)), 0xfff, 16384}
+		rows[i] = SourceActivity{SourceGroup: string(rune('a' + i)), Bitmap: 0xfff, Bytes: 16384}
 	}
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := AggregateMinute(rows, true, p); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestAggregateMinuteFoldsDualStackPerNetworkCluster(t *testing.T) {
+	p := DefaultPolicy()
+	rows := []SourceActivity{
+		{SourceGroup: "v4-a", Bitmap: 0x007, Bytes: 32768, NetworkCluster: "cluster-sh-ct", AddressFamily: 4},
+		{SourceGroup: "v6-a", Bitmap: 0x007, Bytes: 32768, NetworkCluster: "cluster-sh-ct", AddressFamily: 6},
+		{SourceGroup: "v4-b", Bitmap: 0x007, Bytes: 32768, NetworkCluster: "cluster-bj-cu", AddressFamily: 4},
+	}
+	agg, err := AggregateMinute(rows, true, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg.Sources.Lower != 2 || agg.Sources.Upper != 2 {
+		t.Fatalf("dual-stack not folded: got %+v, want 2..2", agg.Sources)
+	}
+	rows = append(rows,
+		SourceActivity{SourceGroup: "v4-a2", Bitmap: 0x007, Bytes: 32768, NetworkCluster: "cluster-sh-ct", AddressFamily: 4},
+		SourceActivity{SourceGroup: "v4-a3", Bitmap: 0x007, Bytes: 32768, NetworkCluster: "cluster-sh-ct", AddressFamily: 4},
+	)
+	agg, err = AggregateMinute(rows, true, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg.Sources.Lower != 4 || agg.Sources.Upper != 4 {
+		t.Fatalf("same-cluster distinct v4 sharers lost: got %+v, want 4..4", agg.Sources)
 	}
 }

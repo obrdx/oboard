@@ -36,13 +36,15 @@ func (s *Store) EnsureAccountSubscriptionActivitySchema(ctx context.Context) err
 	return s.subscriptionActivitySchemaErr
 }
 
+const accountSubscriptionCoverageGap = 15 * time.Minute
+
 // Call once per minute from the shared runtime scheduler, also on gate changes.
-// Missing heartbeats (including process downtime) restart the seven-day horizon.
+// Missing heartbeats longer than accountSubscriptionCoverageGap restart the seven-day horizon.
 func (s *Store) SetAccountSubscriptionCoverage(ctx context.Context, enabled bool, at time.Time) error {
 	if err := s.EnsureAccountSubscriptionActivitySchema(ctx); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE account_subscription_coverage SET started_at=CASE WHEN enabled=0 OR ?=0 OR last_at<? OR last_at>? THEN ? ELSE started_at END,last_at=?,enabled=? WHERE id=1`, enabled, at.Add(-2*time.Minute).Unix(), at.Unix(), at.Unix(), at.Unix(), enabled)
+	_, err := s.db.ExecContext(ctx, `UPDATE account_subscription_coverage SET started_at=CASE WHEN enabled=0 OR ?=0 OR last_at<? OR last_at>? THEN ? ELSE started_at END,last_at=?,enabled=? WHERE id=1`, enabled, at.Add(-accountSubscriptionCoverageGap).Unix(), at.Unix(), at.Unix(), at.Unix(), enabled)
 	return err
 }
 func (s *Store) RecordAccountSubscriptionActivity(ctx context.Context, userID int64, o auditactivity.SubscriptionObservation) error {
@@ -74,7 +76,7 @@ func (s *Store) RecordAccountSubscriptionActivity(ctx context.Context, userID in
 	if err = tx.QueryRowContext(ctx, `SELECT started_at,last_at,enabled FROM account_subscription_coverage WHERE id=1`).Scan(&start, &last, &enabled); err != nil {
 		return err
 	}
-	o.HistoryComplete = enabled && last <= o.At.Unix() && last >= o.At.Add(-2*time.Minute).Unix()
+	o.HistoryComplete = enabled && last <= o.At.Unix() && last >= o.At.Add(-accountSubscriptionCoverageGap).Unix()
 	if !exists {
 		// A bounded indexed batch reclaims only expired account aggregates, never
 		// historical evidence. Capacity rejection makes the coverage horizon unknown.
@@ -150,7 +152,7 @@ func (s *Store) LoadAccountSubscriptionFeatures(ctx context.Context, userID int6
 	if err = s.db.QueryRowContext(ctx, `SELECT started_at,last_at,enabled FROM account_subscription_coverage WHERE id=1`).Scan(&start, &last, &enabled); err != nil {
 		return out, err
 	}
-	out.HistoryComplete = enabled && last >= asOf.Add(-2*time.Minute).Unix() && last <= asOf.Unix() && start <= asOf.Add(-7*24*time.Hour).Unix() && !asOf.Before(out.State.HistoryUnknownUntil)
+	out.HistoryComplete = enabled && last >= asOf.Add(-accountSubscriptionCoverageGap).Unix() && last <= asOf.Unix() && start <= asOf.Add(-7*24*time.Hour).Unix() && !asOf.Before(out.State.HistoryUnknownUntil)
 	if !out.HistoryComplete {
 		out.CandidateUpper = auditactivity.MaxSources
 	}

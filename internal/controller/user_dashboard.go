@@ -2,11 +2,12 @@ package controller
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+	"encoding/json"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/auditrisk"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 const userDashboardAuditWindowHours = 24
@@ -131,27 +132,28 @@ func (s *Server) userDashboardAudit(ctx context.Context, userID int64) (userDash
 	if !audit.Enabled {
 		return audit, nil
 	}
-	now := time.Now().UTC()
-	connectionScore, subscriptionScore := 0, 0
-	if connectionEnabled {
-		connection, err := s.store.ConnectionAuditUserRisk(ctx, userID, userDashboardAuditWindowHours, s.auditPolicy(ctx), now)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return audit, err
-		}
-		if connection != nil {
-			connectionScore = connection.RiskScore
-		}
+	// Read the persisted account audit snapshot directly instead of running
+	// retired live connection/subscription scans on every dashboard page load.
+	page, err := s.store.ListAccountAuditSnapshots(ctx, store.AccountAuditQuery{UserID: userID, Limit: 1})
+	if err != nil {
+		return audit, err
 	}
-	if subscriptionEnabled {
-		subscription, _, err := s.store.SubscriptionAuditCurrentRisk(ctx, userID, now, s.auditPolicy(ctx))
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return audit, err
-		}
-		if err == nil {
-			subscriptionScore = subscription.Score
-		}
+	rows, ok := page.Items.([]store.AccountAuditRow)
+	if !ok || len(rows) == 0 || len(rows[0].Snapshot) == 0 {
+		return audit, nil
 	}
-	audit.Risk = userDashboardAuditRisk(connectionScore, subscriptionScore)
+	var snapshot auditrisk.Snapshot
+	if err := json.Unmarshal(rows[0].Snapshot, &snapshot); err != nil {
+		return audit, nil
+	}
+	activityScore, exposureScore := 0, 0
+	if connectionEnabled && snapshot.Activity != nil {
+		activityScore = snapshot.Activity.Lower
+	}
+	if subscriptionEnabled && snapshot.Exposure != nil {
+		exposureScore = snapshot.Exposure.Lower
+	}
+	audit.Risk = userDashboardAuditRisk(activityScore, exposureScore)
 	return audit, nil
 }
 

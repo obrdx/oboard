@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/auditrisk"
-	"github.com/OboardProject/oboard/internal/store"
 )
 
 var auditRiskQueueConfig = coalescedQueueConfig{name: "evaluate audit risks user", workers: 1, size: 256, debounce: 2 * time.Second, minInterval: 15 * time.Second, maxRetry: 5 * time.Minute}
@@ -29,7 +28,7 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 	if !s.auditSettingsState(ctx).Enabled {
 		return after, nil
 	}
-	_, sourcePolicy, err := s.accountAuditSourcePolicy(ctx)
+	snap, err := s.accountAuditSourceSnapshot(ctx)
 	if err != nil {
 		return after, err
 	}
@@ -38,14 +37,23 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 		return after, err
 	}
 	var failures error
+	evaluated := 0
 	for _, item := range work {
 		after = item.UserID
-		if err := s.evaluateAccountAuditItem(ctx, now, item.UserID, item.Revision, sourcePolicy.ID()); err != nil {
+		if err := s.evaluateAccountAuditItem(ctx, now, item.UserID, item.Revision, snap); err != nil {
 			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.UserID, err))
+		} else {
+			evaluated++
 		}
 		if ctx.Err() != nil {
+			if evaluated > 0 {
+				s.publishRealtime("audit")
+			}
 			return after, errors.Join(failures, ctx.Err())
 		}
+	}
+	if evaluated > 0 {
+		s.publishRealtime("audit")
 	}
 	if len(work) < 64 {
 		after = 0
@@ -53,14 +61,12 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 	return after, failures
 }
 
-func (s *Server) evaluateAccountAuditItem(ctx context.Context, now time.Time, userID, revision int64, sourceVersion string) error {
+func (s *Server) evaluateAccountAuditItem(ctx context.Context, now time.Time, userID, revision int64, sourceSnap *accountAuditSourceSnapshot) error {
 	if !s.auditSettingsState(ctx).Enabled {
 		return nil
 	}
-	configured, err := s.store.GetAccountAuditPolicy(ctx)
-	if err != nil {
-		return err
-	}
+	configured := sourceSnap.auditPolicy
+	sourceVersion := sourceSnap.policy.ID()
 	policy := configured.Policy
 	baseline, err := s.store.LoadAccountActivityBaseline(ctx, userID, now, policy.Version, sourceVersion)
 	if err != nil {
@@ -70,11 +76,11 @@ func (s *Server) evaluateAccountAuditItem(ctx context.Context, now time.Time, us
 	if err != nil {
 		return err
 	}
-	features, quality, err := s.store.LoadAccountAuditFeatures(ctx, userID, now, policy, sourceVersion)
+	features, quality, sourcesByMinute, err := s.store.LoadAccountAuditFeaturesWithSources(ctx, userID, now, policy, sourceVersion, &baseline)
 	if err != nil {
 		return err
 	}
-	if err := s.attachAccountSubscriptionFeatures(ctx, &features, &quality, policy, sourceVersion, now); err != nil {
+	if err := s.attachAccountSubscriptionFeatures(ctx, &features, &quality, policy, sourceVersion, now, sourcesByMinute); err != nil {
 		return err
 	}
 	features.Resources, err = s.store.LoadAccountAuditResourceDimensions(ctx, userID, now, configured, quality)
@@ -91,22 +97,9 @@ func (s *Server) evaluateAccountAuditItem(ctx context.Context, now time.Time, us
 	if err = s.store.SaveAccountAuditSnapshot(ctx, snapshot, revision); err != nil {
 		return err
 	}
-	s.publishRealtime("audit")
-	events, err := s.store.ListAccountAuditEvents(ctx, store.AccountAuditQuery{UserID: userID, Limit: 100})
-	if err != nil {
+	eligible, err := s.store.AccountBaselineEligible(ctx, userID)
+	if err != nil || !eligible {
 		return err
-	}
-	for _, event := range events.Items.([]store.AccountAuditEvent) {
-		if event.Status != "recovered" {
-			return nil
-		}
-	}
-	user, err := s.store.GetUser(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if user.Status != "active" || user.SubscriptionSuspended {
-		return nil
 	}
 	return s.store.RecordAccountActivityBaseline(ctx, snapshot, now)
 }
@@ -121,6 +114,7 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 	var subscriptionMinute int64
 	var subscriptionEnabled bool
 	var maintenanceMinute int64
+	var disabledCleaned bool
 	for {
 		now := time.Now().UTC()
 		state := s.auditSettingsState(ctx)
@@ -134,6 +128,7 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 			}
 		}
 		if state.Enabled {
+			disabledCleaned = false
 			current := now.Truncate(time.Minute).Unix()
 			if minute != current {
 				if err := s.recordAccountActivityExpectations(ctx, now); err != nil {
@@ -164,10 +159,14 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 			minute = 0
 			after = 0
 		}
-		if err := s.store.CleanupAccountActivityPipeline(ctx, now); err != nil {
-			logConfigurationError("account activity retention", err)
-		}
 		if current := now.Truncate(time.Minute).Unix(); maintenanceMinute != current {
+			if state.Enabled || !disabledCleaned {
+				if err := s.store.CleanupAccountActivityPipeline(ctx, now); err != nil {
+					logConfigurationError("account activity retention", err)
+				} else if !state.Enabled {
+					disabledCleaned = true
+				}
+			}
 			if _, err := s.store.CleanupAccountAuditNotifications(ctx, now.Add(-7*24*time.Hour), 100); err != nil {
 				logConfigurationError("account audit outbox retention", err)
 			}

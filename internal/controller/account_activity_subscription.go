@@ -8,7 +8,7 @@ import (
 	"github.com/OboardProject/oboard/internal/auditrisk"
 )
 
-func (s *Server) attachAccountSubscriptionFeatures(ctx context.Context, f *auditrisk.Features, q *auditrisk.Quality, policy auditrisk.Policy, sourceVersion string, now time.Time) error {
+func (s *Server) attachAccountSubscriptionFeatures(ctx context.Context, f *auditrisk.Features, q *auditrisk.Quality, policy auditrisk.Policy, sourceVersion string, now time.Time, preloadedSources map[int64][]auditrisk.SourceActivity) error {
 	if !s.subscriptionAuditEnabled(ctx) {
 		q.HistoryComplete = auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "subscription_collection_disabled"}
 		return nil
@@ -26,19 +26,45 @@ func (s *Server) attachAccountSubscriptionFeatures(ctx context.Context, f *audit
 	if subscription.HistoryComplete {
 		q.HistoryComplete = auditrisk.Dimension{State: auditrisk.Satisfied, ReasonCode: "subscription_history_complete"}
 	}
+	subPolicy := auditactivity.DefaultSubscriptionPolicy()
+	baseUncertain := !subscription.HistoryComplete || subscription.CandidateLower != subscription.CandidateUpper
+	qualityOK := q.CoverageComplete.State == auditrisk.Satisfied && q.SourceSetComplete.State == auditrisk.Satisfied && q.TimeAligned.State == auditrisk.Satisfied
+	if len(subscription.State.Seen) == 0 {
+		for i, minute := range f.Activity {
+			complete := minute.Sources.Lower == minute.Sources.Upper && qualityOK && !baseUncertain
+			upper := 0
+			if !complete {
+				upper = policy.ActivitySources.Full
+			}
+			f.ExposureActivity[i] = auditrisk.Minute{Start: minute.Start, Sources: auditrisk.CountRange{Upper: upper}}
+		}
+		return nil
+	}
+	freshNovel := 0
+	for _, seen := range subscription.State.Seen {
+		if now.Sub(seen.FirstSeen) < subPolicy.CandidateLifetime && seen.NoveltyAtFirstSeen == auditactivity.Novel {
+			freshNovel++
+		}
+	}
+	burstActive := !subscription.State.CapacityLimited && freshNovel >= auditactivity.NovelBurstThreshold
 	for i, minute := range f.Activity {
-		sources, err := s.store.LoadAccountActivitySources(ctx, f.AccountID, minute.Start, sourceVersion)
-		if err != nil {
-			return err
+		var sources []auditrisk.SourceActivity
+		if preloadedSources != nil {
+			sources = preloadedSources[minute.Start.Unix()]
+		} else {
+			sources, err = s.store.LoadAccountActivitySources(ctx, f.AccountID, minute.Start, sourceVersion)
+			if err != nil {
+				return err
+			}
 		}
 		confirmed := make([]auditrisk.SourceActivity, 0, len(sources))
-		uncertain := !subscription.HistoryComplete || subscription.CandidateLower != subscription.CandidateUpper
+		uncertain := baseUncertain
 		for _, source := range sources {
 			seen, exists := subscription.State.Seen[source.SourceGroup]
-			if !exists || seen.SecondUpdate.IsZero() || now.Sub(seen.FirstSeen) >= auditactivity.DefaultSubscriptionPolicy().CandidateLifetime {
+			if !exists || seen.NoveltyAtFirstSeen != auditactivity.Novel {
 				continue
 			}
-			if seen.NoveltyAtFirstSeen != auditactivity.Novel {
+			if !auditactivity.QualifiesNovelExposure(seen, now, subPolicy) && !(burstActive && now.Sub(seen.FirstSeen) < subPolicy.CandidateLifetime) {
 				continue
 			}
 			if minute.Start.Before(seen.FirstSeen) {
@@ -51,7 +77,7 @@ func (s *Server) attachAccountSubscriptionFeatures(ctx context.Context, f *audit
 			}
 			confirmed = append(confirmed, source)
 		}
-		complete := minute.Sources.Lower == minute.Sources.Upper && q.CoverageComplete.State == auditrisk.Satisfied && q.SourceSetComplete.State == auditrisk.Satisfied && q.TimeAligned.State == auditrisk.Satisfied && !uncertain
+		complete := minute.Sources.Lower == minute.Sources.Upper && qualityOK && !uncertain
 		aggregate, err := auditrisk.AggregateMinute(confirmed, complete, policy)
 		if err != nil {
 			return err

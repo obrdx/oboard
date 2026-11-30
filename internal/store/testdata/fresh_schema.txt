@@ -1,14 +1,22 @@
+index account_activity_v1_baseline_day on account_activity_v1_baseline
 index account_activity_v1_checkpoint_minute on account_activity_v1_checkpoint
+index account_activity_v1_counter_account on account_activity_v1_counter
 index account_activity_v1_counter_minute on account_activity_v1_counter
 index account_activity_v1_coverage_minute on account_activity_v1_coverage
+index account_activity_v1_dirty_clean on account_activity_v1_dirty
+index account_activity_v1_dirty_pending on account_activity_v1_dirty
 index account_activity_v1_expected_account_minute on account_activity_v1_expected
 index account_activity_v1_expected_minute on account_activity_v1_expected
 index account_activity_v1_expected_stream on account_activity_v1_expected
+index account_activity_v1_inbox_pending_stream on account_activity_v1_inbox
 index account_activity_v1_pending on account_activity_v1_inbox
 index account_activity_v1_quality_minute on account_activity_v1_quality
 index account_activity_v1_source_minute on account_activity_v1_source
 index account_audit_events_page on account_audit_events
+index account_audit_events_user_id on account_audit_events
 index account_audit_notification_queue on account_audit_notifications
+index account_audit_notifications_cleanup on account_audit_notifications
+index account_audit_snapshots_as_of on account_audit_snapshots
 index account_subscription_activity_expiry on account_subscription_activity
 index configuration_operation_attempts_version on configuration_operation_attempts
 index idx_access_change_targets_change on access_change_targets
@@ -32,6 +40,7 @@ index idx_certificates_google_eab_credential on certificates
 index idx_configuration_sync_intents_oldest on configuration_sync_intents
 index idx_configuration_sync_queue on configuration_sync_states
 index idx_connection_presence_events_time on connection_presence_events
+index idx_connection_presence_states_last_event on connection_presence_states
 index idx_connection_presence_states_user on connection_presence_states
 index idx_connection_probe_episodes_time on connection_probe_episodes
 index idx_connection_probe_user_time on connection_probe_episodes
@@ -276,6 +285,8 @@ table account_activity_v1_source
     source TEXT notnull=1 default=- pk=4
     bytes INTEGER notnull=1 default=- pk=0
     bits INTEGER notnull=1 default=- pk=0
+    cluster TEXT notnull=1 default='' pk=0
+    family INTEGER notnull=1 default=0 pk=0
 table account_activity_v1_stream
     server INTEGER notnull=1 default=- pk=1
     stream TEXT notnull=1 default=- pk=2

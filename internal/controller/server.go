@@ -15424,7 +15424,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	// be delivered. Honouring If-None-Match here would consume the one-time or
 	// burn-after-read token and answer 304 with no body, leaving the client
 	// without content and no way to ask again.
-	recordSuccess := func() {
+	recordSuccess := func(conditional bool) {
 		if !auditOptions.AuditEnabled {
 			return
 		}
@@ -15438,16 +15438,15 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		err := s.store.RecordAccountSubscriptionActivity(ctx, user.ID, auditactivity.SubscriptionObservation{
 			At: time.Now().UTC(), Source: source, Representation: string(format), ConfigurationRevision: etag,
 			TokenVersion: credentialGeneration, SourceVersion: sourcePolicy.ID(),
-			Success: true, IdentityTrusted: true, SourceUsable: sourceErr == nil,
+			Success: true, IdentityTrusted: true, SourceUsable: sourceErr == nil, ConditionalRequest: conditional,
 		})
 		if err != nil {
-			_ = s.store.SetAccountSubscriptionCoverage(ctx, false, time.Now().UTC())
-			log.Printf("account subscription activity not persisted account=%d", user.ID)
+			log.Printf("account subscription activity not persisted account=%d: %v", user.ID, err)
 		}
 	}
 	if event.ConditionalRequest && !decision.Burned {
 		w.WriteHeader(http.StatusNotModified)
-		recordSuccess()
+		recordSuccess(true)
 		return
 	}
 	body := []byte(sub)
@@ -15468,7 +15467,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	}
 	// #nosec G705 -- subscription formats are JSON, YAML, or plain text; Content-Type and nosniff are set above.
 	if n, writeErr := w.Write(body); writeErr == nil && n == len(body) {
-		recordSuccess()
+		recordSuccess(false)
 	}
 }
 

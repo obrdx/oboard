@@ -54,34 +54,56 @@ func reclaimActivityDirty(ctx context.Context, tx *sql.Tx, clock int64) error {
 
 // Reserve counter and dirty slots in the receipt transaction, never at apply.
 func reserveActivityCapacity(ctx context.Context, tx *sql.Tx, b AccountActivityBatch, clock int64) error {
-	if err := reclaimActivityDirty(ctx, tx, clock); err != nil {
+	if len(b.Items) == 0 {
+		return nil
+	}
+	reclaimed := false
+	reclaimOnce := func() error {
+		if reclaimed {
+			return nil
+		}
+		reclaimed = true
+		if err := reclaimActivityDirty(ctx, tx, clock); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM account_activity_v1_checkpoint WHERE rowid IN (SELECT rowid FROM account_activity_v1_checkpoint WHERE minute<? LIMIT 500)`, clock-180)
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM account_activity_v1_checkpoint WHERE rowid IN (SELECT rowid FROM account_activity_v1_checkpoint WHERE minute<? LIMIT 500)`, clock-180); err != nil {
-		return err
-	}
+	seenAccounts := make(map[int64]struct{}, len(b.Items))
 	for _, r := range b.Items {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO account_activity_v1_counter VALUES(?,?,?,?,?,?,?,?,?,0,0,0,0)`, b.ServerID, b.StreamType, b.CollectorBootID, b.MinuteUnix, r.AccountID, r.InboundID, r.PathID, r.counterSource(), b.SourceVersion); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO account_activity_v1_dirty(account,revision) VALUES(?,0)`, r.AccountID); err != nil {
-			return err
+		if _, ok := seenAccounts[r.AccountID]; !ok {
+			seenAccounts[r.AccountID] = struct{}{}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO account_activity_v1_dirty(account,revision) VALUES(?,0)`, r.AccountID); err != nil {
+				return err
+			}
 		}
 	}
-	for _, table := range []string{"counter", "checkpoint", "dirty"} {
+	for _, spec := range []struct {
+		table string
+		bound int
+		extra int
+	}{
+		{"counter", 1048576, 0},
+		{"checkpoint", 1048576, len(b.Items)},
+		{"dirty", 65536, 0},
+	} {
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_activity_v1_`+table).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_activity_v1_`+spec.table).Scan(&n); err != nil {
 			return err
 		}
-		bound := 1048576
-		if table == "dirty" {
-			bound = 65536
-		}
-		if table == "checkpoint" {
-			n += len(b.Items)
-		}
-		if n > bound {
-			return ErrAccountActivityCapacity
+		if n+spec.extra > spec.bound {
+			if err := reclaimOnce(); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_activity_v1_`+spec.table).Scan(&n); err != nil {
+				return err
+			}
+			if n+spec.extra > spec.bound {
+				return ErrAccountActivityCapacity
+			}
 		}
 	}
 	if err := validateActivityCumulative(ctx, tx, b); err != nil {

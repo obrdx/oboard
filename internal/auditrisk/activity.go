@@ -8,10 +8,15 @@ import (
 // SourceActivity must contain deduplicated delta bytes at the authorized
 // measurement position. SourceGroup is an account-scoped keyed digest, never IP.
 // Bitmap marks actual business payload in twelve five-second event-time slices.
+// NetworkCluster (optional account-scoped blinded digest of carrier/region) and
+// AddressFamily (4 or 6) let AggregateMinute fold dual-stack IPv4+IPv6 pairs
+// from the same network without collapsing distinct users on the same family.
 type SourceActivity struct {
-	SourceGroup string
-	Bitmap      uint16
-	Bytes       uint64
+	SourceGroup    string
+	Bitmap         uint16
+	Bytes          uint64
+	NetworkCluster string `json:"network_cluster,omitempty"`
+	AddressFamily  uint8  `json:"address_family,omitempty"`
 }
 type Aggregation struct {
 	Sources         CountRange
@@ -47,18 +52,54 @@ func AggregateMinute(rows []SourceActivity, complete bool, p Policy) (Aggregatio
 		} else {
 			old.Bytes += r.Bytes
 		}
+		if old.NetworkCluster == "" && r.NetworkCluster != "" {
+			old.NetworkCluster = r.NetworkCluster
+		}
+		if old.AddressFamily == 0 && r.AddressFamily != 0 {
+			old.AddressFamily = r.AddressFamily
+		}
 		groups[r.SourceGroup] = old
 	}
 	var counts [12]int
+	type familyPair struct {
+		v4 [12]int
+		v6 [12]int
+	}
+	var clustered map[string]*familyPair
 	for _, g := range groups {
 		if g.Bytes < p.MinimumBytes || bits.OnesCount16(g.Bitmap) < p.MinimumSlices {
 			continue
 		}
 		out.Qualified++
+		if g.NetworkCluster != "" && (g.AddressFamily == 4 || g.AddressFamily == 6) {
+			if clustered == nil {
+				clustered = make(map[string]*familyPair, len(groups))
+			}
+			pair := clustered[g.NetworkCluster]
+			if pair == nil {
+				pair = &familyPair{}
+				clustered[g.NetworkCluster] = pair
+			}
+			for j := 0; j < 12; j++ {
+				if g.Bitmap&(1<<j) != 0 {
+					if g.AddressFamily == 4 {
+						pair.v4[j]++
+					} else {
+						pair.v6[j]++
+					}
+				}
+			}
+			continue
+		}
 		for j := range counts {
 			if g.Bitmap&(1<<j) != 0 {
 				counts[j]++
 			}
+		}
+	}
+	for _, pair := range clustered {
+		for j := range counts {
+			counts[j] += max(pair.v4[j], pair.v6[j])
 		}
 	}
 	// Third-largest slice count, not peak size paired with unrelated duration.

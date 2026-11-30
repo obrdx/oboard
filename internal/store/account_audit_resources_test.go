@@ -56,7 +56,7 @@ func TestAccountAuditResourceMeasurements(t *testing.T) {
 	for _, stmt := range []string{
 		`INSERT INTO account_activity_v1_expected VALUES(7,1,'kernel',?,1)`,
 		`INSERT INTO account_activity_v1_coverage VALUES(1,'kernel',?,'v1',1,1)`,
-		`INSERT INTO account_activity_v1_source VALUES(7,?,'v1','source',6000,7)`,
+		`INSERT INTO account_activity_v1_source(account,minute,version,source,bytes,bits) VALUES(7,?,'v1','source',6000,7)`,
 	} {
 		if _, err := s.db.Exec(stmt, start.Unix()); err != nil {
 			t.Fatal(err)

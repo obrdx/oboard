@@ -212,3 +212,53 @@ func TestAccountAuditPolicyChangeAndGapsResetDebounce(t *testing.T) {
 		t.Fatal("gap or policy change counted as consecutive")
 	}
 }
+
+func TestAccountAuditReviewRevisionStableAcrossMinuteUpdatesAndFalsePositiveBaseline(t *testing.T) {
+	s, id := accountAuditFixture(t)
+	ctx := context.Background()
+	for m := 1; m <= 2; m++ {
+		if err := s.SaveAccountAuditSnapshot(ctx, accountAuditSnapshot(id, m, 80), int64(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.ListAccountAuditEvents(ctx, AccountAuditQuery{UserID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := page.Items.([]AccountAuditEvent)[0]
+	// Subsequent active minute updates at the same severity must not bump
+	// manual review revision and cause spurious CAS conflicts for operators.
+	if err := s.SaveAccountAuditSnapshot(ctx, accountAuditSnapshot(id, 3, 80), 3); err != nil {
+		t.Fatal(err)
+	}
+	eligible, err := s.AccountBaselineEligible(ctx, id)
+	if err != nil || eligible {
+		t.Fatalf("unreviewed open event should block baseline: eligible=%v err=%v", eligible, err)
+	}
+	now := accountAuditSnapshot(id, 3, 80).AsOf
+	if err := s.SetAccountAuditEventStatus(ctx, ev.ID, ev.Revision, "false_positive", "admin:1", "known dual-WAN office", now.Add(24*time.Hour), now); err != nil {
+		t.Fatalf("manual review hit spurious revision conflict: %v", err)
+	}
+	eligible, err = s.AccountBaselineEligible(ctx, id)
+	if err != nil || !eligible {
+		t.Fatalf("false_positive event should allow baseline learning: eligible=%v err=%v", eligible, err)
+	}
+}
+
+func TestAccountAuditPartialFleetCapabilityStillAlertsProvenHighLower(t *testing.T) {
+	s, id := accountAuditFixture(t)
+	ctx := context.Background()
+	for m := 1; m <= 2; m++ {
+		snap := accountAuditSnapshot(id, m, 80)
+		snap.Quality.CapabilitySupported = auditrisk.Dimension{State: auditrisk.Unknown, ReasonCode: "collector_capability_missing"}
+		snap.Activity.Upper = 100
+		snap.Activity.Status = "range"
+		if err := s.SaveAccountAuditSnapshot(ctx, snap, int64(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.ListAccountAuditEvents(ctx, AccountAuditQuery{UserID: id})
+	if err != nil || len(page.Items.([]AccountAuditEvent)) != 1 {
+		t.Fatalf("partial fleet capability blocked proven Lower>=70 event: %+v %v", page.Items, err)
+	}
+}

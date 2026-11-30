@@ -53,23 +53,31 @@ func validateAccountActivityWire(r accountActivityWireReport) error {
 	return nil
 }
 
-func accountActivitySourceGroup(secret string, userID int64, raw string, configured ...auditactivity.SourcePolicy) (string, error) {
+func parseActivityWirePrefix(raw string) (netip.Prefix, error) {
 	prefix, err := netip.ParsePrefix(raw)
 	if err != nil || prefix.String() != raw || prefix.Masked() != prefix || prefix.Addr().Is4In6() {
-		return "", errors.New("invalid activity source prefix")
+		return netip.Prefix{}, errors.New("invalid activity source prefix")
 	}
 	bits := 56
 	if prefix.Addr().Is4() {
 		bits = 24
 	}
 	if prefix.Bits() != bits {
-		return "", errors.New("unsupported activity source prefix")
+		return netip.Prefix{}, errors.New("unsupported activity source prefix")
+	}
+	return prefix, nil
+}
+
+func accountActivitySourceGroup(secret string, userID int64, raw string, configured ...auditactivity.SourcePolicy) (string, error) {
+	prefix, err := parseActivityWirePrefix(raw)
+	if err != nil {
+		return "", err
 	}
 	key, policy := auditactivity.ControllerSourcePolicy(secret)
 	if len(configured) > 0 {
 		policy = configured[0]
 	}
-	return auditactivity.SourceGroup(key, userID, prefix.Addr().String(), true, policy)
+	return auditactivity.SourceGroupFromPrefix(hmac.New(sha256.New, key), userID, prefix, policy)
 }
 
 // The keyed digest preserves wire idempotency across source-policy changes

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -36,23 +35,12 @@ func (s *Server) acceptConnectionPresenceDelta(ctx context.Context, server *mode
 	if err != nil {
 		return nil, err
 	}
-	data, snapshot := routing.data, routing.snapshot
 	users := routing.usersByID
 	devices := routing.devicesByHash
 	inbounds := routing.inboundsByID
 	paths := routing.pathsByID
-	type accessPair struct{ inboundID, userID, pathID int64 }
-	allowed := map[accessPair]bool{}
-	for _, binding := range snapshot.InboundUserBindings() {
-		if binding.Enabled {
-			allowed[accessPair{inboundID: binding.InboundID, userID: binding.UserID}] = true
-		}
-	}
-	for _, binding := range snapshot.ProxyPathUserBindings() {
-		if binding.Enabled {
-			allowed[accessPair{inboundID: binding.InboundID, userID: binding.UserID, pathID: binding.ProxyPathID}] = true
-		}
-	}
+	allowed := routing.allowedAccessPairs()
+	accounting := routing.accountingLookup()
 	accepted := make([]model.ConnectionPresenceEvent, 0, len(delta.Events))
 	skipped := 0
 	skippedReason := ""
@@ -88,11 +76,15 @@ func (s *Server) acceptConnectionPresenceDelta(ctx context.Context, server *mode
 		}
 		if event.PathID > 0 {
 			path, ok := paths[event.PathID]
-			if !ok || !path.Enabled || path.InboundID != inbound.ID || !core.IsProxyPathAccountingLocation(server.ID, inbound.ID, path.ID, data.ProxyPaths, data.ProxyPathSteps, data.Inbounds) || !allowed[accessPair{inboundID: inbound.ID, userID: event.UserID, pathID: path.ID}] {
+			_, allowedPair := allowed[accessPair{inboundID: inbound.ID, userID: event.UserID, pathID: path.ID}]
+			if !ok || !path.Enabled || path.InboundID != inbound.ID || !accounting.isPathLocation(server.ID, path.ID) || !allowedPair {
 				continue
 			}
-		} else if inbound.ServerID != server.ID || core.ProxyPathRequiresAccountingPathID(inbound.ID, data.ProxyPaths, data.ProxyPathSteps, data.Inbounds) || !allowed[accessPair{inboundID: inbound.ID, userID: event.UserID}] {
-			continue
+		} else {
+			_, allowedPair := allowed[accessPair{inboundID: inbound.ID, userID: event.UserID}]
+			if inbound.ServerID != server.ID || accounting.requiresPathID[inbound.ID] || !allowedPair {
+				continue
+			}
 		}
 		report := model.ConnectionAuditReport{SourceIP: event.SourceIP}
 		s.enrichConnectionAuditReport(&report)

@@ -23,6 +23,9 @@ func (s *Store) CleanupAccountActivityPipeline(ctx context.Context, at time.Time
 	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_checkpoint WHERE rowid IN (SELECT rowid FROM account_activity_v1_checkpoint WHERE minute<? LIMIT 500)`, at.Unix()-180); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_baseline WHERE rowid IN (SELECT rowid FROM account_activity_v1_baseline WHERE day<? LIMIT 500)`, at.UTC().Truncate(24*time.Hour).Unix()-13*86400); err != nil {
+		return err
+	}
 	if err = reclaimActivityDirty(ctx, tx, at.Unix()); err != nil {
 		return err
 	}

@@ -76,6 +76,48 @@ func TestLogicalRetryAndNoveltyAtFirstSeen(t *testing.T) {
 		t.Fatal("candidate did not expire")
 	}
 }
+
+func TestConditionalNotModifiedAndNovelBurstExposure(t *testing.T) {
+	s, o, p := fixture()
+	if _, err := s.Observe(o, p); err != nil {
+		t.Fatal(err)
+	}
+	// HTTP 304 poll after RepeatInterval must not create a second logical update.
+	o304 := o
+	o304.At = o.At.Add(10 * time.Minute)
+	o304.ConditionalRequest = true
+	res, err := s.Observe(o304, p)
+	if err != nil || res.Logical || res.Reason != "conditional_not_modified" {
+		t.Fatalf("304 treated as logical update: %+v %v", res, err)
+	}
+	lo, hi, err := s.CandidateBounds(o304.At, p)
+	if err != nil || lo != 0 || hi != 0 {
+		t.Fatalf("304 triggered candidate: %d..%d %v", lo, hi, err)
+	}
+	// 3 total novel single-pulls stays below burst threshold; 4th triggers burst.
+	for i := 2; i <= 3; i++ {
+		next := o
+		next.At = o304.At.Add(time.Duration(i) * time.Second)
+		next.Source = fmt.Sprintf("source%d", i)
+		if _, err := s.Observe(next, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lo, hi, err = s.CandidateBounds(o304.At.Add(5*time.Second), p)
+	if err != nil || lo != 0 || hi != 0 {
+		t.Fatalf("3 single pulls unexpectedly triggered burst: %d..%d %v", lo, hi, err)
+	}
+	fourth := o
+	fourth.At = o304.At.Add(6 * time.Second)
+	fourth.Source = "source4"
+	if _, err := s.Observe(fourth, p); err != nil {
+		t.Fatal(err)
+	}
+	lo, hi, err = s.CandidateBounds(fourth.At, p)
+	if err != nil || lo != 4 || hi != 4 {
+		t.Fatalf("4 novel full fetches did not trigger burst: %d..%d %v", lo, hi, err)
+	}
+}
 func TestMissingHistoryFailureAndEpochAreNotNovel(t *testing.T) {
 	for _, mode := range []string{"history", "epoch", "token", "failure", "untrusted"} {
 		t.Run(mode, func(t *testing.T) {

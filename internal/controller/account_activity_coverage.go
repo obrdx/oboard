@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/store"
 )
 
@@ -15,6 +14,19 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 	routing, err := s.routingSnapshot(ctx)
 	if err != nil {
 		return err
+	}
+	accounting := routing.accountingLookup()
+	serverSupported := make(map[int64]bool, len(routing.data.Servers))
+	for i := range routing.data.Servers {
+		server := &routing.data.Servers[i]
+		hasCap := false
+		for _, capability := range server.KernelCapabilities {
+			if capability == "account_activity_v1" {
+				hasCap = true
+				break
+			}
+		}
+		serverSupported[server.ID] = hasCap && s.effectiveConnectionAuditEnabled(ctx, server)
 	}
 	type key struct {
 		user, node int64
@@ -34,33 +46,29 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 		if inbound.Protocol == "ssh" {
 			stream = "ssh"
 		}
-		for _, server := range routing.data.Servers {
-			location := server.ID == inbound.ServerID
-			if pair.pathID > 0 {
-				location = core.IsProxyPathAccountingLocation(server.ID, inbound.ID, pair.pathID, routing.data.ProxyPaths, routing.data.ProxyPathSteps, routing.data.Inbounds)
-			} else if core.ProxyPathRequiresAccountingPathID(inbound.ID, routing.data.ProxyPaths, routing.data.ProxyPathSteps, routing.data.Inbounds) {
-				continue
-			}
-			if !location {
-				continue
-			}
-			supported := false
-			for _, capability := range server.KernelCapabilities {
-				if capability == "account_activity_v1" {
-					supported = true
+		if pair.pathID > 0 {
+			for serverID := range accounting.pathServers[pair.pathID] {
+				k := key{pair.userID, serverID, stream}
+				if _, exists := expected[k]; !exists && len(expected) >= 131072 {
+					return store.ErrAccountActivityCapacity
 				}
+				expected[k] = serverSupported[serverID]
 			}
-			supported = supported && s.effectiveConnectionAuditEnabled(ctx, &server)
-			k := key{pair.userID, server.ID, stream}
-			if _, exists := expected[k]; !exists && len(expected) >= 16384 {
-				return store.ErrAccountActivityCapacity
-			}
-			expected[k] = supported
+			continue
 		}
+		if accounting.requiresPathID[inbound.ID] {
+			continue
+		}
+		k := key{pair.userID, inbound.ServerID, stream}
+		if _, exists := expected[k]; !exists && len(expected) >= 131072 {
+			return store.ErrAccountActivityCapacity
+		}
+		expected[k] = serverSupported[inbound.ServerID]
 	}
+	minuteUnix := now.Truncate(time.Minute).Unix()
 	rows := make([]store.AccountActivityExpected, 0, len(expected))
 	for k, supported := range expected {
-		rows = append(rows, store.AccountActivityExpected{AccountID: k.user, ServerID: k.node, StreamType: k.stream, MinuteUnix: now.Truncate(time.Minute).Unix(), CapabilitySupported: supported})
+		rows = append(rows, store.AccountActivityExpected{AccountID: k.user, ServerID: k.node, StreamType: k.stream, MinuteUnix: minuteUnix, CapabilitySupported: supported})
 	}
 	return s.store.SaveAccountActivityExpected(ctx, rows, now)
 }

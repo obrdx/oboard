@@ -18,6 +18,7 @@ func (s *Store) InitAccountAuditSchema(ctx context.Context) error {
  CREATE TABLE IF NOT EXISTS account_audit_snapshots (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, as_of TEXT NOT NULL, snapshot TEXT NOT NULL CHECK(length(snapshot)<=65536));
+ CREATE INDEX IF NOT EXISTS account_audit_snapshots_as_of ON account_audit_snapshots(as_of,user_id);
  CREATE TABLE IF NOT EXISTS account_audit_event_state (
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, risk_type TEXT NOT NULL,
  last_minute INTEGER NOT NULL, high_count INTEGER NOT NULL, low_count INTEGER NOT NULL,
@@ -29,6 +30,7 @@ func (s *Store) InitAccountAuditSchema(ctx context.Context) error {
  score INTEGER NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
  snapshot TEXT NOT NULL CHECK(length(snapshot)<=65536), UNIQUE(user_id,risk_type,cycle));
  CREATE INDEX IF NOT EXISTS account_audit_events_page ON account_audit_events(last_seen_at DESC,id DESC);
+ CREATE INDEX IF NOT EXISTS account_audit_events_user_id ON account_audit_events(user_id,id DESC);
  CREATE TABLE IF NOT EXISTS account_audit_dirty (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, revision INTEGER NOT NULL);
  `)
@@ -204,6 +206,83 @@ func (s *Store) MarkAccountAuditDirty(ctx context.Context, userID int64) (int64,
 	return revision, err
 }
 
+// QueueExpiredAccountAuditSnapshots finds up to limit snapshots whose as_of is
+// strictly older than cutoff using the indexed as_of column (without decoding
+// 64 KiB JSON blobs) and marks them dirty in one batched transaction.
+func (s *Store) QueueExpiredAccountAuditSnapshots(ctx context.Context, cutoff time.Time, afterUserID int64, limit int) (int64, error) {
+	if limit < 1 || limit > 256 {
+		limit = 64
+	}
+	stamp := cutoff.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	rows, err := s.db.QueryContext(ctx, `SELECT user_id FROM account_audit_snapshots WHERE as_of<? AND user_id>? ORDER BY user_id LIMIT ?`, stamp, afterUserID, limit)
+	if err != nil {
+		return afterUserID, err
+	}
+	userIDs := make([]int64, 0, limit)
+	for rows.Next() {
+		var uid int64
+		if err = rows.Scan(&uid); err != nil {
+			rows.Close()
+			return afterUserID, err
+		}
+		userIDs = append(userIDs, uid)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return afterUserID, err
+	}
+	rows.Close()
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginCountedTx(ctx, nil)
+	if err != nil {
+		return afterUserID, err
+	}
+	defer tx.Rollback()
+	for _, uid := range userIDs {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO account_audit_dirty(user_id,revision) VALUES (?,COALESCE((SELECT revision FROM account_audit_snapshots WHERE user_id=?),0)+1) ON CONFLICT(user_id) DO UPDATE SET revision=revision+1`, uid, uid); err != nil {
+			return afterUserID, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return afterUserID, err
+	}
+	if len(userIDs) < limit {
+		return 0, nil
+	}
+	return userIDs[len(userIDs)-1], nil
+}
+
+// CountPendingAccountAuditEvents counts open events whose effective review
+// status is pending without paginating or decoding snapshot JSON blobs.
+func (s *Store) CountPendingAccountAuditEvents(ctx context.Context) (int, error) {
+	var total int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_audit_events e LEFT JOIN account_audit_workflow w ON w.event_id=e.id WHERE e.status!='recovered' AND COALESCE(w.status,'pending')='pending'`).Scan(&total)
+	return total, err
+}
+
+// AccountBaselineEligible checks in one lightweight read whether userID is
+// active, not subscription-suspended, and has no open non-false-positive event
+// blocking baseline learning.
+func (s *Store) AccountBaselineEligible(ctx context.Context, userID int64) (bool, error) {
+	var status string
+	var suspended bool
+	if err := s.db.QueryRowContext(ctx, `SELECT u.status,COALESCE(sa.suspended,0) FROM users u LEFT JOIN subscription_access_states sa ON sa.user_id=u.id WHERE u.id=?`, userID).Scan(&status, &suspended); err != nil {
+		return false, err
+	}
+	if status != "active" || suspended {
+		return false, nil
+	}
+	var blocking int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM account_audit_events e LEFT JOIN account_audit_workflow w ON w.event_id=e.id WHERE e.user_id=? AND e.status!='recovered' AND COALESCE(w.status,'pending')!='false_positive' LIMIT 1`, userID).Scan(&blocking); err == nil {
+		return false, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	return true, nil
+}
+
 // SaveAccountAuditSnapshot atomically persists the result and event transitions.
 // Revisions are monotonic and completed UTC minutes, not reads, drive debounce.
 func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk.Snapshot, revision int64) error {
@@ -262,10 +341,14 @@ func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk
 	version := snapshot.Policy.Version + "/" + snapshot.Versions.Model + "/" + snapshot.Versions.Baseline + "/" + snapshot.Versions.Source
 	minute := snapshot.WindowEnd.Unix() / 60
 	trusted := true
-	for _, dimension := range []auditrisk.Dimension{snapshot.Quality.IdentityTrusted, snapshot.Quality.SourceUsable, snapshot.Quality.Deduplicated, snapshot.Quality.MeasurementValid, snapshot.Quality.TimeAligned, snapshot.Quality.Freshness, snapshot.Quality.CapabilitySupported} {
+	for _, dimension := range []auditrisk.Dimension{snapshot.Quality.IdentityTrusted, snapshot.Quality.SourceUsable, snapshot.Quality.Deduplicated, snapshot.Quality.MeasurementValid, snapshot.Quality.TimeAligned, snapshot.Quality.Freshness} {
 		trusted = trusted && dimension.State == auditrisk.Satisfied
 	}
-	complete := trusted && snapshot.Quality.CoverageComplete.State == auditrisk.Satisfied && snapshot.Quality.SourceSetComplete.State == auditrisk.Satisfied
+	// Missing capability on a subset of nodes widens Upper but cannot inflate a
+	// proven Lower >= 70 from healthy nodes; only completely unsupported fleets
+	// (Unsatisfied) cannot prove activity.
+	trusted = trusted && snapshot.Quality.CapabilitySupported.State != auditrisk.Unsatisfied
+	complete := trusted && snapshot.Quality.CapabilitySupported.State == auditrisk.Satisfied && snapshot.Quality.CoverageComplete.State == auditrisk.Satisfied && snapshot.Quality.SourceSetComplete.State == auditrisk.Satisfied
 	for _, risk := range []struct {
 		name  string
 		score *auditrisk.Score
@@ -326,15 +409,15 @@ func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO account_audit_workflow(event_id) SELECT id FROM account_audit_events WHERE user_id=? AND risk_type=? AND cycle=?`, snapshot.AccountID, risk.name, cycle); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE account_audit_workflow SET revision=revision+1 WHERE event_id IN (SELECT id FROM account_audit_events WHERE user_id=? AND risk_type=? AND cycle=?)`, snapshot.AccountID, risk.name, cycle); err != nil {
-				return err
-			}
 			status := "pending"
 			if low >= 10 {
 				status = "recovered"
 				active = 0
 				high = 0
 				low = 0
+				if _, err := tx.ExecContext(ctx, `UPDATE account_audit_workflow SET revision=revision+1 WHERE event_id IN (SELECT id FROM account_audit_events WHERE user_id=? AND risk_type=? AND cycle=?)`, snapshot.AccountID, risk.name, cycle); err != nil {
+					return err
+				}
 			}
 			var value any
 			if risk.score != nil {
@@ -354,7 +437,7 @@ func (s *Store) SaveAccountAuditSnapshot(ctx context.Context, snapshot auditrisk
 				return err
 			}
 		}
-		if active == 0 {
+		if active == 0 && cycle > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE account_audit_notifications SET status='cancelled',lease_token=lease_token+1 WHERE event_id IN (SELECT id FROM account_audit_events WHERE user_id=? AND risk_type=? AND cycle=?) AND status IN ('pending','leased')`, snapshot.AccountID, risk.name, cycle); err != nil {
 				return err
 			}

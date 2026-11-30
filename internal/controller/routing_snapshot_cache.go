@@ -57,6 +57,51 @@ type routingSnapshot struct {
 	// once per revision instead of once per server.
 	projectionOnce sync.Once
 	projection     runtimeProjectionInputs
+
+	// accountingOnce caches proxy-path accounting location answers once per
+	// routing revision so activity/presence/audit hot loops stay O(1).
+	accountingOnce  sync.Once
+	accountingIndex routingAccountingIndex
+}
+
+type routingAccountingIndex struct {
+	requiresPathID map[int64]bool
+	pathServers    map[int64]map[int64]bool
+}
+
+func (idx routingAccountingIndex) isPathLocation(serverID, pathID int64) bool {
+	servers := idx.pathServers[pathID]
+	return servers != nil && servers[serverID]
+}
+
+func (r *routingSnapshot) accountingLookup() routingAccountingIndex {
+	r.accountingOnce.Do(func() {
+		idx := routingAccountingIndex{
+			requiresPathID: make(map[int64]bool, len(r.data.Inbounds)),
+			pathServers:    make(map[int64]map[int64]bool, len(r.data.ProxyPaths)),
+		}
+		for _, inbound := range r.data.Inbounds {
+			if core.ProxyPathRequiresAccountingPathID(inbound.ID, r.data.ProxyPaths, r.data.ProxyPathSteps, r.data.Inbounds) {
+				idx.requiresPathID[inbound.ID] = true
+			}
+		}
+		for _, path := range r.data.ProxyPaths {
+			var servers map[int64]bool
+			for _, server := range r.data.Servers {
+				if core.IsProxyPathAccountingLocation(server.ID, path.InboundID, path.ID, r.data.ProxyPaths, r.data.ProxyPathSteps, r.data.Inbounds) {
+					if servers == nil {
+						servers = make(map[int64]bool, 2)
+					}
+					servers[server.ID] = true
+				}
+			}
+			if servers != nil {
+				idx.pathServers[path.ID] = servers
+			}
+		}
+		r.accountingIndex = idx
+	})
+	return r.accountingIndex
 }
 
 // runtimeProjectionInputs is the server-independent part of a runtime-user

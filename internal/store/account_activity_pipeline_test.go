@@ -290,6 +290,25 @@ func TestAccountActivityPipelineBaselineBoundedAndExcluded(t *testing.T) {
 	if err != nil || changed.Ready {
 		t.Fatalf("epoch reused baseline: %+v %v", changed, err)
 	}
+	// Minor policy revision changes preserve learned baseline histograms.
+	sameEpoch, err := s.LoadAccountActivityBaseline(ctx, 7, at, "account-risk-policy-v1:99", "v1")
+	if err != nil || !sameEpoch.Ready || sameEpoch.Q95 != 2 {
+		t.Fatalf("policy tweak wiped baseline: %+v %v", sameEpoch, err)
+	}
+	// Quiet minutes above static ActivitySources.Start (e.g. 5 sources) are learned
+	// once outside the earlier 24h investigation exclusion window.
+	afterExclusion := at.Add(48 * time.Hour)
+	highQuiet := snapshot
+	for i := range highQuiet.Features.Activity {
+		highQuiet.Features.Activity[i] = auditrisk.Minute{Start: afterExclusion.Add(time.Duration(i-32) * time.Minute), Sources: auditrisk.CountRange{Lower: 5, Upper: 5}}
+	}
+	if err := s.RecordAccountActivityBaseline(ctx, highQuiet, afterExclusion); err != nil {
+		t.Fatal(err)
+	}
+	learned, err := s.LoadAccountActivityBaseline(ctx, 7, afterExclusion, p.Version, "v1")
+	if err != nil || !learned.Ready || learned.Q95 != 5 {
+		t.Fatalf("baseline truncated above static Start: %+v %v", learned, err)
+	}
 }
 func BenchmarkAccountActivityFeatureRead(b *testing.B) {
 	s := activityPipelineStore(b, ":memory:")
@@ -334,5 +353,33 @@ func TestAccountActivityPipelineConcurrentReceipt(t *testing.T) {
 	var bytes int64
 	if err := s.db.QueryRow(`SELECT bytes FROM account_activity_v1_source`).Scan(&bytes); err != nil || bytes != 16384 {
 		t.Fatalf("duplicate cumulative bytes: %d %v", bytes, err)
+	}
+}
+
+func TestAccountActivitySourcePreviousSchemaMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy-source.sqlite")
+	rawDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Real previous schema: account_activity_v1_source without cluster/family columns.
+	if _, err := rawDB.ExecContext(ctx, `
+		CREATE TABLE account_activity_v1_source(account INTEGER NOT NULL,minute INTEGER NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,bytes INTEGER NOT NULL,bits INTEGER NOT NULL,PRIMARY KEY(account,minute,version,source));
+		INSERT INTO account_activity_v1_source VALUES(7,1800000000,'v1','0000000000000000000000000000000000000000000000000000000000000001',16384,7);
+	`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	s := activityPipelineStore(t, path)
+	// Re-running init must be idempotent.
+	if err := s.InitAccountActivityPipelineSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.LoadAccountActivitySources(ctx, 7, time.Unix(1800000000, 0).UTC(), "v1")
+	if err != nil || len(rows) != 1 || rows[0].Bytes != 16384 || rows[0].NetworkCluster != "" || rows[0].AddressFamily != 0 {
+		t.Fatalf("previous-state rows lost or malformed: %+v %v", rows, err)
 	}
 }

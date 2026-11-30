@@ -9,6 +9,11 @@ import (
 const MaxSources = 32
 const MaxUpdateKeys = 64
 
+// NovelBurstThreshold is the minimum number of distinct fresh novel sources
+// performing full (non-304) subscription downloads within CandidateLifetime
+// before single-pull sources count toward exposure even without a 5-60m repeat.
+const NovelBurstThreshold = 4
+
 type Novelty string
 
 const (
@@ -78,6 +83,7 @@ type SubscriptionObservation struct {
 	IdentityTrusted       bool
 	SourceUsable          bool
 	HistoryComplete       bool
+	ConditionalRequest    bool
 }
 
 type UpdateResult struct {
@@ -132,6 +138,14 @@ func (s *SubscriptionState) Observe(o SubscriptionObservation, p SubscriptionPol
 		s.HistoryUnknownUntil = o.At.Add(p.History)
 		return UpdateResult{Novelty: NoveltyUnknown, Reason: "source_unusable"}, nil
 	}
+	if o.ConditionalRequest {
+		if seen, ok := s.Seen[o.Source]; ok {
+			seen.LastSeen = o.At
+			s.Seen[o.Source] = seen
+			return UpdateResult{Novelty: seen.NoveltyAtFirstSeen, Reason: "conditional_not_modified"}, nil
+		}
+		return UpdateResult{Novelty: Known, Reason: "conditional_not_modified"}, nil
+	}
 	key := UpdateKey{o.Source, o.Representation, o.ConfigurationRevision}
 	for _, u := range s.Updates {
 		if u.Key == key {
@@ -174,8 +188,21 @@ func (s *SubscriptionState) Observe(o SubscriptionObservation, p SubscriptionPol
 	return UpdateResult{Logical: true, Novelty: seen.NoveltyAtFirstSeen}, nil
 }
 
+// QualifiesNovelExposure reports whether a seen source is an active novel
+// candidate at asOf. Callers with full state should prefer CandidateBounds.
+func QualifiesNovelExposure(seen SeenSource, asOf time.Time, p SubscriptionPolicy) bool {
+	if asOf.Sub(seen.FirstSeen) >= p.CandidateLifetime {
+		return false
+	}
+	return !seen.SecondUpdate.IsZero()
+}
+
 // CandidateBounds propagates unknown novelty rather than treating unknown
 // history as either all new or all familiar. Saturation is at source capacity.
+// When capacity is intact and at least NovelBurstThreshold distinct novel
+// sources complete full subscription fetches inside CandidateLifetime, single-
+// pull novel sources are included so leaked links imported by clients with long
+// (6-24h) refresh intervals are still detected.
 func (s *SubscriptionState) CandidateBounds(asOf time.Time, p SubscriptionPolicy) (int, int, error) {
 	if err := p.Validate(); err != nil {
 		return 0, 0, err
@@ -184,8 +211,18 @@ func (s *SubscriptionState) CandidateBounds(asOf time.Time, p SubscriptionPolicy
 		return 0, 0, errors.New("event_requires_ordered_replay")
 	}
 	lo, hi := 0, 0
+	freshNovel := 0
+	freshUnknown := 0
 	for _, seen := range s.Seen {
-		if asOf.Sub(seen.FirstSeen) >= p.CandidateLifetime || seen.SecondUpdate.IsZero() {
+		if asOf.Sub(seen.FirstSeen) >= p.CandidateLifetime {
+			continue
+		}
+		if seen.NoveltyAtFirstSeen == Novel {
+			freshNovel++
+		} else if seen.NoveltyAtFirstSeen == NoveltyUnknown {
+			freshUnknown++
+		}
+		if seen.SecondUpdate.IsZero() {
 			continue
 		}
 		if seen.NoveltyAtFirstSeen == Novel {
@@ -193,6 +230,14 @@ func (s *SubscriptionState) CandidateBounds(asOf time.Time, p SubscriptionPolicy
 			hi++
 		} else if seen.NoveltyAtFirstSeen == NoveltyUnknown {
 			hi++
+		}
+	}
+	if !s.CapacityLimited && freshNovel >= NovelBurstThreshold {
+		if freshNovel > lo {
+			lo = freshNovel
+		}
+		if freshNovel+freshUnknown > hi {
+			hi = freshNovel + freshUnknown
 		}
 	}
 	if s.CapacityLimited && asOf.Before(s.HistoryUnknownUntil) {

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"net/netip"
 )
 
@@ -61,17 +62,57 @@ func SourceGroup(key []byte, accountID int64, raw string, trusted bool, p Source
 	if address.Is4() {
 		bits = p.IPv4Bits
 	}
-	prefix := netip.PrefixFrom(address, bits).Masked().String()
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte("oboard-account-source\x00"))
+	prefix := netip.PrefixFrom(address, bits).Masked()
+	return SourceGroupFromPrefix(hmac.New(sha256.New, key), accountID, prefix, p)
+}
+
+// SourceGroupFromPrefix hashes an already validated and masked network prefix
+// using a caller-owned HMAC-SHA256 hasher (which is reset before use), avoiding
+// per-item HMAC allocations and redundant IP parse/format round-trips on batch ingest.
+func SourceGroupFromPrefix(h hash.Hash, accountID int64, prefix netip.Prefix, p SourcePolicy) (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	if h == nil || accountID <= 0 || !prefix.IsValid() {
+		return "", errors.New("invalid source key or account")
+	}
+	address := prefix.Addr().Unmap()
+	if !address.IsGlobalUnicast() || address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() {
+		return "", errors.New("source_unusable")
+	}
+	bits := p.IPv6Bits
+	if address.Is4() {
+		bits = p.IPv4Bits
+	}
+	masked := prefix
+	if prefix.Bits() != bits || prefix.Masked() != prefix {
+		masked = netip.PrefixFrom(address, bits).Masked()
+	}
+	return hashAccountScopedToken(h, "oboard-account-source\x00", accountID, p.Version, p.Epoch, masked.String()), nil
+}
+
+// SourceClusterDigest returns an account-scoped blinded digest for a coarse
+// network cluster (for example an offline GeoIP country/province/ISP tuple),
+// never persisting raw ISP or location strings.
+func SourceClusterDigest(h hash.Hash, accountID int64, cluster string, p SourcePolicy) string {
+	if h == nil || accountID <= 0 || cluster == "" {
+		return ""
+	}
+	return hashAccountScopedToken(h, "oboard-account-cluster\x00", accountID, p.Version, p.Epoch, cluster)
+}
+
+func hashAccountScopedToken(h hash.Hash, domain string, accountID int64, version, epoch, value string) string {
+	h.Reset()
+	h.Write([]byte(domain))
 	var id [8]byte
 	binary.BigEndian.PutUint64(id[:], uint64(accountID))
 	h.Write(id[:])
-	for _, v := range []string{p.Version, p.Epoch, prefix} {
-		var size [4]byte
+	var size [4]byte
+	for _, v := range [3]string{version, epoch, value} {
 		binary.BigEndian.PutUint32(size[:], uint32(len(v)))
 		h.Write(size[:])
 		h.Write([]byte(v))
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0]))
 }

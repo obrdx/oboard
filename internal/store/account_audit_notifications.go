@@ -23,6 +23,7 @@ func initAccountAuditWorkflow(ctx context.Context, tx interface {
  status TEXT NOT NULL DEFAULT 'pending', lease_token INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL, UNIQUE(event_id,revision));
  CREATE INDEX IF NOT EXISTS account_audit_notification_queue ON account_audit_notifications(status,lease_until,id);
+ CREATE INDEX IF NOT EXISTS account_audit_notifications_cleanup ON account_audit_notifications(status,created_at);
  CREATE TABLE IF NOT EXISTS account_audit_actions (
  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES account_audit_events(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL,
@@ -45,6 +46,14 @@ type AccountAuditNotification struct {
 func (s *Store) ClaimAccountAuditNotifications(ctx context.Context, now time.Time, limit int) ([]AccountAuditNotification, error) {
 	if now.IsZero() || limit < 1 || limit > 100 {
 		return nil, errors.New("invalid notification claim")
+	}
+	// Fast read-only probe avoids acquiring the serialized core writer lock on
+	// every 2-second worker tick when no pending notifications exist.
+	var hasCandidate int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM account_audit_notifications WHERE status='pending' OR (status='leased' AND lease_until<=?) LIMIT 1`, now.Unix()).Scan(&hasCandidate); errors.Is(err, sql.ErrNoRows) {
+		return []AccountAuditNotification{}, nil
+	} else if err != nil {
+		return nil, err
 	}
 	rows, err := s.db.WriteQueryContext(ctx, `UPDATE account_audit_notifications SET status='leased',lease_token=lease_token+1,lease_until=? WHERE id IN (
  SELECT n.id FROM account_audit_notifications n JOIN account_audit_workflow w ON w.event_id=n.event_id
