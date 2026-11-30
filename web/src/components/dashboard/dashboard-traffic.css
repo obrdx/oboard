@@ -168,9 +168,17 @@
 .dash-live-stats em.is-host { height: 0; border-top: 2px dashed var(--muted); border-radius: 0; }
 .dash-live-waiting { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
 
+/* Rows share the list's columns through subgrid, so every bar starts and ends at the same
+   x position no matter how wide one row's value text is. */
+.dash-user-rank {
+  grid-template-columns: minmax(0, 1fr) minmax(56px, 0.8fr) max-content;
+  column-gap: 12px;
+}
+.dash-user-rank > li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .dash-user-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(56px, 0.8fr) minmax(76px, max-content);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   gap: 12px;
   min-height: 48px;
 }
@@ -192,7 +200,7 @@
 .dash-share-meta { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 560px) {
-  .dash-user-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dash-user-rank { grid-template-columns: minmax(0, 1fr) max-content; }
   .dash-user-bar { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
