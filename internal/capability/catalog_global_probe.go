@@ -40,15 +40,15 @@ func globalProbeDescriptors(id, text, boolean map[string]any) []Descriptor {
 		"address_family": proxyPathAddressFamilySchema(),
 	})
 	selection := map[string]any{
-		"run_id": id, "rank": map[string]any{"type": "integer", "minimum": 1, "maximum": 3}, "request_id": text,
+		"run_id": id, "rank": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "request_id": text,
 		"entry_inbound_id": integer, "defaults": hop, "hops": map[string]any{"type": "array", "maxItems": 6, "items": hop},
 		"name": map[string]any{"type": "string", "maxLength": 128}, "enabled": boolean,
 		"exit_region_mode": map[string]any{"type": "string", "enum": []string{"", "auto", "manual"}}, "exit_region_code": map[string]any{"type": "string", "maxLength": 2},
 	}
 	descriptions := map[string]string{
 		"list":         "列出授权范围内最近的一次性全球拨测（Ping、路由追踪、最优路径）及状态，不含结果",
-		"get":          "读取一次全球拨测：逐服务器的 Ping 摘要或路由追踪（每跳一个地址、最佳 RTT 与 ASN 归属），最优路径的前 3 条路径、每段延迟与最优路径各段路由。只保存结果，不保存逐包采样与测量矩阵",
-		"run":          "发起一次性全球拨测。ping/trace：从全部或选定服务器测量公网 target；best_path：从 source_server_id 出发，destination 为服务器或公网 IP/域名，在候选服务器中用 ICMP 测量并找出经过至多 max_relays（默认 3，1-5）个中转的最低延迟路径，每多一个中转加 relay_penalty_ms（默认 2）。返回运行 ID，结果随后用 global_probes.get 读取",
+		"get":          "读取一次全球拨测：逐服务器的 Ping 摘要（intercepted 表示疑似透明代理）或路由追踪（每跳一个地址、最佳 RTT 与 ASN 归属），最优路径的前 3 条路径、每段延迟与最优路径各段路由。只保存结果，不保存逐包采样与测量矩阵",
+		"run":          "发起一次性全球拨测。ping/trace：从全部或选定服务器测量公网 target；best_path：从 source_server_id 出发，destination 为服务器或公网 IP/域名，在候选服务器中用 ICMP 测量并给出经过至多 max_relays（默认 3，1-5）个中转的全部可达路径（最多 100 条，按得分排序，每多一个中转加 relay_penalty_ms，默认 2），每条带 tier：excellent 接近最优、good 快于直连、fair 慢于直连。Agent 支持 network_ping_intercept_v1 时每个目标额外做透明代理检测（TTL 1 的 ICMP 回显、TCP 时连接随机关闭端口），主控再比对服务器之间的双向延迟；被代理拦截的测量会被丢弃，相关服务器列入 untrusted，出发服务器被拦截时整次拨测失败。Ping 结果中 status=intercepted 表示回应不是来自目标。返回运行 ID，结果随后用 global_probes.get 读取",
 		"cancel":       "取消一次进行中的全球拨测；已测得的服务器结果保留",
 		"path_preview": "把最优路径结果中的第 rank 条路径转换为代理路径草稿并预演校验：返回入口与各跳可选入站、topology_write_input 与影响。创建请把 topology_write_input 作为 topology.write 提交 Changeset；不写入任何数据",
 	}

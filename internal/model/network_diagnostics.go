@@ -287,6 +287,10 @@ const (
 const (
 	AgentTaskTypeNetworkPingBatch   = "probe_network_ping_batch"
 	AgentCapabilityNetworkPingBatch = "network_ping_batch_v1"
+	// AgentCapabilityNetworkPingIntercept is advertised by Agents that accept
+	// detect_interception and canary_port on a batch ping and report a target
+	// answered by a local or transparent proxy instead of the real host.
+	AgentCapabilityNetworkPingIntercept = "network_ping_intercept_v1"
 
 	PingBatchModeICMP = "icmp"
 	PingBatchModeTCP  = "tcp"
@@ -314,6 +318,11 @@ type NetworkPingBatchTaskPayload struct {
 	IntervalMS int                      `json:"interval_ms"`
 	TimeoutMS  int                      `json:"timeout_ms"`
 	Targets    []NetworkPingBatchTarget `json:"targets"`
+	// DetectInterception adds one check per answering target: an ICMP echo
+	// with TTL 1 (a remote host can never answer it), or for TCP a connect to
+	// CanaryPort (a closed port a transparent proxy still accepts).
+	DetectInterception bool `json:"detect_interception,omitempty"`
+	CanaryPort         int  `json:"canary_port,omitempty"`
 }
 
 // NetworkPingBatchItem is one target's summary. Code/Error are set when the
@@ -330,8 +339,11 @@ type NetworkPingBatchItem struct {
 	MinRTTMS    float64 `json:"min_rtt_ms"`
 	AvgRTTMS    float64 `json:"avg_rtt_ms"`
 	MaxRTTMS    float64 `json:"max_rtt_ms"`
-	Code        string  `json:"code,omitempty"`
-	Error       string  `json:"error,omitempty"`
+	// Intercepted is true when the interception check showed the answers did
+	// not come from the real target; the RTT figures are then meaningless.
+	Intercepted bool   `json:"intercepted,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type NetworkPingBatchResult struct {

@@ -136,7 +136,9 @@
         "target": "198.51.100.7",
         "port": 8443
       }
-    ]
+    ],
+    "detect_interception": true,
+    "canary_port": 51234
   },
   "probe_network_tcp": {
     "protocol_version": 1,
@@ -301,7 +303,8 @@
         "loss_percent": 0,
         "min_rtt_ms": 10.5,
         "avg_rtt_ms": 11,
-        "max_rtt_ms": 12
+        "max_rtt_ms": 12,
+        "intercepted": true
       },
       {
         "id": "s12",

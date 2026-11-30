@@ -1,7 +1,7 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, Sparkles, Square, Waypoints } from "lucide-react"
+import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, ShieldAlert, Sparkles, Square, Waypoints } from "lucide-react"
 import { useRegisterPageRefresh } from "../../page-refresh-context"
 import { Dialog } from "../ui/dialog"
 import { FormField } from "../ui/form-field"
@@ -17,12 +17,14 @@ type ProbeRequest = { kind: Kind; target?: string; ip_family?: string; mode?: st
 type ServerResult = { server_id: number; server_name: string; status: string; error?: string; result?: any; finished_at: string }
 export type GlobalProbeRun = { id: number; kind: Kind; request: ProbeRequest; status: string; error?: string; progress: { done: number; total: number }; result?: any; server_ids: number[]; requested_by: string; created_at: string; finished_at?: string; server_results?: ServerResult[] }
 type TraceHop = { hop: number; address?: string; rtt_ms?: number; timeout: boolean; asn?: string; owner?: string; isp?: string; country?: string; province?: string; city?: string; source?: string }
-type TraceSummary = { target: string; resolved_ip?: string; reached: boolean; truncated: boolean; hops: TraceHop[]; asn_path?: string[] }
+type TraceSummary = { target: string; resolved_ip?: string; reached: boolean; truncated: boolean; hops: TraceHop[]; asn_path?: string[]; intercepted?: boolean }
 type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string }
 type PathLeg = { from: number; to: number; avg_rtt_ms: number; loss_percent: number }
-type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathLeg[]; total_ms: number; score: number; relays: number; improvement_ms?: number }
+type Tier = "excellent" | "good" | "fair"
+type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathLeg[]; total_ms: number; score: number; relays: number; improvement_ms?: number; tier?: Tier }
+type Excluded = { server_id: number; name: string; reason: string }
 type PathTrace = { leg: number; server_id: number; status: string; error?: string; trace?: TraceSummary }
-type BestPathResult = { family: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: { server_id: number; name: string; reason: string }[]; measured_at: string }
+type BestPathResult = { family: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: Excluded[]; untrusted?: Excluded[]; unreachable?: Excluded[]; route_limit?: number; measured_at: string }
 
 const kindMeta: Record<Kind, { title: string; description: string; icon: typeof Activity }> = {
   ping: { title: "Ping", description: "多台服务器同时测到目标的延迟与丢包", icon: Activity },
@@ -31,7 +33,9 @@ const kindMeta: Record<Kind, { title: string; description: string; icon: typeof 
 }
 const runStatusText: Record<string, string> = { running: "进行中", completed: "已完成", partial: "部分完成", failed: "失败", cancelled: "已取消" }
 const runStatusTone: Record<string, string> = { completed: "online", partial: "warning", failed: "offline" }
-const serverStatusText: Record<string, string> = { ok: "完成", failed: "失败", offline: "服务器离线", unsupported: "需要更新 Agent", busy: "诊断繁忙", timeout: "超时", cancelled: "已取消" }
+const serverStatusText: Record<string, string> = { ok: "完成", failed: "失败", offline: "服务器离线", unsupported: "需要更新 Agent", busy: "诊断繁忙", timeout: "超时", cancelled: "已取消", intercepted: "疑似透明代理" }
+const tierText: Record<Tier, string> = { excellent: "优", good: "良", fair: "一般" }
+const tierHint: Record<Tier, string> = { excellent: "接近最优", good: "快于直连", fair: "慢于直连" }
 const familyText: Record<string, string> = { auto: "自动", ipv4: "IPv4", ipv6: "IPv6" }
 const protocolText: Record<string, string> = { shadowsocks: "Shadowsocks", vless: "VLESS Reality", mieru: "Mieru", socks: "SOCKS5" }
 const date = (value?: string) => value ? new Date(value).toLocaleString() : "—"
@@ -345,17 +349,19 @@ function PingResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Map
   const rows = run.server_results || []
   const measured = rows.filter(row => row.status === "ok" && row.result?.received > 0).sort((a, b) => a.result.avg_rtt_ms - b.result.avg_rtt_ms)
   const silent = rows.filter(row => row.status === "ok" && !(row.result?.received > 0))
-  const failed = rows.filter(row => row.status !== "ok")
+  const intercepted = rows.filter(row => row.status === "intercepted")
+  const failed = rows.filter(row => row.status !== "ok" && row.status !== "intercepted")
   if (!rows.length) return <p className="muted">{run.status === "running" ? "等待服务器返回结果…" : "没有结果。"}</p>
   const max = Math.max(...measured.map(row => row.result.max_rtt_ms || row.result.avg_rtt_ms), 1)
   const median = measured.length ? measured[Math.floor((measured.length - 1) / 2)].result.avg_rtt_ms : undefined
   const lossy = measured.filter(row => row.result.loss_percent > 0).length + silent.length
+  const unchecked = rows.filter(row => row.result && row.status !== "intercepted" && row.result.interception_checked === false).length
   return <div className="gp-section">
     <div className="gp-stats">
-      <Stat label="有回应" value={`${measured.length}/${rows.length}`} hint={failed.length ? `${failed.length} 台未完成` : undefined} />
+      <Stat label="有效回应" value={`${measured.length}/${rows.length}`} hint={failed.length ? `${failed.length} 台未完成` : undefined} />
       <Stat label="最快" value={measured[0] ? ms(measured[0].result.avg_rtt_ms) : "—"} hint={measured[0]?.server_name} tone={measured[0] ? tone(measured[0].result.avg_rtt_ms) : undefined} />
       <Stat label="中位数" value={ms(median)} />
-      <Stat label="有丢包" value={`${lossy} 台`} tone={lossy ? "fair" : "good"} />
+      {intercepted.length > 0 ? <Stat label="疑似透明代理" value={`${intercepted.length} 台`} hint="已排除，不参与统计" tone="slow" /> : <Stat label="有丢包" value={`${lossy} 台`} tone={lossy ? "fair" : "good"} />}
     </div>
     <ol className="gp-ping-list" aria-label="Ping 结果">
       {measured.map(row => { const r = row.result; return <li key={row.server_id}>
@@ -373,12 +379,18 @@ function PingResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Map
         <div className="gp-ping-value"><strong>无回应</strong></div>
         <div className="gp-ping-loss"><span className="probe-task-badge offline">丢包 100%</span></div>
       </li>)}
+      {intercepted.map(row => <li key={row.server_id} className="is-flagged">
+        <div className="gp-ping-name"><ServerName id={row.server_id} name={row.server_name} serverByID={serverByID} /><small className="muted">{row.result?.resolved_ip}</small></div>
+        <div className="gp-ping-reason">回应不是来自目标，测得的 {ms(row.result?.avg_rtt_ms)} 不可信</div>
+        <div className="gp-ping-loss"><span className="probe-task-badge offline">疑似透明代理</span></div>
+      </li>)}
       {failed.map(row => <li key={row.server_id} className="is-muted">
         <div className="gp-ping-name"><ServerName id={row.server_id} name={row.server_name} serverByID={serverByID} /></div>
         <div className="gp-ping-reason">{row.error || serverStatusText[row.status] || row.status}</div>
         <div className="gp-ping-loss"><span className="probe-task-badge">{serverStatusText[row.status] || row.status}</span></div>
       </li>)}
     </ol>
+    {unchecked > 0 && <p className="muted gp-note">{unchecked} 台服务器的 Agent 版本较旧，未做透明代理检测，结果可能来自代理。</p>}
   </div>
 }
 
@@ -404,7 +416,8 @@ function TraceResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Ma
   const rows = run.server_results || []
   const groups = (run.result?.route_groups || []) as { asn_path: string[]; server_ids: number[]; reached: number }[]
   const byServer = new Map(rows.map(row => [row.server_id, row]))
-  const failed = rows.filter(row => row.status !== "ok")
+  const failed = rows.filter(row => row.status !== "ok" && row.status !== "intercepted")
+  const intercepted = rows.filter(row => row.status === "intercepted")
   if (!rows.length) return <p className="muted">{run.status === "running" ? "等待服务器返回结果…" : "没有结果。"}</p>
   const ok = rows.filter(row => row.status === "ok")
   const shownGroups = groups.length ? groups : ok.length ? [{ asn_path: [], server_ids: ok.map(row => row.server_id), reached: 0 }] : []
@@ -427,8 +440,16 @@ function TraceResults({ run, serverByID }: { run: GlobalProbeRun; serverByID: Ma
         </details>
       })}</div>
     </section>)}
+    {intercepted.length > 0 && <UntrustedCard title="疑似透明代理，已排除" items={intercepted.map(row => ({ server_id: row.server_id, name: row.server_name, reason: row.error || "第一跳就是目标" }))} serverByID={serverByID} />}
     {failed.length > 0 && <p className="muted">未完成：{failed.map(row => `${row.server_name}（${row.error || serverStatusText[row.status] || row.status}）`).join("、")}</p>}
   </div>
+}
+
+function UntrustedCard({ title, items, serverByID }: { title: string; items: Excluded[]; serverByID: Map<number, Server> }) {
+  return <section className="gp-card gp-untrusted" aria-label={title}>
+    <header className="gp-card-head"><ShieldAlert size={16} aria-hidden="true" /><strong>{title}</strong><small className="muted">这些服务器的出口经过本地或上游代理，探测得到的是代理的回应而不是目标的，不能作为出口或中转。</small></header>
+    <ul>{items.map(item => <li key={item.server_id}><ServerName id={item.server_id} name={item.name} serverByID={serverByID} /><small className="muted">{item.reason}</small></li>)}</ul>
+  </section>
 }
 
 function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<number, Server> }) {
@@ -446,19 +467,34 @@ function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<nu
   </ol>
 }
 
+function RouteChain({ route }: { route: PathRoute }) {
+  return <span className="gp-chain">{route.nodes.map((node, index) => <span key={index} className="gp-chain-step">
+    {index > 0 && <span className={`gp-chain-leg ${tone(route.legs[index - 1].avg_rtt_ms)}`}>{Math.round(route.legs[index - 1].avg_rtt_ms)}<ChevronRight size={11} aria-hidden="true" /></span>}
+    <span className="gp-chain-node">{node.name}</span>
+  </span>)}</span>
+}
+
 function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: GlobalProbeRun; serverByID: Map<number, Server>; canManage: boolean; onCreatePath: (rank: number) => void }) {
   const result = run.result as BestPathResult | undefined
+  const [filter, setFilter] = useState<"all" | Tier>("all")
   if (!result) return run.status === "running" ? <div className="gp-waiting"><Loader2 size={18} className="spin" aria-hidden="true" /><p>正在测量候选与中转…</p><small className="muted">{run.progress.done}/{run.progress.total || "…"} 项任务已完成</small></div> : <p className="muted">{run.error || "没有结果。"}</p>
   const best = result.routes[0]
   const direct = result.direct && result.direct.loss_percent < 100 ? result.direct.avg_ms : undefined
   const gain = best && direct !== undefined && !best.direct ? direct - best.total_ms : undefined
+  const counts = { excellent: 0, good: 0, fair: 0 } as Record<Tier, number>
+  result.routes.forEach(route => { if (route.tier) counts[route.tier]++ })
+  const listed = result.routes.filter(route => filter === "all" || route.tier === filter)
+  const untrusted = result.untrusted || []
+  const unreachable = result.unreachable || []
   return <div className="gp-section">
+    {run.status === "failed" && run.error && <p className="danger-text" role="alert">{run.error}</p>}
     {best && <div className="gp-hero">
       <div><span>最优路线</span><strong>{ms(best.total_ms)}</strong><small className="muted">{best.direct ? "直连最快" : `经 ${best.relays} 个中转`}</small></div>
       <div><span>直连</span><strong>{direct !== undefined ? ms(direct) : "不可达"}</strong><small className="muted">{result.direct?.loss_percent ? `丢包 ${loss(result.direct.loss_percent)}` : "无丢包"}</small></div>
       <div><span>提升</span><strong className={gain && gain > 0 ? "gp-tone good" : ""}>{gain !== undefined ? (gain > 0 ? `−${ms(gain)}` : "—") : "—"}</strong><small className="muted">{gain && gain > 0 && direct ? `快 ${Math.round(gain / direct * 100)}%` : "没有更快的中转"}</small></div>
     </div>}
-    <div className="gp-routes">{result.routes.map(route => <section key={route.rank} className={`gp-card gp-route${route.rank === 1 ? " is-best" : ""}`} aria-label={`第 ${route.rank} 条路径`}>
+    {untrusted.length > 0 && <UntrustedCard title={`${untrusted.length} 台服务器的出口疑似透明代理，已排除`} items={untrusted} serverByID={serverByID} />}
+    {best && <div className="gp-routes">{result.routes.slice(0, 3).map(route => <section key={route.rank} className={`gp-card gp-route${route.rank === 1 ? " is-best" : ""}`} aria-label={`第 ${route.rank} 条路径`}>
       <header className="gp-card-head">
         <span className="gp-rank">{route.rank}</span>
         <strong>{route.direct ? "直连" : `经 ${route.relays} 个中转`}</strong>
@@ -467,18 +503,37 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
         <button type="button" className={`${route.rank === 1 ? "primary" : "ghost"} gp-push`} disabled={!canManage} onClick={() => onCreatePath(route.rank)}><RouteIcon size={14} aria-hidden="true" />创建代理路径</button>
       </header>
       <PathStrip route={route} serverByID={serverByID} />
-    </section>)}</div>
+    </section>)}</div>}
+    {result.routes.length > 0 && <section className="gp-card" aria-label="全部路径">
+      <header className="gp-card-head">
+        <strong>全部路径</strong><small className="muted">{result.routes.length} 条{result.route_limit && result.routes.length >= result.route_limit ? `（只列出最好的 ${result.route_limit} 条）` : ""}</small>
+        <div className="gp-tier-filter gp-push" role="radiogroup" aria-label="按评级筛选">
+          {(["all", "excellent", "good", "fair"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={filter === value} className={filter === value ? "active" : ""} disabled={value !== "all" && !counts[value]} onClick={() => setFilter(value)}>{value === "all" ? `全部 ${result.routes.length}` : `${tierText[value]} ${counts[value]}`}</button>)}
+        </div>
+      </header>
+      <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="全部路径列表"><table className="network-probe-table gp-all-routes">
+        <thead><tr><th scope="col">#</th><th scope="col">评级</th><th scope="col">路径</th><th scope="col">总延迟</th><th scope="col">对比直连</th><th scope="col" className="network-probe-actions-heading"><span className="sr-only">操作</span></th></tr></thead>
+        <tbody>{listed.map(route => <tr key={route.rank}>
+          <td data-label="#">{route.rank}</td>
+          <td data-label="评级">{route.tier ? <span className={`gp-tier ${route.tier}`} title={tierHint[route.tier]}>{tierText[route.tier]}</span> : "—"}</td>
+          <td data-label="路径"><RouteChain route={route} /><small className="muted gp-block">{route.direct ? "直连" : `${route.relays} 个中转`}{route.legs.some(leg => leg.loss_percent > 0) ? " · 有丢包" : ""}</small></td>
+          <td data-label="总延迟"><strong className="gp-total">{ms(route.total_ms)}</strong></td>
+          <td data-label="对比直连">{route.direct ? <span className="muted">—</span> : route.improvement_ms === undefined ? <span className="muted">直连不可达</span> : <span className={route.improvement_ms > 0 ? "gp-tone good" : "gp-tone slow"}>{route.improvement_ms > 0 ? `快 ${ms(route.improvement_ms)}` : `慢 ${ms(-route.improvement_ms)}`}</span>}</td>
+          <td><button type="button" className="ghost" disabled={!canManage} aria-label={`用第 ${route.rank} 条路径创建代理路径`} onClick={() => onCreatePath(route.rank)}><RouteIcon size={14} aria-hidden="true" />创建</button></td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>}
     {best && result.traces.length > 0 && <section className="gp-card">
       <header className="gp-card-head"><strong>最优路线各段路由</strong></header>
       <div className="gp-trace-servers">{result.traces.map(item => {
         const leg = best.legs[item.leg]
         return <details key={item.leg} className="gp-disclosure" open={item.leg === 0}>
-          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
+          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}{item.trace?.intercepted && <span className="probe-task-badge offline">疑似透明代理</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
           {item.trace && <TraceHops trace={item.trace} />}
         </details>
       })}</div>
     </section>}
-    <p className="muted gp-note">候选 {result.candidates} 台，出发服务器可达 {result.measured} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；最多 {result.max_relays} 个中转，每个中转加计 {result.relay_penalty_ms} ms。测量于 {date(result.measured_at)}。{result.excluded.length > 0 && <> 未参与：{result.excluded.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}</p>
+    <p className="muted gp-note">候选 {result.candidates} 台，出发服务器可达 {result.measured} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；最多 {result.max_relays} 个中转，每个中转加计 {result.relay_penalty_ms} ms。评级：优＝接近最优，良＝快于直连，一般＝慢于直连。测量于 {date(result.measured_at)}。{unreachable.length > 0 && <> 无法经过：{unreachable.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}{result.excluded.length > 0 && <> 未参与：{result.excluded.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}</p>
   </div>
 }
 

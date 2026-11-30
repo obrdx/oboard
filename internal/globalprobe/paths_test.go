@@ -68,3 +68,28 @@ func TestWeightPenalizesLoss(t *testing.T) {
 		t.Fatalf("candidates = %v", got)
 	}
 }
+
+func TestCheckSymmetryDropsImpossiblyFastSide(t *testing.T) {
+	g := NewGraph()
+	// s answers everything locally: its own edges are ~0.2 ms while others see 50+ ms.
+	g.Set("s", "a", Edge{AvgMS: 0.2})
+	g.Set("a", "s", Edge{AvgMS: 52})
+	g.Set("s", "b", Edge{AvgMS: 0.3})
+	g.Set("b", "s", Edge{AvgMS: 70})
+	g.Set("a", "b", Edge{AvgMS: 30})
+	g.Set("b", "a", Edge{AvgMS: 34})
+	result := CheckSymmetry(g, []string{"s", "a", "b"}, 15, 0.35)
+	if !result["s"].Untrusted() || result["a"].Untrusted() || result["b"].Untrusted() {
+		t.Fatalf("symmetry = %+v", result)
+	}
+	if _, ok := g.Get("s", "a"); ok {
+		t.Fatal("the impossibly fast edge must be removed")
+	}
+	if _, ok := g.Get("a", "b"); !ok {
+		t.Fatal("a plausible asymmetric pair must be kept")
+	}
+	g.DeleteFrom("a")
+	if _, ok := g.Get("a", "s"); ok {
+		t.Fatal("DeleteFrom must remove every edge measured by the node")
+	}
+}

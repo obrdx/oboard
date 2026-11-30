@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -200,16 +202,19 @@ func (s *Server) executeGlobalFanout(ctx context.Context, plan *globalProbePlan)
 						port = request.Port
 					}
 					items, err := s.globalProbeBatch(ctx, server, request.Mode, request.IPFamily, request.Count, 1000, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: request.Target, Port: port}})
-					item.Status, item.Error, result = globalPingItemOutcome(items, globalProbeTargetKey, err)
+					item.Status, item.Error, result = globalPingItemOutcome(items, globalProbeTargetKey, serverSupportsCapability(server, model.AgentCapabilityNetworkPingIntercept), err)
 				}
 			} else {
 				if status, message := globalProbeServerReady(server, model.AgentCapabilityRouteMonitor, globalTraceCapability(request.Mode)); status != "" {
 					item.Status, item.Error = status, message
 				} else {
 					trace, err := s.globalProbeTrace(ctx, server, request.Target, request.IPFamily, request.Mode, request.Port)
-					if err != nil {
+					switch {
+					case err != nil:
 						item.Status, item.Error = globalProbeErrorStatus(err), err.Error()
-					} else {
+					case trace.Intercepted:
+						item.Status, item.Error, result = "intercepted", "疑似透明代理：第一跳就是目标，路由不可信", trace
+					default:
 						item.Status, result = "ok", trace
 					}
 				}
@@ -263,9 +268,13 @@ type globalPingSummary struct {
 	MinRTTMS    float64 `json:"min_rtt_ms"`
 	AvgRTTMS    float64 `json:"avg_rtt_ms"`
 	MaxRTTMS    float64 `json:"max_rtt_ms"`
+	// Checked says the Agent ran the interception check; Intercepted that the
+	// answers did not come from the real target.
+	Checked     bool `json:"interception_checked"`
+	Intercepted bool `json:"intercepted,omitempty"`
 }
 
-func globalPingItemOutcome(items map[string]model.NetworkPingBatchItem, key string, err error) (string, string, any) {
+func globalPingItemOutcome(items map[string]model.NetworkPingBatchItem, key string, checked bool, err error) (string, string, any) {
 	if err != nil {
 		return globalProbeErrorStatus(err), err.Error(), nil
 	}
@@ -273,12 +282,17 @@ func globalPingItemOutcome(items map[string]model.NetworkPingBatchItem, key stri
 	if !ok {
 		return "failed", "拨测结果缺少目标", nil
 	}
-	summary := globalPingSummary{ResolvedIP: item.ResolvedIP, IPFamily: item.IPFamily, Sent: item.Sent, Received: item.Received, LossPercent: item.LossPercent, MinRTTMS: item.MinRTTMS, AvgRTTMS: item.AvgRTTMS, MaxRTTMS: item.MaxRTTMS}
+	summary := globalPingSummary{ResolvedIP: item.ResolvedIP, IPFamily: item.IPFamily, Sent: item.Sent, Received: item.Received, LossPercent: item.LossPercent, MinRTTMS: item.MinRTTMS, AvgRTTMS: item.AvgRTTMS, MaxRTTMS: item.MaxRTTMS, Checked: checked, Intercepted: item.Intercepted}
 	if item.Code != "" {
 		return "failed", globalProbeAgentError(item.Code), summary
 	}
+	if item.Intercepted {
+		return "intercepted", globalInterceptedMessage, summary
+	}
 	return "ok", "", summary
 }
+
+const globalInterceptedMessage = "疑似透明代理：回应不是来自目标，延迟不可信"
 
 func globalProbeAgentError(code string) string {
 	switch code {
@@ -303,6 +317,7 @@ type globalFanoutSummary struct {
 	Offline     int                   `json:"offline"`
 	Unsupported int                   `json:"unsupported"`
 	Busy        int                   `json:"busy"`
+	Intercepted int                   `json:"intercepted"`
 	Fastest     *globalFanoutExtreme  `json:"fastest,omitempty"`
 	Slowest     *globalFanoutExtreme  `json:"slowest,omitempty"`
 	RouteGroups []globalTraceASNGroup `json:"route_groups,omitempty"`
@@ -333,6 +348,8 @@ func summarizeGlobalFanout(kind string, results []model.GlobalProbeServerResult)
 			summary.Unsupported++
 		case "busy":
 			summary.Busy++
+		case "intercepted":
+			summary.Intercepted++
 		default:
 			summary.Failed++
 		}
@@ -397,6 +414,9 @@ type globalTraceSummary struct {
 	Provider   string           `json:"provider,omitempty"`
 	Hops       []globalTraceHop `json:"hops"`
 	ASNPath    []string         `json:"asn_path,omitempty"`
+	// Intercepted: the target itself answered the TTL-1 probe, which a remote
+	// host cannot do, so something local answered on its behalf.
+	Intercepted bool `json:"intercepted,omitempty"`
 }
 
 type globalTraceHop struct {
@@ -445,6 +465,9 @@ func trimGlobalTrace(trace model.NetworkTraceResult) globalTraceSummary {
 	if path, err := monitorASNPath(trace); err == nil {
 		out.ASNPath = path
 	}
+	if trace.Reached && trace.ResolvedIP != "" && len(out.Hops) > 0 && out.Hops[0].Hop == 1 && out.Hops[0].Address == trace.ResolvedIP {
+		out.Intercepted = true
+	}
 	return out
 }
 
@@ -491,6 +514,12 @@ func (s *Server) globalProbeBatch(ctx context.Context, server model.Server, mode
 	}
 	now := time.Now().UTC()
 	payload := model.NetworkPingBatchTaskPayload{NetworkDiagnosticEnvelope: model.NetworkDiagnosticEnvelope{ProtocolVersion: model.NetworkDiagnosticProtocolVersion, OperationID: operationID, Origin: model.NetworkDiagnosticOriginMonitor, IssuedAt: now, ExpiresAt: now.Add(15 * time.Second)}, Mode: mode, IPFamily: family, Count: count, IntervalMS: globalProbeMeshInterval, TimeoutMS: timeoutMS, Targets: targets}
+	if serverSupportsCapability(server, model.AgentCapabilityNetworkPingIntercept) {
+		payload.DetectInterception = true
+		if mode == model.PingBatchModeTCP {
+			payload.CanaryPort = globalCanaryPort(targets)
+		}
+	}
 	raw, err := s.runGlobalProbeAgentTask(ctx, server, model.AgentTaskTypeNetworkPingBatch, payload, "批量 Ping")
 	if err != nil {
 		return nil, err
@@ -646,6 +675,9 @@ type globalPathRoute struct {
 	Score         float64          `json:"score"`
 	Relays        int              `json:"relays"`
 	ImprovementMS *float64         `json:"improvement_ms,omitempty"`
+	// Tier grades the route against the best one and the direct path:
+	// excellent (close to the best), good (faster than direct), fair (slower).
+	Tier string `json:"tier"`
 }
 
 type globalPathTrace struct {
@@ -669,11 +701,19 @@ type globalBestPathResult struct {
 	Measured    int                   `json:"measured"`
 	MeshSize    int                   `json:"mesh_size"`
 	Excluded    []globalProbeExcluded `json:"excluded"`
+	// Untrusted are servers whose measurements were answered by a local or
+	// transparent proxy; their edges were discarded. Unreachable are usable
+	// candidates that no route could pass through.
+	Untrusted   []globalProbeExcluded `json:"untrusted"`
+	Unreachable []globalProbeExcluded `json:"unreachable"`
+	RouteLimit  int                   `json:"route_limit"`
 	MeasuredAt  time.Time             `json:"measured_at"`
 }
 
+const globalProbeRouteLimit = 100
+
 func globalEdge(item model.NetworkPingBatchItem) (globalprobe.Edge, bool) {
-	if item.Code != "" || item.Sent == 0 {
+	if item.Code != "" || item.Sent == 0 || item.Intercepted {
 		return globalprobe.Edge{}, false
 	}
 	edge := globalprobe.Edge{AvgMS: item.AvgRTTMS, LossPercent: item.LossPercent}
@@ -694,13 +734,23 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 		relays[key] = server
 		relayKeys = append(relayKeys, key)
 	}
-	result := globalBestPathResult{Family: plan.family, Source: globalPathNode{Kind: "server", ServerID: source.ID, Name: source.Name, Address: globalServerAddress(source, plan.family)}, MaxRelays: request.MaxRelays, PenaltyMS: plan.penaltyMS, Routes: []globalPathRoute{}, Traces: []globalPathTrace{}, Candidates: len(plan.servers), Excluded: plan.excluded}
+	result := globalBestPathResult{Family: plan.family, Source: globalPathNode{Kind: "server", ServerID: source.ID, Name: source.Name, Address: globalServerAddress(source, plan.family)}, MaxRelays: request.MaxRelays, PenaltyMS: plan.penaltyMS, Routes: []globalPathRoute{}, Traces: []globalPathTrace{}, Candidates: len(plan.servers), Excluded: plan.excluded, Untrusted: []globalProbeExcluded{}, Unreachable: []globalProbeExcluded{}, RouteLimit: globalProbeRouteLimit}
 	if plan.destServer != nil {
 		result.Destination = globalPathNode{Kind: "server", ServerID: plan.destServer.ID, Name: plan.destServer.Name, Address: plan.destTarget}
 	} else {
 		result.Destination = globalPathNode{Kind: "target", Name: plan.destName, Address: plan.destTarget}
 	}
 	meshFamily := plan.family
+	var suspectMu sync.Mutex
+	suspects := map[string]string{}
+	suspect := func(key, reason string) {
+		suspectMu.Lock()
+		defer suspectMu.Unlock()
+		if _, ok := suspects[key]; !ok {
+			suspects[key] = reason
+		}
+	}
+	const interceptedReason = "出口疑似透明代理：远端主机不可能回应的探测得到了回应"
 
 	// Phase 1: the source measures the destination and every candidate.
 	targets := []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget}}
@@ -718,6 +768,9 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 			return model.GlobalProbeFailed, "出发服务器测量失败：" + err.Error(), nil
 		}
 		for id, item := range items {
+			if item.Intercepted {
+				suspect(sourceKey, interceptedReason)
+			}
 			edge, ok := globalEdge(item)
 			if !ok {
 				continue
@@ -741,12 +794,17 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 	s.globalProbeStep(ctx, plan, len(reached), 0)
 	s.globalProbeParallel(ctx, reached, func(key string) {
 		defer s.globalProbeStep(ctx, plan, 0, 1)
-		items, err := s.globalProbeBatch(ctx, relays[key], model.PingBatchModeICMP, meshFamily, request.Count, globalProbeMeshTimeout, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget}})
+		items, err := s.globalProbeBatch(ctx, relays[key], model.PingBatchModeICMP, meshFamily, request.Count, globalProbeMeshTimeout, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: plan.destTarget}, {ID: sourceKey, Target: result.Source.Address}})
 		if err != nil {
 			return
 		}
-		if edge, ok := globalEdge(items[globalProbeTargetKey]); ok {
-			graph.Set(key, globalProbeTargetKey, edge)
+		for id, item := range items {
+			if item.Intercepted {
+				suspect(key, interceptedReason)
+			}
+			if edge, ok := globalEdge(item); ok {
+				graph.Set(key, id, edge)
+			}
 		}
 	})
 	result.Measured = len(reached)
@@ -774,6 +832,9 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 					return
 				}
 				for id, item := range items {
+					if item.Intercepted {
+						suspect(key, interceptedReason)
+					}
 					if edge, ok := globalEdge(item); ok {
 						graph.Set(key, id, edge)
 					}
@@ -785,8 +846,29 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 		return model.GlobalProbeCancelled, "已取消", nil
 	}
 
-	// Phase 4: rank routes.
-	routes := globalprobe.BestRoutes(graph, sourceKey, globalProbeTargetKey, reached, request.MaxRelays, plan.penaltyMS, 3)
+	// Phase 3b: cross-check both directions between our own servers. A side
+	// that is impossibly fast reached a proxy, not the peer; a server whose
+	// measurements are mostly like that is not trusted at all.
+	symmetry := globalprobe.CheckSymmetry(graph, append([]string{sourceKey}, reached...), globalProbeSymmetryMinMS, globalProbeSymmetryRatio)
+	for key, check := range symmetry {
+		if check.Untrusted() {
+			suspect(key, fmt.Sprintf("出口疑似透明代理：%d 组双向测量中有 %d 组明显快于对向", check.Pairs, len(check.Suspect)))
+		}
+	}
+	for key, reason := range suspects {
+		if key == sourceKey {
+			result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: source.ID, Name: source.Name, Reason: reason})
+			result.MeasuredAt = time.Now().UTC()
+			return model.GlobalProbeFailed, "出发服务器的出口疑似经过透明代理，测得的延迟不可信", result
+		}
+		graph.DeleteFrom(key)
+		server := relays[key]
+		result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: server.ID, Name: server.Name, Reason: reason})
+	}
+	sort.Slice(result.Untrusted, func(i, j int) bool { return result.Untrusted[i].ServerID < result.Untrusted[j].ServerID })
+
+	// Phase 4: rank every route the search finds, up to the route limit.
+	routes := globalprobe.BestRoutes(graph, sourceKey, globalProbeTargetKey, reached, request.MaxRelays, plan.penaltyMS, globalProbeRouteLimit)
 	nodeOf := func(key string) globalPathNode {
 		switch key {
 		case sourceKey:
@@ -810,7 +892,29 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 			improvement := roundGlobalMS(result.Direct.AvgMS - route.TotalMS)
 			item.ImprovementMS = &improvement
 		}
+		item.Tier = globalRouteTier(route, routes[0], result.Direct)
 		result.Routes = append(result.Routes, item)
+	}
+	used := map[string]bool{}
+	for _, route := range routes {
+		for _, key := range route.Nodes {
+			used[key] = true
+		}
+	}
+	for _, key := range relayKeys {
+		if used[key] || suspects[key] != "" {
+			continue
+		}
+		server := relays[key]
+		reason := ""
+		if edge, ok := graph.Get(sourceKey, key); !ok || edge.LossPercent >= 100 {
+			reason = "出发服务器到它不通"
+		} else if edge, ok := graph.Get(key, globalProbeTargetKey); !ok || edge.LossPercent >= 100 {
+			reason = "它到终点不通"
+		}
+		if reason != "" {
+			result.Unreachable = append(result.Unreachable, globalProbeExcluded{ServerID: server.ID, Name: server.Name, Reason: reason})
+		}
 	}
 	result.MeasuredAt = time.Now().UTC()
 	if len(result.Routes) == 0 {
@@ -896,4 +1000,45 @@ func globalProbeServerName(server model.Server) string {
 		return server.Name
 	}
 	return fmt.Sprintf("#%d", server.ID)
+}
+
+// globalCanaryPort picks a random high port no target uses. A real host
+// almost never listens there, while a transparent proxy accepts every port.
+func globalCanaryPort(targets []model.NetworkPingBatchTarget) int {
+	used := map[int]bool{}
+	for _, target := range targets {
+		used[target.Port] = true
+	}
+	for {
+		var raw [2]byte
+		_, _ = rand.Read(raw[:])
+		port := 49152 + int(binary.BigEndian.Uint16(raw[:]))%16384
+		if !used[port] {
+			return port
+		}
+	}
+}
+
+const (
+	globalProbeSymmetryMinMS = 15
+	globalProbeSymmetryRatio = 0.35
+)
+
+// globalRouteTier grades one route: excellent when it is within 10% (and at
+// least 2 ms) of the best score, good when it still beats the direct path,
+// fair otherwise. Without a usable direct path, good means within 50%.
+func globalRouteTier(route, best globalprobe.Route, direct *globalprobe.Edge) string {
+	if route.Score <= best.Score*1.1+2 {
+		return "excellent"
+	}
+	if direct != nil && direct.LossPercent < 100 {
+		if route.TotalMS < direct.AvgMS {
+			return "good"
+		}
+		return "fair"
+	}
+	if route.Score <= best.Score*1.5 {
+		return "good"
+	}
+	return "fair"
 }

@@ -18,7 +18,7 @@ import (
 
 // fakeGlobalProbeAgents answers queued global probe tasks with fixed RTTs
 // between public addresses, the way an Agent would.
-func fakeGlobalProbeAgents(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string) float64) {
+func fakeGlobalProbeAgents(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string) float64, intercepted ...func(serverID int64, target string) bool) {
 	t.Helper()
 	go func() {
 		for ctx.Err() == nil {
@@ -35,6 +35,7 @@ func fakeGlobalProbeAgents(ctx context.Context, t *testing.T, app *Server, rtt f
 							item := model.NetworkPingBatchItem{ID: target.ID, Target: target.Target, ResolvedIP: target.Target, IPFamily: "ipv4", Sent: payload.Count}
 							if value > 0 {
 								item.Received, item.MinRTTMS, item.AvgRTTMS, item.MaxRTTMS = payload.Count, value, value, value
+								item.Intercepted = payload.DetectInterception && len(intercepted) > 0 && intercepted[0](task.ServerID, target.Target)
 							} else {
 								item.LossPercent = 100
 							}
@@ -281,4 +282,119 @@ func TestGlobalProbeHTTPBasePathAndAuthentication(t *testing.T) {
 	}
 	call(http.MethodGet, "/panel/api/v1/global-probes/999", "", token, http.StatusBadRequest)
 	call(http.MethodPost, "/panel/api/v1/global-probes", `{"action":"run","request_id":"http-global-run","input":{"kind":"ping","target":"10.0.0.1","all_servers":true}}`, token, http.StatusBadRequest)
+}
+
+func TestGlobalProbeBestPathDiscardsTransparentProxyExits(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-proxy-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "77777777-7777-4777-8777-777777777777", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityNetworkPingIntercept, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceICMP}
+	source := globalProbeTestServer(t, app, "gx-source", "198.51.100.21", caps...)
+	honest := globalProbeTestServer(t, app, "gx-honest", "198.51.100.22", caps...)
+	faker := globalProbeTestServer(t, app, "gx-faker", "198.51.100.23", caps...)
+	flagged := globalProbeTestServer(t, app, "gx-flagged", "198.51.100.24", caps...)
+	const target = "9.9.9.9"
+	addr := map[int64]string{source.ID: source.PublicIPv4, honest.ID: honest.PublicIPv4, faker.ID: faker.PublicIPv4, flagged.ID: flagged.PublicIPv4}
+	rtt := func(from int64, to string) float64 {
+		if from == faker.ID {
+			return 0.2 // a TUN-mode proxy answers everything locally
+		}
+		if from == flagged.ID && to == target {
+			return 1
+		}
+		switch {
+		case to == target && from == source.ID:
+			return 200
+		case to == target:
+			return 40
+		case from == source.ID && to == addr[honest.ID], from == honest.ID && to == addr[source.ID]:
+			return 30
+		default:
+			return 60
+		}
+	}
+	fakeGlobalProbeAgents(ctx, t, app, rtt, func(from int64, to string) bool { return from == flagged.ID && to == target })
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: target}, AllServers: true, MaxRelays: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitGlobalProbe(t, app, run.ID)
+	var result globalBestPathResult
+	if err := json.Unmarshal(done.Result, &result); err != nil || done.Status != model.GlobalProbeCompleted {
+		t.Fatalf("status=%s error=%s err=%v", done.Status, done.Error, err)
+	}
+	untrusted := map[int64]bool{}
+	for _, item := range result.Untrusted {
+		untrusted[item.ServerID] = true
+	}
+	if !untrusted[faker.ID] || !untrusted[flagged.ID] || untrusted[honest.ID] {
+		t.Fatalf("untrusted = %+v", result.Untrusted)
+	}
+	for _, route := range result.Routes {
+		for _, node := range route.Nodes {
+			if node.ServerID == faker.ID || node.ServerID == flagged.ID {
+				t.Fatalf("route through an untrusted exit: %+v", route)
+			}
+		}
+		if route.Tier == "" {
+			t.Fatalf("route without tier: %+v", route)
+		}
+	}
+	if len(result.Routes) != 2 || result.Routes[0].Nodes[1].ServerID != honest.ID || result.Routes[0].Tier != "excellent" || result.Routes[1].Direct != true || result.Routes[1].Tier != "fair" {
+		t.Fatalf("routes = %+v", result.Routes)
+	}
+}
+
+func TestGlobalProbeFailsWhenSourceIsBehindProxy(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-source-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "88888888-8888-4888-8888-888888888888", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityNetworkPingIntercept}
+	source := globalProbeTestServer(t, app, "gs-source", "198.51.100.31", caps...)
+	globalProbeTestServer(t, app, "gs-relay", "198.51.100.32", caps...)
+	fakeGlobalProbeAgents(ctx, t, app, func(from int64, to string) float64 {
+		if from == source.ID {
+			return 0.3
+		}
+		return 50
+	})
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: "9.9.9.9"}, AllServers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitGlobalProbe(t, app, run.ID)
+	if done.Status != model.GlobalProbeFailed || !strings.Contains(done.Error, "透明代理") {
+		t.Fatalf("status=%s error=%s", done.Status, done.Error)
+	}
+}
+
+func TestGlobalProbeMarksInterceptedPingAndTrace(t *testing.T) {
+	items := map[string]model.NetworkPingBatchItem{"t": {ID: "t", Sent: 4, Received: 4, AvgRTTMS: 0.2, Intercepted: true}}
+	status, message, result := globalPingItemOutcome(items, "t", true, nil)
+	if status != "intercepted" || !strings.Contains(message, "透明代理") || !result.(globalPingSummary).Intercepted || !result.(globalPingSummary).Checked {
+		t.Fatalf("status=%s message=%s result=%+v", status, message, result)
+	}
+	summary := summarizeGlobalFanout(model.GlobalProbeKindPing, []model.GlobalProbeServerResult{{ServerID: 1, Status: "intercepted", Result: json.RawMessage(`{"received":4,"avg_rtt_ms":0.2}`)}, {ServerID: 2, ServerName: "real", Status: "ok", Result: json.RawMessage(`{"received":4,"avg_rtt_ms":30}`)}})
+	if summary.Intercepted != 1 || summary.Fastest == nil || summary.Fastest.ServerID != 2 {
+		t.Fatalf("an intercepted server must not be the fastest: %+v", summary)
+	}
+	fake := trimGlobalTrace(model.NetworkTraceResult{Target: "9.9.9.9", ResolvedIP: "9.9.9.9", Reached: true, Hops: []model.NetworkTraceHop{{Hop: 1, Addresses: []string{"9.9.9.9"}, Probes: []model.NetworkTraceProbe{{Address: "9.9.9.9", RTTMS: 0.1}}}}})
+	real := trimGlobalTrace(model.NetworkTraceResult{Target: "9.9.9.9", ResolvedIP: "9.9.9.9", Reached: true, Hops: []model.NetworkTraceHop{{Hop: 1, Addresses: []string{"100.64.0.1"}}, {Hop: 2, Addresses: []string{"9.9.9.9"}}}})
+	if !fake.Intercepted || real.Intercepted {
+		t.Fatalf("fake=%v real=%v", fake.Intercepted, real.Intercepted)
+	}
 }
