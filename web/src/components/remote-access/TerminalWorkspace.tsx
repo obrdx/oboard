@@ -23,6 +23,7 @@ import { MotionDialogPanel } from '../ui/motion'
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from '../ui/dropdown-menu'
 import { StepUpAuth } from './StepUpAuth'
 import './remote-terminal.css'
+import { orderServerRegions, regionCodeOf, sortByRegionOrder } from '../../region-order'
 import {
   modeLabel,
   TerminalSessionPane,
@@ -40,6 +41,7 @@ export type TerminalServer = {
   region_mode?: 'auto' | 'manual' | string
   region_code?: string
   detected_region_code?: string
+  effective_region_code?: string
   display_tags?: Array<{ text: string; tone?: string } | string>
   tags?: string[]
 }
@@ -140,6 +142,7 @@ export function TerminalWorkspace({
   const [pickerSelection, setPickerSelection] = useState<number[]>([])
   const [batchCommand, setBatchCommand] = useState('')
   const [batchQuery, setBatchQuery] = useState('')
+  const [batchRegionFilter, setBatchRegionFilter] = useState('')
   const [batchSelection, setBatchSelection] = useState<number[]>([])
 
   const handlesRef = useRef(new Map<string, TerminalPaneHandle>())
@@ -258,27 +261,26 @@ export function TerminalWorkspace({
   const onlineCount = useMemo(() => servers.filter(terminalServerConnectable).length, [servers])
   const offlineCount = useMemo(() => servers.length - onlineCount, [servers, onlineCount])
 
-  const regionOptionsList = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const server of servers) {
-      const code = serverRegionCode(server)
-      if (code) {
-        map.set(code, (map.get(code) || 0) + 1)
-      }
-    }
-    return Array.from(map.entries())
-      .map(([code, count]) => ({ code, label: regionLabel(code), count }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
-  }, [servers])
+  const serverRegions = useMemo(() => orderServerRegions(servers, regionLabel), [servers])
+  const regionOptionsList = useMemo(
+    () => serverRegions.filter(region => region.code).map(region => ({ ...region, label: regionLabel(region.code) })),
+    [serverRegions],
+  )
+  const batchRegionOptions = useMemo(
+    () => orderServerRegions(connectableServers, regionLabel)
+      .filter(region => region.code)
+      .map(region => ({ ...region, label: regionLabel(region.code) })),
+    [connectableServers],
+  )
 
   const pickerServers = useMemo(() => {
     const query = pickerQuery.trim().toLowerCase()
-    return servers.filter(server => {
+    return sortByRegionOrder(servers, regionCodeOf, serverRegions).filter(server => {
       const isConnectable = terminalServerConnectable(server)
       if (pickerStatusFilter === 'online' && !isConnectable) return false
       if (pickerStatusFilter === 'offline' && isConnectable) return false
 
-      const regCode = serverRegionCode(server)
+      const regCode = regionCodeOf(server)
       if (pickerRegionFilter && regCode !== pickerRegionFilter) return false
 
       if (query) {
@@ -300,7 +302,7 @@ export function TerminalWorkspace({
       }
       return true
     })
-  }, [servers, pickerQuery, pickerStatusFilter, pickerRegionFilter])
+  }, [servers, serverRegions, pickerQuery, pickerStatusFilter, pickerRegionFilter])
 
   const connectableInPicker = useMemo(() => {
     return pickerServers.filter(terminalServerConnectable)
@@ -387,9 +389,15 @@ export function TerminalWorkspace({
 
   const batchServers = useMemo(() => {
     const query = batchQuery.trim().toLowerCase()
-    if (!query) return connectableServers
-    return connectableServers.filter(server => serverDisplayName(server).toLowerCase().includes(query) || String(server.id) === query)
-  }, [connectableServers, batchQuery])
+    return sortByRegionOrder(connectableServers, regionCodeOf, batchRegionOptions).filter(server => {
+      const code = regionCodeOf(server)
+      if (batchRegionFilter && code !== batchRegionFilter) return false
+      if (!query) return true
+      return serverDisplayName(server).toLowerCase().includes(query)
+        || String(server.id) === query
+        || (code !== '' && (code.toLowerCase() === query || regionLabel(code).toLowerCase().includes(query)))
+    })
+  }, [connectableServers, batchRegionOptions, batchQuery, batchRegionFilter])
 
   const toggleBatchServer = (serverId: number) => {
     setBatchSelection(current => (current.includes(serverId)
@@ -491,7 +499,7 @@ export function TerminalWorkspace({
             {inSessions && activeSession ? (
               <span className="rt-crumb">
                 <span className="rt-crumb-sep" aria-hidden="true">/</span>
-                <RegionFlag code={activeServer ? serverRegionCode(activeServer) : ''} size={16} />
+                <RegionFlag code={activeServer ? regionCodeOf(activeServer) : ''} size={16} />
                 <strong>{activeSession.serverName}</strong>
                 <span className={`rt-state is-${phaseTone(activeSession)}`}><span className="rt-state-dot" aria-hidden="true" />{activeSession.state.status}</span>
               </span>
@@ -601,7 +609,7 @@ export function TerminalWorkspace({
                         aria-current={current}
                       >
                         <span className="rt-session-flag">
-                          <RegionFlag code={server ? serverRegionCode(server) : ''} size={16} />
+                          <RegionFlag code={server ? regionCodeOf(server) : ''} size={16} />
                           <span className={`rt-session-dot is-${phaseTone(entry)}`} aria-hidden="true" />
                         </span>
                         <span className="rt-session-text">
@@ -742,7 +750,7 @@ export function TerminalWorkspace({
                                 else connectServer(server)
                               }}
                             >
-                              <span className="rt-server-flag"><RegionFlag code={serverRegionCode(server)} size={18} /></span>
+                              <span className="rt-server-flag"><RegionFlag code={regionCodeOf(server)} size={18} /></span>
                               <span className="rt-server-name">{serverDisplayName(server)}</span>
                               <span className={`rt-server-hint${isConnected ? ' is-connected' : blocked ? ' is-blocked' : ''}`}>{blocked || (isConnected ? '已连接' : '可连接')}</span>
                             </button>
@@ -799,6 +807,15 @@ export function TerminalWorkspace({
                         aria-label="搜索在线服务器"
                       />
                     </label>
+                    {batchRegionOptions.length > 0 ? (
+                      <label className="rt-select">
+                        <Globe size={14} aria-hidden="true" />
+                        <select value={batchRegionFilter} onChange={e => setBatchRegionFilter(e.target.value)} aria-label="按地区筛选在线服务器">
+                          <option value="">全部地区</option>
+                          {batchRegionOptions.map(item => <option key={item.code} value={item.code}>{item.label} ({item.count})</option>)}
+                        </select>
+                      </label>
+                    ) : null}
                     <button
                       type="button"
                       className="rt-text-button rt-batch-select-all"
@@ -816,7 +833,7 @@ export function TerminalWorkspace({
                           <li key={id} className={`rt-server${checked ? ' is-selected' : ''}`}>
                             <label className="rt-server-check">
                               <input type="checkbox" className="rt-check" checked={checked} onChange={() => toggleBatchServer(id)} />
-                              <span className="rt-server-flag"><RegionFlag code={serverRegionCode(server)} size={18} /></span>
+                              <span className="rt-server-flag"><RegionFlag code={regionCodeOf(server)} size={18} /></span>
                               <span className="rt-server-name">{serverDisplayName(server)}</span>
                               {sessions.some(entry => entry.serverId === id) ? <span className="rt-server-hint is-connected">复用会话</span> : null}
                             </label>

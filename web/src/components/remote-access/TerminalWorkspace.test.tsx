@@ -284,8 +284,32 @@ describe('TerminalWorkspace', () => {
     await flush()
 
     const created = request.mock.calls.map(call => String(call[0])).filter(path => path.includes('/terminal/sessions'))
-    expect(created).toEqual(['/servers/10/terminal/sessions', '/servers/20/terminal/sessions'])
+    // Picker lists by weighted region order: US and SG tie on score, 美国 sorts first.
+    expect(created).toEqual(['/servers/20/terminal/sessions', '/servers/10/terminal/sessions'])
     expect(document.querySelectorAll('.rt-session')).toHaveLength(2)
+  })
+
+  it('orders batch servers by region weight and filters them by region', () => {
+    renderWorkspace(root, {
+      servers: [
+        { id: 1, name: 'de-1', status: 'online', agent_id: 'a1', region_code: 'DE' },
+        { id: 2, name: 'jp-1', status: 'online', agent_id: 'a2', region_code: 'JP' },
+        { id: 3, name: 'hk-1', status: 'online', agent_id: 'a3', region_code: 'HK' },
+        { id: 4, name: 'hk-2', status: 'online', agent_id: 'a4', region_code: 'HK' },
+        { id: 5, name: 'jp-2', status: 'offline', agent_id: 'a5', region_code: 'JP' },
+      ],
+    })
+    clickText('.rt-nav-item', '批量执行')
+    const names = () => Array.from(document.querySelectorAll('.rt-server-grid .rt-server-name')).map(node => node.textContent)
+    expect(names()).toEqual(['hk-1', 'hk-2', 'de-1', 'jp-1'])
+
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="按地区筛选在线服务器"]')!
+    expect(Array.from(select.options).map(option => option.value)).toEqual(['', 'HK', 'DE', 'JP'])
+    act(() => {
+      select.value = 'HK'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(names()).toEqual(['hk-1', 'hk-2'])
   })
 
   it('renders region flags on server items', () => {
