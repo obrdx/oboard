@@ -18709,7 +18709,7 @@ function buildDNSPolicyRows(policies: ServerDNSPolicy[], servers: Server[], list
 }
 
 function dnsPolicyAttentionReason(row: DNSPolicyRow) {
-  if (row.status === 'failed') {
+  if (row.status === 'failed' || row.status === 'degraded') {
     const reason = dnsPolicyErrorText(row.policy.last_error, row.policy)
     return reason ? localizeErrorMessage(reason) : '最近一次解析测试失败'
   }
@@ -18724,7 +18724,7 @@ function dnsAutoTestLabel(policy: ServerDNSPolicy) {
 
 function DNSAttentionCard({ row, busy, onTest, onOpen }: { row: DNSPolicyRow; busy: boolean; onTest: () => void; onOpen: () => void }) {
   const attempted = dnsRelativeTime(row.policy.last_attempt_at || row.policy.last_success_at)
-  return <article className="dns-attention-card">
+  return <article className="dns-attention-card" data-status={row.status}>
     <button type="button" className="dns-attention-main" onClick={onOpen} aria-label={`查看 ${row.serverName} 的 DNS 策略`}>
       <span className="dns-attention-card-head">
         <strong>{row.serverName}</strong>
@@ -18789,6 +18789,7 @@ function DNSPolicyManagerDialog({ rows, servers, lists, client, initialStatus, o
           <option value="attention">需要处理</option>
           <option value="ok">正常</option>
           <option value="pending">等待测试</option>
+          <option value="degraded">降级运行</option>
           <option value="failed">测试失败</option>
         </Select>
         <Select value={encryptedListID} onChange={event => setEncryptedListID(Number(event.target.value))} aria-label="按加密解析列表筛选">
@@ -18899,6 +18900,7 @@ function DNS({ data, client, load, notify, patchPageData }: any) {
         segments={[
           { key: 'ok', label: '正常', value: summary.ok, tone: 'success' },
           { key: 'pending', label: '待测试', value: summary.pending, tone: 'warning' },
+          { key: 'degraded', label: '降级', value: summary.degraded, tone: 'warning' },
           { key: 'failed', label: '异常', value: summary.failed, tone: 'danger' },
         ]}
       />}

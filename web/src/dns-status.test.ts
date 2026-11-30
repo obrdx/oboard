@@ -42,6 +42,7 @@ describe('DNS policy status', () => {
 
   it('reports the last error before anything else', () => {
     expect(dnsPolicyStatus(policy({ last_error: 'timeout', needs_benchmark: true }), lists)).toBe('failed')
+    expect(dnsPolicyStatus(policy({ last_error: dnsNoUsableCandidatesError }), lists)).toBe('degraded')
   })
 
   it('reports a policy that never succeeded as waiting for its first test', () => {
@@ -62,6 +63,7 @@ describe('DNS policy status', () => {
   it('maps every status to a pill tone', () => {
     expect(dnsPolicyStatusTone('ok')).toBe('ok')
     expect(dnsPolicyStatusTone('failed')).toBe('danger')
+    expect(dnsPolicyStatusTone('degraded')).toBe('warning')
     expect(dnsPolicyStatusTone('stale')).toBe('warning')
     expect(dnsPolicyStatusTone('untested')).toBe('warning')
   })
@@ -69,14 +71,14 @@ describe('DNS policy status', () => {
 
 describe('DNS policy aggregation', () => {
   it('splits statuses into normal, pending, and failed', () => {
-    const statuses: DNSPolicyStatus[] = ['ok', 'ok', 'stale', 'untested', 'failed']
-    expect(summarizeDNSPolicyStatuses(statuses)).toEqual({ total: 5, ok: 2, pending: 2, failed: 1 })
-    expect(summarizeDNSPolicyStatuses([])).toEqual({ total: 0, ok: 0, pending: 0, failed: 0 })
+    const statuses: DNSPolicyStatus[] = ['ok', 'ok', 'stale', 'untested', 'degraded', 'failed']
+    expect(summarizeDNSPolicyStatuses(statuses)).toEqual({ total: 6, ok: 2, pending: 2, degraded: 1, failed: 1 })
+    expect(summarizeDNSPolicyStatuses([])).toEqual({ total: 0, ok: 0, pending: 0, degraded: 0, failed: 0 })
   })
 
   it('orders servers that need attention before healthy ones', () => {
-    const statuses: DNSPolicyStatus[] = ['ok', 'untested', 'failed', 'stale']
-    expect([...statuses].sort(compareDNSPolicyStatus)).toEqual(['failed', 'stale', 'untested', 'ok'])
+    const statuses: DNSPolicyStatus[] = ['ok', 'untested', 'degraded', 'failed', 'stale']
+    expect([...statuses].sort(compareDNSPolicyStatus)).toEqual(['failed', 'degraded', 'stale', 'untested', 'ok'])
   })
 
   it('returns the newest successful test time', () => {
@@ -142,13 +144,13 @@ describe('DNS relative time', () => {
 describe('DNS policy error text', () => {
   it('names only the bootstrap group when the policy binds no encrypted list', () => {
     expect(dnsPolicyErrorText(dnsNoUsableCandidatesError, { encrypted_list_id: 0 }))
-      .toBe('基础解析列表里没有可用的解析服务，服务器暂时改用系统解析')
+      .toBe('基础解析列表里没有可用的解析服务，已降级为系统解析，解析仍可用')
   })
 
   it('names both groups when the policy binds an encrypted list', () => {
     expect(dnsPolicyErrorText(dnsNoUsableCandidatesError, { encrypted_list_id: 3 }))
-      .toBe('加密解析和基础解析都需要至少一个可用的解析服务，服务器暂时改用系统解析')
-    expect(dnsPolicyErrorText(dnsNoUsableCandidatesError)).toContain('加密解析和基础解析')
+      .toBe('加密解析或基础解析列表里没有可用的解析服务，已降级为系统解析，解析仍可用')
+    expect(dnsPolicyErrorText(dnsNoUsableCandidatesError)).toContain('加密解析或基础解析')
   })
 
   it('passes other messages through unchanged', () => {

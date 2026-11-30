@@ -4,7 +4,10 @@
 // kinds of information, so the page classifies every policy into one status and
 // renders run state only where it is being diagnosed.
 
-export type DNSPolicyStatus = 'ok' | 'failed' | 'stale' | 'untested'
+// degraded: the last benchmark found no usable resolver in a bound list, so
+// the server keeps resolving through its system DNS. It still works, unlike
+// failed, where the test itself did not complete.
+export type DNSPolicyStatus = 'ok' | 'degraded' | 'failed' | 'stale' | 'untested'
 
 export type DNSStatusList = {
   id: number
@@ -35,12 +38,13 @@ export function dnsPolicyErrorText(error: string | undefined, policy?: Pick<DNSS
   const raw = String(error || '').trim()
   if (raw !== dnsNoUsableCandidatesError) return raw
   return policy && !policy.encrypted_list_id
-    ? '基础解析列表里没有可用的解析服务，服务器暂时改用系统解析'
-    : '加密解析和基础解析都需要至少一个可用的解析服务，服务器暂时改用系统解析'
+    ? '基础解析列表里没有可用的解析服务，已降级为系统解析，解析仍可用'
+    : '加密解析或基础解析列表里没有可用的解析服务，已降级为系统解析，解析仍可用'
 }
 
 export const dnsPolicyStatusLabels: Record<DNSPolicyStatus, string> = {
   ok: '正常',
+  degraded: '降级运行',
   failed: '测试失败',
   stale: '等待重新测试',
   untested: '等待首次测试',
@@ -71,7 +75,9 @@ export function isDNSSelectionStale(policy: DNSStatusPolicy | undefined, lists: 
 
 export function dnsPolicyStatus(policy: DNSStatusPolicy | undefined, lists: readonly DNSStatusList[]): DNSPolicyStatus {
   if (!policy) return 'untested'
-  if (String(policy.last_error || '').trim()) return 'failed'
+  const error = String(policy.last_error || '').trim()
+  if (error === dnsNoUsableCandidatesError) return 'degraded'
+  if (error) return 'failed'
   if (!String(policy.last_success_at || '').trim()) return 'untested'
   return isDNSSelectionStale(policy, lists) ? 'stale' : 'ok'
 }
@@ -84,6 +90,7 @@ export type DNSPolicySummary = {
   total: number
   ok: number
   pending: number
+  degraded: number
   failed: number
 }
 
@@ -92,13 +99,14 @@ export function summarizeDNSPolicyStatuses(statuses: readonly DNSPolicyStatus[])
     total: statuses.length,
     ok: statuses.filter(status => status === 'ok').length,
     pending: statuses.filter(status => status === 'stale' || status === 'untested').length,
+    degraded: statuses.filter(status => status === 'degraded').length,
     failed: statuses.filter(status => status === 'failed').length,
   }
 }
 
 // Attention first, then by name, so the page never asks the operator to scan a
 // long alphabetical list to find the one server that needs work.
-const statusOrder: Record<DNSPolicyStatus, number> = { failed: 0, stale: 1, untested: 2, ok: 3 }
+const statusOrder: Record<DNSPolicyStatus, number> = { failed: 0, degraded: 1, stale: 2, untested: 3, ok: 4 }
 
 export function compareDNSPolicyStatus(a: DNSPolicyStatus, b: DNSPolicyStatus) {
   return statusOrder[a] - statusOrder[b]

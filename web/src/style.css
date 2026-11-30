@@ -20412,6 +20412,8 @@ button.dns-attention-main:focus {
 .dns-attention-card:has(.status-pill.danger) { border-color: color-mix(in srgb, var(--danger) 26%, var(--border)); }
 .dns-attention-card:has(.status-pill.danger):hover { border-color: color-mix(in srgb, var(--danger) 45%, var(--border-strong)); }
 .dns-attention-card:has(.status-pill.danger) .dns-attention-reason { color: var(--danger); }
+.dns-attention-card[data-status="degraded"] { border-color: color-mix(in srgb, var(--warning) 32%, var(--border)); }
+.dns-attention-card[data-status="degraded"]:hover { border-color: color-mix(in srgb, var(--warning) 52%, var(--border-strong)); }
 .dns-attention-actions {
   display: flex;
   align-items: center;
