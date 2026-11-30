@@ -61,3 +61,22 @@ export function orderServerRegions<T extends RegionServer>(
   if (categorizedCount < servers.length) ordered.push({ code: '', count: servers.length - categorizedCount })
   return ordered
 }
+
+// sortByRegionOrder lists items in the same region order as the region chips:
+// items in an earlier region come first, unknown regions last, and the
+// original order is kept within one region.
+export function sortByRegionOrder<T>(
+  items: readonly T[],
+  codeOf: (item: T) => string,
+  regions: readonly { code: string }[],
+) {
+  const rank = new Map(regions.map((region, index) => [region.code, index]))
+  const rankOf = (item: T) => {
+    const code = codeOf(item)
+    return code ? rank.get(code) ?? regions.length : regions.length + 1
+  }
+  return items
+    .map((item, index) => ({ item, index, rank: rankOf(item) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.item)
+}

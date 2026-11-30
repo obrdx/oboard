@@ -235,7 +235,7 @@ import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-imp
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
 import { applyServerExpiryExtension, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, type ServerExpiryExtension, type ServerExpiryTone } from './server-expiry'
-import { collectRegionStats, orderRegions, orderServerRegions } from './region-order'
+import { collectRegionStats, orderRegions, orderServerRegions, sortByRegionOrder } from './region-order'
 import {
   CONTROLLER_UPDATE_FORCE_FINISH_PHRASE,
   controllerUpdateDisplayPhase,
@@ -12541,7 +12541,7 @@ function ProxyGraphNodePicker({ selected, servers, importedNodes, open: nodePick
 
   const filteredServers = useMemo(() => {
     if (nodeTypeFilter === 'imported') return []
-    return availableServers.filter(server => {
+    return sortByRegionOrder(availableServers, serverRegionCode, nodeRegions).filter(server => {
       const code = serverRegionCode(server)
       if (nodeRegion !== 'all' && (nodeRegion === '' ? Boolean(code) : code !== nodeRegion)) return false
       if (nodeStatusFilter === 'online' && server.status?.toLowerCase() !== 'online') return false
@@ -12550,11 +12550,11 @@ function ProxyGraphNodePicker({ selected, servers, importedNodes, open: nodePick
       return [server.name, server.entry_address, server.public_ipv4, server.public_ipv6, server.interface_ipv6, `server-${server.id}`, code, regionLabel(code)]
         .some(value => String(value || '').toLowerCase().includes(normalizedQuery))
     })
-  }, [availableServers, nodeTypeFilter, nodeRegion, nodeStatusFilter, normalizedQuery])
+  }, [availableServers, nodeRegions, nodeTypeFilter, nodeRegion, nodeStatusFilter, normalizedQuery])
 
   const filteredImportedNodes = useMemo(() => {
     if (nodeTypeFilter === 'server') return []
-    return importedNodes.filter(node => {
+    return sortByRegionOrder(importedNodes, nodeRegionCode, nodeRegions).filter(node => {
       const code = nodeRegionCode(node)
       if (nodeRegion !== 'all' && (nodeRegion === '' ? Boolean(code) : code !== nodeRegion)) return false
       if (nodeStatusFilter !== 'all') return false
@@ -12562,7 +12562,7 @@ function ProxyGraphNodePicker({ selected, servers, importedNodes, open: nodePick
       return [node.name, node.protocol, node.target_address, String(node.target_port), `imported-${node.id}`, code, regionLabel(code)]
         .some(value => String(value || '').toLowerCase().includes(normalizedQuery))
     })
-  }, [importedNodes, nodeTypeFilter, nodeRegion, nodeStatusFilter, normalizedQuery])
+  }, [importedNodes, nodeRegions, nodeTypeFilter, nodeRegion, nodeStatusFilter, normalizedQuery])
 
   const availableCount = availableServers.length + importedNodes.length
   const filteredCount = filteredServers.length + filteredImportedNodes.length

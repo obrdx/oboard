@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POPULAR_REGION_CODES, collectRegionStats, orderRegions, orderServerRegions, regionPoints } from './region-order'
+import { POPULAR_REGION_CODES, collectRegionStats, orderRegions, orderServerRegions, regionPoints, sortByRegionOrder } from './region-order'
 
 describe('region points', () => {
   it('grants the fixed default points to the popular regions and zero to others', () => {
@@ -98,5 +98,16 @@ describe('orderServerRegions', () => {
       { code: 'IS', count: 1 },
       { code: '', count: 1 },
     ])
+  })
+})
+
+describe('sortByRegionOrder', () => {
+  it('follows the chip order, keeps order inside a region, and puts unknown regions last', () => {
+    const items = [
+      { name: 'OPTAGE', code: 'JP' }, { name: '9929', code: 'DE' }, { name: 'unknown', code: '' },
+      { name: 'HKT', code: 'HK' }, { name: 'Softbank', code: 'JP' }, { name: 'CDT', code: 'HK' },
+    ]
+    const sorted = sortByRegionOrder(items, item => item.code, [{ code: 'HK' }, { code: 'JP' }, { code: 'DE' }, { code: '' }])
+    expect(sorted.map(item => item.name)).toEqual(['HKT', 'CDT', 'OPTAGE', 'Softbank', '9929', 'unknown'])
   })
 })
