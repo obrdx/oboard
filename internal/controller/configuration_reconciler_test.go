@@ -60,6 +60,8 @@ func TestConfigurationMutationClassification(t *testing.T) {
 		{method: "POST", path: "/api/v1/ui/dns-lists/3/set-default", want: true},
 		{method: "POST", path: "/api/v1/ui/routing-rule-sets/3/refresh", want: false},
 		{method: "POST", path: "/api/v1/ui/port-forwards/8/probe", want: false},
+		{method: "POST", path: "/api/v1/ui/port-forwards/8/reset-traffic", want: false},
+		{method: "POST", path: "/api/v1/agent/port-forward-traffic", want: false},
 		{method: "PATCH", path: "/api/v1/ui/tunnels/8", want: true},
 		{method: "POST", path: "/api/v1/ui/subscription-plans/8/changes/apply", want: false},
 		{method: "POST", path: "/api/v1/ui/deployments/refresh-runtime", want: false},

@@ -444,18 +444,48 @@ func (s *Service) GetServerDNSPolicy(ctx context.Context, principal Principal, s
 	return *policy, nil
 }
 
-// ListPortForwards returns port forwards the principal may manage.
-func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]model.PortForward, error) {
+// ListPortForwards returns port forwards the principal may manage with traffic totals.
+func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]map[string]any, error) {
 	items, err := s.store.ListPortForwards(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]model.PortForward, 0, len(items))
+	trafficRows, err := s.store.ListPortForwardTraffic(ctx, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	trafficByID := make(map[int64]model.PortForwardTraffic, len(trafficRows))
+	for _, row := range trafficRows {
+		trafficByID[row.PortForwardID] = row
+	}
+	out := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		if !principal.AllowsInt64("server_ids", item.SourceServerID) || !principal.AllowsInt64("server_ids", item.TargetServerID) {
+		if !principal.AllowsInt64("server_ids", item.SourceServerID) || (item.TargetServerID > 0 && !principal.AllowsInt64("server_ids", item.TargetServerID)) {
 			continue
 		}
-		out = append(out, item)
+		var targetServerID any
+		if item.TargetServerID > 0 {
+			targetServerID = item.TargetServerID
+		}
+		traffic := trafficByID[item.ID]
+		var trafficUpdatedAt any
+		if traffic.LastReportedAt != nil {
+			trafficUpdatedAt = traffic.LastReportedAt.UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, map[string]any{
+			"id": item.ID, "revision": revision(item.UpdatedAt), "name": item.Name,
+			"source_server_id": item.SourceServerID, "target_server_id": targetServerID,
+			"listen_ip": item.ListenIP, "listen_port": item.ListenPort,
+			"target_address": item.TargetAddress, "target_port": item.TargetPort,
+			"protocol": item.Protocol, "backend": item.Backend, "probe_mode": item.ProbeMode,
+			"probe_interval_seconds": item.ProbeIntervalSeconds,
+			"priority":               item.Priority, "enabled": item.Enabled,
+			"upload_bytes":       traffic.UploadBytes,
+			"download_bytes":     traffic.DownloadBytes,
+			"total_bytes":        traffic.TotalBytes,
+			"traffic_updated_at": trafficUpdatedAt,
+			"created_at":         item.CreatedAt, "updated_at": item.UpdatedAt,
+		})
 	}
 	return out, nil
 }

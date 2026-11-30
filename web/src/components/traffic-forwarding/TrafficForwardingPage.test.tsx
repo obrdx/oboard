@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Server } from '../proxy-path/types'
 import { DialogContext, type DialogApi } from '../ui/dialog-context'
 import { TrafficForwardingPage } from './TrafficForwardingPage'
-import { REDACTED, type TrafficForward, type TrafficTunnel } from './model'
+import { REDACTED, type TrafficForward, type TrafficForwardTraffic, type TrafficTunnel } from './model'
 
 vi.mock('../ui/motion', () => ({
   MotionDialogPanel: ({ children }: { children: React.ReactNode }) => <section data-testid="dialog">{children}</section>,
@@ -46,9 +46,9 @@ describe('TrafficForwardingPage', () => {
     prompt: vi.fn(async () => null),
   } as unknown as DialogApi
 
-  const render = () => act(() => root.render(
+  const render = (traffic: TrafficForwardTraffic[] = []) => act(() => root.render(
     <DialogContext.Provider value={dialogs}>
-      <TrafficForwardingPage data={{ servers, port_forwards: forwards, port_forward_probes: [], tunnels }} client={client} load={load} />
+      <TrafficForwardingPage data={{ servers, port_forwards: forwards, port_forward_probes: [], port_forward_traffic: traffic, tunnels }} client={client} load={load} />
     </DialogContext.Provider>,
   ))
 
@@ -148,5 +148,29 @@ describe('TrafficForwardingPage', () => {
     const body = JSON.parse(client.request.mock.calls[0][1].body)
     expect(body.enabled).toBe(false)
     expect(JSON.parse(body.config_json)).toMatchObject({ private_key: REDACTED, peer_public_key: REDACTED })
+  })
+
+  it('displays per-forward traffic consumption and resets it after confirmation', async () => {
+    render([{
+      port_forward_id: 11,
+      server_id: 1,
+      upload_bytes: 2 * 1024 * 1024,
+      download_bytes: 3 * 1024 * 1024,
+      total_bytes: 5 * 1024 * 1024,
+      last_reported_at: '2026-11-30T12:00:00Z',
+    }])
+    expect(container.textContent).toContain('累计流量')
+    expect(container.textContent).toContain('5.0 MB')
+    expect(container.textContent).toContain('↑ 2.0 MB · ↓ 3.0 MB')
+
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="转发-A 的更多操作"]')?.click())
+    act(() => Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('清零流量'))?.click())
+    expect(dialogs.confirm).toHaveBeenCalled()
+    const confirmCall = vi.mocked(dialogs.confirm).mock.calls.at(-1)?.[0] as { onConfirm: () => Promise<void> }
+    await act(async () => {
+      await confirmCall.onConfirm()
+    })
+    expect(client.request).toHaveBeenCalledWith('/port-forwards/11/reset-traffic', expect.objectContaining({ method: 'POST' }))
+    expect(load).toHaveBeenCalled()
   })
 })

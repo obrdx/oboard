@@ -92,6 +92,8 @@ index idx_plugin_runs_instance on plugin_runs
 index idx_plugin_runs_queue on plugin_runs
 index idx_plugin_schedules_due on plugin_schedules
 index idx_plugin_schedules_instance on plugin_schedules
+index idx_port_forward_traffic_reports_created on port_forward_traffic_reports
+index idx_port_forward_traffic_server on port_forward_traffic
 index idx_port_forwards_source on port_forwards
 index idx_probe_route_versions_monitor on probe_route_versions
 index idx_proxy_credentials_active_scope on proxy_credentials
@@ -1650,6 +1652,17 @@ table port_forward_probe_results
     sample_count INTEGER notnull=1 default=0 pk=0
     error TEXT notnull=1 default='' pk=0
     result_json TEXT notnull=1 default='{}' pk=0
+    created_at TEXT notnull=1 default=- pk=0
+table port_forward_traffic
+    port_forward_id INTEGER notnull=0 default=- pk=1
+    server_id INTEGER notnull=1 default=- pk=0
+    upload_bytes INTEGER notnull=1 default=0 pk=0
+    download_bytes INTEGER notnull=1 default=0 pk=0
+    last_reported_at TEXT notnull=1 default='' pk=0
+    reset_at TEXT notnull=1 default='' pk=0
+table port_forward_traffic_reports
+    report_id TEXT notnull=0 default=- pk=1
+    server_id INTEGER notnull=1 default=- pk=0
     created_at TEXT notnull=1 default=- pk=0
 table port_forwards
     id INTEGER notnull=0 default=- pk=1

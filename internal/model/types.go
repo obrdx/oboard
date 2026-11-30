@@ -2179,6 +2179,35 @@ type PortForwardProbeResult struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
+type PortForwardTraffic struct {
+	PortForwardID  int64      `json:"port_forward_id"`
+	ServerID       int64      `json:"server_id"`
+	UploadBytes    int64      `json:"upload_bytes"`
+	DownloadBytes  int64      `json:"download_bytes"`
+	TotalBytes     int64      `json:"total_bytes"`
+	LastReportedAt *time.Time `json:"last_reported_at,omitempty"`
+	ResetAt        *time.Time `json:"reset_at,omitempty"`
+}
+
+type PortForwardTrafficReportItem struct {
+	PortForwardID int64 `json:"port_forward_id"`
+	UploadBytes   int64 `json:"upload_bytes"`
+	DownloadBytes int64 `json:"download_bytes"`
+}
+
+type PortForwardTrafficReport struct {
+	ReportID  string                         `json:"report_id"`
+	SampledAt time.Time                      `json:"sampled_at"`
+	Items     []PortForwardTrafficReportItem `json:"items"`
+}
+
+type PortForwardTrafficReportResponse struct {
+	OK          bool    `json:"ok"`
+	ReportID    string  `json:"report_id,omitempty"`
+	Applied     bool    `json:"applied"`
+	RejectedIDs []int64 `json:"rejected_ids,omitempty"`
+}
+
 type PortForwardPlan struct {
 	Version int64         `json:"version"`
 	Rules   []PortForward `json:"rules"`
@@ -2228,6 +2257,8 @@ const (
 )
 
 const AgentCapabilityTrafficPolicy = "traffic_policy_v1"
+
+const AgentCapabilityPortForwardTraffic = "port_forward_traffic_v1"
 
 // AgentCapabilityStealth is advertised by Agents that support the
 // apply_stealth task; AgentCapabilityStealthActive is reported while the

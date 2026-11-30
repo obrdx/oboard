@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { ArrowLeftRight, ArrowRight, Cable, CheckCircle2, CircleAlert, Edit3, Gauge, Network, Play, Plus, Power, Search, Server as ServerIcon, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, ArrowUpDown, Cable, CheckCircle2, CircleAlert, Edit3, Gauge, Network, Play, Plus, Power, RotateCcw, Search, Server as ServerIcon, Trash2 } from 'lucide-react'
 
+import { formatBytes, formatDate } from '../../shared/presentation'
 import type { Server } from '../proxy-path/types'
 import { useDialogs } from '../ui/dialog-context'
 import { OverflowMenu } from '../ui/overflow-menu'
@@ -19,6 +20,7 @@ import {
   parseProbeDetails,
   protocolLabel,
   serverAddress,
+  sumForwardTraffic,
   trafficForwardDraftFromForward,
   trafficForwardPayload,
   tunnelDraftFromTunnel,
@@ -29,6 +31,7 @@ import {
   type TrafficForward,
   type TrafficForwardDraft,
   type TrafficForwardProbe,
+  type TrafficForwardTraffic,
   type TrafficTunnel,
   type TunnelDraft,
 } from './model'
@@ -46,7 +49,7 @@ export function TrafficForwardingPage({
   notify,
   localizeError = message => message,
 }: {
-  data: { servers?: Server[]; port_forwards?: TrafficForward[]; port_forward_probes?: TrafficForwardProbe[]; tunnels?: TrafficTunnel[] }
+  data: { servers?: Server[]; port_forwards?: TrafficForward[]; port_forward_probes?: TrafficForwardProbe[]; port_forward_traffic?: TrafficForwardTraffic[]; tunnels?: TrafficTunnel[] }
   client: RequestClient
   load: () => Promise<void>
   notify?: Notify
@@ -63,7 +66,8 @@ export function TrafficForwardingPage({
   const [editor, setEditor] = useState<ForwardingEditorState | null>(null)
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
 
-  const items = useMemo(() => buildForwardingItems(forwards, data.port_forward_probes || [], tunnels), [forwards, data.port_forward_probes, tunnels])
+  const items = useMemo(() => buildForwardingItems(forwards, data.port_forward_probes || [], tunnels, data.port_forward_traffic || []), [forwards, data.port_forward_probes, data.port_forward_traffic, tunnels])
+  const trafficTotals = useMemo(() => sumForwardTraffic(items), [items])
   const counts = useMemo(() => ({
     all: items.length,
     healthy: items.filter(entry => entry.health.tone === 'success').length,
@@ -159,6 +163,21 @@ export function TrafficForwardingPage({
     notify?.(`已开始检查「${entry.item.name}」，结果稍后更新`, 'success')
   })
 
+  const resetTraffic = (entry: ForwardingItem) => {
+    if (entry.kind !== 'forward') return
+    void dialogs.confirm({
+      title: '清零转发流量',
+      message: `确认清零「${entry.item.name}」的累计流量记录？这不会中断正在转发的连接。`,
+      confirmText: '清零',
+      pendingText: '清零中…',
+      onConfirm: async () => {
+        await request(`/port-forwards/${entry.item.id}/reset-traffic`, { method: 'POST', body: '{}' })
+        notify?.(`已清零「${entry.item.name}」的流量记录`, 'success')
+        await load()
+      },
+    })
+  }
+
   const remove = (entry: ForwardingItem) => dialogs.confirm({
     title: entry.kind === 'forward' ? '删除端口转发' : '删除服务器隧道',
     message: entry.kind === 'forward'
@@ -177,6 +196,7 @@ export function TrafficForwardingPage({
     <div className="tf-page">
       <section className="tf-summary" aria-label="转发概况">
         <SummaryTile label="全部转发" value={counts.all} detail={`端口转发 ${counts.forward} · 隧道 ${counts.tunnel}`} icon={<Network size={16} />} tone="primary" active={statusFilter === 'all'} onClick={() => setStatusFilter('all')} />
+        <SummaryTile label="累计流量" value={formatBytes(trafficTotals.total)} detail={`↑ ${formatBytes(trafficTotals.upload)} · ↓ ${formatBytes(trafficTotals.download)}`} icon={<ArrowUpDown size={16} />} tone={trafficTotals.total > 0 ? 'primary' : 'muted'} />
         <SummaryTile label="检查正常" value={counts.healthy} detail="最近一次检查可达" icon={<CheckCircle2 size={16} />} tone="success" />
         <SummaryTile label="需要处理" value={counts.attention} detail={counts.attention ? '点击只看异常项' : '没有异常'} icon={<CircleAlert size={16} />} tone="danger" active={statusFilter === 'attention'} onClick={counts.attention ? () => setStatusFilter(statusFilter === 'attention' ? 'all' : 'attention') : undefined} />
         <SummaryTile label="已停用" value={counts.off} detail={counts.off ? '点击只看停用项' : '全部在运行'} icon={<Power size={16} />} tone="muted" active={statusFilter === 'off'} onClick={counts.off ? () => setStatusFilter(statusFilter === 'off' ? 'all' : 'off') : undefined} />
@@ -224,6 +244,7 @@ export function TrafficForwardingPage({
                     onEdit={() => openEdit(entry)}
                     onToggle={enabled => void toggle(entry, enabled)}
                     onProbe={() => void probe(entry)}
+                    onResetTraffic={() => resetTraffic(entry)}
                     onDelete={() => void remove(entry)}
                   />
                 ))}
@@ -257,7 +278,7 @@ export function TrafficForwardingPage({
   )
 }
 
-function SummaryTile({ label, value, detail, icon, tone, active = false, onClick }: { label: string; value: number; detail: string; icon: React.ReactNode; tone: 'primary' | 'success' | 'danger' | 'muted'; active?: boolean; onClick?: () => void }) {
+function SummaryTile({ label, value, detail, icon, tone, active = false, onClick }: { label: string; value: React.ReactNode; detail: string; icon: React.ReactNode; tone: 'primary' | 'success' | 'danger' | 'muted'; active?: boolean; onClick?: () => void }) {
   const content = <>
     <span className="tf-summary-icon" aria-hidden="true">{icon}</span>
     <span className="tf-summary-copy"><small>{label}</small><strong className="tabular-nums">{value}</strong><em>{detail}</em></span>
@@ -266,13 +287,14 @@ function SummaryTile({ label, value, detail, icon, tone, active = false, onClick
   return <button type="button" className="tf-summary-tile" data-tone={tone} data-active={active} aria-pressed={active} onClick={onClick}>{content}</button>
 }
 
-function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onDelete }: {
+function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onResetTraffic, onDelete }: {
   entry: ForwardingItem
   servers: Server[]
   busy: boolean
   onEdit: () => void
   onToggle: (enabled: boolean) => void
   onProbe: () => void
+  onResetTraffic: () => void
   onDelete: () => void
 }) {
   const target = servers.find(server => server.id === itemTargetServerID(entry))
@@ -292,6 +314,15 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onDele
       toDetail: `${entry.item.target_endpoint || serverAddress(target) || '自动'}${entry.item.target_port ? `:${entry.item.target_port}` : ''}`,
     }
   const probeSummary = isForward && entry.probe ? `${parseProbeDetails(entry.probe).successCount}/${entry.probe.sample_count} 次成功` : ''
+  const traffic = isForward ? entry.traffic : undefined
+  const uploadBytes = Math.max(0, Number(traffic?.upload_bytes) || 0)
+  const downloadBytes = Math.max(0, Number(traffic?.download_bytes) || 0)
+  const totalBytes = uploadBytes + downloadBytes
+  const trafficTitle = traffic?.last_reported_at
+    ? `上行 ${formatBytes(uploadBytes)} / 下行 ${formatBytes(downloadBytes)} · 更新于 ${formatDate(traffic.last_reported_at)}`
+    : isForward
+      ? '尚未收到该转发的流量上报'
+      : '服务器隧道不单独统计转发流量'
 
   return (
     <article className="tf-row" data-kind={entry.kind} data-enabled={entry.item.enabled}>
@@ -307,6 +338,13 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onDele
         {isForward ? <ArrowRight size={14} aria-hidden="true" /> : <ArrowLeftRight size={14} aria-hidden="true" />}
         <span><strong>{route.to}</strong><small>{route.toDetail}</small></span>
       </div>
+      <div className="tf-row-traffic" data-empty={!isForward || (totalBytes === 0 && !traffic?.last_reported_at)} title={trafficTitle}>
+        <span aria-hidden="true"><ArrowUpDown size={14} /></span>
+        <span>
+          <strong className="tabular-nums">{isForward ? formatBytes(totalBytes) : '—'}</strong>
+          <small className="tabular-nums">{isForward ? `↑ ${formatBytes(uploadBytes)} · ↓ ${formatBytes(downloadBytes)}` : '不统计'}</small>
+        </span>
+      </div>
       <div className="tf-row-health" data-tone={health.tone}>
         <span aria-hidden="true">{health.tone === 'success' ? <CheckCircle2 size={14} /> : health.tone === 'danger' ? <CircleAlert size={14} /> : health.tone === 'off' ? <Power size={14} /> : <Gauge size={14} />}</span>
         <span><strong>{health.label}</strong><small title={health.detail}>{probeSummary || health.detail}</small></span>
@@ -318,7 +356,13 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onDele
         <OverflowMenu
           label={`${entry.item.name} 的更多操作`}
           groups={[
-            { key: 'edit', items: [{ key: 'edit', label: '编辑', icon: Edit3, onSelect: onEdit }] },
+            {
+              key: 'edit',
+              items: [
+                { key: 'edit', label: '编辑', icon: Edit3, onSelect: onEdit },
+                ...(isForward ? [{ key: 'reset-traffic', label: '清零流量', icon: RotateCcw, disabled: busy, onSelect: onResetTraffic }] : []),
+              ],
+            },
             { key: 'danger', items: [{ key: 'delete', label: '删除', icon: Trash2, danger: true, disabled: busy, onSelect: onDelete }] },
           ]}
         />

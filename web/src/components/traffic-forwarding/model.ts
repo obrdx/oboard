@@ -38,6 +38,16 @@ export type TrafficForwardProbe = {
   created_at: string
 }
 
+export type TrafficForwardTraffic = {
+  port_forward_id: number
+  server_id: number
+  upload_bytes: number
+  download_bytes: number
+  total_bytes: number
+  last_reported_at?: string
+  reset_at?: string
+}
+
 export type TrafficTunnel = {
   id: number
   name: string
@@ -73,7 +83,7 @@ export type HealthTone = 'success' | 'danger' | 'neutral' | 'off'
 export type ForwardingHealth = { tone: HealthTone; label: string; detail: string }
 
 export type ForwardingItem =
-  | { kind: 'forward'; key: string; item: TrafficForward; probe?: TrafficForwardProbe; health: ForwardingHealth }
+  | { kind: 'forward'; key: string; item: TrafficForward; probe?: TrafficForwardProbe; traffic?: TrafficForwardTraffic; health: ForwardingHealth }
   | { kind: 'tunnel'; key: string; item: TrafficTunnel; health: ForwardingHealth }
 
 export const REDACTED = '<redacted>'
@@ -166,16 +176,34 @@ export function tunnelHealth(tunnel: TrafficTunnel): ForwardingHealth {
   return { tone: 'neutral', label: '已启用', detail: keepalive ? `保活 ${keepalive} 秒` : '未开启保活' }
 }
 
-export function buildForwardingItems(forwards: TrafficForward[], probes: TrafficForwardProbe[], tunnels: TrafficTunnel[]): ForwardingItem[] {
+export function buildForwardingItems(
+  forwards: TrafficForward[],
+  probes: TrafficForwardProbe[],
+  tunnels: TrafficTunnel[],
+  trafficList: TrafficForwardTraffic[] = [],
+): ForwardingItem[] {
   const probeByForward = latestProbes(probes, forwards)
+  const trafficByForward = new Map(trafficList.map(entry => [entry.port_forward_id, entry]))
   const items: ForwardingItem[] = [
     ...forwards.map(forward => {
       const probe = probeByForward.get(forward.id)
-      return { kind: 'forward' as const, key: `forward-${forward.id}`, item: forward, probe, health: forwardHealth(forward, probe) }
+      const traffic = trafficByForward.get(forward.id)
+      return { kind: 'forward' as const, key: `forward-${forward.id}`, item: forward, probe, traffic, health: forwardHealth(forward, probe) }
     }),
     ...tunnels.map(tunnel => ({ kind: 'tunnel' as const, key: `tunnel-${tunnel.id}`, item: tunnel, health: tunnelHealth(tunnel) })),
   ]
   return items.sort((left, right) => (left.item.priority - right.item.priority) || left.item.name.localeCompare(right.item.name, 'zh-CN'))
+}
+
+export function sumForwardTraffic(items: ForwardingItem[]) {
+  let upload = 0
+  let download = 0
+  items.forEach(entry => {
+    if (entry.kind !== 'forward' || !entry.traffic) return
+    upload += Math.max(0, Number(entry.traffic.upload_bytes) || 0)
+    download += Math.max(0, Number(entry.traffic.download_bytes) || 0)
+  })
+  return { upload, download, total: upload + download }
 }
 
 export function itemTargetServerID(entry: ForwardingItem) {

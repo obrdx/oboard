@@ -5,6 +5,7 @@ import {
   REDACTED,
   buildForwardingItems,
   emptyTrafficForwardDraft,
+  sumForwardTraffic,
   trafficForwardFieldErrors,
   trafficForwardPayload,
   tunnelDraftFromTunnel,
@@ -12,6 +13,7 @@ import {
   tunnelPayload,
   type TrafficForward,
   type TrafficForwardProbe,
+  type TrafficForwardTraffic,
   type TrafficTunnel,
 } from './model'
 
@@ -43,11 +45,14 @@ describe('traffic forwarding model', () => {
     expect(payload.target_address).toBe('203.0.113.80')
   })
 
-  it('merges forwards and tunnels into one list ordered by priority with health', () => {
+  it('merges forwards and tunnels into one list ordered by priority with health and traffic', () => {
     const lateProbe: TrafficForwardProbe = { id: 1, port_forward_id: 11, server_id: 1, mode: 'periodic', available: true, latency_ms: 38, sample_count: 5, error: '', result_json: '{"forward_updated_at":"2026-08-24T08:00:00Z"}', created_at: '2026-08-24T10:00:00Z' }
-    const items = buildForwardingItems([forward], [lateProbe], [tunnel])
+    const traffic: TrafficForwardTraffic[] = [{ port_forward_id: 11, server_id: 1, upload_bytes: 1024, download_bytes: 2048, total_bytes: 3072, last_reported_at: '2026-08-24T10:05:00Z' }]
+    const items = buildForwardingItems([forward], [lateProbe], [tunnel], traffic)
     expect(items.map(item => item.key)).toEqual(['tunnel-7', 'forward-11'])
     expect(items[1].health.label).toBe('等待检查')
+    expect(items[1].kind === 'forward' ? items[1].traffic?.total_bytes : 0).toBe(3072)
+    expect(sumForwardTraffic(items)).toEqual({ upload: 1024, download: 2048, total: 3072 })
     expect(items[0].health.detail).toBe('保活 25 秒')
   })
 

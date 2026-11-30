@@ -917,13 +917,23 @@ type portForwardOperationInput struct {
 }
 
 func (s *Server) registerPortForwardOperations() {
-	for _, name := range []string{"port_forwards.create", "port_forwards.update", "port_forwards.delete"} {
+	for _, name := range []string{"port_forwards.create", "port_forwards.update", "port_forwards.delete", "port_forwards.reset_traffic"} {
 		s.automation.RegisterValidator(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 			forward, changed, err := s.portForwardAutomationCandidate(ctx, principal, input, name)
 			if err != nil {
 				return nil, err
 			}
-			return automationPortForwardResult(forward, changed)
+			if name == "port_forwards.reset_traffic" {
+				return map[string]any{
+					"port_forward_id": forward.ID,
+					"server_id":       forward.SourceServerID,
+					"upload_bytes":    int64(0),
+					"download_bytes":  int64(0),
+					"total_bytes":     int64(0),
+				}, nil
+			}
+			traffic, _ := s.store.GetPortForwardTraffic(ctx, forward.ID)
+			return automationPortForwardResult(forward, changed, traffic)
 		})
 		s.automation.RegisterRevisionResolver(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
 			return s.portForwardAutomationRevisions(ctx, principal, input, name)
@@ -986,6 +996,18 @@ func (s *Server) portForwardAutomationCandidate(ctx context.Context, principal a
 	case "port_forwards.delete":
 		if request.PortForwardID <= 0 || !request.Confirm {
 			return model.PortForward{}, nil, errors.New("port_forward_id and confirm=true are required")
+		}
+		current, err := s.store.GetPortForward(ctx, request.PortForwardID)
+		if err != nil {
+			return model.PortForward{}, nil, err
+		}
+		if !principalAllowsPortForward(principal, *current) {
+			return model.PortForward{}, nil, errors.New("port forward is outside the authorized server boundary")
+		}
+		return *current, nil, nil
+	case "port_forwards.reset_traffic":
+		if request.PortForwardID <= 0 {
+			return model.PortForward{}, nil, errors.New("port_forward_id is required")
 		}
 		current, err := s.store.GetPortForward(ctx, request.PortForwardID)
 		if err != nil {
@@ -1115,15 +1137,44 @@ func (s *Server) applyPortForwardOperation(ctx context.Context, principal applic
 		if err := s.store.DeletePortForwardProbeResults(ctx, forward.ID); err != nil {
 			return nil, err
 		}
+		if err := s.store.DeletePortForwardTraffic(ctx, forward.ID); err != nil {
+			return nil, err
+		}
 		if err := s.store.Delete(ctx, "port_forwards", forward.ID); err != nil {
 			return nil, err
 		}
 		return map[string]any{"deleted": true, "port_forward_id": forward.ID}, nil
+	case "port_forwards.reset_traffic":
+		traffic, err := s.store.ResetPortForwardTraffic(ctx, forward.ID, forward.SourceServerID)
+		if err != nil {
+			return nil, err
+		}
+		if s.realtime != nil {
+			s.realtime.publish("port_forwards")
+		}
+		return map[string]any{
+			"port_forward_id": traffic.PortForwardID,
+			"server_id":       traffic.ServerID,
+			"upload_bytes":    traffic.UploadBytes,
+			"download_bytes":  traffic.DownloadBytes,
+			"total_bytes":     traffic.TotalBytes,
+		}, nil
 	}
-	return automationPortForwardResult(forward, changed)
+	traffic, _ := s.store.GetPortForwardTraffic(ctx, forward.ID)
+	return automationPortForwardResult(forward, changed, traffic)
 }
 
-func automationPortForwardResult(forward model.PortForward, changed []string) (any, error) {
+func automationPortForwardResult(forward model.PortForward, changed []string, traffic *model.PortForwardTraffic) (any, error) {
+	var uploadBytes, downloadBytes, totalBytes int64
+	var trafficUpdatedAt any
+	if traffic != nil {
+		uploadBytes = traffic.UploadBytes
+		downloadBytes = traffic.DownloadBytes
+		totalBytes = traffic.TotalBytes
+		if traffic.LastReportedAt != nil {
+			trafficUpdatedAt = traffic.LastReportedAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	view := map[string]any{
 		"id": forward.ID, "revision": forward.UpdatedAt.UTC().Format(time.RFC3339Nano), "name": forward.Name,
 		"source_server_id": forward.SourceServerID, "target_server_id": optionalPortForwardTargetServerID(forward.TargetServerID),
@@ -1132,7 +1183,11 @@ func automationPortForwardResult(forward model.PortForward, changed []string) (a
 		"protocol": forward.Protocol, "backend": forward.Backend, "probe_mode": forward.ProbeMode,
 		"probe_interval_seconds": forward.ProbeIntervalSeconds,
 		"priority":               forward.Priority, "enabled": forward.Enabled,
-		"created_at": forward.CreatedAt, "updated_at": forward.UpdatedAt,
+		"upload_bytes":       uploadBytes,
+		"download_bytes":     downloadBytes,
+		"total_bytes":        totalBytes,
+		"traffic_updated_at": trafficUpdatedAt,
+		"created_at":         forward.CreatedAt, "updated_at": forward.UpdatedAt,
 	}
 	if len(changed) == 0 {
 		return map[string]any{"port_forward": view}, nil

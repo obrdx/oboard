@@ -34,7 +34,7 @@ func TestTrafficForwardingPageCombinesForwardsAndTunnels(t *testing.T) {
 	request(t, h, http.MethodPost, "/api/v1/ui/tunnels", token, map[string]any{"name": "ssh-s1-to-s2", "source_server_id": firstID, "target_server_id": secondID, "type": "ssh", "priority": 20, "config_json": `{"user":"root"}`}, http.StatusCreated)
 
 	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=traffic-forwarding", token, nil, http.StatusOK)
-	for _, key := range []string{"servers", "port_forwards", "port_forward_probes", "tunnels"} {
+	for _, key := range []string{"servers", "port_forwards", "port_forward_probes", "port_forward_traffic", "tunnels"} {
 		if _, ok := page[key]; !ok {
 			t.Fatalf("traffic-forwarding page is missing %s: %#v", key, page)
 		}

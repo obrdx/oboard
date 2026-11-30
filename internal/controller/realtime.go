@@ -861,6 +861,8 @@ func realtimeResourcesForRequest(path string) []string {
 		return []string{"mtu", "servers", "tasks", "probes"}
 	case "port-forward-probes", "inbound-probes":
 		return []string{"probes", "port_forwards", "topology", "tasks"}
+	case "port-forward-traffic":
+		return []string{"port_forwards"}
 	case "users", "user-groups", "user-group-members":
 		return []string{"users", "subscriptions", "account", "topology", "user_overview"}
 	case "subscriptions":

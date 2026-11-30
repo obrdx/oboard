@@ -601,6 +601,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/telegram-bot/", s.auth(s.telegramBotSettings, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/notification-announcements", s.auth(s.notificationAnnouncements, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/port-forward-probes", s.auth(s.portForwardProbes, model.RoleOperator))
+	mux.HandleFunc("/api/v1/port-forward-traffic", s.auth(s.portForwardTraffic, model.RoleOperator))
 	mux.HandleFunc("/api/v1/inbound-probes", s.auth(s.inboundProbes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/latency-probe-resource", s.auth(s.latencyProbeResource, model.RoleViewer))
 	mux.HandleFunc("/api/v1/latency-probe-tasks", s.auth(s.latencyProbeTasks, model.RoleOperator))
@@ -662,6 +663,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/agent/dns-benchmarks", s.agentDNSBenchmarks)
 	mux.HandleFunc("/api/v1/agent/mtu-detections", s.agentMTUDetections)
 	mux.HandleFunc("/api/v1/agent/port-forward-probes", s.agentPortForwardProbes)
+	mux.HandleFunc("/api/v1/agent/port-forward-traffic", s.agentPortForwardTraffic)
 	mux.HandleFunc("/api/v1/agent/inbound-probes", s.agentInboundProbes)
 	mux.HandleFunc("/api/v1/agent/transport", s.agentLinkBootstrap)
 	mux.HandleFunc("/api/v1/subscription-relay/enroll", s.subscriptionRelayEnroll)
@@ -2364,6 +2366,10 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
+		forwardTraffic, err := s.store.ListPortForwardTraffic(ctx, 0, 0)
+		if err != nil {
+			return err
+		}
 		portAllocations, err := s.store.ListProxyPathPortAllocations(ctx)
 		if err != nil {
 			return err
@@ -2387,6 +2393,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		out["anytls_padding_presets"] = core.AnyTLSPaddingPresets()
 		out["inbound_probes"] = inboundProbes
 		out["port_forward_probes"] = forwardProbes
+		out["port_forward_traffic"] = forwardTraffic
 		if roleAllows(role, model.RoleAdmin) {
 			if err := timing.run("admin_extras", func() error {
 				dnsCredentials, listErr := s.store.ListDNSCredentials(ctx)
@@ -2607,8 +2614,13 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		traffic, err := s.store.ListPortForwardTraffic(ctx, 0, 0)
+		if err != nil {
+			return err
+		}
 		out["port_forwards"] = items
 		out["port_forward_probes"] = probes
+		out["port_forward_traffic"] = traffic
 		return nil
 	}
 	addTunnels := func() error {
@@ -12983,10 +12995,14 @@ func (s *Server) queuePeriodicDNSBenchmarksForList(ctx context.Context, list mod
 func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/port-forwards/") {
 		parts := pathParts(r.URL.Path, "/api/v1/port-forwards/")
-		if len(parts) == 2 && parts[1] == "probe" {
+		if len(parts) == 2 && (parts[1] == "probe" || parts[1] == "reset-traffic") {
 			id, err := strconv.ParseInt(parts[0], 10, 64)
 			if err != nil || id == 0 {
 				fail(w, errors.New("missing id"), 400)
+				return
+			}
+			if parts[1] == "reset-traffic" {
+				s.portForwardResetTraffic(w, r, id)
 				return
 			}
 			s.portForwardProbeNow(w, r, id)
@@ -13079,6 +13095,10 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.DeletePortForwardProbeResults(r.Context(), id); err != nil {
+			fail(w, err, 500)
+			return
+		}
+		if err := s.store.DeletePortForwardTraffic(r.Context(), id); err != nil {
 			fail(w, err, 500)
 			return
 		}
