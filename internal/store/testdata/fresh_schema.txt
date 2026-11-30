@@ -69,6 +69,7 @@ index idx_node_order_templates_enabled on node_order_templates
 index idx_node_presets_protocol_kind on node_presets
 index idx_node_publication_incident on node_publication_isolations
 index idx_node_publication_one_hidden on node_publication_isolations
+index idx_node_publication_one_hidden_path on node_publication_isolations
 index idx_node_sources_refresh on node_sources
 index idx_notification_broadcast_targets_due on notification_broadcast_targets
 index idx_notification_delivery_pending on notification_deliveries
@@ -1274,6 +1275,7 @@ table node_publication_isolations
     id INTEGER notnull=0 default=- pk=1
     incident_id INTEGER notnull=1 default=- pk=0
     inbound_id INTEGER notnull=0 default=- pk=0
+    proxy_path_id INTEGER notnull=0 default=- pk=0
     inbound_name TEXT notnull=1 default=- pk=0
     server_id INTEGER notnull=1 default=- pk=0
     recovery_policy TEXT notnull=1 default=- pk=0

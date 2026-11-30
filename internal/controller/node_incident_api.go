@@ -21,6 +21,7 @@ import (
 type nodeIncidentActionRequest struct {
 	Action          string  `json:"action"`
 	InboundIDs      []int64 `json:"inbound_ids"`
+	ProxyPathIDs    []int64 `json:"proxy_path_ids,omitempty"`
 	RecoveryPolicy  string  `json:"recovery_policy"`
 	DurationMinutes int     `json:"duration_minutes,omitempty"`
 }
@@ -30,6 +31,7 @@ type nodeIncidentConfirmationPayload struct {
 	EventVersion    int64   `json:"event_version"`
 	Action          string  `json:"action"`
 	InboundIDs      []int64 `json:"inbound_ids"`
+	ProxyPathIDs    []int64 `json:"proxy_path_ids,omitempty"`
 	RecoveryPolicy  string  `json:"recovery_policy,omitempty"`
 	DurationMinutes int     `json:"duration_minutes,omitempty"`
 	ChatID          int64   `json:"chat_id,omitempty"`
@@ -181,12 +183,12 @@ func (s *Server) apiV1NodeIncidentPreview(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	preview, err := s.nodeIncidentImpactPreview(r.Context(), event, request.InboundIDs, request.Action, request.RecoveryPolicy)
+	preview, err := s.nodeIncidentImpactPreview(r.Context(), event, request.InboundIDs, request.ProxyPathIDs, request.Action, request.RecoveryPolicy)
 	if err != nil {
 		v2Error(w, r, http.StatusBadRequest, "invalid_selection", err.Error())
 		return
 	}
-	payload := nodeIncidentConfirmationPayload{EventID: event.ID, EventVersion: event.Version, Action: request.Action, InboundIDs: preview["inbound_ids"].([]int64), RecoveryPolicy: request.RecoveryPolicy, DurationMinutes: request.DurationMinutes}
+	payload := nodeIncidentConfirmationPayload{EventID: event.ID, EventVersion: event.Version, Action: request.Action, InboundIDs: preview["inbound_ids"].([]int64), ProxyPathIDs: preview["proxy_path_ids"].([]int64), RecoveryPolicy: request.RecoveryPolicy, DurationMinutes: request.DurationMinutes}
 	payloadJSON, _ := json.Marshal(payload)
 	token, err := security.RandomToken(24)
 	if err != nil {
@@ -235,7 +237,7 @@ func (s *Server) apiV1NodeIncidentConfirm(w http.ResponseWriter, r *http.Request
 	capabilityName := "node_incidents.isolate"
 	operations := []automation.OperationRequest{}
 	if payload.Action == "isolate" {
-		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
+		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, ProxyPathIDs: payload.ProxyPathIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
 		operations = append(operations, automation.OperationRequest{Capability: capabilityName, Input: input, ResourceRefs: json.RawMessage(`{}`)})
 	} else if payload.Action == "permanent_remove" {
 		capabilityName = "inbounds.delete"
@@ -317,7 +319,7 @@ func (s *Server) applyConfirmedChangeset(ctx context.Context, principal applicat
 	return item, err
 }
 
-func (s *Server) nodeIncidentImpactPreview(ctx context.Context, event model.NodeIncident, inboundIDs []int64, action, recoveryPolicy string) (map[string]any, error) {
+func (s *Server) nodeIncidentImpactPreview(ctx context.Context, event model.NodeIncident, inboundIDs, proxyPathIDs []int64, action, recoveryPolicy string) (map[string]any, error) {
 	published := s.nodeIncidentPublishedInbounds(event)
 	allowed := map[int64]nodeIncidentSnapshotInbound{}
 	for _, inbound := range published {
@@ -340,10 +342,37 @@ func (s *Server) nodeIncidentImpactPreview(ctx context.Context, event model.Node
 		seen[inboundID] = true
 		selected = append(selected, inbound)
 	}
-	if len(selected) == 0 {
-		return nil, errors.New("至少选择一个实际发布的入口")
+	selectedPaths := []nodeIncidentSnapshotPath{}
+	if action == "permanent_remove" && len(proxyPathIDs) > 0 {
+		return nil, errors.New("永久移除只适用于该服务器上的入口，经过它的路径只能临时剔除")
+	}
+	if len(proxyPathIDs) > 0 {
+		currentPaths, err := s.nodeIncidentCurrentPaths(ctx, event)
+		if err != nil {
+			return nil, err
+		}
+		allowedPaths := map[int64]nodeIncidentSnapshotPath{}
+		for _, path := range currentPaths {
+			allowedPaths[path.ID] = path
+		}
+		seenPaths := map[int64]bool{}
+		for _, pathID := range proxyPathIDs {
+			if pathID <= 0 || seenPaths[pathID] {
+				continue
+			}
+			path, ok := allowedPaths[pathID]
+			if !ok {
+				return nil, fmt.Errorf("路径 #%d 不在事件影响快照中，或已不再经过该服务器", pathID)
+			}
+			seenPaths[pathID] = true
+			selectedPaths = append(selectedPaths, path)
+		}
+	}
+	if len(selected) == 0 && len(selectedPaths) == 0 {
+		return nil, errors.New("至少选择一个实际发布的入口或经过该服务器的路径")
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
+	sort.Slice(selectedPaths, func(i, j int) bool { return selectedPaths[i].ID < selectedPaths[j].ID })
 	planSet := map[int64]bool{}
 	planNames := map[int64]string{}
 	exceptions := 0
@@ -357,6 +386,19 @@ func (s *Server) nodeIncidentImpactPreview(ctx context.Context, event model.Node
 			}
 		}
 		refs, err := s.store.PlanNodeReferences(ctx, model.AssignableNodeInbound, inbound.ID)
+		if err != nil {
+			return nil, err
+		}
+		exceptions += refs.Exceptions
+		for _, ref := range refs.Active {
+			planSet[ref.PlanID] = true
+			planNames[ref.PlanID] = ref.Name
+		}
+	}
+	pathIDs := make([]int64, 0, len(selectedPaths))
+	for _, path := range selectedPaths {
+		pathIDs = append(pathIDs, path.ID)
+		refs, err := s.store.PlanNodeReferences(ctx, model.AssignableNodeProxyPath, path.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -383,10 +425,46 @@ func (s *Server) nodeIncidentImpactPreview(ctx context.Context, event model.Node
 	sort.Strings(plans)
 	return map[string]any{
 		"event_id": event.ID, "action": action, "recovery_policy": recoveryPolicy,
-		"inbound_ids": ids, "nodes": selected, "affected_plan_count": len(planSet),
+		"inbound_ids": ids, "nodes": selected, "proxy_path_ids": pathIDs, "paths": selectedPaths,
+		"affected_plan_count": len(planSet),
 		"affected_plan_names": plans, "affected_user_count": len(users), "exception_count": exceptions,
 		"deployment_required": action == "permanent_remove", "existing_connections_affected": action == "permanent_remove",
 	}, nil
+}
+
+// nodeIncidentPreviewTargets renders the inbounds and paths a preview
+// covers as confirmation text.
+func nodeIncidentPreviewTargets(preview map[string]any) string {
+	lines := []string{}
+	if nodes, _ := preview["nodes"].([]nodeIncidentSnapshotInbound); len(nodes) > 0 {
+		names := make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			names = append(names, fmt.Sprintf("%s (#%d)", node.Name, node.ID))
+		}
+		lines = append(lines, "入口："+strings.Join(names, "、"))
+	}
+	if paths, _ := preview["paths"].([]nodeIncidentSnapshotPath); len(paths) > 0 {
+		names := make([]string, 0, len(paths))
+		for _, path := range paths {
+			names = append(names, fmt.Sprintf("%s (#%d)", path.Name, path.ID))
+		}
+		lines = append(lines, "经过该服务器的路径："+strings.Join(names, "、"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// nodeIncidentPathIDs lists the published paths that still pass through the
+// incident server, for callers that isolate the whole server at once.
+func (s *Server) nodeIncidentPathIDs(ctx context.Context, event model.NodeIncident) []int64 {
+	paths, err := s.nodeIncidentCurrentPaths(ctx, event)
+	if err != nil {
+		return nil
+	}
+	ids := make([]int64, 0, len(paths))
+	for _, path := range paths {
+		ids = append(ids, path.ID)
+	}
+	return ids
 }
 
 func (s *Server) apiV1NotificationBroadcasts(w http.ResponseWriter, r *http.Request) {

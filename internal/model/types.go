@@ -2801,6 +2801,7 @@ type NodePublicationIsolation struct {
 	ID             int64      `json:"id"`
 	IncidentID     int64      `json:"incident_id"`
 	InboundID      *int64     `json:"inbound_id,omitempty"`
+	ProxyPathID    *int64     `json:"proxy_path_id,omitempty"`
 	InboundName    string     `json:"inbound_name"`
 	ServerID       int64      `json:"server_id"`
 	RecoveryPolicy string     `json:"recovery_policy"`

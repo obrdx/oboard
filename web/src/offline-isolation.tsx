@@ -4,8 +4,8 @@ import { Dialog } from './components/ui/dialog'
 import './offline-isolation.css'
 
 type Inbound = { id: number; name: string }
-type Incident = { id: number; version: number; server_id: number; server_name: string; inbounds: Inbound[] }
-type ActiveIsolation = { id: number; incident_id: number; server_id: number; server_name: string; inbound_name: string; recovery_policy: string; restore_at?: string }
+type Incident = { id: number; version: number; server_id: number; server_name: string; inbounds: Inbound[]; paths?: Inbound[] }
+type ActiveIsolation = { id: number; incident_id: number; server_id: number; server_name: string; inbound_name: string; target_kind?: 'inbound' | 'proxy_path'; recovery_policy: string; restore_at?: string }
 type IsolationData = { incidents?: Incident[]; active?: ActiveIsolation[] }
 type Client = { requestV2: (path: string, init?: RequestInit) => Promise<any> }
 
@@ -45,12 +45,14 @@ export function OfflineIsolationPrompt({ isolation, client, onChanged }: { isola
   if (!incidents.length) return null
   const names = incidents.map(serverName)
   const inboundCount = incidents.reduce((total, item) => total + item.inbounds.length, 0)
+  const pathCount = incidents.reduce((total, item) => total + (item.paths?.length || 0), 0)
+  const affected = [inboundCount ? `${inboundCount} 个入口` : '', pathCount ? `${pathCount} 条经过它的路径` : ''].filter(Boolean).join('和')
   return (
     <section className="offline-isolation-prompt" role="status">
       <span className="offline-isolation-icon" aria-hidden="true"><ServerOff size={16} /></span>
       <div className="offline-isolation-copy">
         <strong>{incidents.length === 1 ? `${names[0]} 已离线` : `${incidents.length} 台服务器已离线`}</strong>
-        <p>{incidents.length > 1 && <span className="offline-isolation-names">{names.join('、')}。</span>}{inboundCount > 0 ? `${inboundCount} 个入口仍在订阅里，可暂时剔除。` : '可暂时把它的入口从订阅里剔除。'}</p>
+        <p>{incidents.length > 1 && <span className="offline-isolation-names">{names.join('、')}。</span>}{affected ? `${affected}仍在订阅里，可暂时剔除。` : '可暂时把它的入口和经过它的路径从订阅里剔除。'}</p>
       </div>
       <div className="offline-isolation-actions">
         <button type="button" onClick={() => setOpen(true)}>临时剔除</button>
@@ -75,12 +77,12 @@ export function OfflineIsolationCard({ isolation, client, onChanged }: { isolati
       <div className="dash-section-head">
         <div>
           <h2>临时剔除</h2>
-          <p>{servers} 台服务器的 {active.length} 个入口暂不出现在新拉取的订阅里</p>
+          <p>{servers} 台服务器相关的 {active.length} 个入口或路径暂不出现在新拉取的订阅里</p>
         </div>
         <span className="dash-count">{active.length}</span>
       </div>
       <button type="button" className="ghost offline-isolation-open" onClick={() => setOpen(true)}>
-        <span>{nextTimed ? `最近一项 ${shortTime(nextTimed)} 恢复 · ${remainingText(nextTimed, now)}` : '查看剔除的入口与恢复方式'}</span>
+        <span>{nextTimed ? `最近一项 ${shortTime(nextTimed)} 恢复 · ${remainingText(nextTimed, now)}` : '查看剔除的入口、路径与恢复方式'}</span>
         <span aria-hidden="true">查看 →</span>
       </button>
       {open && <OfflineIsolationRecordsDialog active={active} client={client} onClose={() => setOpen(false)} onChanged={onChanged} />}
@@ -114,7 +116,7 @@ function OfflineIsolationRecordsDialog({ active, client, onClose, onChanged }: {
       footer={<button type="button" className="ghost" disabled={Boolean(busyID)} onClick={onClose}>关闭</button>}
     >
       <div className="offline-isolation-records">
-        <p className="muted">这些入口暂不出现在新拉取的订阅里，已连接的会话不受影响。</p>
+        <p className="muted">这些入口和路径暂不出现在新拉取的订阅里，已连接的会话不受影响。</p>
         {error && <p className="form-error" role="alert">{error}</p>}
         <ul className="offline-isolation-items">
           {sorted.map(item => {
@@ -123,7 +125,7 @@ function OfflineIsolationRecordsDialog({ active, client, onClose, onChanged }: {
               <li key={item.id}>
                 <div className="offline-isolation-target">
                   <strong title={item.inbound_name}>{item.inbound_name}</strong>
-                  <span title={serverName(item)}>{serverName(item)}</span>
+                  <span title={serverName(item)}>{item.target_kind === 'proxy_path' ? `路径经过 ${serverName(item)}` : serverName(item)}</span>
                 </div>
                 <div className="offline-isolation-recovery" title={item.restore_at ? new Date(item.restore_at).toLocaleString() : undefined}>
                   <Clock3 size={16} aria-hidden="true" />
@@ -164,6 +166,7 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
           body: JSON.stringify({
             action: 'isolate',
             inbound_ids: incident.inbounds.map(item => item.id),
+            proxy_path_ids: (incident.paths || []).map(item => item.id),
             recovery_policy: mode === 'until_online' ? 'auto' : 'manual',
             duration_minutes: mode === 'duration' ? hours * 60 : undefined,
           }),
@@ -185,7 +188,7 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
     <Dialog
       isOpen
       onClose={busy ? () => undefined : onClose}
-      title="临时剔除离线入口"
+      title="临时剔除离线服务器"
       footer={
         <>
           <button type="button" className="ghost" disabled={busy} onClick={onClose}>取消</button>
@@ -194,13 +197,13 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
       }
     >
       <div className="offline-isolation-dialog">
-        <p className="muted">只影响之后拉取的订阅，不会断开已经连上的会话，也不需要重新下发配置。</p>
+        <p className="muted">会剔除离线服务器上的入口，以及中途经过它或在它出口的路径。只影响之后拉取的订阅，不会断开已经连上的会话，也不需要重新下发配置。</p>
         <fieldset>
           <legend>离线服务器</legend>
           {incidents.map(incident => (
             <label key={incident.id}>
               <input type="checkbox" checked={selected.includes(incident.id)} onChange={() => toggle(incident.id)} />
-              <span className="offline-isolation-choice"><strong>{serverName(incident)}</strong><small>{incident.inbounds.length ? incident.inbounds.map(item => item.name).join('、') : '没有已发布入口'}</small></span>
+              <span className="offline-isolation-choice"><strong>{serverName(incident)}</strong><small>{incident.inbounds.length ? `入口：${incident.inbounds.map(item => item.name).join('、')}` : '没有已发布入口'}</small>{incident.paths?.length ? <small>经过它的路径：{incident.paths.map(item => item.name).join('、')}</small> : null}</span>
             </label>
           ))}
         </fieldset>

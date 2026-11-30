@@ -15222,11 +15222,16 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, 500)
 		return
 	}
+	hiddenPaths, err := s.store.ListHiddenProxyPathIDs(r.Context())
+	if err != nil {
+		fail(w, err, 500)
+		return
+	}
 	for inboundID := range hiddenInbounds {
 		delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeInbound, inboundID))
 	}
 	for _, path := range data.ProxyPaths {
-		if hiddenInbounds[path.InboundID] {
+		if hiddenInbounds[path.InboundID] || hiddenPaths[path.ID] {
 			delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeProxyPath, path.ID))
 		}
 	}

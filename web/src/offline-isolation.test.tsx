@@ -28,7 +28,7 @@ describe('offline isolation', () => {
     const requestV2 = vi.fn(async () => ({}))
     const onChanged = vi.fn()
     await act(async () => root.render(<OfflineIsolationCard isolation={{ active: [{ ...base, recovery_policy: 'auto' }, { ...base, id: 2, server_name: 'Alpha', server_id: 4, inbound_name: 'hy2', recovery_policy: 'auto' }] }} client={{ requestV2 }} onChanged={onChanged} />))
-    expect(container.textContent).toContain('2 台服务器的 2 个入口')
+    expect(container.textContent).toContain('2 台服务器相关的 2 个入口或路径')
     expect(document.querySelector('.offline-isolation-items')).toBeNull()
     await act(async () => (container.querySelector('.offline-isolation-open') as HTMLButtonElement).click())
     const rows = document.querySelectorAll('.offline-isolation-items li')
@@ -53,5 +53,17 @@ describe('offline isolation', () => {
     await act(async () => root.render(<OfflineIsolationPrompt isolation={{ incidents }} client={{ requestV2: vi.fn() }} onChanged={vi.fn()} />))
     expect(container.querySelector('strong')?.textContent).toBe('2 台服务器已离线')
     expect(container.textContent).toContain('PanDE、Alpha。3 个入口仍在订阅里')
+  })
+
+  it('counts and submits paths that pass through an offline relay or exit', async () => {
+    const incidents = [{ id: 9, version: 2, server_id: 5, server_name: 'Relay', inbounds: [], paths: [{ id: 41, name: 'HK→Relay→JP' }] }]
+    const requestV2 = vi.fn(async () => ({ confirmation_token: 'token' }))
+    await act(async () => root.render(<OfflineIsolationPrompt isolation={{ incidents }} client={{ requestV2 }} onChanged={vi.fn()} />))
+    expect(container.textContent).toContain('1 条经过它的路径仍在订阅里')
+    await act(async () => (container.querySelector('.offline-isolation-actions button') as HTMLButtonElement).click())
+    expect(document.body.textContent).toContain('经过它的路径：HK→Relay→JP')
+    const confirm = Array.from(document.querySelectorAll('button')).find(button => button.textContent === '确认剔除') as HTMLButtonElement
+    await act(async () => confirm.click())
+    expect(requestV2).toHaveBeenCalledWith('/node-incidents/9/preview', expect.objectContaining({ body: JSON.stringify({ action: 'isolate', inbound_ids: [], proxy_path_ids: [41], recovery_policy: 'auto' }) }))
   })
 })

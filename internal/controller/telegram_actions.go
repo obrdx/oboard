@@ -68,6 +68,7 @@ type telegramActionPayload struct {
 	IncidentID      int64   `json:"incident_id,omitempty"`
 	EventVersion    int64   `json:"event_version,omitempty"`
 	InboundIDs      []int64 `json:"inbound_ids,omitempty"`
+	ProxyPathIDs    []int64 `json:"proxy_path_ids,omitempty"`
 	RecoveryPolicy  string  `json:"recovery_policy,omitempty"`
 	DurationMinutes int     `json:"duration_minutes,omitempty"`
 	IsolationID     int64   `json:"isolation_id,omitempty"`
@@ -89,6 +90,7 @@ type telegramIncidentButtonInput struct {
 	ServerID   int64
 	Status     string
 	Published  []int64
+	Paths      []int64
 	Isolations []struct {
 		ID   int64
 		Name string
@@ -175,11 +177,13 @@ func telegramIncidentActionSpecs(in telegramIncidentButtonInput) []telegramActio
 		payload.Action = "view_server"
 		return payload
 	}()}}
-	if in.Status == string(model.NodeIncidentActive) && len(in.Published) > 0 {
+	if in.Status == string(model.NodeIncidentActive) && len(in.Published)+len(in.Paths) > 0 {
 		ids := append([]int64(nil), in.Published...)
+		paths := append([]int64(nil), in.Paths...)
 		until := base
 		until.Action = "incident_isolate"
 		until.InboundIDs = ids
+		until.ProxyPathIDs = paths
 		until.RecoveryPolicy = "auto"
 		specs = append(specs, telegramActionSpec{Label: "直至恢复在线", Action: "incident_isolate", Row: 1, Payload: until})
 		for _, choice := range []struct {
@@ -189,14 +193,17 @@ func telegramIncidentActionSpecs(in telegramIncidentButtonInput) []telegramActio
 			payload := base
 			payload.Action = "incident_isolate"
 			payload.InboundIDs = ids
+			payload.ProxyPathIDs = paths
 			payload.RecoveryPolicy = "manual"
 			payload.DurationMinutes = choice.minutes
 			specs = append(specs, telegramActionSpec{Label: choice.label, Action: "incident_isolate", Row: 2, Payload: payload})
 		}
-		remove := base
-		remove.Action = "incident_remove"
-		remove.InboundIDs = ids
-		specs = append(specs, telegramActionSpec{Label: "永久移除", Action: "incident_remove", Row: 3, Payload: remove})
+		if len(ids) > 0 {
+			remove := base
+			remove.Action = "incident_remove"
+			remove.InboundIDs = ids
+			specs = append(specs, telegramActionSpec{Label: "永久移除", Action: "incident_remove", Row: 3, Payload: remove})
+		}
 	}
 	shown := 0
 	for _, isolation := range in.Isolations {
@@ -708,6 +715,9 @@ func (s *Server) telegramActionPreview(ctx context.Context, user model.User, rol
 		}
 		for _, item := range items {
 			if item.ID == payload.IsolationID && item.Status == "hidden" {
+				if item.ProxyPathID != nil {
+					return "确认后将撤销对路径「" + item.InboundName + "」的临时剔除，订阅会重新包含该路径。", nil
+				}
 				return "确认后将撤销对「" + item.InboundName + "」的临时剔除，订阅会重新包含该入口。", nil
 			}
 		}
@@ -726,20 +736,19 @@ func (s *Server) telegramIncidentPreviewText(ctx context.Context, payload telegr
 	if payload.Action == "incident_remove" {
 		action = "permanent_remove"
 	}
-	preview, err := s.nodeIncidentImpactPreview(ctx, *event, payload.InboundIDs, action, payload.RecoveryPolicy)
+	pathIDs := payload.ProxyPathIDs
+	if action == "permanent_remove" {
+		pathIDs = nil
+	}
+	preview, err := s.nodeIncidentImpactPreview(ctx, *event, payload.InboundIDs, pathIDs, action, payload.RecoveryPolicy)
 	if err != nil {
 		return "", err
-	}
-	nodes, _ := preview["nodes"].([]nodeIncidentSnapshotInbound)
-	names := make([]string, 0, len(nodes))
-	for _, node := range nodes {
-		names = append(names, fmt.Sprintf("%s (#%d)", node.Name, node.ID))
 	}
 	verb := "临时剔除"
 	if action == "permanent_remove" {
 		verb = "永久移除"
 	}
-	return fmt.Sprintf("确认%s\n事件：#%d · %s\n入口：%s\n影响套餐：%v\n影响用户：%v", verb, event.ID, event.ServerName, strings.Join(names, "、"), preview["affected_plan_count"], preview["affected_user_count"]), nil
+	return fmt.Sprintf("确认%s\n事件：#%d · %s\n%s\n影响套餐：%v\n影响用户：%v", verb, event.ID, event.ServerName, nodeIncidentPreviewTargets(preview), preview["affected_plan_count"], preview["affected_user_count"]), nil
 }
 
 func (s *Server) executeTelegramAction(ctx context.Context, user model.User, role model.Role, principal application.Principal, payload telegramActionPayload, confirmToken string) (string, error) {
@@ -795,7 +804,7 @@ func (s *Server) executeTelegramAction(ctx context.Context, user model.User, rol
 		if payload.Action == "incident_remove" {
 			action = "permanent_remove"
 		}
-		return s.executeNodeIncidentAction(ctx, user, role, nodeIncidentConfirmationPayload{EventID: payload.IncidentID, EventVersion: payload.EventVersion, Action: action, InboundIDs: payload.InboundIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes, ChatID: 0, TelegramUserID: user.ID}, confirmToken)
+		return s.executeNodeIncidentAction(ctx, user, role, nodeIncidentConfirmationPayload{EventID: payload.IncidentID, EventVersion: payload.EventVersion, Action: action, InboundIDs: payload.InboundIDs, ProxyPathIDs: payload.ProxyPathIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes, ChatID: 0, TelegramUserID: user.ID}, confirmToken)
 	case "incident_restore":
 		return s.applyTelegramChangeset(ctx, principal, "node_incidents.restore", map[string]any{"event_id": payload.IncidentID, "isolation_id": payload.IsolationID}, confirmToken, "Telegram 通知撤销节点剔除")
 	default:
@@ -940,7 +949,7 @@ func (s *Server) incidentTelegramMarkup(ctx context.Context, item model.NodeInci
 			Name string
 		}{ID: isolation.ID, Name: isolation.InboundName})
 	}
-	specs := telegramIncidentActionSpecs(telegramIncidentButtonInput{ID: item.ID, Version: item.Version, ServerID: item.ServerID, Status: string(item.Status), Published: ids, Isolations: hidden, Notice: notice})
+	specs := telegramIncidentActionSpecs(telegramIncidentButtonInput{ID: item.ID, Version: item.Version, ServerID: item.ServerID, Status: string(item.Status), Published: ids, Paths: s.nodeIncidentPathIDs(ctx, item), Isolations: hidden, Notice: notice})
 	return s.issueTelegramKeyboard(ctx, chatID, messageID, specs, telegramActionOfferTTL)
 }
 
@@ -961,7 +970,7 @@ func (s *Server) executeNodeIncidentAction(ctx context.Context, user model.User,
 	}
 	operations := []automation.OperationRequest{}
 	if payload.Action == "isolate" {
-		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
+		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, ProxyPathIDs: payload.ProxyPathIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
 		operations = append(operations, automation.OperationRequest{Capability: "node_incidents.isolate", Input: input, ResourceRefs: json.RawMessage(`{}`)})
 	} else {
 		for _, inboundID := range payload.InboundIDs {

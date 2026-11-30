@@ -25,16 +25,58 @@ type nodeIncidentSnapshotInbound struct {
 	ExceptionCount int      `json:"exception_count"`
 }
 
+// nodeIncidentSnapshotPath is a proxy path whose entry inbound lives on
+// another server but which passes through the incident server as a
+// forwarding hop, processing server, target inbound, or exit.
+type nodeIncidentSnapshotPath struct {
+	ID             int64    `json:"id"`
+	Name           string   `json:"name"`
+	InboundID      int64    `json:"inbound_id"`
+	Published      bool     `json:"published"`
+	PlanIDs        []int64  `json:"plan_ids"`
+	PlanNames      []string `json:"plan_names"`
+	ExceptionCount int      `json:"exception_count"`
+}
+
 type nodeIncidentSnapshot struct {
 	ServerID   int64                         `json:"server_id"`
 	ServerName string                        `json:"server_name"`
 	Status     model.ServerStatus            `json:"status"`
 	LastSeenAt *time.Time                    `json:"last_seen_at,omitempty"`
 	Inbounds   []nodeIncidentSnapshotInbound `json:"inbounds"`
+	Paths      []nodeIncidentSnapshotPath    `json:"paths"`
+}
+
+// proxyPathsThroughServer returns the enabled root paths that pass through
+// serverID beyond their entry inbound. Paths whose entry inbound is on the
+// server are already covered by isolating that inbound.
+func proxyPathsThroughServer(paths []model.ProxyPath, steps []model.ProxyPathStep, inbounds []model.Inbound, serverID int64) []model.ProxyPath {
+	inboundServer := make(map[int64]int64, len(inbounds))
+	for _, inbound := range inbounds {
+		inboundServer[inbound.ID] = inbound.ServerID
+	}
+	traverses := map[int64]bool{}
+	for _, step := range steps {
+		if step.ServerID != nil && *step.ServerID == serverID {
+			traverses[step.PathID] = true
+		}
+		if step.InboundID != nil && inboundServer[*step.InboundID] == serverID {
+			traverses[step.PathID] = true
+		}
+	}
+	out := []model.ProxyPath{}
+	for _, path := range paths {
+		if !path.Enabled || path.InboundID <= 0 || !traverses[path.ID] || inboundServer[path.InboundID] == serverID {
+			continue
+		}
+		out = append(out, path)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (s *Server) nodeIncidentSnapshot(ctx context.Context, server model.Server) string {
-	snapshot := nodeIncidentSnapshot{ServerID: server.ID, ServerName: server.Name, Status: server.Status, LastSeenAt: server.LastSeenAt, Inbounds: []nodeIncidentSnapshotInbound{}}
+	snapshot := nodeIncidentSnapshot{ServerID: server.ID, ServerName: server.Name, Status: server.Status, LastSeenAt: server.LastSeenAt, Inbounds: []nodeIncidentSnapshotInbound{}, Paths: []nodeIncidentSnapshotPath{}}
 	inbounds, err := s.store.ListInbounds(ctx)
 	if err != nil {
 		encoded, _ := json.Marshal(snapshot)
@@ -79,6 +121,19 @@ func (s *Server) nodeIncidentSnapshot(ctx context.Context, server model.Server) 
 		snapshot.Inbounds = append(snapshot.Inbounds, item)
 	}
 	sort.Slice(snapshot.Inbounds, func(i, j int) bool { return snapshot.Inbounds[i].ID < snapshot.Inbounds[j].ID })
+	through, _ := s.nodeIncidentPathsThroughServer(ctx, server.ID)
+	for _, path := range through {
+		item := nodeIncidentSnapshotPath{ID: path.ID, Name: path.Name, InboundID: path.InboundID}
+		if refs, refErr := s.store.PlanNodeReferences(ctx, model.AssignableNodeProxyPath, path.ID); refErr == nil {
+			item.ExceptionCount = refs.Exceptions
+			for _, ref := range refs.Active {
+				item.PlanIDs = append(item.PlanIDs, ref.PlanID)
+				item.PlanNames = append(item.PlanNames, ref.Name)
+			}
+		}
+		item.Published = len(item.PlanIDs) > 0
+		snapshot.Paths = append(snapshot.Paths, item)
+	}
 	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		return "{}"
@@ -206,7 +261,20 @@ func nodeIncidentTelegramText(item model.NodeIncident) string {
 				}
 			}
 			builder.WriteString(strings.Join(parts, "、"))
+		}
+		pathParts := []string{}
+		for _, path := range snapshot.Paths {
+			if path.Published {
+				pathParts = append(pathParts, fmt.Sprintf("%s (#%d)", path.Name, path.ID))
+			}
+		}
+		if len(pathParts) > 0 {
+			fmt.Fprintf(&builder, "\n经过该服务器的路径：%d\n路径：%s", len(pathParts), strings.Join(pathParts, "、"))
+		}
+		if published > 0 {
 			builder.WriteString("\n使用下方按钮可查看状态、临时剔除或永久移除。")
+		} else if len(pathParts) > 0 {
+			builder.WriteString("\n使用下方按钮可查看状态或临时剔除这些路径。")
 		}
 		if item.FlapCount > 0 {
 			fmt.Fprintf(&builder, "\n抖动次数：%d", item.FlapCount)
@@ -356,6 +424,54 @@ func (s *Server) nodeIncidentPublishedInbounds(item model.NodeIncident) []nodeIn
 	return out
 }
 
+func (s *Server) nodeIncidentPublishedPaths(item model.NodeIncident) []nodeIncidentSnapshotPath {
+	var snapshot nodeIncidentSnapshot
+	_ = json.Unmarshal([]byte(item.SnapshotJSON), &snapshot)
+	out := make([]nodeIncidentSnapshotPath, 0, len(snapshot.Paths))
+	for _, path := range snapshot.Paths {
+		if path.Published {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// nodeIncidentPathsThroughServer loads the current topology with resolved
+// path names and returns the enabled paths that pass through serverID.
+func (s *Server) nodeIncidentPathsThroughServer(ctx context.Context, serverID int64) ([]model.ProxyPath, error) {
+	data, err := s.store.FullRoutingConfigData(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resolveRoutingProxyPathNames(&data)
+	return proxyPathsThroughServer(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, serverID), nil
+}
+
+// nodeIncidentCurrentPaths keeps the published paths from the incident
+// snapshot that are still enabled and still pass through the server.
+func (s *Server) nodeIncidentCurrentPaths(ctx context.Context, item model.NodeIncident) ([]nodeIncidentSnapshotPath, error) {
+	published := s.nodeIncidentPublishedPaths(item)
+	if len(published) == 0 {
+		return published, nil
+	}
+	through, err := s.nodeIncidentPathsThroughServer(ctx, item.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	current := map[int64]model.ProxyPath{}
+	for _, path := range through {
+		current[path.ID] = path
+	}
+	out := make([]nodeIncidentSnapshotPath, 0, len(published))
+	for _, path := range published {
+		if live, ok := current[path.ID]; ok {
+			path.Name = live.Name
+			out = append(out, path)
+		}
+	}
+	return out, nil
+}
+
 func nodeIncidentNotFound(err error) bool {
 	return err == sql.ErrNoRows
 }
@@ -387,14 +503,21 @@ func (s *Server) offlineIsolationPanel(ctx context.Context) (map[string]any, err
 			return nil, err
 		}
 		hidden := map[int64]bool{}
+		hiddenPaths := map[int64]bool{}
 		for _, isolation := range isolations {
-			if isolation.Status != "hidden" || isolation.InboundID == nil {
+			if isolation.Status != "hidden" || (isolation.InboundID == nil && isolation.ProxyPathID == nil) {
 				continue
 			}
-			hidden[*isolation.InboundID] = true
+			kind := "inbound"
+			if isolation.InboundID != nil {
+				hidden[*isolation.InboundID] = true
+			} else {
+				hiddenPaths[*isolation.ProxyPathID] = true
+				kind = "proxy_path"
+			}
 			row := map[string]any{
 				"id": isolation.ID, "incident_id": event.ID, "server_id": event.ServerID, "server_name": server.Name,
-				"inbound_name": isolation.InboundName, "recovery_policy": isolation.RecoveryPolicy,
+				"inbound_name": isolation.InboundName, "target_kind": kind, "recovery_policy": isolation.RecoveryPolicy,
 			}
 			if isolation.RestoreAt != nil {
 				row["restore_at"] = isolation.RestoreAt
@@ -421,11 +544,21 @@ func (s *Server) offlineIsolationPanel(ctx context.Context) (map[string]any, err
 			}
 			inbounds = append(inbounds, map[string]any{"id": current.ID, "name": current.Name})
 		}
-		if len(inbounds) == 0 {
+		currentPaths, err := s.nodeIncidentCurrentPaths(ctx, event)
+		if err != nil {
+			return nil, err
+		}
+		paths := []map[string]any{}
+		for _, path := range currentPaths {
+			if !hiddenPaths[path.ID] {
+				paths = append(paths, map[string]any{"id": path.ID, "name": path.Name})
+			}
+		}
+		if len(inbounds) == 0 && len(paths) == 0 {
 			continue
 		}
 		prompts = append(prompts, map[string]any{
-			"id": event.ID, "version": event.Version, "server_id": event.ServerID, "server_name": server.Name, "inbounds": inbounds,
+			"id": event.ID, "version": event.Version, "server_id": event.ServerID, "server_name": server.Name, "inbounds": inbounds, "paths": paths,
 		})
 	}
 	return map[string]any{"incidents": prompts, "active": active}, nil

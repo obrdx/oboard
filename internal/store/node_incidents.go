@@ -371,7 +371,17 @@ func (s *Store) ReconcileNodeIncidentActions(ctx context.Context) ([]model.NodeI
 	return completed, nil
 }
 
-func (s *Store) CreateNodePublicationIsolations(ctx context.Context, incidentID, actorUserID int64, inboundIDs []int64, recoveryPolicy string, restoreAt *time.Time) ([]model.NodePublicationIsolation, error) {
+// IsolatedProxyPath is a proxy path to hide together with its resolved
+// display name, which the store cannot derive on its own.
+type IsolatedProxyPath struct {
+	ID   int64
+	Name string
+}
+
+// CreateNodePublicationIsolations hides inbounds on the incident server and
+// proxy paths that pass through it (any controlled hop, target inbound, or
+// exit) from later subscription renders.
+func (s *Store) CreateNodePublicationIsolations(ctx context.Context, incidentID, actorUserID int64, inboundIDs []int64, proxyPaths []IsolatedProxyPath, recoveryPolicy string, restoreAt *time.Time) ([]model.NodePublicationIsolation, error) {
 	if recoveryPolicy != "manual" && recoveryPolicy != "auto" {
 		return nil, errors.New("recovery policy must be manual or auto")
 	}
@@ -409,8 +419,37 @@ func (s *Store) CreateNodePublicationIsolations(ctx context.Context, incidentID,
 			return nil, err
 		}
 	}
-	if len(seen) == 0 {
-		return nil, errors.New("at least one inbound is required")
+	seenPaths := map[int64]bool{}
+	for _, target := range proxyPaths {
+		pathID := target.ID
+		if pathID <= 0 || seenPaths[pathID] {
+			continue
+		}
+		seenPaths[pathID] = true
+		name := strings.TrimSpace(target.Name)
+		if name == "" {
+			name = fmt.Sprintf("路径 #%d", pathID)
+		}
+		var exists int
+		if err := tx.QueryRowContext(ctx, `select count(1) from proxy_paths where id=?`, pathID).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists == 0 {
+			return nil, sql.ErrNoRows
+		}
+		var traverses int
+		if err := tx.QueryRowContext(ctx, `select count(1) from proxy_path_steps s left join inbounds i on i.id=s.inbound_id where s.path_id=? and (s.server_id=? or i.server_id=?)`, pathID, incident.ServerID, incident.ServerID).Scan(&traverses); err != nil {
+			return nil, err
+		}
+		if traverses == 0 {
+			return nil, fmt.Errorf("proxy path %d does not pass through incident server", pathID)
+		}
+		if _, err := tx.ExecContext(ctx, `insert into node_publication_isolations(incident_id,proxy_path_id,inbound_name,server_id,recovery_policy,restore_at,status,actor_user_id,created_at,updated_at) values(?,?,?,?,?,?,'hidden',?,?,?) on conflict(proxy_path_id) where status='hidden' and proxy_path_id is not null do update set recovery_policy=excluded.recovery_policy,restore_at=excluded.restore_at,actor_user_id=excluded.actor_user_id,updated_at=excluded.updated_at`, incidentID, pathID, name, incident.ServerID, recoveryPolicy, timePtrString(restoreAt), actorUserID, ts, ts); err != nil {
+			return nil, err
+		}
+	}
+	if len(seen)+len(seenPaths) == 0 {
+		return nil, errors.New("at least one inbound or proxy path is required")
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -419,7 +458,7 @@ func (s *Store) CreateNodePublicationIsolations(ctx context.Context, incidentID,
 }
 
 func (s *Store) ListNodePublicationIsolations(ctx context.Context, incidentID int64) ([]model.NodePublicationIsolation, error) {
-	query := `select id,incident_id,inbound_id,inbound_name,server_id,recovery_policy,restore_at,status,actor_user_id,restored_by,restored_at,created_at,updated_at from node_publication_isolations`
+	query := `select id,incident_id,inbound_id,proxy_path_id,inbound_name,server_id,recovery_policy,restore_at,status,actor_user_id,restored_by,restored_at,created_at,updated_at from node_publication_isolations`
 	args := []any{}
 	if incidentID > 0 {
 		query += ` where incident_id=?`
@@ -434,14 +473,17 @@ func (s *Store) ListNodePublicationIsolations(ctx context.Context, incidentID in
 	items := []model.NodePublicationIsolation{}
 	for rows.Next() {
 		var item model.NodePublicationIsolation
-		var inboundID, restoredBy sql.NullInt64
+		var inboundID, proxyPathID, restoredBy sql.NullInt64
 		var restoreAt, restoredAt sql.NullString
 		var created, updated string
-		if err := rows.Scan(&item.ID, &item.IncidentID, &inboundID, &item.InboundName, &item.ServerID, &item.RecoveryPolicy, &restoreAt, &item.Status, &item.ActorUserID, &restoredBy, &restoredAt, &created, &updated); err != nil {
+		if err := rows.Scan(&item.ID, &item.IncidentID, &inboundID, &proxyPathID, &item.InboundName, &item.ServerID, &item.RecoveryPolicy, &restoreAt, &item.Status, &item.ActorUserID, &restoredBy, &restoredAt, &created, &updated); err != nil {
 			return nil, err
 		}
 		if inboundID.Valid {
 			item.InboundID = &inboundID.Int64
+		}
+		if proxyPathID.Valid {
+			item.ProxyPathID = &proxyPathID.Int64
 		}
 		if restoredBy.Valid {
 			item.RestoredBy = &restoredBy.Int64
@@ -489,7 +531,17 @@ func (s *Store) MarkNodePublicationIsolationsRemoved(ctx context.Context, inboun
 }
 
 func (s *Store) ListHiddenInboundIDs(ctx context.Context) (map[int64]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `select inbound_id from node_publication_isolations where status='hidden' and inbound_id is not null`)
+	return s.listHiddenPublicationIDs(ctx, "inbound_id")
+}
+
+// ListHiddenProxyPathIDs returns proxy paths temporarily removed from
+// subscriptions because a server they pass through is offline.
+func (s *Store) ListHiddenProxyPathIDs(ctx context.Context) (map[int64]bool, error) {
+	return s.listHiddenPublicationIDs(ctx, "proxy_path_id")
+}
+
+func (s *Store) listHiddenPublicationIDs(ctx context.Context, column string) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `select `+column+` from node_publication_isolations where status='hidden' and `+column+` is not null`)
 	if err != nil {
 		return nil, err
 	}

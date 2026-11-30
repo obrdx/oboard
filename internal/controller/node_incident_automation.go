@@ -10,12 +10,14 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 type nodeIncidentIsolationOperation struct {
 	EventID         int64   `json:"event_id"`
 	EventVersion    int64   `json:"event_version"`
 	InboundIDs      []int64 `json:"inbound_ids"`
+	ProxyPathIDs    []int64 `json:"proxy_path_ids,omitempty"`
 	RecoveryPolicy  string  `json:"recovery_policy"`
 	DurationMinutes int     `json:"duration_minutes,omitempty"`
 }
@@ -41,7 +43,7 @@ func (s *Server) registerNodeIncidentAutomationOperations() {
 		if err != nil {
 			return nil, err
 		}
-		preview, err := s.nodeIncidentImpactPreview(ctx, *event, request.InboundIDs, "isolate", request.RecoveryPolicy)
+		preview, err := s.nodeIncidentImpactPreview(ctx, *event, request.InboundIDs, request.ProxyPathIDs, "isolate", request.RecoveryPolicy)
 		if err != nil {
 			return nil, err
 		}
@@ -66,11 +68,29 @@ func (s *Server) registerNodeIncidentAutomationOperations() {
 		if err != nil {
 			return nil, err
 		}
-		items, err := s.store.CreateNodePublicationIsolations(ctx, event.ID, *principal.UserID, request.InboundIDs, request.RecoveryPolicy, restoreAt)
+		var paths []store.IsolatedProxyPath
+		if len(request.ProxyPathIDs) > 0 {
+			current, err := s.nodeIncidentCurrentPaths(ctx, *event)
+			if err != nil {
+				return nil, err
+			}
+			names := map[int64]string{}
+			for _, path := range current {
+				names[path.ID] = path.Name
+			}
+			for _, id := range request.ProxyPathIDs {
+				name, ok := names[id]
+				if !ok {
+					return nil, fmt.Errorf("路径 #%d 已不再经过该服务器", id)
+				}
+				paths = append(paths, store.IsolatedProxyPath{ID: id, Name: name})
+			}
+		}
+		items, err := s.store.CreateNodePublicationIsolations(ctx, event.ID, *principal.UserID, request.InboundIDs, paths, request.RecoveryPolicy, restoreAt)
 		if err != nil {
 			return nil, err
 		}
-		_ = s.store.AddAudit(ctx, model.AuditLog{ActorID: principal.UserID, Action: "node_publication_isolate", Target: "node_incident", Detail: fmt.Sprintf("%d:%v:%s", event.ID, request.InboundIDs, request.RecoveryPolicy), IP: "automation"})
+		_ = s.store.AddAudit(ctx, model.AuditLog{ActorID: principal.UserID, Action: "node_publication_isolate", Target: "node_incident", Detail: fmt.Sprintf("%d:%v:%v:%s", event.ID, request.InboundIDs, request.ProxyPathIDs, request.RecoveryPolicy), IP: "automation"})
 		s.publishRealtime("node_incidents", "subscriptions")
 		return map[string]any{"isolations": items, "deployment_required": false}, nil
 	})
@@ -111,8 +131,8 @@ func (s *Server) validateNodeIncidentIsolationOperation(ctx context.Context, pri
 	if err := strictAutomationInput(input, &request); err != nil {
 		return request, nil, err
 	}
-	if request.EventID <= 0 || request.EventVersion <= 0 || len(request.InboundIDs) == 0 || len(request.InboundIDs) > 256 {
-		return request, nil, errors.New("event_id, event_version and inbound_ids are required")
+	if request.EventID <= 0 || request.EventVersion <= 0 || len(request.InboundIDs)+len(request.ProxyPathIDs) == 0 || len(request.InboundIDs) > 256 || len(request.ProxyPathIDs) > 256 {
+		return request, nil, errors.New("event_id, event_version and at least one of inbound_ids or proxy_path_ids are required")
 	}
 	if request.RecoveryPolicy != "manual" && request.RecoveryPolicy != "auto" {
 		return request, nil, errors.New("recovery_policy must be manual or auto")

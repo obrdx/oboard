@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/automation"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
 	"github.com/OboardProject/oboard/internal/store"
@@ -304,7 +307,7 @@ func TestSubscriptionIsolationHidesOnlySelectedInboundWithoutDeployment(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{first.ID}, "manual", nil); err != nil {
+	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{first.ID}, nil, "manual", nil); err != nil {
 		t.Fatal(err)
 	}
 	after := httptest.NewRecorder()
@@ -356,7 +359,7 @@ func TestOfflineIsolationPanelUsesCurrentServerState(t *testing.T) {
 				if err := db.CreateUser(ctx, actor); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, actor.ID, []int64{inbound.ID}, "manual", nil); err != nil {
+				if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, actor.ID, []int64{inbound.ID}, nil, "manual", nil); err != nil {
 					t.Fatal(err)
 				}
 				server.Status = model.ServerOnline
@@ -404,5 +407,87 @@ func TestOfflineIsolationPanelUsesCurrentServerState(t *testing.T) {
 				t.Fatalf("active manual isolation lost or stale: %#v", active)
 			}
 		})
+	}
+}
+
+func TestOfflineIsolationCoversPathsThroughRelayServer(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "relay-isolation.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "secret", "")
+	ctx := context.Background()
+	entry := &model.Server{Name: "entry", Status: model.ServerOnline}
+	relay := &model.Server{Name: "relay", Status: model.ServerOffline}
+	for _, server := range []*model.Server{entry, relay} {
+		if err := db.CreateServer(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entryInbound := &model.Inbound{ServerID: entry.ID, Name: "entry-in", Protocol: model.ProtocolVLESS, Port: 443, ConfigJSON: "{}", Enabled: true}
+	relayInbound := &model.Inbound{ServerID: relay.ID, Name: "relay-in", Protocol: model.ProtocolVLESS, Port: 8443, ConfigJSON: "{}", Enabled: true}
+	for _, inbound := range []*model.Inbound{entryInbound, relayInbound} {
+		if err := db.CreateInbound(ctx, inbound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	through := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	if err := db.CreateProxyPath(ctx, through); err != nil {
+		t.Fatal(err)
+	}
+	step := &model.ProxyPathStep{PathID: through.ID, Position: 0, NodeType: model.ProxyPathStepServerInbound, TransportMode: model.ProxyPathTransportSingBox, ServerID: &relay.ID, InboundID: &relayInbound.ID}
+	if err := db.CreateProxyPathStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Username: "admin", PasswordHash: "hash", Role: model.RoleAdmin, Status: "active", ProxyUUID: "uuid", ProxyPassword: "pass"}
+	if err := db.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	grantTestPlanNode(t, db, user.ID, model.AssignableNodeProxyPath, through.ID)
+	at := time.Now().UTC()
+	incident, _, err := db.OpenOrReopenNodeIncident(ctx, *relay, at.Add(-time.Minute), at, time.Minute, time.Minute, srv.nodeIncidentSnapshot(ctx, *relay))
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel, err := srv.offlineIsolationPanel(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := panel["incidents"].([]map[string]any)
+	if len(prompts) != 1 {
+		t.Fatalf("relay without published inbounds got no prompt: %#v", panel)
+	}
+	paths := prompts[0]["paths"].([]map[string]any)
+	if len(prompts[0]["inbounds"].([]map[string]any)) != 0 || len(paths) != 1 || paths[0]["id"] != through.ID || paths[0]["name"] == "" {
+		t.Fatalf("prompt=%#v", prompts[0])
+	}
+	if _, err := srv.nodeIncidentImpactPreview(ctx, incident, nil, []int64{through.ID}, "permanent_remove", ""); err == nil {
+		t.Fatal("permanent removal accepted a path through the server")
+	}
+	preview, err := srv.nodeIncidentImpactPreview(ctx, incident, nil, []int64{through.ID}, "isolate", "auto")
+	if err != nil || preview["affected_plan_count"] != 1 || len(preview["proxy_path_ids"].([]int64)) != 1 {
+		t.Fatalf("preview=%#v err=%v", preview, err)
+	}
+	principal := application.HumanPrincipal(*user, model.RoleAdmin, netip.MustParseAddr("127.0.0.1"))
+	input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: incident.ID, EventVersion: incident.Version, ProxyPathIDs: []int64{through.ID}, RecoveryPolicy: "auto"})
+	if _, err := srv.applyConfirmedChangeset(ctx, principal, []automation.OperationRequest{{Capability: "node_incidents.isolate", Input: input, ResourceRefs: json.RawMessage(`{}`)}}, "test-path-isolation", "test"); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := db.ListHiddenProxyPathIDs(ctx)
+	if err != nil || !hidden[through.ID] {
+		t.Fatalf("hidden paths=%v err=%v", hidden, err)
+	}
+	panel, err = srv.offlineIsolationPanel(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := panel["active"].([]map[string]any)
+	if len(active) != 1 || active[0]["target_kind"] != "proxy_path" || len(panel["incidents"].([]map[string]any)) != 0 {
+		t.Fatalf("panel after isolation=%#v", panel)
+	}
+	tasks, err := db.ListTasks(ctx, 100)
+	if err != nil || len(tasks) != 0 {
+		t.Fatalf("path isolation queued tasks=%#v err=%v", tasks, err)
 	}
 }

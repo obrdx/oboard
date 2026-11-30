@@ -375,7 +375,7 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, channel telegramBotCh
 
 func (s *Server) telegramBotIncidentPreview(ctx context.Context, token string, chatID, telegramUserID int64, user model.User, role model.Role, arg string) {
 	fields := strings.Fields(strings.TrimSpace(arg))
-	usage := "格式：\n/incident <事件ID> isolate <manual|auto> <入口ID列表>\n/incident <事件ID> remove <入口ID列表>"
+	usage := "格式：\n/incident <事件ID> isolate <manual|auto> <入口ID列表|->\n/incident <事件ID> remove <入口ID列表>\n临时剔除会同时剔除经过该服务器的路径；只剔除路径时入口列表写 -。"
 	if len(fields) < 3 {
 		s.telegramBotSendMessage(ctx, token, chatID, usage)
 		return
@@ -401,7 +401,13 @@ func (s *Server) telegramBotIncidentPreview(ctx context.Context, token string, c
 		return
 	}
 	inboundIDs := []int64{}
+	if action == "isolate" && idsField == "-" {
+		idsField = ""
+	}
 	for _, raw := range strings.Split(idsField, ",") {
+		if idsField == "" {
+			break
+		}
 		id, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 		if parseErr != nil || id <= 0 {
 			s.telegramBotSendMessage(ctx, token, chatID, "入口 ID 列表无效。\n"+usage)
@@ -419,12 +425,16 @@ func (s *Server) telegramBotIncidentPreview(ctx context.Context, token string, c
 		s.telegramBotSendMessage(ctx, token, chatID, "事件不存在、已关闭或超出授权范围。")
 		return
 	}
-	preview, err := s.nodeIncidentImpactPreview(ctx, *event, inboundIDs, action, recoveryPolicy)
+	var pathIDs []int64
+	if action == "isolate" {
+		pathIDs = s.nodeIncidentPathIDs(ctx, *event)
+	}
+	preview, err := s.nodeIncidentImpactPreview(ctx, *event, inboundIDs, pathIDs, action, recoveryPolicy)
 	if err != nil {
 		s.telegramBotSendMessage(ctx, token, chatID, "影响评估失败："+err.Error())
 		return
 	}
-	payload := nodeIncidentConfirmationPayload{EventID: event.ID, EventVersion: event.Version, Action: action, InboundIDs: preview["inbound_ids"].([]int64), RecoveryPolicy: recoveryPolicy, ChatID: chatID, TelegramUserID: telegramUserID}
+	payload := nodeIncidentConfirmationPayload{EventID: event.ID, EventVersion: event.Version, Action: action, InboundIDs: preview["inbound_ids"].([]int64), ProxyPathIDs: preview["proxy_path_ids"].([]int64), RecoveryPolicy: recoveryPolicy, ChatID: chatID, TelegramUserID: telegramUserID}
 	payloadJSON, _ := json.Marshal(payload)
 	confirmation, err := security.RandomToken(18)
 	if err != nil {
@@ -435,12 +445,7 @@ func (s *Server) telegramBotIncidentPreview(ctx context.Context, token string, c
 		s.telegramBotSendMessage(ctx, token, chatID, "确认请求保存失败，请稍后重试。")
 		return
 	}
-	nodes, _ := preview["nodes"].([]nodeIncidentSnapshotInbound)
-	names := make([]string, 0, len(nodes))
-	for _, node := range nodes {
-		names = append(names, fmt.Sprintf("%s (#%d)", node.Name, node.ID))
-	}
-	text := fmt.Sprintf("处置确认\n事件：#%d · %s\n入口：%s\n影响套餐：%d\n影响用户：%d\n现有连接：%s\n有效期：5 分钟", event.ID, event.ServerName, strings.Join(names, "、"), preview["affected_plan_count"], preview["affected_user_count"], map[bool]string{true: "受影响", false: "不受影响"}[action == "permanent_remove"])
+	text := fmt.Sprintf("处置确认\n事件：#%d · %s\n%s\n影响套餐：%d\n影响用户：%d\n现有连接：%s\n有效期：5 分钟", event.ID, event.ServerName, nodeIncidentPreviewTargets(preview), preview["affected_plan_count"], preview["affected_user_count"], map[bool]string{true: "受影响", false: "不受影响"}[action == "permanent_remove"])
 	markup := fmt.Sprintf(`{"inline_keyboard":[[{"text":"确认处置","callback_data":"confirm:%s"}]]}`, confirmation)
 	s.telegramBotSendMessageMarkup(ctx, token, chatID, text, markup)
 }
@@ -496,7 +501,7 @@ func (s *Server) handleTelegramCallback(ctx context.Context, channel telegramBot
 	}
 	operations := []automation.OperationRequest{}
 	if payload.Action == "isolate" {
-		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
+		input, _ := json.Marshal(nodeIncidentIsolationOperation{EventID: event.ID, EventVersion: event.Version, InboundIDs: payload.InboundIDs, ProxyPathIDs: payload.ProxyPathIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes})
 		operations = append(operations, automation.OperationRequest{Capability: "node_incidents.isolate", Input: input, ResourceRefs: json.RawMessage(`{}`)})
 	} else if payload.Action == "permanent_remove" {
 		for _, inboundID := range payload.InboundIDs {
@@ -664,6 +669,7 @@ func (s *Server) telegramBotOwnNodes(ctx context.Context, user model.User) strin
 	}
 	effective := snapshot.EffectiveNodeKeys(user.ID)
 	hidden, _ := s.store.ListHiddenInboundIDs(ctx)
+	hiddenPaths, _ := s.store.ListHiddenProxyPathIDs(ctx)
 	servers := map[int64]model.Server{}
 	for _, server := range data.Servers {
 		servers[server.ID] = server
@@ -677,7 +683,7 @@ func (s *Server) telegramBotOwnNodes(ctx context.Context, user model.User) strin
 		lines = append(lines, fmt.Sprintf("%s · %s", inbound.Name, telegramServerStatusLabel(server.Status)))
 	}
 	for _, path := range data.ProxyPaths {
-		if !effective[core.NodeKeyOf(model.AssignableNodeProxyPath, path.ID)] || hidden[path.InboundID] {
+		if !effective[core.NodeKeyOf(model.AssignableNodeProxyPath, path.ID)] || hidden[path.InboundID] || hiddenPaths[path.ID] {
 			continue
 		}
 		root := model.Inbound{}
@@ -766,7 +772,7 @@ func telegramBotHelpText() string {
 		"/traffic 周期流量\n" +
 		"/users 用户流量\n" +
 		"/audit 审计概览\n" +
-		"/incident <事件ID> isolate <manual|auto> <入口ID列表> 临时剔除预览\n" +
+		"/incident <事件ID> isolate <manual|auto> <入口ID列表|-> 临时剔除预览（含经过该服务器的路径）\n" +
 		"/incident <事件ID> remove <入口ID列表> 永久移除预览\n" +
 		"失联告警上的按钮可直接处置。\n" +
 		"/help 指令说明"

@@ -84,11 +84,11 @@ func TestNodeIncidentLifecycleReusesFlapAndAutoRestoresIsolation(t *testing.T) {
 	if err != nil || created || again.ID != incident.ID || again.Version != incident.Version {
 		t.Fatalf("duplicate incident=%#v created=%v err=%v", again, created, err)
 	}
-	isolations, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{inbound.ID}, "auto", nil)
+	isolations, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{inbound.ID}, nil, "auto", nil)
 	if err != nil || len(isolations) != 1 {
 		t.Fatalf("isolate=%#v err=%v", isolations, err)
 	}
-	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{manualInbound.ID}, "manual", nil); err != nil {
+	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{manualInbound.ID}, nil, "manual", nil); err != nil {
 		t.Fatal(err)
 	}
 	candidate := detected.Add(3 * time.Minute)
@@ -233,7 +233,7 @@ func TestTimedPublicationIsolationRestoresWhenDue(t *testing.T) {
 		t.Fatal(err)
 	}
 	due := now.Add(-time.Minute)
-	items, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{inbound.ID}, "manual", &due)
+	items, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, []int64{inbound.ID}, nil, "manual", &due)
 	if err != nil || len(items) != 1 || items[0].RestoreAt == nil {
 		t.Fatalf("create=%#v err=%v", items, err)
 	}
@@ -244,5 +244,104 @@ func TestTimedPublicationIsolationRestoresWhenDue(t *testing.T) {
 	left, err := db.ListNodePublicationIsolations(ctx, incident.ID)
 	if err != nil || len(left) != 1 || left[0].Status != "restored" {
 		t.Fatalf("after due=%#v err=%v", left, err)
+	}
+}
+
+func TestPublicationIsolationHidesProxyPathThroughOfflineServer(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "path-isolation.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	entry := &model.Server{Name: "entry", Status: model.ServerOnline}
+	relay := &model.Server{Name: "relay", Status: model.ServerOffline}
+	for _, server := range []*model.Server{entry, relay} {
+		if err := db.CreateServer(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := &model.User{Username: "admin", PasswordHash: "hash", Role: model.RoleAdmin, Status: "active", ProxyUUID: "uuid", ProxyPassword: "password"}
+	if err := db.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	entryInbound := &model.Inbound{ServerID: entry.ID, Name: "entry", Protocol: model.ProtocolVLESS, Port: 443, ConfigJSON: "{}", Enabled: true}
+	relayInbound := &model.Inbound{ServerID: relay.ID, Name: "relay", Protocol: model.ProtocolVLESS, Port: 8443, ConfigJSON: "{}", Enabled: true}
+	for _, inbound := range []*model.Inbound{entryInbound, relayInbound} {
+		if err := db.CreateInbound(ctx, inbound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	through := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	direct := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	for _, path := range []*model.ProxyPath{through, direct} {
+		if err := db.CreateProxyPath(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := &model.ProxyPathStep{PathID: through.ID, Position: 0, NodeType: model.ProxyPathStepServerInbound, TransportMode: model.ProxyPathTransportSingBox, ServerID: &relay.ID, InboundID: &relayInbound.ID}
+	if err := db.CreateProxyPathStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	incident, _, err := db.OpenOrReopenNodeIncident(ctx, *relay, now.Add(-time.Hour), now, time.Minute, 5*time.Minute, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, nil, []IsolatedProxyPath{{ID: direct.ID, Name: "entry only"}}, "auto", nil); err == nil {
+		t.Fatal("isolated a path that does not pass through the incident server")
+	}
+	items, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, nil, []IsolatedProxyPath{{ID: through.ID, Name: "entry→relay"}}, "auto", nil)
+	if err != nil || len(items) != 1 || items[0].ProxyPathID == nil || *items[0].ProxyPathID != through.ID || items[0].InboundID != nil || items[0].InboundName != "entry→relay" {
+		t.Fatalf("path isolation=%#v err=%v", items, err)
+	}
+	hiddenPaths, err := db.ListHiddenProxyPathIDs(ctx)
+	if err != nil || len(hiddenPaths) != 1 || !hiddenPaths[through.ID] {
+		t.Fatalf("hidden paths=%v err=%v", hiddenPaths, err)
+	}
+	if hiddenInbounds, err := db.ListHiddenInboundIDs(ctx); err != nil || len(hiddenInbounds) != 0 {
+		t.Fatalf("path isolation hid inbounds=%v err=%v", hiddenInbounds, err)
+	}
+	recovering, err := db.MarkNodeIncidentRecovering(ctx, relay.ID, now.Add(time.Minute), 5*time.Minute)
+	if err != nil || recovering == nil {
+		t.Fatalf("recovering=%#v err=%v", recovering, err)
+	}
+	if _, err := db.ResolveNodeIncident(ctx, incident.ID, recovering.Version, now.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if hiddenPaths, err := db.ListHiddenProxyPathIDs(ctx); err != nil || len(hiddenPaths) != 0 {
+		t.Fatalf("auto path isolation survived recovery: %v %v", hiddenPaths, err)
+	}
+}
+
+func TestPublicationIsolationAddsProxyPathColumnToPreviousSchema(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "previous-isolation.sqlite")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`create table node_publication_isolations (id integer primary key autoincrement, incident_id integer not null references node_incidents(id) on delete restrict, inbound_id integer references inbounds(id) on delete set null, inbound_name text not null, server_id integer not null, recovery_policy text not null check(recovery_policy in ('manual','auto')), restore_at text, status text not null check(status in ('hidden','restored','removed')), actor_user_id integer not null, restored_by integer, restored_at text, created_at text not null, updated_at text not null)`,
+		`insert into node_publication_isolations(incident_id,inbound_id,inbound_name,server_id,recovery_policy,status,actor_user_id,created_at,updated_at) values(1,7,'old-node',3,'manual','hidden',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z')`,
+	} {
+		if _, err := raw.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	items, err := db.ListNodePublicationIsolations(ctx, 0)
+	if err != nil || len(items) != 1 || items[0].InboundID == nil || *items[0].InboundID != 7 || items[0].ProxyPathID != nil || items[0].InboundName != "old-node" {
+		t.Fatalf("previous isolation=%#v err=%v", items, err)
+	}
+	if hidden, err := db.ListHiddenProxyPathIDs(ctx); err != nil || len(hidden) != 0 {
+		t.Fatalf("hidden paths=%v err=%v", hidden, err)
 	}
 }
