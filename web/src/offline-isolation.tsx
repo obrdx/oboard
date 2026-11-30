@@ -197,7 +197,7 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
       }
     >
       <div className="offline-isolation-dialog">
-        <p className="muted">会剔除离线服务器上的入口，以及中途经过它或在它出口的路径。只影响之后拉取的订阅，不会断开已经连上的会话，也不需要重新下发配置。</p>
+        <p className="muted">订阅中将暂时隐藏这些服务器的入口及经过它们的路径，已连接的会话不受影响。</p>
         <fieldset>
           <legend>离线服务器</legend>
           {incidents.map(incident => (
