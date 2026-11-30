@@ -4,6 +4,7 @@ import { Activity, History, Pencil, Plus, Search, Settings2, Trash2 } from 'luci
 import { Dialog } from '../ui/dialog'
 import { ProbeMonitors } from './ProbeMonitors'
 import { ProbeDDNS } from './ProbeDDNS'
+import { GlobalProbes } from './GlobalProbes'
 import { Select } from '../ui/select'
 import type { LatencyProbePreset, LatencyProbeTask, Server } from '../proxy-path/types'
 import { ReturnLatencySettings, type LatencyProbeTaskAssignmentChange } from './ReturnLatencySettings'
@@ -22,7 +23,7 @@ const formatInterval = (seconds: number) => {
   return `${seconds} 秒`
 }
 
-const probeTabs = ['targets', 'nodes', 'routes', 'quality', 'ddns'] as const
+const probeTabs = ['targets', 'nodes', 'global', 'routes', 'quality', 'ddns'] as const
 type ProbeTab = typeof probeTabs[number]
 
 export function ReturnLatencyPage({ servers, client, loading, canManage, onRefresh, renderHistory, credentials = [], notify }: {
@@ -49,7 +50,7 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
     writeTabViewOption('return-latency.view', next)
   }
   const [monitorToolbar, setMonitorToolbar] = useState<HTMLDivElement | null>(null)
-  const monitorView = view === 'routes' || view === 'quality'
+  const monitorView = view === 'routes' || view === 'quality' || view === 'global'
   const [taskQuery, setTaskQuery] = useState('')
   const [methodFilter, setMethodFilter] = useState('all')
   const [query, setQuery] = useState('')
@@ -204,7 +205,7 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
             event.preventDefault()
             const next = probeTabs[event.key === 'Home' ? 0 : event.key === 'End' ? probeTabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : probeTabs.length - 1)) % probeTabs.length]
             setView(next); document.getElementById(`probe-${next}-tab`)?.focus()
-          }}>{{ targets: '连通性', nodes: '服务器', routes: '路由监控', quality: 'IP 质量', ddns: 'DDNS' }[tab]}</button>)}
+          }}>{{ targets: '连通性', nodes: '服务器', global: '全球拨测', routes: '路由监控', quality: 'IP 质量', ddns: 'DDNS' }[tab]}</button>)}
         </div>
         {(view === 'targets' || view === 'nodes') && <div className="return-latency-toolbar">
           <button type="button" className="primary" disabled={!canManage} onClick={() => setEditing({ open: true, task: null })}><Plus size={15} aria-hidden="true" />创建探测任务</button>
@@ -247,6 +248,7 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
       </section>}
 
       {(view === 'routes' || view === 'quality') && <section id={`probe-${view}-panel`} role="tabpanel" aria-labelledby={`probe-${view}-tab`}><ProbeMonitors key={view} client={client} servers={servers} kind={view === 'routes' ? 'route' : 'ip_quality'} canManage={canManage} toolbarSlot={monitorToolbar} notify={notify} /></section>}
+      {view === 'global' && <section id="probe-global-panel" role="tabpanel" aria-labelledby="probe-global-tab"><GlobalProbes client={client} servers={servers} canManage={canManage} toolbarSlot={monitorToolbar} notify={notify} /></section>}
       {view === 'ddns' && <section id="probe-ddns-panel" role="tabpanel" aria-labelledby="probe-ddns-tab"><ProbeDDNS toolbarSlot={monitorToolbar} notify={notify} client={client} servers={servers} credentials={credentials} canManage={canManage} /></section>}
       {view === 'nodes' && <section id="probe-nodes-panel" role="tabpanel" aria-labelledby="probe-nodes-tab" className="return-latency-servers">
         <div className="return-latency-filters">

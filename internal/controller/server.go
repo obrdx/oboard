@@ -87,6 +87,7 @@ type trustedProxyState struct {
 type trustedProxyStateContextKey struct{}
 
 type Server struct {
+	globalProbes               globalProbeRuntime
 	vpngate                    vpngateRuntime
 	dashboardTrafficCache      dashboardTrafficCache
 	proxyRateLive              sync.Map

@@ -350,3 +350,25 @@ func int64Value(value any) (int64, bool) {
 func latencyProbeTaskRefs(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
 	return refsFromInt64Slice(ctx, input, "server_ids", "server")
 }
+
+// globalProbeRunRefs names every server a global probe request touches: the
+// measured or candidate servers plus the best-path source and destination.
+func globalProbeRunRefs(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	refs, err := refsFromInt64Slice(ctx, input, "server_ids", "server")
+	if err != nil {
+		return nil, err
+	}
+	object, err := canonicalMap(input)
+	if err != nil {
+		return nil, err
+	}
+	if id, ok := int64Value(object["source_server_id"]); ok && id > 0 {
+		refs = append(refs, mcpauth.ResourceRef{Type: "server", ID: strconv.FormatInt(id, 10)})
+	}
+	if destination, ok := object["destination"].(map[string]any); ok {
+		if id, ok := int64Value(destination["server_id"]); ok && id > 0 {
+			refs = append(refs, mcpauth.ResourceRef{Type: "server", ID: strconv.FormatInt(id, 10)})
+		}
+	}
+	return refs, nil
+}

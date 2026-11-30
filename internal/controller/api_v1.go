@@ -28,6 +28,8 @@ type apiPrincipalContextKey struct{}
 
 func (s *Server) registerAPIV1Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/probe-monitors", s.apiAuth(s.apiProbeMonitors, model.RoleOperator))
+	mux.HandleFunc("/api/v1/global-probes", s.apiAuth(s.apiGlobalProbes, model.RoleOperator))
+	mux.HandleFunc("/api/v1/global-probes/", s.apiAuth(s.apiGlobalProbes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/probe-ddns", s.apiAuth(s.apiProbeDDNS, model.RoleOperator))
 	mux.HandleFunc("/api/v1/vpngate", s.apiAuth(s.apiVPNGate, model.RoleOperator))
 	mux.HandleFunc("/api/v1/ip-data/providers", s.apiAuth(s.apiIPData, model.RoleOperator))
@@ -1394,17 +1396,21 @@ type topologyWriteOperation struct {
 
 func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation, error) {
 	type highLevelStep struct {
-		NodeType            model.ProxyPathStepNodeType      `json:"node_type"`
-		TransportMode       model.ProxyPathStepTransportMode `json:"transport_mode"`
-		ProcessingRole      bool                             `json:"processing_role"`
-		ServerID            *int64                           `json:"server_id,omitempty"`
-		InboundID           *int64                           `json:"inbound_id,omitempty"`
-		ExternalOutboundID  *int64                           `json:"external_outbound_id,omitempty"`
-		TunnelType          string                           `json:"tunnel_type,omitempty"`
-		SSHPort             int                              `json:"ssh_port,omitempty"`
-		PersistentKeepalive *int                             `json:"persistent_keepalive,omitempty"`
-		VPNGatePoolID       int64                            `json:"vpngate_pool_id,omitempty"`
-		AddressFamily       string                           `json:"address_family,omitempty"`
+		NodeType               model.ProxyPathStepNodeType      `json:"node_type"`
+		TransportMode          model.ProxyPathStepTransportMode `json:"transport_mode"`
+		ProcessingRole         bool                             `json:"processing_role"`
+		ServerID               *int64                           `json:"server_id,omitempty"`
+		InboundID              *int64                           `json:"inbound_id,omitempty"`
+		ExternalOutboundID     *int64                           `json:"external_outbound_id,omitempty"`
+		TunnelType             string                           `json:"tunnel_type,omitempty"`
+		SSHPort                int                              `json:"ssh_port,omitempty"`
+		PersistentKeepalive    *int                             `json:"persistent_keepalive,omitempty"`
+		VPNGatePoolID          int64                            `json:"vpngate_pool_id,omitempty"`
+		AddressFamily          string                           `json:"address_family,omitempty"`
+		ChainProtocol          string                           `json:"chain_protocol,omitempty"`
+		ChainMethod            string                           `json:"chain_method,omitempty"`
+		RealityHandshakeServer string                           `json:"reality_handshake_server,omitempty"`
+		RealityHandshakePort   int                              `json:"reality_handshake_port,omitempty"`
 	}
 	var wire struct {
 		Path        model.ProxyPath    `json:"path"`
@@ -1434,12 +1440,30 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 		if step.NodeType == model.ProxyPathStepVPNGate {
 			step.ConfigJSON = fmt.Sprintf(`{"vpngate_pool_id":%d}`, value.VPNGatePoolID)
 		}
-		if value.AddressFamily != "" {
+		chain := value.ChainProtocol != "" || value.ChainMethod != "" || value.RealityHandshakeServer != "" || value.RealityHandshakePort != 0
+		if chain && (step.NodeType != model.ProxyPathStepServerInbound || step.InboundID != nil) {
+			return topologyWriteOperation{}, errors.New("chain_protocol and its options only apply to a generated server_inbound step without inbound_id")
+		}
+		if value.AddressFamily != "" || chain {
 			config := map[string]any{}
 			if strings.TrimSpace(step.ConfigJSON) != "" {
 				_ = json.Unmarshal([]byte(step.ConfigJSON), &config)
 			}
-			config[core.ProxyPathAddressFamilyConfigKey] = value.AddressFamily
+			if value.AddressFamily != "" {
+				config[core.ProxyPathAddressFamilyConfigKey] = value.AddressFamily
+			}
+			if value.ChainProtocol != "" {
+				config["chain_protocol"] = strings.ToLower(strings.TrimSpace(value.ChainProtocol))
+			}
+			if value.ChainMethod != "" {
+				config["chain_method"] = value.ChainMethod
+			}
+			if value.RealityHandshakeServer != "" {
+				config["reality_handshake_server"] = value.RealityHandshakeServer
+			}
+			if value.RealityHandshakePort != 0 {
+				config["reality_handshake_port"] = value.RealityHandshakePort
+			}
 			encoded, _ := json.Marshal(config)
 			step.ConfigJSON = string(encoded)
 		}

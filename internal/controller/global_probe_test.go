@@ -1,0 +1,284 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/automation"
+	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/security"
+)
+
+// fakeGlobalProbeAgents answers queued global probe tasks with fixed RTTs
+// between public addresses, the way an Agent would.
+func fakeGlobalProbeAgents(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string) float64) {
+	t.Helper()
+	go func() {
+		for ctx.Err() == nil {
+			for _, taskType := range []string{model.AgentTaskTypeNetworkPingBatch, model.AgentTaskTypeNetworkTrace} {
+				tasks, _ := app.store.ListPendingTasksByType(ctx, taskType)
+				for _, task := range tasks {
+					var result any
+					if taskType == model.AgentTaskTypeNetworkPingBatch {
+						var payload model.NetworkPingBatchTaskPayload
+						_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+						out := model.NetworkPingBatchResult{OperationID: payload.OperationID, Mode: payload.Mode}
+						for _, target := range payload.Targets {
+							value := rtt(task.ServerID, target.Target)
+							item := model.NetworkPingBatchItem{ID: target.ID, Target: target.Target, ResolvedIP: target.Target, IPFamily: "ipv4", Sent: payload.Count}
+							if value > 0 {
+								item.Received, item.MinRTTMS, item.AvgRTTMS, item.MaxRTTMS = payload.Count, value, value, value
+							} else {
+								item.LossPercent = 100
+							}
+							out.Items = append(out.Items, item)
+						}
+						result = out
+					} else {
+						var payload model.NetworkTraceTaskPayload
+						_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+						result = model.NetworkTraceResult{OperationID: payload.OperationID, Target: payload.Target, ResolvedIP: payload.Target, IPFamily: "ipv4", Mode: payload.Mode, Port: payload.Port, Reached: true, Hops: []model.NetworkTraceHop{{Hop: 1, Addresses: []string{payload.Target}, Probes: []model.NetworkTraceProbe{{Address: payload.Target, RTTMS: 5}, {Timeout: true}}}}}
+					}
+					raw, _ := json.Marshal(result)
+					_ = app.store.CompleteTask(ctx, task.ID, "succeeded", string(raw))
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+}
+
+func globalProbeTestServer(t *testing.T, app *Server, name, ipv4 string, capabilities ...string) *model.Server {
+	t.Helper()
+	server := &model.Server{Name: name, AgentID: name + "-agent", AgentTokenHash: security.HashSecret(name), ListenIP: "0.0.0.0", PublicIPv4: ipv4, Status: model.ServerOnline, KernelCapabilities: capabilities, PortRangeStart: 20000, PortRangeEnd: 21000}
+	if err := app.store.CreateServer(t.Context(), server); err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
+func waitGlobalProbe(t *testing.T, app *Server, id int64) *model.GlobalProbeRun {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		run, err := app.store.GetGlobalProbeRun(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != model.GlobalProbeRunning {
+			return run
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("global probe did not finish")
+	return nil
+}
+
+func TestGlobalProbeBestPathFindsRelayAndKeepsOnlySummaries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-probe-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "44444444-4444-4444-8444-444444444444", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceICMP}
+	source := globalProbeTestServer(t, app, "gp-source", "198.51.100.1", caps...)
+	relay := globalProbeTestServer(t, app, "gp-relay", "198.51.100.2", caps...)
+	slow := globalProbeTestServer(t, app, "gp-slow", "198.51.100.3", caps...)
+	old := globalProbeTestServer(t, app, "gp-old", "198.51.100.4")
+	const target = "9.9.9.9"
+	rtt := map[string]float64{
+		fmt.Sprint(source.ID, target): 180, fmt.Sprint(source.ID, relay.PublicIPv4): 20, fmt.Sprint(source.ID, slow.PublicIPv4): 10,
+		fmt.Sprint(relay.ID, target): 30, fmt.Sprint(slow.ID, target): 400, fmt.Sprint(slow.ID, relay.PublicIPv4): 5, fmt.Sprint(relay.ID, slow.PublicIPv4): 5,
+	}
+	fakeGlobalProbeAgents(ctx, t, app, func(serverID int64, address string) float64 { return rtt[fmt.Sprint(serverID, address)] })
+
+	input := json.RawMessage(fmt.Sprintf(`{"kind":"best_path","source_server_id":%d,"destination":{"kind":"target","target":"%s"},"all_servers":true}`, source.ID, target))
+	changeset := applyAutomationChangesetResult(t, app, p, "global-best-path", automation.OperationRequest{Capability: "global_probes.run", Input: input})
+	var started struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(changeset.Operations[0].Result, &started); err != nil || started.ID == 0 {
+		t.Fatalf("run result = %s err=%v", changeset.Operations[0].Result, err)
+	}
+	run := waitGlobalProbe(t, app, started.ID)
+	if run.Status != model.GlobalProbeCompleted {
+		t.Fatalf("status=%s error=%s", run.Status, run.Error)
+	}
+	var result globalBestPathResult
+	if err := json.Unmarshal(run.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Routes) == 0 || result.Routes[0].Relays != 2 || result.Routes[0].Nodes[1].ServerID != slow.ID || result.Routes[0].Nodes[2].ServerID != relay.ID || result.Routes[0].TotalMS != 45 {
+		t.Fatalf("best route = %+v", result.Routes)
+	}
+	if result.Routes[0].ImprovementMS == nil || *result.Routes[0].ImprovementMS != 135 {
+		t.Fatalf("improvement = %+v", result.Routes[0].ImprovementMS)
+	}
+	if len(result.Excluded) != 1 || result.Excluded[0].ServerID != old.ID {
+		t.Fatalf("excluded = %+v", result.Excluded)
+	}
+	if len(result.Traces) != 3 || result.Traces[0].Status != "ok" || result.Traces[0].Trace == nil || len(result.Traces[0].Trace.Hops) != 1 {
+		t.Fatalf("traces = %+v", result.Traces)
+	}
+	if strings.Contains(string(run.Result), "probes") || strings.Contains(string(run.Result), "samples") {
+		t.Fatalf("raw measurements kept: %s", run.Result)
+	}
+	tasks, err := db.ListTasks(ctx, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeTasks := 0
+	for _, task := range tasks {
+		if task.Type != model.AgentTaskTypeNetworkPingBatch && task.Type != model.AgentTaskTypeNetworkTrace {
+			continue
+		}
+		probeTasks++
+		if task.ResultJSON != `{"status":"summarized"}` {
+			t.Fatalf("raw report kept on task %d: %s", task.ID, task.ResultJSON)
+		}
+	}
+	if probeTasks == 0 {
+		t.Fatal("no probe tasks were queued")
+	}
+
+	entry := &model.Inbound{ServerID: source.ID, Name: "gp-entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 10443, ConfigJSON: "{}", Enabled: true}
+	if err := db.CreateInbound(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := app.previewGlobalProbePath(ctx, p, globalProbePathSelection{RunID: run.ID, Rank: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validation := empty.(map[string]any)["validation"].(map[string]any); validation["ok"] != false || validation["error"] != "请选择入口" {
+		t.Fatalf("preview without entry = %+v", validation)
+	}
+	preview, err := app.previewGlobalProbePath(ctx, p, globalProbePathSelection{RunID: run.ID, Rank: 1, EntryInboundID: entry.ID, Defaults: globalProbeHopSettings{ChainProtocol: "shadowsocks"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := preview.(map[string]any)
+	if validation := view["validation"].(map[string]any); validation["ok"] != true {
+		t.Fatalf("preview validation = %+v", validation)
+	}
+	draft := view["topology_write_input"].(map[string]any)
+	steps := draft["steps"].([]map[string]any)
+	if len(steps) != 2 || steps[0]["server_id"] != slow.ID || steps[1]["server_id"] != relay.ID || steps[0]["chain_protocol"] != "shadowsocks" || draft["path"].(map[string]any)["inbound_id"] != entry.ID {
+		t.Fatalf("topology input = %+v", draft)
+	}
+	if !strings.Contains(view["exit_note"].(string), "gp-relay") {
+		t.Fatalf("exit note = %v", view["exit_note"])
+	}
+
+	restricted := p
+	restricted.ID = "other-principal"
+	restricted.ResourceFilter, _ = json.Marshal(application.ResourceFilter{Servers: &application.ResourceSelection{Mode: "selected", IDs: []int64{source.ID}}})
+	if _, err := app.visibleGlobalProbeRun(ctx, restricted, run.ID); err == nil {
+		t.Fatal("run visible outside the resource boundary")
+	}
+}
+
+func TestGlobalProbePingFanoutAndValidation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-ping-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "55555555-5555-4555-8555-555555555555", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	fast := globalProbeTestServer(t, app, "gp-fast", "198.51.100.11", model.AgentCapabilityNetworkPingBatch)
+	offline := globalProbeTestServer(t, app, "gp-offline", "198.51.100.12", model.AgentCapabilityNetworkPingBatch)
+	offline.Status = model.ServerOffline
+	if err := db.UpdateServer(ctx, offline); err != nil {
+		t.Fatal(err)
+	}
+	fakeGlobalProbeAgents(ctx, t, app, func(int64, string) float64 { return 12.5 })
+
+	for name, body := range map[string]string{
+		"private target":   `{"kind":"ping","target":"10.0.0.1","all_servers":true}`,
+		"tcp without port": `{"kind":"ping","target":"1.1.1.1","mode":"tcp","all_servers":true}`,
+		"relay option":     `{"kind":"ping","target":"1.1.1.1","all_servers":true,"max_relays":2}`,
+		"too many relays":  fmt.Sprintf(`{"kind":"best_path","source_server_id":%d,"destination":{"kind":"target","target":"1.1.1.1"},"all_servers":true,"max_relays":6}`, fast.ID),
+		"same destination": fmt.Sprintf(`{"kind":"best_path","source_server_id":%d,"destination":{"kind":"server","server_id":%d},"all_servers":true}`, fast.ID, fast.ID),
+	} {
+		var request model.GlobalProbeRequest
+		if err := json.Unmarshal([]byte(body), &request); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.buildGlobalProbePlan(ctx, p, request); err == nil {
+			t.Fatalf("%s must be rejected", name)
+		}
+	}
+
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindPing, Target: "1.1.1.1", AllServers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindPing, Target: "1.1.1.1", AllServers: true}); err == nil {
+		t.Fatal("a principal may run one global probe at a time")
+	}
+	done := waitGlobalProbe(t, app, run.ID)
+	if done.Status != model.GlobalProbePartial || len(done.ServerResults) != 2 {
+		t.Fatalf("run = %+v", done)
+	}
+	byServer := map[int64]model.GlobalProbeServerResult{}
+	for _, item := range done.ServerResults {
+		byServer[item.ServerID] = item
+	}
+	if byServer[offline.ID].Status != "offline" || byServer[fast.ID].Status != "ok" || !strings.Contains(string(byServer[fast.ID].Result), `"avg_rtt_ms":12.5`) || strings.Contains(string(byServer[fast.ID].Result), "samples") {
+		t.Fatalf("server results = %+v", done.ServerResults)
+	}
+	var summary globalFanoutSummary
+	if err := json.Unmarshal(done.Result, &summary); err != nil || summary.OK != 1 || summary.Offline != 1 || summary.Fastest == nil || summary.Fastest.ServerID != fast.ID {
+		t.Fatalf("summary = %s err=%v", done.Result, err)
+	}
+}
+
+func TestGlobalProbeHTTPBasePathAndAuthentication(t *testing.T) {
+	db := openControllerAutomationTestStore(t)
+	app := New(db, "test-secret", "", "/panel", nil)
+	admin := &model.User{Username: "http-global-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "66666666-6666-4666-8666-666666666666", ProxyPassword: "unused"}
+	if err := db.CreateUser(t.Context(), admin); err != nil {
+		t.Fatal(err)
+	}
+	token, err := security.SignSession("test-secret", security.TokenClaims{Subject: admin.ID, Role: string(admin.Role), ClientBinding: sessionClientBinding("test-secret", ""), Expiry: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.Handler()
+	call := func(method, path, body, auth string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s %s: status=%d body=%s", method, path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	call(http.MethodGet, "/api/v1/global-probes", "", token, http.StatusNotFound)
+	call(http.MethodGet, "/panel/api/v1/global-probes", "", "", http.StatusUnauthorized)
+	if body := call(http.MethodGet, "/panel/api/v1/global-probes", "", token, http.StatusOK); !strings.Contains(body, `"runs":[]`) {
+		t.Fatalf("list = %s", body)
+	}
+	call(http.MethodGet, "/panel/api/v1/global-probes/999", "", token, http.StatusBadRequest)
+	call(http.MethodPost, "/panel/api/v1/global-probes", `{"action":"run","request_id":"http-global-run","input":{"kind":"ping","target":"10.0.0.1","all_servers":true}}`, token, http.StatusBadRequest)
+}

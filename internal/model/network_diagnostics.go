@@ -280,3 +280,62 @@ const (
 	NetworkDiagnosticCodeResolveFailed    = "resolve_failed"
 	NetworkDiagnosticCodeFailed           = "failed"
 )
+
+// Batch ping is a native, monitor-origin-only operation used by one-shot
+// global probes: one task measures up to PingBatchMaxTargets targets with
+// bounded concurrency and returns per-target summaries without samples.
+const (
+	AgentTaskTypeNetworkPingBatch   = "probe_network_ping_batch"
+	AgentCapabilityNetworkPingBatch = "network_ping_batch_v1"
+
+	PingBatchModeICMP = "icmp"
+	PingBatchModeTCP  = "tcp"
+
+	PingBatchMaxTargets     = 64
+	PingBatchConcurrency    = 8
+	PingBatchMaxCount       = 5
+	PingBatchMaxTargetIDLen = 64
+	// PingBatchMaxDurationMS bounds the worst case of the whole batch:
+	// ceil(len(targets)/PingBatchConcurrency) waves of count*(interval+timeout).
+	PingBatchMaxDurationMS = 45000
+)
+
+type NetworkPingBatchTarget struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+	Port   int    `json:"port,omitempty"`
+}
+
+type NetworkPingBatchTaskPayload struct {
+	NetworkDiagnosticEnvelope
+	Mode       string                   `json:"mode"`
+	IPFamily   string                   `json:"ip_family"`
+	Count      int                      `json:"count"`
+	IntervalMS int                      `json:"interval_ms"`
+	TimeoutMS  int                      `json:"timeout_ms"`
+	Targets    []NetworkPingBatchTarget `json:"targets"`
+}
+
+// NetworkPingBatchItem is one target's summary. Code/Error are set when the
+// target could not be measured at all (invalid, not allowed, unresolved,
+// out of time); a measured target with full loss has no code.
+type NetworkPingBatchItem struct {
+	ID          string  `json:"id"`
+	Target      string  `json:"target"`
+	ResolvedIP  string  `json:"resolved_ip,omitempty"`
+	IPFamily    string  `json:"ip_family,omitempty"`
+	Sent        int     `json:"sent"`
+	Received    int     `json:"received"`
+	LossPercent float64 `json:"loss_percent"`
+	MinRTTMS    float64 `json:"min_rtt_ms"`
+	AvgRTTMS    float64 `json:"avg_rtt_ms"`
+	MaxRTTMS    float64 `json:"max_rtt_ms"`
+	Code        string  `json:"code,omitempty"`
+	Error       string  `json:"error,omitempty"`
+}
+
+type NetworkPingBatchResult struct {
+	OperationID string                 `json:"operation_id"`
+	Mode        string                 `json:"mode"`
+	Items       []NetworkPingBatchItem `json:"items"`
+}

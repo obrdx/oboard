@@ -150,6 +150,7 @@ func main() {
 		log.Printf("stealth agent transport: %v", err)
 	}
 	go app.StartMonitor(ctx)
+	app.StartGlobalProbes(ctx)
 	go app.StartProbeMonitors(ctx)
 	go app.StartVPNGate(ctx)
 	go app.StartDNSDDNS(ctx)

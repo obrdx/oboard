@@ -35,7 +35,7 @@ func (h *pluginHost) RunNetworkDiagnostic(ctx context.Context, request plugin.Di
 	if !ok {
 		return nil, plugin.Fail(plugin.CodeUnsupportedCapability, "unsupported diagnostic")
 	}
-	active, err := s.store.CountActiveAgentTasks(ctx, request.ServerID, append(NetworkDiagnosticTaskTypes(), model.AgentTaskTypeGoogleRegion))
+	active, err := s.store.CountActiveAgentTasks(ctx, request.ServerID, append(NetworkDiagnosticTaskTypes(), model.AgentTaskTypeGoogleRegion, model.AgentTaskTypeNetworkPingBatch))
 	if err != nil {
 		return nil, plugin.Fail(plugin.CodeInternal, "internal error")
 	}

@@ -97,6 +97,7 @@ type MaintenanceResult struct {
 	TaskOperationsDeleted         int64
 	FreePagesReclaimed            int64
 	DNSBenchmarkRunsDeleted       int64
+	GlobalProbeRunsDeleted        int64
 	DNSBenchmarkResultsDeleted    int64
 	MTUDetectionsDeleted          int64
 	InboundProbesDeleted          int64
@@ -232,6 +233,12 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 			query:  `delete from dns_benchmark_results where id in (select id from dns_benchmark_results where created_at < ? order by created_at limit ?)`,
 			cutoff: at.Add(-monitoringRetention),
 			count:  &result.DNSBenchmarkResultsDeleted,
+		},
+		{
+			name:   "global probe retention",
+			query:  `delete from global_probe_runs where id in (select id from global_probe_runs where status<>'running' and created_at < ? order by created_at limit ?)`,
+			cutoff: at.Add(-monitoringRetention),
+			count:  &result.GlobalProbeRunsDeleted,
 		},
 		{
 			name:   "mtu detection retention",

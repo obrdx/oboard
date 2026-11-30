@@ -111,6 +111,33 @@
     "timeout_ms": 1000,
     "packet_size": 56
   },
+  "probe_network_ping_batch": {
+    "protocol_version": 1,
+    "operation_id": "monitor-4",
+    "origin": "monitor",
+    "run_id": "",
+    "plugin_id": "",
+    "instance_id": 0,
+    "issued_at": "2026-09-30T12:00:00Z",
+    "expires_at": "2026-09-30T12:01:00Z",
+    "mode": "tcp",
+    "ip_family": "ipv4",
+    "count": 3,
+    "interval_ms": 200,
+    "timeout_ms": 1000,
+    "targets": [
+      {
+        "id": "target",
+        "target": "example.com",
+        "port": 443
+      },
+      {
+        "id": "s12",
+        "target": "198.51.100.7",
+        "port": 8443
+      }
+    ]
+  },
   "probe_network_tcp": {
     "protocol_version": 1,
     "operation_id": "op-1",
@@ -257,6 +284,36 @@
       {
         "seq": 2,
         "timeout": true
+      }
+    ]
+  },
+  "result.ping_batch": {
+    "operation_id": "monitor-4",
+    "mode": "tcp",
+    "items": [
+      {
+        "id": "target",
+        "target": "example.com",
+        "resolved_ip": "93.184.215.14",
+        "ip_family": "ipv4",
+        "sent": 3,
+        "received": 3,
+        "loss_percent": 0,
+        "min_rtt_ms": 10.5,
+        "avg_rtt_ms": 11,
+        "max_rtt_ms": 12
+      },
+      {
+        "id": "s12",
+        "target": "198.51.100.7",
+        "sent": 0,
+        "received": 0,
+        "loss_percent": 0,
+        "min_rtt_ms": 0,
+        "avg_rtt_ms": 0,
+        "max_rtt_ms": 0,
+        "code": "expired",
+        "error": "the batch ran out of time"
       }
     ]
   },

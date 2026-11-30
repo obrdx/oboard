@@ -58,6 +58,7 @@ index idx_dns_runs_server_created on dns_benchmark_runs
 index idx_event_outbox_pending on event_outbox
 index idx_family_split_templates_name on family_split_templates
 index idx_forward_probe_server on port_forward_probe_results
+index idx_global_probe_runs_created on global_probe_runs
 index idx_imported_nodes_source_fingerprint on imported_nodes
 index idx_imported_nodes_user_group on imported_nodes
 index idx_inbound_probe_inbound on inbound_probe_results
@@ -1024,6 +1025,28 @@ table family_split_templates
     name TEXT notnull=1 default=- pk=0
     created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
+table global_probe_runs
+    id INTEGER notnull=0 default=- pk=1
+    kind TEXT notnull=1 default=- pk=0
+    status TEXT notnull=1 default=- pk=0
+    error TEXT notnull=1 default='' pk=0
+    request_json TEXT notnull=1 default=- pk=0
+    progress_done INTEGER notnull=1 default=0 pk=0
+    progress_total INTEGER notnull=1 default=0 pk=0
+    result_json TEXT notnull=1 default='null' pk=0
+    server_ids_json TEXT notnull=1 default='[]' pk=0
+    principal_id TEXT notnull=1 default='' pk=0
+    requested_by TEXT notnull=1 default='' pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    finished_at TEXT notnull=0 default=- pk=0
+table global_probe_server_results
+    run_id INTEGER notnull=1 default=- pk=1
+    server_id INTEGER notnull=1 default=- pk=2
+    server_name TEXT notnull=1 default=- pk=0
+    status TEXT notnull=1 default=- pk=0
+    error TEXT notnull=1 default='' pk=0
+    result_json TEXT notnull=1 default='null' pk=0
+    finished_at TEXT notnull=1 default=- pk=0
 table google_eab_credentials
     id INTEGER notnull=0 default=- pk=1
     key_id TEXT notnull=1 default=- pk=0

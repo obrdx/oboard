@@ -30,7 +30,7 @@ func (s *Store) CreateExternalOutboundCheckTask(ctx context.Context, server mode
 		return err
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, "select count(*) from agent_tasks where server_id=? and type in ('probe_network_trace','probe_network_ping','probe_network_tcp','probe_network_dns','probe_network_http','probe_google_region','probe_external_egress') and status in ('pending','running')", server.ID).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, "select count(*) from agent_tasks where server_id=? and type in ('probe_network_trace','probe_network_ping','probe_network_ping_batch','probe_network_tcp','probe_network_dns','probe_network_http','probe_google_region','probe_external_egress') and status in ('pending','running')", server.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {

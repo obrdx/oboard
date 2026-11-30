@@ -571,6 +571,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 	}
 	schema := []string{
 		`create table if not exists probe_monitors (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, name text not null, kind text not null, target text not null, mode text not null, port integer not null, interval_seconds integer not null, enabled integer not null, revision integer not null, next_at integer not null default 0, checked_at text not null default '', status text not null default 'pending', error text not null default '', result text not null default 'null')`,
+		`create table if not exists global_probe_runs (id integer primary key autoincrement, kind text not null, status text not null, error text not null default '', request_json text not null, progress_done integer not null default 0, progress_total integer not null default 0, result_json text not null default 'null', server_ids_json text not null default '[]', principal_id text not null default '', requested_by text not null default '', created_at text not null, finished_at text)`,
+		`create table if not exists global_probe_server_results (run_id integer not null references global_probe_runs(id) on delete cascade, server_id integer not null references servers(id) on delete cascade, server_name text not null, status text not null, error text not null default '', result_json text not null default 'null', finished_at text not null, primary key(run_id, server_id))`,
+		`create index if not exists idx_global_probe_runs_created on global_probe_runs(created_at)`,
 		`create table if not exists probe_route_versions (id integer primary key autoincrement, monitor_id integer not null references probe_monitors(id) on delete cascade, checked_at text not null, last_seen_at text not null, asn_path text not null, trace text not null)`,
 		`create table if not exists vpngate_pools (id integer primary key autoincrement, name text not null unique, policy_json text not null default '{}', created_at text not null, updated_at text not null)`,
 		`create table if not exists vpngate_nodes (id integer primary key autoincrement, node_key text not null unique, host_name text not null default '', ip text not null, port integer not null, network text not null, country_code text not null default '', country_name text not null default '', score integer not null default 0, ping_ms integer not null default 0, speed_bps integer not null default 0, sessions integer not null default 0, uptime_ms integer not null default 0, operator text not null default '', spec_json text not null, first_seen_at text not null, last_seen_at text not null)`,
@@ -6944,6 +6947,7 @@ func (s *Store) SupersedePendingOperationalTasks(ctx context.Context, serverID i
 		model.AgentTaskTypeProbeExternalEgress,
 		model.AgentTaskTypeProbeLatencyTargets,
 		model.AgentTaskTypeNetworkPing,
+		model.AgentTaskTypeNetworkPingBatch,
 		model.AgentTaskTypeNetworkTrace,
 		model.AgentTaskTypeNetworkTCP,
 		model.AgentTaskTypeNetworkDNS,
