@@ -53,7 +53,7 @@ func TestResourceDownloadSourceAndFallback(t *testing.T) {
 		}
 		return &http.Response{StatusCode: probeStatus, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	for _, name := range []string{"oboard-agent-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64", "release-manifest.json", "release-manifest.json.sig", "oboard-subscription-relay-linux-amd64.tar.gz", "oboard-subscription-relay-linux-arm64.tar.gz", "subscription-relay-sha256s.txt"} {
+	for _, name := range []string{"oboard-agent-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64", "oboard-agent-windows-arm64", "oboard-sb-windows-arm64", "oboard-realm-windows-arm64", "release-manifest.json", "release-manifest.json.sig", "oboard-subscription-relay-linux-amd64.tar.gz", "oboard-subscription-relay-linux-arm64.tar.gz", "subscription-relay-sha256s.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("bundled:"+name), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func TestResourceDownloadSourceAndFallback(t *testing.T) {
 	if err := db.SetSetting(context.Background(), resourceDownloadSourceSetting, "github"); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"oboard-agent-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64"} {
+	for _, name := range []string{"oboard-agent-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64", "oboard-agent-windows-arm64", "oboard-sb-windows-arm64", "oboard-realm-windows-arm64"} {
 		w := check("/downloads/"+name, http.StatusTemporaryRedirect)
 		if w.Header().Get("Location") != resourceGitHubURL(name) {
 			t.Fatal("redirect lost pinned version")

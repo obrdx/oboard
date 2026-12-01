@@ -50,7 +50,14 @@ func TestAgentLinkDownloadsWindowsSignedArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{staticDir: filepath.Join(root, "web", "dist")}
-	for _, name := range []string{"oboard-agent-windows-amd64", "oboard-sb-windows-amd64", "oboard-realm-windows-amd64"} {
+	for _, name := range []string{
+		"oboard-agent-windows-amd64",
+		"oboard-agent-windows-arm64",
+		"oboard-sb-windows-amd64",
+		"oboard-sb-windows-arm64",
+		"oboard-realm-windows-amd64",
+		"oboard-realm-windows-arm64",
+	} {
 		if err := os.WriteFile(filepath.Join(downloads, name), []byte("signed-windows-artifact"), 0600); err != nil {
 			t.Fatal(err)
 		}

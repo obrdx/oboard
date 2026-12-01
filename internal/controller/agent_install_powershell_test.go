@@ -38,6 +38,9 @@ func TestWindowsAgentInstallerResolvesPlaceholders(t *testing.T) {
 	}
 	for _, want := range []string{
 		"$DefaultBaseUrl = 'https://panel.example.com'",
+		"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+		"'AMD64' { $ArchValue = 'amd64' }",
+		"'ARM64' { $ArchValue = 'arm64' }",
 		"[OBoard.ReleaseVerifier]::Verify(",
 		"Test-DownloadedRelease $tmp @($agentName, $coreName, $realmName)",
 		"'-enroll-only'",

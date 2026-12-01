@@ -380,7 +380,7 @@ func (s *Server) handleStealthDownloadRequest(req *agentlink.RequestFrame) *agen
 	}
 	name := filepath.Base(strings.TrimSpace(request.Stream))
 	switch name {
-	case "oboard-agent-linux-amd64", "oboard-agent-linux-arm64", "oboard-sb-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64", "oboard-realm-linux-arm64", "oboard-agent-windows-amd64", "oboard-sb-windows-amd64", "oboard-realm-windows-amd64", "release-manifest.json", "release-manifest.json.sig":
+	case "oboard-agent-linux-amd64", "oboard-agent-linux-arm64", "oboard-sb-linux-amd64", "oboard-sb-linux-arm64", "oboard-realm-linux-amd64", "oboard-realm-linux-arm64", "oboard-agent-windows-amd64", "oboard-agent-windows-arm64", "oboard-sb-windows-amd64", "oboard-sb-windows-arm64", "oboard-realm-windows-amd64", "oboard-realm-windows-arm64", "release-manifest.json", "release-manifest.json.sig":
 	default:
 		return &agentlink.ResponseFrame{ID: req.ID, Status: 404, Error: "unknown artifact"}
 	}

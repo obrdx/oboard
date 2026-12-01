@@ -171,7 +171,7 @@ func TestFetchAgentReleaseRejectsMissingRealmAssets(t *testing.T) {
 	source := filepath.Join(temp, "source")
 	target := filepath.Join(temp, "target")
 	writeTestAgentRelease(t, source, commit, privateKey)
-	stripReleaseAsset(t, source, "oboard-realm-linux-arm64", privateKey)
+	stripReleaseAsset(t, source, "oboard-realm-windows-arm64", privateKey)
 
 	output, err := runAgentReleaseFetch(t, root,
 		"OBOARD_AGENT_CHANNEL=dev",
@@ -290,8 +290,11 @@ func writeTestAgentRelease(t *testing.T, directory, commit string, privateKey ed
 		{name: "oboard-realm-linux-amd64", component: "realm", os: "linux", arch: "amd64"},
 		{name: "oboard-realm-linux-arm64", component: "realm", os: "linux", arch: "arm64"},
 		{name: "oboard-agent-windows-amd64", component: "agent", os: "windows", arch: "amd64"},
+		{name: "oboard-agent-windows-arm64", component: "agent", os: "windows", arch: "arm64"},
 		{name: "oboard-sb-windows-amd64", component: "sb", os: "windows", arch: "amd64"},
+		{name: "oboard-sb-windows-arm64", component: "sb", os: "windows", arch: "arm64"},
 		{name: "oboard-realm-windows-amd64", component: "realm", os: "windows", arch: "amd64"},
+		{name: "oboard-realm-windows-arm64", component: "realm", os: "windows", arch: "arm64"},
 	}
 	manifest := testAgentReleaseManifest{
 		Version: "dev-" + commit[:12],
@@ -362,7 +365,7 @@ while [ "$#" -gt 0 ]; do
   if [ "$1" = --dir ]; then destination=$2; shift 2; else shift; fi
 done
 test -n "$destination"
-for file in oboard-agent-linux-amd64 oboard-agent-linux-arm64 oboard-sb-linux-amd64 oboard-sb-linux-arm64 oboard-realm-linux-amd64 oboard-realm-linux-arm64 oboard-agent-windows-amd64 oboard-sb-windows-amd64 oboard-realm-windows-amd64 release-manifest.json release-manifest.json.sig; do
+for file in oboard-agent-linux-amd64 oboard-agent-linux-arm64 oboard-sb-linux-amd64 oboard-sb-linux-arm64 oboard-realm-linux-amd64 oboard-realm-linux-arm64 oboard-agent-windows-amd64 oboard-agent-windows-arm64 oboard-sb-windows-amd64 oboard-sb-windows-arm64 oboard-realm-windows-amd64 oboard-realm-windows-arm64 release-manifest.json release-manifest.json.sig; do
   cp "$source/$file" "$destination/$file"
 done
 `

@@ -1,4 +1,4 @@
-# OBoard Agent installer for Windows. Served by the Controller at
+﻿# OBoard Agent installer for Windows. Served by the Controller at
 # /install/agent.ps1; install, update, and uninstall are selected with
 # OBOARD_ACTION. Requires Windows PowerShell 5.1 or later and an elevated
 # session.
@@ -45,16 +45,25 @@ function Invoke-OBoardAgentInstaller {
         throw '更新仓库格式无效，请使用 owner/name 格式。'
     }
 
-    $arch = $env:PROCESSOR_ARCHITECTURE
-    if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
-    if ($arch -ne 'AMD64') {
-        throw "当前系统暂不支持：windows/$arch（目前支持 64 位 x86 Windows）"
-    }
     if (-not [Environment]::Is64BitProcess) {
         throw '请使用 64 位 PowerShell 执行此命令。'
     }
+    # Read the native OS architecture from the registry so an x64-emulated
+    # PowerShell process on Windows ARM64 still installs native ARM64 binaries.
+    $arch = $null
+    try {
+        $arch = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name 'PROCESSOR_ARCHITECTURE' -ErrorAction Stop).PROCESSOR_ARCHITECTURE
+    } catch { }
+    if (-not $arch) {
+        $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    }
+    $arch = if ($arch) { $arch.Trim().ToUpperInvariant() } else { '' }
+    switch ($arch) {
+        'AMD64' { $ArchValue = 'amd64' }
+        'ARM64' { $ArchValue = 'arm64' }
+        default { throw "当前系统暂不支持：windows/$arch（目前支持 64 位 x86/ARM64 Windows）" }
+    }
     $OsValue = 'windows'
-    $ArchValue = 'amd64'
 
     $ProgramData = if ($env:ProgramData) { $env:ProgramData } else { 'C:\ProgramData' }
     $Root = Join-Path $ProgramData 'oboard-agent'

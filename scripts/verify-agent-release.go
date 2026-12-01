@@ -106,8 +106,11 @@ func main() {
 		"oboard-realm-linux-amd64":   "realm",
 		"oboard-realm-linux-arm64":   "realm",
 		"oboard-agent-windows-amd64": "agent",
+		"oboard-agent-windows-arm64": "agent",
 		"oboard-sb-windows-amd64":    "sb",
+		"oboard-sb-windows-arm64":    "sb",
 		"oboard-realm-windows-amd64": "realm",
+		"oboard-realm-windows-arm64": "realm",
 	}
 	seen := make(map[string]bool, len(required))
 	for _, file := range release.Files {
