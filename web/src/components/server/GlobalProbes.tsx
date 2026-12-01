@@ -1,7 +1,7 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, ShieldAlert, Sparkles, Square, Waypoints } from "lucide-react"
+import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, ShieldAlert, Sparkles, Square, Trash2, Waypoints } from "lucide-react"
 import { useRegisterPageRefresh } from "../../page-refresh-context"
 import { Dialog } from "../ui/dialog"
 import { FormField } from "../ui/form-field"
@@ -67,6 +67,8 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
   const [loading, setLoading] = useState(true)
   const [, setError] = useErrorToast(notify)
   const [creating, setCreating] = useState(false)
+  const [deleting, setDeleting] = useState<GlobalProbeRun | null>(null)
+  const [clearing, setClearing] = useState(false)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [detailID, setDetailID] = useState<number | null>(null)
@@ -107,10 +109,30 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
     notify?.("已取消拨测，已完成的结果会保留。", "success")
     await refresh()
   })
+  const remove = (run: GlobalProbeRun) => guard(async () => {
+    await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "delete", request_id: crypto.randomUUID(), input: { id: run.id } }) })
+    setDeleting(null)
+    if (detailID === run.id) setDetailID(null)
+    notify?.("已删除拨测结果。", "success")
+    await refresh()
+  })
+  const clearAll = () => guard(async () => {
+    const result = await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "clear", request_id: crypto.randomUUID(), input: {} }) })
+    setClearing(false)
+    if (detailID !== null && runs.some(run => run.id === detailID && run.status !== "running")) setDetailID(null)
+    const deleted = typeof result?.deleted === "number" ? result.deleted : 0
+    notify?.(deleted > 0 ? `已删除 ${deleted} 条拨测结果。` : "没有可删除的拨测结果。", "success")
+    await refresh()
+  })
 
   const needle = query.trim().toLowerCase()
   const visible = needle ? runs.filter(run => `${kindMeta[run.kind].title} ${runTarget(run, serverName)} ${run.requested_by}`.toLowerCase().includes(needle)) : runs
-  const toolbar = <button type="button" className="primary" disabled={!canManage} onClick={() => { setError(""); setCreating(true) }}><Plus size={15} aria-hidden="true" />发起拨测</button>
+  const runningCount = runs.filter(run => run.status === "running").length
+  const finishedCount = runs.length - runningCount
+  const toolbar = <>
+    <button type="button" className="primary" disabled={!canManage} onClick={() => { setError(""); setCreating(true) }}><Plus size={15} aria-hidden="true" />发起拨测</button>
+    {runs.length > 0 && <button type="button" className="ghost danger" disabled={!canManage || busy || finishedCount === 0} title={finishedCount === 0 ? "进行中的拨测需先取消才能删除" : undefined} onClick={() => { setError(""); setClearing(true) }}><Trash2 size={15} aria-hidden="true" />清空结果</button>}
+  </>
 
   return <section aria-label="全球拨测" aria-busy={loading} className="return-latency-tasks gp">
     {toolbarSlot ? createPortal(toolbar, toolbarSlot) : <div className="return-latency-toolbar">{toolbar}</div>}
@@ -129,8 +151,10 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
         <td data-label="状态"><RunStatus run={run} /></td>
         <td data-label="发起"><span title={date(run.created_at)}>{relative(run.created_at)}</span><small className="muted gp-block">{run.requested_by}</small></td>
         <td><div className="probe-task-card-actions">
-          {run.status === "running" && <button type="button" className="ghost danger" disabled={!canManage || busy} onClick={() => void cancel(run)}><Square size={14} aria-hidden="true" />取消</button>}
           <button type="button" className="ghost" aria-label={`查看拨测 #${run.id} 的结果`} onClick={() => setDetailID(run.id)}>结果<ChevronRight size={14} aria-hidden="true" /></button>
+          {run.status === "running"
+            ? <button type="button" className="ghost danger" disabled={!canManage || busy} onClick={() => void cancel(run)}><Square size={14} aria-hidden="true" />取消</button>
+            : <button type="button" className="ghost danger" aria-label={`删除拨测 #${run.id} 的结果`} disabled={!canManage || busy} onClick={() => { setError(""); setDeleting(run) }}><Trash2 size={14} aria-hidden="true" />删除</button>}
         </div></td>
       </tr> })}</tbody>
     </table></div>}
@@ -140,6 +164,19 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
       <button type="submit" form="gp-probe-form" className="primary" disabled={busy}>{busy && <Loader2 size={15} className="spin" aria-hidden="true" />}{busy ? "正在发起…" : "开始拨测"}</button>
     </>}>
       {creating && <ProbeForm servers={servers} busy={busy} onSubmit={input => void start(input)} />}
+    </Dialog>
+    <Dialog isOpen={Boolean(deleting)} onClose={() => { if (!busy) setDeleting(null) }} title="删除拨测结果" size="sm" busy={busy} footer={<>
+      <button type="button" className="ghost" disabled={busy} onClick={() => setDeleting(null)}>取消</button>
+      <button type="button" className="danger" disabled={busy} onClick={() => deleting && void remove(deleting)}>{busy ? "删除中…" : "确认删除"}</button>
+    </>}>
+      {deleting && <p>删除「{kindMeta[deleting.kind].title} · {runTarget(deleting, serverName)}」的拨测结果？删除后不可恢复。</p>}
+    </Dialog>
+    <Dialog isOpen={clearing} onClose={() => { if (!busy) setClearing(false) }} title="清空拨测结果" size="sm" busy={busy} footer={<>
+      <button type="button" className="ghost" disabled={busy} onClick={() => setClearing(false)}>取消</button>
+      <button type="button" className="danger" disabled={busy} onClick={() => void clearAll()}>{busy ? "清空中…" : "确认清空"}</button>
+    </>}>
+      <p>{runs.length >= 100 ? "删除全部已结束的全球拨测结果？删除后不可恢复。" : `删除全部 ${finishedCount} 条已结束的全球拨测结果？删除后不可恢复。`}</p>
+      {runningCount > 0 && <p className="muted">当前有 {runningCount} 条拨测正在进行中，不会被删除。</p>}
     </Dialog>
     {detailID !== null && <RunDetail id={detailID} request={request} serverByID={serverByID} canManage={canManage} serverName={serverName} notify={notify} onClose={() => setDetailID(null)} />}
   </section>

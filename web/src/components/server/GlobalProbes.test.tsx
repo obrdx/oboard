@@ -90,3 +90,46 @@ it("sends a best path without a protocol choice and with optional ports", async 
   expect(JSON.parse(String(call[1]?.body)).input).not.toHaveProperty("mode")
   expect(JSON.parse(String(call[1]?.body)).input).toMatchObject({ kind: "best_path", port: 443, relay_port: 0, destination: { kind: "target", target: "1.1.1.1" } })
 })
+
+it("deletes a single finished run and clears all finished runs while keeping running probes", async () => {
+  let runs = [
+    { id: 10, kind: "ping", request: { kind: "ping", target: "1.1.1.1", mode: "icmp" }, status: "running", progress: { done: 1, total: 2 }, server_ids: [1, 2], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" },
+    { id: 11, kind: "trace", request: { kind: "trace", target: "9.9.9.9", mode: "icmp" }, status: "completed", progress: { done: 2, total: 2 }, server_ids: [1, 2], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" },
+    { id: 12, kind: "best_path", request: { kind: "best_path", source_server_id: 1, destination: { kind: "server", server_id: 3 } }, status: "failed", error: "没有找到可达路径", progress: { done: 2, total: 2 }, server_ids: [1, 3], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" },
+  ]
+  const requestV2 = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/global-probes" && init?.method === "POST") {
+      const payload = JSON.parse(String(init.body))
+      if (payload.action === "delete") {
+        runs = runs.filter(item => item.id !== payload.input.id)
+        return { id: payload.input.id, deleted: true }
+      }
+      if (payload.action === "clear") {
+        const before = runs.length
+        runs = runs.filter(item => item.status === "running")
+        return { deleted: before - runs.length }
+      }
+    }
+    if (path === "/global-probes") return { runs }
+    return { run: runs[0] }
+  })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  expect(document.querySelector('button[aria-label="删除拨测 #10 的结果"]')).toBeNull()
+  const deleteRow11 = document.querySelector<HTMLButtonElement>('button[aria-label="删除拨测 #11 的结果"]')!
+  expect(deleteRow11).not.toBeNull()
+  await act(async () => deleteRow11.click())
+  expect(document.body.textContent).toContain("删除拨测结果")
+  await act(async () => button("确认删除").click())
+  const deleteCall = requestV2.mock.calls.find(([, init]) => init?.method === "POST" && JSON.parse(String(init.body)).action === "delete")!
+  expect(JSON.parse(String(deleteCall[1]?.body))).toMatchObject({ action: "delete", input: { id: 11 } })
+  expect(document.querySelector('button[aria-label="删除拨测 #11 的结果"]')).toBeNull()
+  expect(document.querySelector('button[aria-label="删除拨测 #12 的结果"]')).not.toBeNull()
+
+  await act(async () => button("清空结果").click())
+  expect(document.body.textContent).toContain("当前有 1 条拨测正在进行中，不会被删除。")
+  await act(async () => button("确认清空").click())
+  const clearCall = requestV2.mock.calls.find(([, init]) => init?.method === "POST" && JSON.parse(String(init.body)).action === "clear")!
+  expect(JSON.parse(String(clearCall[1]?.body))).toMatchObject({ action: "clear", input: {} })
+  expect(document.querySelector('button[aria-label="删除拨测 #12 的结果"]')).toBeNull()
+  expect(button("清空结果").disabled).toBe(true)
+})

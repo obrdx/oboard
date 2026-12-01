@@ -558,3 +558,103 @@ func TestGlobalProbeBestPathFallsBackToReferencePorts(t *testing.T) {
 		t.Fatalf("traces = %+v", result.Traces)
 	}
 }
+
+func TestGlobalProbeDeleteAndClearRespectRunningAndScope(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	admin := &model.User{Username: "global-del-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	s1 := globalProbeTestServer(t, app, "gd-1", "198.51.100.61", model.AgentCapabilityNetworkPingBatch)
+	s2 := globalProbeTestServer(t, app, "gd-2", "198.51.100.62", model.AgentCapabilityNetworkPingBatch)
+
+	makeRun := func(principalID string, serverIDs []int64, finishStatus string) *model.GlobalProbeRun {
+		run := &model.GlobalProbeRun{
+			Kind:        model.GlobalProbeKindPing,
+			Request:     model.GlobalProbeRequest{Kind: model.GlobalProbeKindPing, Target: "1.1.1.1", Mode: model.PingBatchModeICMP, ServerIDs: serverIDs},
+			ServerIDs:   serverIDs,
+			PrincipalID: principalID,
+			RequestedBy: "tester",
+		}
+		if err := db.CreateGlobalProbeRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		for _, sid := range serverIDs {
+			if err := db.SaveGlobalProbeServerResult(ctx, run.ID, model.GlobalProbeServerResult{ServerID: sid, ServerName: fmt.Sprintf("s-%d", sid), Status: "ok", Result: json.RawMessage(`{"avg_rtt_ms":10}`)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if finishStatus != "" {
+			if err := db.FinishGlobalProbeRun(ctx, run.ID, finishStatus, "", map[string]any{"ok": len(serverIDs)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return run
+	}
+
+	finishedA := makeRun(p.ID, []int64{s1.ID}, model.GlobalProbeCompleted)
+	finishedB := makeRun("other-creator", []int64{s1.ID}, model.GlobalProbeFailed)
+	finishedOutOfScope := makeRun("other-creator", []int64{s2.ID}, model.GlobalProbePartial)
+	runningRun := makeRun("running-creator", []int64{s1.ID}, "")
+
+	// Running run cannot be deleted.
+	if _, err := app.automation.ValidateDraft(ctx, p, automation.DraftValidationRequest{Operations: []automation.OperationRequest{{Capability: "global_probes.delete", Input: json.RawMessage(fmt.Sprintf(`{"id":%d}`, runningRun.ID))}}}); err == nil || !strings.Contains(err.Error(), "进行中") {
+		t.Fatalf("deleting running run must fail, got err=%v", err)
+	}
+
+	// Restricted principal (only s1) cannot delete run touching s2.
+	restricted := p
+	restricted.ID = "restricted-operator"
+	restricted.ResourceFilter, _ = json.Marshal(application.ResourceFilter{Servers: &application.ResourceSelection{Mode: "selected", IDs: []int64{s1.ID}}})
+	if _, err := app.automation.ValidateDraft(ctx, restricted, automation.DraftValidationRequest{Operations: []automation.OperationRequest{{Capability: "global_probes.delete", Input: json.RawMessage(fmt.Sprintf(`{"id":%d}`, finishedOutOfScope.ID))}}}); err == nil {
+		t.Fatal("restricted principal deleted run outside server scope")
+	}
+
+	// Per-row delete removes finishedA and its server results.
+	delCS := applyAutomationChangesetResult(t, app, p, "gp-del-one", automation.OperationRequest{Capability: "global_probes.delete", Input: json.RawMessage(fmt.Sprintf(`{"id":%d}`, finishedA.ID))})
+	if !strings.Contains(string(delCS.Operations[0].Result), `"deleted":true`) {
+		t.Fatalf("delete result = %s", delCS.Operations[0].Result)
+	}
+	if _, err := db.GetGlobalProbeRun(ctx, finishedA.ID); err == nil {
+		t.Fatal("deleted run still exists")
+	}
+
+	// Restricted clear deletes only visible finished runs (finishedB), keeping out-of-scope and running runs.
+	clearRestricted := applyAutomationChangesetResult(t, app, restricted, "gp-clear-restricted", automation.OperationRequest{Capability: "global_probes.clear", Input: json.RawMessage(`{}`)})
+	if !strings.Contains(string(clearRestricted.Operations[0].Result), `"deleted":1`) {
+		t.Fatalf("restricted clear result = %s", clearRestricted.Operations[0].Result)
+	}
+	if _, err := db.GetGlobalProbeRun(ctx, finishedB.ID); err == nil {
+		t.Fatal("visible finished run was not cleared")
+	}
+	if _, err := db.GetGlobalProbeRun(ctx, finishedOutOfScope.ID); err != nil {
+		t.Fatalf("out-of-scope run was unexpectedly deleted: %v", err)
+	}
+	if _, err := db.GetGlobalProbeRun(ctx, runningRun.ID); err != nil {
+		t.Fatalf("running run was unexpectedly deleted: %v", err)
+	}
+
+	// Admin clear via HTTP endpoint deletes remaining finished run and keeps running run.
+	token, err := security.SignSession("test-secret", security.TokenClaims{Subject: admin.ID, Role: string(admin.Role), ClientBinding: sessionClientBinding("test-secret", ""), Expiry: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/global-probes", strings.NewReader(`{"action":"clear","request_id":"http-clear-all-1","input":{}}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+		t.Fatalf("http clear status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	runs, err := db.ListGlobalProbeRuns(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runningRun.ID {
+		t.Fatalf("remaining runs = %+v, want only running #%d", runs, runningRun.ID)
+	}
+}

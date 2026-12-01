@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/model"
@@ -217,4 +218,74 @@ func (s *Store) ScrubGlobalProbeTask(ctx context.Context, taskID int64) (bool, e
 		return false, err
 	}
 	return status != "pending" && status != "running", nil
+}
+
+// ListFinishedGlobalProbeRuns returns all non-running runs (id, principal_id,
+// server_ids) so callers can enforce principal visibility before clearing.
+func (s *Store) ListFinishedGlobalProbeRuns(ctx context.Context) ([]model.GlobalProbeRun, error) {
+	rows, err := s.db.QueryContext(ctx, "select id,principal_id,server_ids_json from global_probe_runs where status<>'running' order by id desc")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.GlobalProbeRun{}
+	for rows.Next() {
+		var run model.GlobalProbeRun
+		var servers string
+		if err := rows.Scan(&run.ID, &run.PrincipalID, &servers); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(servers), &run.ServerIDs)
+		if run.ServerIDs == nil {
+			run.ServerIDs = []int64{}
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+// DeleteGlobalProbeRun deletes one finished global probe run and cascades its
+// per-server results. Running runs are never deleted.
+func (s *Store) DeleteGlobalProbeRun(ctx context.Context, id int64) (bool, error) {
+	result, err := s.db.ExecContext(ctx, "delete from global_probe_runs where id=? and status<>'running'", id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
+}
+
+// DeleteGlobalProbeRuns deletes the specified finished global probe runs in
+// bounded parameter chunks and cascades their per-server results.
+func (s *Store) DeleteGlobalProbeRuns(ctx context.Context, ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	total := 0
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		chunk := ids[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		res, err := tx.ExecContext(ctx, "delete from global_probe_runs where status<>'running' and id in ("+strings.Join(placeholders, ",")+")", args...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
 }

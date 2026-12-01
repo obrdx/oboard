@@ -418,6 +418,76 @@ func (s *Server) registerGlobalProbeOperations() {
 		}
 		return map[string]any{"id": input.ID, "cancelled": s.cancelGlobalProbe(input.ID)}, nil
 	})
+	s.automation.RegisterValidator("global_probes.delete", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var input globalProbeIDInput
+		if err := strictAutomationInput(raw, &input); err != nil {
+			return nil, err
+		}
+		run, err := s.visibleGlobalProbeRun(ctx, p, input.ID)
+		if err != nil {
+			return nil, err
+		}
+		if run.Status == model.GlobalProbeRunning {
+			return nil, errors.New("进行中的拨测不能删除，请先取消")
+		}
+		return map[string]any{"id": run.ID}, nil
+	})
+	s.automation.Register("global_probes.delete", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var input globalProbeIDInput
+		if err := strictAutomationInput(raw, &input); err != nil {
+			return nil, err
+		}
+		run, err := s.visibleGlobalProbeRun(ctx, p, input.ID)
+		if err != nil {
+			return nil, err
+		}
+		if run.Status == model.GlobalProbeRunning {
+			return nil, errors.New("进行中的拨测不能删除，请先取消")
+		}
+		deleted, err := s.store.DeleteGlobalProbeRun(ctx, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": run.ID, "deleted": deleted}, nil
+	})
+	s.automation.RegisterValidator("global_probes.clear", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		if err := strictAutomationInput(raw, &struct{}{}); err != nil {
+			return nil, err
+		}
+		ids, err := s.deletableGlobalProbeRunIDs(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"deletable": len(ids)}, nil
+	})
+	s.automation.Register("global_probes.clear", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		if err := strictAutomationInput(raw, &struct{}{}); err != nil {
+			return nil, err
+		}
+		ids, err := s.deletableGlobalProbeRunIDs(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		deleted, err := s.store.DeleteGlobalProbeRuns(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": deleted}, nil
+	})
+}
+
+func (s *Server) deletableGlobalProbeRunIDs(ctx context.Context, p application.Principal) ([]int64, error) {
+	runs, err := s.store.ListFinishedGlobalProbeRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(runs))
+	for _, run := range runs {
+		if globalProbeVisible(p, run) {
+			ids = append(ids, run.ID)
+		}
+	}
+	return ids, nil
 }
 
 // ---- REST adapter --------------------------------------------------------------
@@ -484,7 +554,7 @@ func (s *Server) apiGlobalProbeAction(w http.ResponseWriter, r *http.Request, p 
 	if !decodeV2(w, r, &req) {
 		return
 	}
-	if (req.Action != "run" && req.Action != "cancel") || len(req.RequestID) < 8 || len(req.RequestID) > 80 {
+	if (req.Action != "run" && req.Action != "cancel" && req.Action != "delete" && req.Action != "clear") || len(req.RequestID) < 8 || len(req.RequestID) > 80 {
 		v2Error(w, r, 400, "invalid_input", "操作或请求标识无效")
 		return
 	}
@@ -493,7 +563,11 @@ func (s *Server) apiGlobalProbeAction(w http.ResponseWriter, r *http.Request, p 
 		v2Error(w, r, 403, "capability_denied", "没有拨测权限")
 		return
 	}
-	result, err := s.applyConfirmedChangeset(r.Context(), p, []automation.OperationRequest{{Capability: name, Input: req.Input, ResourceRefs: json.RawMessage(`{}`)}}, "global-probe:"+req.RequestID, "全球拨测")
+	input := req.Input
+	if strings.TrimSpace(string(input)) == "" {
+		input = json.RawMessage(`{}`)
+	}
+	result, err := s.applyConfirmedChangeset(r.Context(), p, []automation.OperationRequest{{Capability: name, Input: input, ResourceRefs: json.RawMessage(`{}`)}}, "global-probe:"+req.RequestID, "全球拨测")
 	if err != nil {
 		v2HandleError(w, r, err)
 		return
