@@ -20,10 +20,16 @@ import (
 // between public addresses, the way an Agent would.
 func fakeGlobalProbeAgents(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string) float64, intercepted ...func(serverID int64, target string) bool) {
 	t.Helper()
-	fakeGlobalProbeAgentPorts(ctx, t, app, func(serverID int64, target string, _ int) float64 { return rtt(serverID, target) }, intercepted...)
+	var ports []func(int64, string, int) bool
+	for _, check := range intercepted {
+		ports = append(ports, func(serverID int64, target string, _ int) bool { return check(serverID, target) })
+	}
+	fakeGlobalProbeAgentPorts(ctx, t, app, func(serverID int64, target string, _ int) float64 { return rtt(serverID, target) }, ports...)
 }
 
-func fakeGlobalProbeAgentPorts(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string, port int) float64, intercepted ...func(serverID int64, target string) bool) {
+// fakeGlobalProbeAgentPorts is fakeGlobalProbeAgents with the measured port,
+// which is 0 for ICMP.
+func fakeGlobalProbeAgentPorts(ctx context.Context, t *testing.T, app *Server, rtt func(serverID int64, target string, port int) float64, intercepted ...func(serverID int64, target string, port int) bool) {
 	t.Helper()
 	go func() {
 		for ctx.Err() == nil {
@@ -40,7 +46,7 @@ func fakeGlobalProbeAgentPorts(ctx context.Context, t *testing.T, app *Server, r
 							item := model.NetworkPingBatchItem{ID: target.ID, Target: target.Target, ResolvedIP: target.Target, IPFamily: "ipv4", Sent: payload.Count}
 							if value > 0 {
 								item.Received, item.MinRTTMS, item.AvgRTTMS, item.MaxRTTMS = payload.Count, value, value, value
-								item.Intercepted = payload.DetectInterception && len(intercepted) > 0 && intercepted[0](task.ServerID, target.Target)
+								item.Intercepted = payload.DetectInterception && len(intercepted) > 0 && intercepted[0](task.ServerID, target.Target, target.Port)
 							} else {
 								item.LossPercent = 100
 							}
@@ -404,7 +410,7 @@ func TestGlobalProbeMarksInterceptedPingAndTrace(t *testing.T) {
 	}
 }
 
-func TestGlobalProbeBestPathTCPMeasuresInboundPorts(t *testing.T) {
+func TestGlobalProbeBestPathMixesICMPAndTCPSegments(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	db := openControllerAutomationTestStore(t)
@@ -415,78 +421,93 @@ func TestGlobalProbeBestPathTCPMeasuresInboundPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := userAutomationPrincipal(t, db, admin.ID)
-	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceTCP}
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityNetworkPingIntercept, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceICMP, model.AgentCapabilityNetworkTraceTCP}
 	source := globalProbeTestServer(t, app, "gt-source", "198.51.100.41", caps...)
 	relay := globalProbeTestServer(t, app, "gt-relay", "198.51.100.42", caps...)
-	bare := globalProbeTestServer(t, app, "gt-bare", "198.51.100.43", caps...)
+	hijacked := globalProbeTestServer(t, app, "gt-hijacked", "198.51.100.43", caps...)
 	for _, inbound := range []*model.Inbound{
 		{ServerID: source.ID, Name: "src", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 10443, ConfigJSON: "{}", Enabled: true},
 		{ServerID: relay.ID, Name: "relay-hy2", Protocol: model.ProtocolHY2, ListenIP: "0.0.0.0", Port: 20443, ConfigJSON: "{}", Enabled: true},
 		{ServerID: relay.ID, Name: "relay-ss", Protocol: model.ProtocolSS, ListenIP: "0.0.0.0", Port: 20444, ConfigJSON: "{}", Enabled: true},
-		{ServerID: bare.ID, Name: "bare-loopback", Protocol: model.ProtocolVLESS, ListenIP: "127.0.0.1", Port: 30443, ConfigJSON: "{}", Enabled: true},
+		{ServerID: hijacked.ID, Name: "hijacked-loopback", Protocol: model.ProtocolVLESS, ListenIP: "127.0.0.1", Port: 30443, ConfigJSON: "{}", Enabled: true},
 	} {
 		if err := db.CreateInbound(ctx, inbound); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fakeGlobalProbeAgents(ctx, t, app, func(from int64, to string) float64 {
+	const target = "9.9.9.9"
+	// The source cannot ping the relay (ICMP filtered) but reaches its proxy
+	// inbound over TCP; the relay pings the target fine. The hijacked server
+	// has its ICMP answered by a local TUN, while its TCP is honest.
+	fakeGlobalProbeAgentPorts(ctx, t, app, func(from int64, to string, port int) float64 {
 		switch {
-		case from == source.ID && to == "9.9.9.9":
+		case from == hijacked.ID && port == 0:
+			return 0.2
+		case from == hijacked.ID && to == source.PublicIPv4:
+			return 60
+		case from == source.ID && to == target:
 			return 150
-		case to == "9.9.9.9":
+		case to == relay.PublicIPv4 || to == source.PublicIPv4:
+			if port == 0 {
+				return 0
+			}
+			return 20
+		case to == hijacked.PublicIPv4 && port != 22:
+			return 0
+		case to == target && port != 0 && port != 443:
+			return 0
+		case to == target:
 			return 20
 		default:
-			return 30
+			return 60
 		}
-	})
-	if _, err := app.buildGlobalProbePlan(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: "9.9.9.9"}, AllServers: true}); err == nil {
-		t.Fatal("a TCP best path to an IP needs the destination port")
+	}, func(from int64, _ string, port int) bool { return from == hijacked.ID && port == 0 })
+	if _, err := app.buildGlobalProbePlan(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: target}, AllServers: true}); err == nil {
+		t.Fatal("best path chooses the method itself")
 	}
-	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, Port: 443, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: "9.9.9.9"}, AllServers: true, MaxRelays: 1})
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationTarget, Target: target}, AllServers: true, MaxRelays: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := waitGlobalProbe(t, app, run.ID)
 	var result globalBestPathResult
-	if err := json.Unmarshal(done.Result, &result); err != nil || done.Status != model.GlobalProbeCompleted {
-		t.Fatalf("status=%s error=%s err=%v", done.Status, done.Error, err)
+	if err := json.Unmarshal(done.Result, &result); err != nil || done.Status != model.GlobalProbeCompleted || done.Request.Mode != model.GlobalProbeModeAuto {
+		t.Fatalf("status=%s error=%s mode=%s err=%v", done.Status, done.Error, done.Request.Mode, err)
 	}
-	if result.Mode != model.PingBatchModeTCP || len(result.Routes) == 0 || result.Routes[0].Nodes[1].ServerID != relay.ID || result.Routes[0].Nodes[1].Port != 20444 || result.Routes[0].Nodes[2].Port != 443 {
-		t.Fatalf("routes = %+v", result.Routes)
+	best := result.Routes[0]
+	if best.Nodes[1].ServerID != relay.ID || best.Legs[0].Method != model.PingBatchModeTCP || best.Legs[0].Port != 20444 || best.Legs[0].PortFallback || best.Legs[1].Method != model.PingBatchModeICMP {
+		t.Fatalf("best = %+v", best)
 	}
-	if len(result.Excluded) != 0 {
-		t.Fatalf("excluded = %+v", result.Excluded)
+	if len(result.Excluded) != 0 || len(result.Untrusted) != 0 {
+		t.Fatalf("excluded = %+v untrusted = %+v", result.Excluded, result.Untrusted)
+	}
+	var viaHijacked *globalPathRoute
+	for index, route := range result.Routes {
+		if len(route.Nodes) == 3 && route.Nodes[1].ServerID == hijacked.ID {
+			viaHijacked = &result.Routes[index]
+		}
+	}
+	if viaHijacked == nil || viaHijacked.Legs[0].Port != 22 || !viaHijacked.Legs[0].PortFallback || viaHijacked.Legs[1].Method != model.PingBatchModeTCP || viaHijacked.Legs[1].Port != 443 {
+		t.Fatalf("route via the ICMP-hijacked server = %+v", viaHijacked)
 	}
 	tasks, err := db.ListTasks(ctx, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
+	traces := map[string]bool{}
 	for _, task := range tasks {
-		switch task.Type {
-		case model.AgentTaskTypeNetworkPingBatch:
-			var payload model.NetworkPingBatchTaskPayload
-			_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
-			if payload.Mode != model.PingBatchModeTCP {
-				t.Fatalf("batch mode = %s", payload.Mode)
-			}
-			for _, target := range payload.Targets {
-				seen[fmt.Sprintf("%s:%d", target.Target, target.Port)] = true
-			}
-		case model.AgentTaskTypeNetworkTrace:
+		if task.Type == model.AgentTaskTypeNetworkTrace {
 			var payload model.NetworkTraceTaskPayload
 			_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
-			if payload.Mode != model.TraceModeTCP || payload.Port == 0 {
-				t.Fatalf("trace payload = %+v", payload)
-			}
+			traces[fmt.Sprintf("%s:%s:%d", payload.Mode, payload.Target, payload.Port)] = true
 		}
 	}
-	if !seen["9.9.9.9:443"] || !seen["198.51.100.42:20444"] || !seen["198.51.100.41:10443"] || seen["198.51.100.43:30443"] || !seen["198.51.100.43:22"] {
-		t.Fatalf("measured targets = %v", seen)
+	if !traces["tcp:198.51.100.42:20444"] || !traces["icmp:9.9.9.9:0"] {
+		t.Fatalf("traces = %v", traces)
 	}
 }
 
-func TestGlobalProbeBestPathTCPFallsBackToReferencePorts(t *testing.T) {
+func TestGlobalProbeBestPathFallsBackToReferencePorts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	db := openControllerAutomationTestStore(t)
@@ -506,7 +527,7 @@ func TestGlobalProbeBestPathTCPFallsBackToReferencePorts(t *testing.T) {
 	// closed server accepts nothing and the source has no inbound either.
 	open := map[string]int{"198.51.100.52": 80, "198.51.100.54": 443, "198.51.100.51": 22}
 	fakeGlobalProbeAgentPorts(ctx, t, app, func(from int64, to string, port int) float64 {
-		if open[to] != port {
+		if port == 0 || open[to] != port {
 			return 0
 		}
 		if from == source.ID && to == "198.51.100.54" {
@@ -514,7 +535,7 @@ func TestGlobalProbeBestPathTCPFallsBackToReferencePorts(t *testing.T) {
 		}
 		return 20
 	})
-	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, Mode: model.PingBatchModeTCP, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationServer, ServerID: dest.ID}, AllServers: true, MaxRelays: 1})
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{Kind: model.GlobalProbeKindBestPath, SourceServerID: source.ID, Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationServer, ServerID: dest.ID}, AllServers: true, MaxRelays: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +548,7 @@ func TestGlobalProbeBestPathTCPFallsBackToReferencePorts(t *testing.T) {
 		t.Fatalf("excluded = %+v", result.Excluded)
 	}
 	best := result.Routes[0]
-	if best.Relays != 1 || best.Nodes[1].ServerID != relay.ID || best.Nodes[1].Port != 80 || !best.Nodes[1].PortFallback || best.Nodes[2].Port != 443 || !best.Nodes[2].PortFallback {
+	if best.Relays != 1 || best.Nodes[1].ServerID != relay.ID || best.Legs[0].Port != 80 || !best.Legs[0].PortFallback || best.Legs[1].Port != 443 || !best.Legs[1].PortFallback {
 		t.Fatalf("best = %+v", best)
 	}
 	if len(result.Unreachable) != 1 || result.Unreachable[0].ServerID != closed.ID || !strings.Contains(result.Unreachable[0].Reason, "443") {

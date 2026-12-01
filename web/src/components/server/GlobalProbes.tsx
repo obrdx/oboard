@@ -17,13 +17,15 @@ type ServerResult = { server_id: number; server_name: string; status: string; er
 export type GlobalProbeRun = { id: number; kind: Kind; request: ProbeRequest; status: string; error?: string; progress: { done: number; total: number }; result?: any; server_ids: number[]; requested_by: string; created_at: string; finished_at?: string; server_results?: ServerResult[] }
 type TraceHop = { hop: number; address?: string; rtt_ms?: number; timeout: boolean; asn?: string; owner?: string; isp?: string; country?: string; province?: string; city?: string; source?: string }
 type TraceSummary = { target: string; resolved_ip?: string; reached: boolean; truncated: boolean; hops: TraceHop[]; asn_path?: string[]; intercepted?: boolean }
-type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string; port?: number; port_fallback?: boolean }
-type PathLeg = { from: number; to: number; avg_rtt_ms: number; loss_percent: number }
+type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string }
+type PathLeg = { from: number; to: number; avg_rtt_ms: number; loss_percent: number; method?: string; port?: number; port_fallback?: boolean }
+
+const legMethod = (leg: PathLeg) => leg.method === "tcp" ? `TCP${leg.port ? ` :${leg.port}` : ""}${leg.port_fallback ? "（参考）" : ""}` : "ICMP"
 type Tier = "excellent" | "good" | "fair"
 type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathLeg[]; total_ms: number; score: number; relays: number; improvement_ms?: number; tier?: Tier }
 type Excluded = { server_id: number; name: string; reason: string }
 type PathTrace = { leg: number; server_id: number; status: string; error?: string; trace?: TraceSummary }
-type BestPathResult = { family: string; mode?: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: Excluded[]; untrusted?: Excluded[]; unreachable?: Excluded[]; route_limit?: number; measured_at: string }
+type BestPathResult = { family: string; source: PathNode; destination: PathNode; max_relays: number; relay_penalty_ms: number; direct?: { avg_ms: number; loss_percent: number }; routes: PathRoute[]; traces: PathTrace[]; candidates: number; measured: number; mesh_size: number; excluded: Excluded[]; untrusted?: Excluded[]; unreachable?: Excluded[]; route_limit?: number; measured_at: string }
 
 const kindMeta: Record<Kind, { title: string; description: string; icon: typeof Activity }> = {
   ping: { title: "Ping", description: "多台服务器同时测到目标的延迟与丢包", icon: Activity },
@@ -55,7 +57,7 @@ function runTarget(run: GlobalProbeRun, serverName: (id: number) => string) {
   const r = run.request
   if (run.kind === "best_path") {
     const dest = r.destination?.kind === "server" ? serverName(r.destination.server_id || 0) : r.destination?.target
-    return `${serverName(r.source_server_id || 0)} → ${dest || "—"}${r.mode === "tcp" ? ` · TCP${r.port ? ` :${r.port}` : ""}` : ""}`
+    return `${serverName(r.source_server_id || 0)} → ${dest || "—"}`
   }
   return `${r.target}${r.mode === "tcp" ? `:${r.port} · TCP` : " · ICMP"}`
 }
@@ -219,18 +221,17 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const penaltyInvalid = !(penalty >= 0 && penalty <= 100)
   const scopeInvalid = !all && selected.length === 0
   const validPort = (value: string, required: boolean) => value.trim() === "" ? !required : Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 65535
-  const tcpBest = best && mode === "tcp"
-  const destPortInvalid = tcpBest && !validPort(destPort, destKind === "target")
-  const relayPortInvalid = tcpBest && !validPort(relayPort, false)
+  const destPortInvalid = best && !validPort(destPort, false)
+  const relayPortInvalid = best && !validPort(relayPort, false)
   const destinationProblem = destKind === "server" ? (!destServer ? "请选择终点服务器" : destServer === source ? "终点不能是出发服务器" : "") : !target.trim() ? "请填写终点 IP 或域名" : ""
   const problem = best
-    ? !source ? "请选择出发服务器" : destinationProblem ? destinationProblem : destPortInvalid ? (destKind === "target" ? "TCP 模式请填写 1-65535 的终点端口" : "终点端口需在 1-65535 之间") : relayPortInvalid ? "中转端口需在 1-65535 之间" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
+    ? !source ? "请选择出发服务器" : destinationProblem ? destinationProblem : destPortInvalid ? "终点端口需在 1-65535 之间" : relayPortInvalid ? "中转端口需在 1-65535 之间" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
     : !target.trim() ? "请填写目标 IP 或域名" : portInvalid ? "请填写 1-65535 的端口" : scopeInvalid ? "请至少选择一台服务器" : !(count >= 1 && count <= 5) ? "次数需在 1-5 之间" : ""
   const submit = () => {
     setAttempted(true)
     if (problem || busy) return
     const scope = all ? { all_servers: true } : { server_ids: selected }
-    if (best) onSubmit({ kind, ip_family: family, mode, ...(tcpBest ? { port: Number(destPort) || 0, relay_port: Number(relayPort) || 0 } : {}), source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
+    if (best) onSubmit({ kind, ip_family: family, port: Number(destPort) || 0, relay_port: Number(relayPort) || 0, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
     else onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
   }
   const serverOptions = (exclude: number) => servers.filter(server => server.id !== exclude).map(server => <option key={server.id} value={server.id}>{server.name}{isOnline(server) ? "" : "（离线）"}</option>)
@@ -257,17 +258,13 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
           </FormField>
         </div>
         <div className="gp-form-grid">
-          <FormField label="协议" hint="TCP 测量连接建立时间，更接近代理实际体验；中转与终点服务器默认测各自的 TCP 代理入站端口。">
-            <Select variant="segmented" aria-label="最优路径协议" value={mode} onChange={event => setMode(event.target.value)}>
-              <option value="icmp">ICMP</option><option value="tcp">TCP</option>
-            </Select>
+          <FormField label="终点 TCP 端口" hint={destKind === "server" ? "选填。留空用终点服务器的代理入站，没有时依次试 22、80、443。" : "选填。留空依次试 22、80、443。"}>
+            <input aria-label="终点端口" aria-invalid={attempted && destPortInvalid} type="number" min={1} max={65535} placeholder="自动" value={destPort} onChange={event => setDestPort(event.target.value)} />
           </FormField>
-          {tcpBest && <FormField label="终点端口" required={destKind === "target"} hint={destKind === "server" ? "留空使用终点服务器的入站端口；没有时依次尝试 22、80、443。" : undefined}>
-            <input aria-label="终点端口" aria-invalid={attempted && destPortInvalid} type="number" min={1} max={65535} placeholder={destKind === "server" ? "自动" : "443"} value={destPort} onChange={event => setDestPort(event.target.value)} />
-          </FormField>}
-          {tcpBest && <FormField label="中转测量端口" hint="留空使用每台服务器自己的 TCP 代理入站端口；没有时依次尝试 22、80、443，以先连上的作为参考。">
+          <FormField label="中转 TCP 端口" hint="选填。留空用各服务器的代理入站，没有时依次试 22、80、443。">
             <input aria-label="中转测量端口" aria-invalid={attempted && relayPortInvalid} type="number" min={1} max={65535} placeholder="自动" value={relayPort} onChange={event => setRelayPort(event.target.value)} />
-          </FormField>}
+          </FormField>
+          <p className="muted gp-form-note">每段先用 ICMP 测量；ICMP 不通、丢包或被代理拦截时改用 TCP，一条路径可以混用两种方式。上面的端口只在需要 TCP 时使用。</p>
         </div>
         <div className="gp-form-grid">
           <FormField label="最多中转" hint="中转服务器数量上限，默认 3。">
@@ -344,7 +341,7 @@ function RunDetail({ id, request, serverByID, canManage, serverName, notify, onC
       <div className="gp-meta">
         <RunStatus run={run} />
         <span>{run.kind === "best_path" && run.result?.family ? familyText[run.result.family] : familyText[run.request.ip_family || "auto"]}</span>
-        <span>{(run.request.mode || "icmp").toUpperCase()}{run.request.mode === "tcp" && run.kind !== "best_path" && run.request.port ? ` :${run.request.port}` : ""}</span>
+        <span>{run.kind === "best_path" ? "ICMP / TCP 自动" : (run.request.mode || "icmp").toUpperCase()}{run.request.mode === "tcp" && run.request.port ? ` :${run.request.port}` : ""}</span>
         <span title={date(run.created_at)}>{date(run.created_at)}</span>
         {duration !== null && <span>用时 {duration} 秒</span>}
         <span>{run.requested_by}</span>
@@ -491,10 +488,10 @@ function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<nu
     {route.nodes.map((node, index) => <li key={index} className="gp-path-item">
       <span className={`gp-node${index === 0 ? " source" : index === route.nodes.length - 1 ? " dest" : " relay"}`}>
         {node.kind === "server" ? <RegionFlag code={serverRegionCode(serverByID.get(node.server_id || 0))} size={16} /> : <Globe size={14} aria-hidden="true" />}
-        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}{node.port ? ` · :${node.port}${node.port_fallback ? "（参考）" : ""}` : ""}</small></span>
+        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}</small></span>
       </span>
       {index < route.legs.length && <span className={`gp-link ${tone(route.legs[index].avg_rtt_ms)}`}>
-        <span className="gp-link-label">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <em> · 丢 {loss(route.legs[index].loss_percent)}</em>}</span>
+        <span className="gp-link-label">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <em> · 丢 {loss(route.legs[index].loss_percent)}</em>}<small className="gp-link-method">{legMethod(route.legs[index])}</small></span>
         <span className="gp-link-line" aria-hidden="true" />
       </span>}
     </li>)}
@@ -503,7 +500,7 @@ function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<nu
 
 function RouteChain({ route }: { route: PathRoute }) {
   return <span className="gp-chain">{route.nodes.map((node, index) => <span key={index} className="gp-chain-step">
-    {index > 0 && <span className={`gp-chain-leg ${tone(route.legs[index - 1].avg_rtt_ms)}`}>{Math.round(route.legs[index - 1].avg_rtt_ms)}<ChevronRight size={11} aria-hidden="true" /></span>}
+    {index > 0 && <span className={`gp-chain-leg ${tone(route.legs[index - 1].avg_rtt_ms)}`} title={legMethod(route.legs[index - 1])}>{Math.round(route.legs[index - 1].avg_rtt_ms)}<ChevronRight size={11} aria-hidden="true" /></span>}
     <span className="gp-chain-node">{node.name}</span>
   </span>)}</span>
 }

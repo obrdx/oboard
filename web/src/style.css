@@ -26324,6 +26324,8 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 .gp-link { display: grid; flex: 1 1 auto; min-width: 64px; padding: 0 6px; }
 .gp-link-label { justify-self: center; padding-bottom: 3px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gp-link-label em { color: var(--warning); font-style: normal; font-weight: 400; }
+.gp-link-method { display: block; color: var(--muted); font-size: 11px; font-weight: 400; text-align: center; }
+.gp-form-note { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.5; }
 .gp-link-line { position: relative; height: 2px; border-radius: 2px; background: var(--success); }
 .gp-link-line::after { content: ""; position: absolute; top: 50%; right: -1px; width: 7px; height: 7px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; transform: translateY(-50%) rotate(45deg); color: var(--success); }
 .gp-link.fair .gp-link-line, .gp-link.fair .gp-link-line::after { background-color: var(--warning); color: var(--warning); }

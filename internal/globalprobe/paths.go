@@ -13,6 +13,9 @@ import (
 type Edge struct {
 	AvgMS       float64 `json:"avg_ms"`
 	LossPercent float64 `json:"loss_percent"`
+	// Method is icmp or tcp; Port is the TCP port that answered.
+	Method string `json:"method,omitempty"`
+	Port   int    `json:"port,omitempty"`
 }
 
 // Weight is the cost used to rank routes. Loss inflates the RTT; a fully lost

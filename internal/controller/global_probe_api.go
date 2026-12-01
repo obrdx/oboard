@@ -32,7 +32,7 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 	if request.IPFamily != model.NetworkFamilyAuto && request.IPFamily != model.NetworkFamilyIPv4 && request.IPFamily != model.NetworkFamilyIPv6 {
 		return nil, errors.New("ip_family 必须是 auto、ipv4 或 ipv6")
 	}
-	if request.Mode == "" {
+	if request.Mode == "" && request.Kind != model.GlobalProbeKindBestPath {
 		request.Mode = model.PingBatchModeICMP
 	}
 	servers, err := s.store.ListServers(ctx)
@@ -112,27 +112,22 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 		if request.Target != "" {
 			return nil, errors.New("最优路径的终点请填写在 destination")
 		}
-		switch request.Mode {
-		case model.PingBatchModeICMP:
-			if request.Port != 0 || request.RelayPort != 0 {
-				return nil, errors.New("ICMP 模式不需要端口")
+		if request.Mode != "" && request.Mode != model.GlobalProbeModeAuto {
+			return nil, errors.New("最优路径自动选择 ICMP 或 TCP，mode 只能是 auto")
+		}
+		request.Mode = model.GlobalProbeModeAuto
+		if request.Port < 0 || request.Port > 65535 || request.RelayPort < 0 || request.RelayPort > 65535 {
+			return nil, errors.New("端口必须在 1-65535 之间")
+		}
+		inbounds, err := s.store.ListInbounds(ctx)
+		if err != nil {
+			return nil, err
+		}
+		plan.ports = globalTCPInboundPorts(inbounds)
+		if request.RelayPort > 0 {
+			for id := range byID {
+				plan.ports[id] = request.RelayPort
 			}
-		case model.PingBatchModeTCP:
-			if request.Port < 0 || request.Port > 65535 || request.RelayPort < 0 || request.RelayPort > 65535 {
-				return nil, errors.New("端口必须在 1-65535 之间")
-			}
-			inbounds, err := s.store.ListInbounds(ctx)
-			if err != nil {
-				return nil, err
-			}
-			plan.ports = globalTCPInboundPorts(inbounds)
-			if request.RelayPort > 0 {
-				for id := range byID {
-					plan.ports[id] = request.RelayPort
-				}
-			}
-		default:
-			return nil, errors.New("mode 必须是 icmp 或 tcp")
 		}
 		if request.Count == 0 {
 			request.Count = globalProbeMeshCount
@@ -198,11 +193,9 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 			if plan.destTarget == "" || globalServerAddress(source, plan.family) == "" {
 				return nil, fmt.Errorf("出发或终点服务器没有 %s 公网地址", globalFamilyLabel(plan.family))
 			}
-			if request.Mode == model.PingBatchModeTCP {
-				plan.destPort = request.Port
-				if plan.destPort == 0 {
-					plan.destPort = plan.ports[dest.ID]
-				}
+			plan.destPort = request.Port
+			if plan.destPort == 0 {
+				plan.destPort = plan.ports[dest.ID]
 			}
 		case model.GlobalProbeDestinationTarget:
 			if destination.ServerID != 0 {
@@ -214,12 +207,7 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 			}
 			destination.Target = target
 			plan.destTarget, plan.destName = target, target
-			if request.Mode == model.PingBatchModeTCP {
-				if request.Port < 1 {
-					return nil, errors.New("TCP 模式需要填写终点端口")
-				}
-				plan.destPort = request.Port
-			}
+			plan.destPort = request.Port
 			literal := globalTargetFamily(target)
 			switch {
 			case request.IPFamily != model.NetworkFamilyAuto:

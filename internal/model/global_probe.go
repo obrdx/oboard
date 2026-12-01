@@ -19,6 +19,11 @@ const (
 	GlobalProbeFailed    = "failed"
 	GlobalProbeCancelled = "cancelled"
 
+	// GlobalProbeModeAuto is the only best-path mode: every segment is
+	// measured with ICMP first and with TCP when ICMP is lost, partial or
+	// intercepted, and keeps whichever answer is trustworthy.
+	GlobalProbeModeAuto = "auto"
+
 	GlobalProbeDestinationServer = "server"
 	GlobalProbeDestinationTarget = "target"
 
@@ -51,9 +56,9 @@ type GlobalProbeRequest struct {
 	Destination    *GlobalProbeDestination `json:"destination,omitempty"`
 	MaxRelays      int                     `json:"max_relays,omitempty"`
 	RelayPenaltyMS *float64                `json:"relay_penalty_ms,omitempty"`
-	// RelayPort overrides the TCP port measured on every relay and on a
-	// destination server in a TCP best path; 0 uses each server's own
-	// enabled TCP proxy inbound port.
+	// RelayPort overrides the TCP port a best path measures on every relay
+	// and destination server; 0 uses each server's own TCP proxy inbound
+	// port, then the first of 22, 80 and 443 that accepts a connection.
 	RelayPort int `json:"relay_port,omitempty"`
 	Count     int `json:"count,omitempty"`
 }
