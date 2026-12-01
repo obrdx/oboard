@@ -203,9 +203,6 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 				if plan.destPort == 0 {
 					plan.destPort = plan.ports[dest.ID]
 				}
-				if plan.destPort == 0 {
-					return nil, errors.New("终点服务器没有可测的 TCP 入站，请填写终点端口")
-				}
 			}
 		case model.GlobalProbeDestinationTarget:
 			if destination.ServerID != 0 {
@@ -256,8 +253,6 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 				reason = message
 			} else if globalServerAddress(server, plan.family) == "" {
 				reason = "没有 " + globalFamilyLabel(plan.family) + " 公网地址"
-			} else if request.Mode == model.PingBatchModeTCP && plan.ports[server.ID] == 0 {
-				reason = "没有可测的 TCP 入站端口"
 			}
 			if reason != "" {
 				plan.excluded = append(plan.excluded, globalProbeExcluded{ServerID: server.ID, Name: globalProbeServerName(server), Reason: reason})
@@ -547,7 +542,6 @@ type globalProbePathSelection struct {
 	Defaults       globalProbeHopSettings   `json:"defaults"`
 	Hops           []globalProbeHopSettings `json:"hops,omitempty"`
 	Name           string                   `json:"name,omitempty"`
-	Enabled        bool                     `json:"enabled"`
 	ExitRegionMode string                   `json:"exit_region_mode,omitempty"`
 	ExitRegionCode string                   `json:"exit_region_code,omitempty"`
 }
@@ -726,7 +720,7 @@ func (s *Server) globalProbePathDraft(ctx context.Context, p application.Princip
 	if exitMode == "" {
 		exitMode = "auto"
 	}
-	path := map[string]any{"kind": string(kind), "name_mode": string(nameMode), "inbound_id": selection.EntryInboundID, "exit_region_mode": exitMode, "enabled": selection.Enabled}
+	path := map[string]any{"kind": string(kind), "name_mode": string(nameMode), "inbound_id": selection.EntryInboundID, "exit_region_mode": exitMode, "enabled": true}
 	if nameMode == model.ProxyPathNameCustom {
 		path["name"] = strings.TrimSpace(selection.Name)
 	}

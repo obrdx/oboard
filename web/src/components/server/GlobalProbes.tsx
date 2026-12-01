@@ -6,7 +6,6 @@ import { useRegisterPageRefresh } from "../../page-refresh-context"
 import { Dialog } from "../ui/dialog"
 import { FormField } from "../ui/form-field"
 import { Select } from "../ui/select"
-import { Switch } from "../ui/switch"
 import type { Server } from "../proxy-path/types"
 import { RegionFlag, serverRegionCode } from "../ui/RegionFlag"
 
@@ -18,7 +17,7 @@ type ServerResult = { server_id: number; server_name: string; status: string; er
 export type GlobalProbeRun = { id: number; kind: Kind; request: ProbeRequest; status: string; error?: string; progress: { done: number; total: number }; result?: any; server_ids: number[]; requested_by: string; created_at: string; finished_at?: string; server_results?: ServerResult[] }
 type TraceHop = { hop: number; address?: string; rtt_ms?: number; timeout: boolean; asn?: string; owner?: string; isp?: string; country?: string; province?: string; city?: string; source?: string }
 type TraceSummary = { target: string; resolved_ip?: string; reached: boolean; truncated: boolean; hops: TraceHop[]; asn_path?: string[]; intercepted?: boolean }
-type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string; port?: number }
+type PathNode = { kind: "server" | "target"; server_id?: number; name: string; address: string; port?: number; port_fallback?: boolean }
 type PathLeg = { from: number; to: number; avg_rtt_ms: number; loss_percent: number }
 type Tier = "excellent" | "good" | "fair"
 type PathRoute = { rank: number; direct: boolean; nodes: PathNode[]; legs: PathLeg[]; total_ms: number; score: number; relays: number; improvement_ms?: number; tier?: Tier }
@@ -263,10 +262,10 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
               <option value="icmp">ICMP</option><option value="tcp">TCP</option>
             </Select>
           </FormField>
-          {tcpBest && <FormField label="终点端口" required={destKind === "target"} hint={destKind === "server" ? "留空使用终点服务器的入站端口。" : undefined}>
+          {tcpBest && <FormField label="终点端口" required={destKind === "target"} hint={destKind === "server" ? "留空使用终点服务器的入站端口；没有时依次尝试 22、80、443。" : undefined}>
             <input aria-label="终点端口" aria-invalid={attempted && destPortInvalid} type="number" min={1} max={65535} placeholder={destKind === "server" ? "自动" : "443"} value={destPort} onChange={event => setDestPort(event.target.value)} />
           </FormField>}
-          {tcpBest && <FormField label="中转测量端口" hint="留空使用每台服务器自己的 TCP 代理入站端口；没有的服务器不参与。">
+          {tcpBest && <FormField label="中转测量端口" hint="留空使用每台服务器自己的 TCP 代理入站端口；没有时依次尝试 22、80、443，以先连上的作为参考。">
             <input aria-label="中转测量端口" aria-invalid={attempted && relayPortInvalid} type="number" min={1} max={65535} placeholder="自动" value={relayPort} onChange={event => setRelayPort(event.target.value)} />
           </FormField>}
         </div>
@@ -492,7 +491,7 @@ function PathStrip({ route, serverByID }: { route: PathRoute; serverByID: Map<nu
     {route.nodes.map((node, index) => <li key={index} className="gp-path-item">
       <span className={`gp-node${index === 0 ? " source" : index === route.nodes.length - 1 ? " dest" : " relay"}`}>
         {node.kind === "server" ? <RegionFlag code={serverRegionCode(serverByID.get(node.server_id || 0))} size={16} /> : <Globe size={14} aria-hidden="true" />}
-        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}{node.port ? ` · :${node.port}` : ""}</small></span>
+        <span><strong>{node.name}</strong><small>{index === 0 ? "出发" : index === route.nodes.length - 1 ? "终点" : `中转 ${index}`}{node.port ? ` · :${node.port}${node.port_fallback ? "（参考）" : ""}` : ""}</small></span>
       </span>
       {index < route.legs.length && <span className={`gp-link ${tone(route.legs[index].avg_rtt_ms)}`}>
         <span className="gp-link-label">{ms(route.legs[index].avg_rtt_ms)}{route.legs[index].loss_percent > 0 && <em> · 丢 {loss(route.legs[index].loss_percent)}</em>}</span>
@@ -581,7 +580,6 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
   const [defaults, setDefaults] = useState<HopSettings>({ target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox", tunnel_type: "ssh", address_family: "" })
   const [hops, setHops] = useState<Record<number, HopSettings>>({})
   const [name, setName] = useState("")
-  const [enabled, setEnabled] = useState(false)
   const [exitMode, setExitMode] = useState("auto")
   const [exitCode, setExitCode] = useState("")
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -590,8 +588,8 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
   const [busy, setBusy] = useState(false)
   const selection = useMemo(() => {
     const clean = (value: HopSettings) => Object.fromEntries(Object.entries(value).filter(([key, v]) => v !== "" && v !== undefined && v !== 0 && !(key === "tunnel_type" && value.transport_mode !== "tunnel") && !(key === "ssh_port" && value.transport_mode !== "tunnel")))
-    return { entry_inbound_id: entry, defaults: clean(defaults), hops: Object.entries(hops).map(([id, value]) => ({ ...clean(value), server_id: Number(id) })), name: name.trim(), enabled, exit_region_mode: exitMode, exit_region_code: exitMode === "manual" ? exitCode.trim().toUpperCase() : "" }
-  }, [entry, defaults, hops, name, enabled, exitMode, exitCode])
+    return { entry_inbound_id: entry, defaults: clean(defaults), hops: Object.entries(hops).map(([id, value]) => ({ ...clean(value), server_id: Number(id) })), name: name.trim(), exit_region_mode: exitMode, exit_region_code: exitMode === "manual" ? exitCode.trim().toUpperCase() : "" }
+  }, [entry, defaults, hops, name, exitMode, exitCode])
   useEffect(() => {
     const abort = new AbortController()
     setChecking(true)
@@ -610,7 +608,7 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
     setBusy(true)
     try {
       await request(`/global-probes/${run.id}/paths/${rank}/create`, { method: "POST", body: JSON.stringify({ ...selection, request_id: crypto.randomUUID() }) })
-      notify?.(enabled ? "代理路径已创建，部署后生效。" : "代理路径已创建（未启用），可在代理路径页调整后启用。", "success")
+      notify?.("代理路径已创建，部署后生效。", "success")
       onClose()
     } catch (e: any) { setPreviewError(e.message || "创建失败，请重试") } finally { setBusy(false) }
   }
@@ -695,10 +693,6 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
             </div>
           </FormField>
         </div>
-        <label className="return-latency-switch-row">
-          <span><strong>创建后启用</strong><small className="muted">关闭时只保存路径，不影响现有流量；分流规则请在代理路径页绑定。</small></span>
-          <Switch checked={enabled} ariaLabel="创建后启用" onChange={setEnabled} />
-        </label>
       </section>
     </div>
   </Dialog>

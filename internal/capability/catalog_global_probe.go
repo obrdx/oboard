@@ -43,7 +43,7 @@ func globalProbeDescriptors(id, text, boolean map[string]any) []Descriptor {
 	selection := map[string]any{
 		"run_id": id, "rank": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "request_id": text,
 		"entry_inbound_id": integer, "defaults": hop, "hops": map[string]any{"type": "array", "maxItems": 6, "items": hop},
-		"name": map[string]any{"type": "string", "maxLength": 128}, "enabled": boolean,
+		"name": map[string]any{"type": "string", "maxLength": 128},
 		"exit_region_mode": map[string]any{"type": "string", "enum": []string{"", "auto", "manual"}}, "exit_region_code": map[string]any{"type": "string", "maxLength": 2},
 	}
 	descriptions := map[string]string{

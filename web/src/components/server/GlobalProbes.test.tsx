@@ -50,7 +50,8 @@ it("shows ranked routes, leg routes, and opens the path dialog with a preview", 
   await vi.waitFor(async () => { await settle(); expect(requestV2.mock.calls.some(([path]) => String(path).endsWith("/preview"))).toBe(true) }, { timeout: 2000 })
   const previewCall = requestV2.mock.calls.find(([path]) => String(path).endsWith("/preview"))!
   expect(previewCall[0]).toBe("/global-probes/4/paths/1/preview")
-  expect(JSON.parse(String(previewCall[1]?.body))).toMatchObject({ defaults: { target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox" }, enabled: false })
+  expect(JSON.parse(String(previewCall[1]?.body))).toMatchObject({ defaults: { target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox" } })
+  expect(JSON.parse(String(previewCall[1]?.body))).not.toHaveProperty("enabled")
   await vi.waitFor(async () => { await settle(); expect(document.body.textContent).toContain("可以创建") }, { timeout: 3000 })
   expect(JSON.parse(String(requestV2.mock.calls.filter(([path]) => String(path).endsWith("/preview")).pop()![1]?.body))).toMatchObject({ entry_inbound_id: 11 })
 })
