@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -61,7 +60,6 @@ type subscriptionPublicationInputs struct {
 	AlwaysDomain     bool              `json:"always_domain"`
 	EffectiveNodes   map[string]bool   `json:"effective_nodes"`
 	EffectiveGroups  map[string]string `json:"effective_groups"`
-	HiddenInbounds   []int64           `json:"hidden_inbounds"`
 	NodeNames        map[string]string `json:"node_names"`
 	PlanNodeNames    map[string]string `json:"plan_node_names"`
 	OrderPositions   map[string]int    `json:"order_positions"`
@@ -225,16 +223,5 @@ func subscriptionNodeNameOverrides(overrides map[string]*string) map[string]stri
 			out[key] = *value
 		}
 	}
-	return out
-}
-
-func subscriptionHiddenInboundList(hidden map[int64]bool) []int64 {
-	out := make([]int64, 0, len(hidden))
-	for id, on := range hidden {
-		if on {
-			out = append(out, id)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }

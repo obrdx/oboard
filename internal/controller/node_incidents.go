@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -448,8 +449,18 @@ func (s *Server) nodeIncidentPathsThroughServer(ctx context.Context, serverID in
 }
 
 // nodeIncidentCurrentPaths keeps the published paths from the incident
-// snapshot that are still enabled and still pass through the server.
+// snapshot that are still enabled and still pass through the server. A
+// snapshot recorded before path candidates existed carries no "paths" key; for
+// an active incident whose server is still offline the candidates are derived
+// from the current topology instead. An explicit empty list stays empty.
 func (s *Server) nodeIncidentCurrentPaths(ctx context.Context, item model.NodeIncident) ([]nodeIncidentSnapshotPath, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.SnapshotJSON), &fields); err != nil {
+		return nil, fmt.Errorf("node incident %d snapshot: %w", item.ID, err)
+	}
+	if _, ok := fields["paths"]; !ok {
+		return s.nodeIncidentLegacyPaths(ctx, item)
+	}
 	published := s.nodeIncidentPublishedPaths(item)
 	if len(published) == 0 {
 		return published, nil
@@ -470,6 +481,70 @@ func (s *Server) nodeIncidentCurrentPaths(ctx context.Context, item model.NodeIn
 		}
 	}
 	return out, nil
+}
+
+// nodeIncidentLegacyPaths derives path candidates for a snapshot without a
+// "paths" key: enabled paths that currently pass through the server and are
+// referenced by at least one active plan. Nothing is written back.
+func (s *Server) nodeIncidentLegacyPaths(ctx context.Context, item model.NodeIncident) ([]nodeIncidentSnapshotPath, error) {
+	out := []nodeIncidentSnapshotPath{}
+	if item.Status != model.NodeIncidentActive {
+		return out, nil
+	}
+	server, err := s.store.GetServer(ctx, item.ServerID)
+	if nodeIncidentNotFound(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if server.Status != model.ServerOffline {
+		return out, nil
+	}
+	through, err := s.nodeIncidentPathsThroughServer(ctx, item.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range through {
+		refs, err := s.store.PlanNodeReferences(ctx, model.AssignableNodeProxyPath, path.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs.Active) == 0 {
+			continue
+		}
+		candidate := nodeIncidentSnapshotPath{ID: path.ID, Name: path.Name, InboundID: path.InboundID, Published: true, ExceptionCount: refs.Exceptions}
+		for _, ref := range refs.Active {
+			candidate.PlanIDs = append(candidate.PlanIDs, ref.PlanID)
+			candidate.PlanNames = append(candidate.PlanNames, ref.Name)
+		}
+		out = append(out, candidate)
+	}
+	return out, nil
+}
+
+// applySubscriptionIsolation removes isolated nodes from a user's effective
+// node set: hidden inbounds, paths rooted at a hidden inbound, and explicitly
+// hidden paths. Subscription download and preview both call it so the cache
+// key and the rendered nodes follow the same rule.
+func (s *Server) applySubscriptionIsolation(ctx context.Context, effectiveNodes map[string]bool, proxyPaths []model.ProxyPath) error {
+	hiddenInbounds, err := s.store.ListHiddenInboundIDs(ctx)
+	if err != nil {
+		return err
+	}
+	hiddenPaths, err := s.store.ListHiddenProxyPathIDs(ctx)
+	if err != nil {
+		return err
+	}
+	for inboundID := range hiddenInbounds {
+		delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeInbound, inboundID))
+	}
+	for _, path := range proxyPaths {
+		if hiddenInbounds[path.InboundID] || hiddenPaths[path.ID] {
+			delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeProxyPath, path.ID))
+		}
+	}
+	return nil
 }
 
 func nodeIncidentNotFound(err error) bool {

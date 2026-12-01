@@ -491,3 +491,131 @@ func TestOfflineIsolationCoversPathsThroughRelayServer(t *testing.T) {
 		t.Fatalf("path isolation queued tasks=%#v err=%v", tasks, err)
 	}
 }
+
+func TestNodeIncidentLegacySnapshotBackfillsPathCandidates(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "legacy-paths.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "secret", "")
+	ctx := context.Background()
+	entry := &model.Server{Name: "entry", PublicIPv4: "203.0.113.20", Status: model.ServerOnline}
+	relay := &model.Server{Name: "relay", PublicIPv4: "203.0.113.21", Status: model.ServerOffline}
+	for _, server := range []*model.Server{entry, relay} {
+		if err := db.CreateServer(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entryInbound := &model.Inbound{ServerID: entry.ID, Name: "entry-in", Protocol: model.ProtocolVLESS, Port: 443, ConfigJSON: "{}", Enabled: true}
+	relayInbound := &model.Inbound{ServerID: relay.ID, Name: "relay-in", Protocol: model.ProtocolVLESS, Port: 8443, ConfigJSON: "{}", Enabled: true}
+	for _, inbound := range []*model.Inbound{entryInbound, relayInbound} {
+		if err := db.CreateInbound(ctx, inbound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	published := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	unpublished := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	for _, path := range []*model.ProxyPath{published, unpublished} {
+		if err := db.CreateProxyPath(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+		step := &model.ProxyPathStep{PathID: path.ID, Position: 0, NodeType: model.ProxyPathStepServerInbound, TransportMode: model.ProxyPathTransportSingBox, ServerID: &relay.ID, InboundID: &relayInbound.ID}
+		if err := db.CreateProxyPathStep(ctx, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := &model.User{Username: "admin", PasswordHash: "hash", Role: model.RoleAdmin, Status: "active", ProxyUUID: "uuid", ProxyPassword: "pass"}
+	if err := db.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	grantTestPlanNode(t, db, user.ID, model.AssignableNodeProxyPath, published.ID)
+	at := time.Now().UTC()
+	legacy := fmt.Sprintf(`{"server_id":%d,"server_name":"relay","status":"offline","inbounds":[]}`, relay.ID)
+	incident, _, err := db.OpenOrReopenNodeIncident(ctx, *relay, at.Add(-time.Minute), at, time.Minute, time.Minute, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := srv.nodeIncidentCurrentPaths(ctx, incident)
+	if err != nil || len(paths) != 1 || paths[0].ID != published.ID || len(paths[0].PlanIDs) != 1 {
+		t.Fatalf("legacy candidates=%#v err=%v", paths, err)
+	}
+	stored, err := db.GetNodeIncident(ctx, incident.ID)
+	if err != nil || stored.SnapshotJSON != legacy {
+		t.Fatalf("legacy snapshot was rewritten: %q err=%v", stored.SnapshotJSON, err)
+	}
+
+	explicit := incident
+	explicit.SnapshotJSON = fmt.Sprintf(`{"server_id":%d,"inbounds":[],"paths":[]}`, relay.ID)
+	if paths, err := srv.nodeIncidentCurrentPaths(ctx, explicit); err != nil || len(paths) != 0 {
+		t.Fatalf("explicit empty paths were backfilled: %#v err=%v", paths, err)
+	}
+	broken := incident
+	broken.SnapshotJSON = `{"paths":`
+	if _, err := srv.nodeIncidentCurrentPaths(ctx, broken); err == nil {
+		t.Fatal("malformed snapshot was treated as legacy")
+	}
+	relay.Status = model.ServerOnline
+	if err := db.UpdateServer(ctx, relay); err != nil {
+		t.Fatal(err)
+	}
+	if paths, err := srv.nodeIncidentCurrentPaths(ctx, incident); err != nil || len(paths) != 0 {
+		t.Fatalf("legacy backfill ran for an online server: %#v err=%v", paths, err)
+	}
+}
+
+func TestWorkspaceSubscriptionPreviewHonorsPathIsolation(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "preview-isolation.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "secret", "")
+	ctx := context.Background()
+	entry := &model.Server{Name: "entry", PublicIPv4: "203.0.113.30", Status: model.ServerOnline}
+	relay := &model.Server{Name: "relay", PublicIPv4: "203.0.113.31", Status: model.ServerOffline}
+	for _, server := range []*model.Server{entry, relay} {
+		if err := db.CreateServer(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entryInbound := &model.Inbound{ServerID: entry.ID, Name: "entry-in", Protocol: model.ProtocolVLESS, Port: 443, ConfigJSON: "{}", Enabled: true}
+	relayInbound := &model.Inbound{ServerID: relay.ID, Name: "relay-in", Protocol: model.ProtocolVLESS, Port: 8443, ConfigJSON: "{}", Enabled: true}
+	for _, inbound := range []*model.Inbound{entryInbound, relayInbound} {
+		if err := db.CreateInbound(ctx, inbound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := &model.ProxyPath{InboundID: entryInbound.ID, Kind: model.ProxyPathKindChain, Enabled: true}
+	if err := db.CreateProxyPath(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	step := &model.ProxyPathStep{PathID: path.ID, Position: 0, NodeType: model.ProxyPathStepServerInbound, TransportMode: model.ProxyPathTransportSingBox, ServerID: &relay.ID, InboundID: &relayInbound.ID}
+	if err := db.CreateProxyPathStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Username: "alice", PasswordHash: "hash", Role: model.RoleViewer, Status: "active", ProxyUUID: "uuid", ProxyPassword: "pass", SubscriptionToken: "preview-token"}
+	if err := db.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	grantTestPlanNode(t, db, user.ID, model.AssignableNodeProxyPath, path.ID)
+	if err := srv.InitializeProxyCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := srv.workspaceSubscriptionNodes(ctx, *user, nil)
+	if err != nil || len(before) == 0 {
+		t.Fatalf("preview before isolation=%d err=%v", len(before), err)
+	}
+	at := time.Now().UTC()
+	incident, _, err := db.OpenOrReopenNodeIncident(ctx, *relay, at.Add(-time.Minute), at, time.Minute, time.Minute, srv.nodeIncidentSnapshot(ctx, *relay))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateNodePublicationIsolations(ctx, incident.ID, user.ID, nil, []store.IsolatedProxyPath{{ID: path.ID, Name: "path"}}, "manual", nil); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := srv.workspaceSubscriptionNodes(ctx, *user, nil)
+	if err != nil || len(after) != len(before)-1 {
+		t.Fatalf("preview after isolation=%d before=%d err=%v", len(after), len(before), err)
+	}
+}

@@ -15238,23 +15238,9 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	servers, in := append([]model.Server(nil), data.Servers...), data.Inbounds
 	effectiveNodes := snapshot.EffectiveNodeKeys(user.ID)
 	effectiveGroups := snapshot.EffectiveNodeGroups(user.ID)
-	hiddenInbounds, err := s.store.ListHiddenInboundIDs(r.Context())
-	if err != nil {
+	if err := s.applySubscriptionIsolation(r.Context(), effectiveNodes, data.ProxyPaths); err != nil {
 		fail(w, err, 500)
 		return
-	}
-	hiddenPaths, err := s.store.ListHiddenProxyPathIDs(r.Context())
-	if err != nil {
-		fail(w, err, 500)
-		return
-	}
-	for inboundID := range hiddenInbounds {
-		delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeInbound, inboundID))
-	}
-	for _, path := range data.ProxyPaths {
-		if hiddenInbounds[path.InboundID] || hiddenPaths[path.ID] {
-			delete(effectiveNodes, core.NodeKeyOf(model.AssignableNodeProxyPath, path.ID))
-		}
 	}
 	orderPolicy, orderPositions, planNodeNames, err := s.store.GetEffectiveSubscriptionNodePresentation(r.Context(), user.ID, time.Now())
 	if err != nil {
@@ -15340,7 +15326,6 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		AlwaysDomain:     settingBool(settings, settingDNSAlwaysResolve, false),
 		EffectiveNodes:   effectiveNodes,
 		EffectiveGroups:  effectiveGroups,
-		HiddenInbounds:   subscriptionHiddenInboundList(hiddenInbounds),
 		NodeNames:        subscriptionNodeNameOverrides(globalNodeNames),
 		PlanNodeNames:    subscriptionNodeNameOverrides(planNodeNames),
 		OrderPositions:   orderPositions,

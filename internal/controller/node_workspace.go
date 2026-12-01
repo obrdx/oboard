@@ -818,7 +818,11 @@ func (s *Server) workspaceSubscriptionNodesWithStats(ctx context.Context, user m
 	for key, item := range metadata {
 		globalNames[key] = item.DisplayNameOverride
 	}
-	opts := core.SubscriptionOptions{Format: model.SubscriptionFormatSingBox, ProxyPaths: data.ProxyPaths, ProxyPathSteps: data.ProxyPathSteps, RoutingRules: data.RoutingRules, ProxyPathEgressResults: data.ProxyPathEgressResults, ExternalOutbounds: data.ExternalOutbounds, SSHServerHostKeys: sshServerHostKeys, EffectiveNodes: snapshot.EffectiveNodeKeys(user.ID), EffectiveNodeGroups: snapshot.EffectiveNodeGroups(user.ID), NodeOrderPositions: orderPositions, GlobalNodeNames: globalNames, PlanNodeNames: planNodeNames, DNSAlwaysResolve: s.dnsAlwaysResolve(ctx), PortLedger: core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)}
+	effectiveNodes := snapshot.EffectiveNodeKeys(user.ID)
+	if err := s.applySubscriptionIsolation(ctx, effectiveNodes, data.ProxyPaths); err != nil {
+		return nil, nil, 0, core.SubscriptionFilterStats{}, err
+	}
+	opts := core.SubscriptionOptions{Format: model.SubscriptionFormatSingBox, ProxyPaths: data.ProxyPaths, ProxyPathSteps: data.ProxyPathSteps, RoutingRules: data.RoutingRules, ProxyPathEgressResults: data.ProxyPathEgressResults, ExternalOutbounds: data.ExternalOutbounds, SSHServerHostKeys: sshServerHostKeys, EffectiveNodes: effectiveNodes, EffectiveNodeGroups: snapshot.EffectiveNodeGroups(user.ID), NodeOrderPositions: orderPositions, GlobalNodeNames: globalNames, PlanNodeNames: planNodeNames, DNSAlwaysResolve: s.dnsAlwaysResolve(ctx), PortLedger: core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)}
 	if orderPolicy != nil {
 		opts.NodeOrderPolicy = *orderPolicy
 	}
