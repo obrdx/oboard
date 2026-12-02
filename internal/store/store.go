@@ -69,6 +69,8 @@ type Store struct {
 	// scanned the table, in Unix nanoseconds. The sweep used to run once per
 	// user per traffic report even though a lease stays valid for 24 hours.
 	leaseExpirySweepAt atomic.Int64
+	ruleSetPreResolveMu sync.Mutex
+	ruleSetPreResolve   map[int64]ruleSetPreResolveCacheEntry
 }
 
 type SQLiteOptions struct {
@@ -76,25 +78,35 @@ type SQLiteOptions struct {
 	// writer so write-lock waiters cannot exhaust read connections.
 	MaxOpenConns int
 	MaxIdleConns int
-	BusyTimeout  time.Duration
+	// ConnMaxIdleTime retires idle burst reader connections so their
+	// modernc.org/memory page caches return to the OS.
+	ConnMaxIdleTime time.Duration
+	BusyTimeout     time.Duration
 	// MetricSampleMinInterval bounds server_metric_samples writes to at most
 	// one sample per server per interval. Zero keeps the default 120 seconds.
 	MetricSampleMinInterval time.Duration
-	// CacheKB is the per-connection SQLite page cache in kibibytes. The SQLite
-	// default is 2 MiB, which is far below the working set of an installation
-	// that records traffic, metrics, latency probes and connection audits, so
-	// hot pages were being re-read from disk on every batch. Zero keeps the
+	// CacheKB is the writer SQLite page cache in kibibytes. Zero keeps the
 	// default below.
 	CacheKB int
+	// ReaderCacheKB bounds each read-only pool connection's SQLite page cache
+	// in kibibytes. Zero defaults to min(CacheKB, defaultSQLiteReaderCacheKB).
+	ReaderCacheKB int
+	// MmapBytes caps read-only database mmap size per database file. Zero uses
+	// defaultSQLiteMmapBytes unless DisableMmap is true.
+	MmapBytes   int64
+	DisableMmap bool
 }
 
 func DefaultSQLiteOptions() SQLiteOptions {
 	return SQLiteOptions{
 		MaxOpenConns:            8,
-		MaxIdleConns:            8,
+		MaxIdleConns:            2,
+		ConnMaxIdleTime:         2 * time.Minute,
 		BusyTimeout:             5 * time.Second,
 		MetricSampleMinInterval: defaultMetricSampleMinInterval,
 		CacheKB:                 defaultSQLiteCacheKB,
+		ReaderCacheKB:           defaultSQLiteReaderCacheKB,
+		MmapBytes:               defaultSQLiteMmapBytes,
 	}
 }
 
@@ -104,13 +116,14 @@ const (
 	bootstrapAdminSetting          = "system.bootstrap_admin_user_id"
 	configVersionSetting           = "system.config_version_sequence"
 	defaultMetricSampleMinInterval = 120 * time.Second
-	defaultSQLiteCacheKB           = 16384
+	defaultSQLiteCacheKB           = 8192
+	defaultSQLiteReaderCacheKB     = 4096
 	minSQLiteCacheKB               = 2048
 	maxSQLiteCacheKB               = 262144
-	// sqliteMmapBytes maps the database read-only into the address space so
-	// index scans over the reporting tables stop issuing a read syscall per
-	// page. It is virtual address space, not resident memory.
-	sqliteMmapBytes = 128 * 1024 * 1024
+	// defaultSQLiteMmapBytes maps hot database pages read-only into the address
+	// space while keeping file-backed RSS bounded on small hosts.
+	defaultSQLiteMmapBytes = 32 * 1024 * 1024
+	maxSQLiteMmapBytes     = 256 * 1024 * 1024
 	// sqliteJournalSizeLimitBytes caps the WAL after a successful checkpoint
 	// so a busy reader cannot leave a multi-GB log on disk indefinitely.
 	sqliteJournalSizeLimitBytes = 64 * 1024 * 1024
@@ -172,7 +185,11 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	if opts.BusyTimeout <= 0 {
 		return nil, errors.New("SQLite BusyTimeout must be positive")
 	}
-	dsn, err := sqliteDSN(path, opts.BusyTimeout, opts.CacheKB, restore)
+	mmapBytes, err := resolvedSQLiteMmapBytes(opts)
+	if err != nil {
+		return nil, err
+	}
+	dsn, err := sqliteDSNWithMmap(path, opts.BusyTimeout, opts.CacheKB, mmapBytes, restore)
 	if err != nil {
 		return nil, err
 	}
@@ -281,13 +298,22 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	}
 	// Startup, in-memory databases and restore use the original connection.
 	if !memory && !restore {
-		reader, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
+		readerCacheKB := resolvedReaderCacheKB(opts)
+		readerDSN, err := sqliteDSNWithMmap(path, opts.BusyTimeout, readerCacheKB, mmapBytes, false)
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		reader, err := sql.Open("sqlite", readerDSN+"&_pragma=query_only(1)")
 		if err != nil {
 			_ = db.Close()
 			return nil, err
 		}
 		reader.SetMaxOpenConns(opts.MaxOpenConns)
 		reader.SetMaxIdleConns(opts.MaxIdleConns)
+		if opts.ConnMaxIdleTime > 0 {
+			reader.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
+		}
 		if err := reader.PingContext(ctx); err != nil {
 			_ = reader.Close()
 			_ = db.Close()
@@ -298,7 +324,42 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	return s, nil
 }
 
+func resolvedSQLiteMmapBytes(opts SQLiteOptions) (int64, error) {
+	if opts.DisableMmap {
+		return 0, nil
+	}
+	if opts.MmapBytes < 0 || opts.MmapBytes > maxSQLiteMmapBytes {
+		return 0, errors.New("SQLite MmapBytes is out of range")
+	}
+	if opts.MmapBytes == 0 {
+		return defaultSQLiteMmapBytes, nil
+	}
+	return opts.MmapBytes, nil
+}
+
+func resolvedReaderCacheKB(opts SQLiteOptions) int {
+	writerKB := opts.CacheKB
+	if writerKB == 0 {
+		writerKB = defaultSQLiteCacheKB
+	}
+	readerKB := opts.ReaderCacheKB
+	if readerKB <= 0 {
+		readerKB = defaultSQLiteReaderCacheKB
+	}
+	if readerKB > writerKB {
+		readerKB = writerKB
+	}
+	if readerKB < minSQLiteCacheKB {
+		readerKB = minSQLiteCacheKB
+	}
+	return readerKB
+}
+
 func sqliteDSN(path string, busyTimeout time.Duration, cacheKB int, restore bool) (string, error) {
+	return sqliteDSNWithMmap(path, busyTimeout, cacheKB, defaultSQLiteMmapBytes, restore)
+}
+
+func sqliteDSNWithMmap(path string, busyTimeout time.Duration, cacheKB int, mmapBytes int64, restore bool) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", errors.New("SQLite path is required")
@@ -312,6 +373,9 @@ func sqliteDSN(path string, busyTimeout time.Duration, cacheKB int, restore bool
 	}
 	if cacheKB < minSQLiteCacheKB || cacheKB > maxSQLiteCacheKB {
 		return "", errors.New("SQLite CacheKB is out of range")
+	}
+	if mmapBytes < 0 || mmapBytes > maxSQLiteMmapBytes {
+		return "", errors.New("SQLite MmapBytes is out of range")
 	}
 	dsn := path
 	if path == ":memory:" {
@@ -338,7 +402,7 @@ func sqliteDSN(path string, busyTimeout time.Duration, cacheKB int, restore bool
 	// A negative cache_size is a size in kibibytes rather than a page count,
 	// so the budget stays fixed regardless of page size.
 	pragmas.Add("_pragma", fmt.Sprintf("cache_size(-%d)", cacheKB))
-	pragmas.Add("_pragma", fmt.Sprintf("mmap_size(%d)", sqliteMmapBytes))
+	pragmas.Add("_pragma", fmt.Sprintf("mmap_size(%d)", mmapBytes))
 	pragmas.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", sqliteJournalSizeLimitBytes))
 	if !restore {
 		// synchronous=FULL: every commit fsyncs the WAL. Accounting confirmation
@@ -8372,9 +8436,32 @@ func (s *Store) FullRoutingConfigData(ctx context.Context) (FullRoutingConfig, e
 	if err != nil {
 		return FullRoutingConfig{}, err
 	}
-	ruleSets, err := s.ListRoutingRuleSets(ctx)
+	ruleSets, err := s.ListRoutingRuleSetMetadata(ctx)
 	if err != nil {
 		return FullRoutingConfig{}, err
+	}
+	if len(ruleSets) > 0 {
+		var dnsRuleSetIDs map[int64]bool
+		for _, rule := range rules {
+			if rule.MatchSource == model.RoutingMatchSourceRuleSet && rule.RuleSetID != nil && strings.TrimSpace(rule.DNSResolver) != "" && rule.Action != model.RouteActionBlock {
+				if dnsRuleSetIDs == nil {
+					dnsRuleSetIDs = make(map[int64]bool)
+				}
+				dnsRuleSetIDs[*rule.RuleSetID] = true
+			}
+		}
+		if len(dnsRuleSetIDs) > 0 {
+			for i := range ruleSets {
+				if !dnsRuleSetIDs[ruleSets[i].ID] {
+					continue
+				}
+				errText, preErr := s.routingRuleSetPreResolveError(ctx, ruleSets[i].ID, ruleSets[i].Revision)
+				if preErr != nil {
+					return FullRoutingConfig{}, preErr
+				}
+				ruleSets[i].PreResolveError = &errText
+			}
+		}
 	}
 	external, err := s.ListExternalOutbounds(ctx)
 	if err != nil {

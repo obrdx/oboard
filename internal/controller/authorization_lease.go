@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/core"
@@ -167,7 +168,10 @@ type authorizationEntry struct {
 // entries this server authenticates, sharing the entry values rather than
 // copying them, and boundaries is the pre-sorted set of interval edges so the
 // scheduler does not walk every interval to find the next one.
+var nextAuthorizationProjectionID atomic.Uint64
+
 type authorizationProjection struct {
+	id              uint64
 	routingRevision uint64
 	builtAt         time.Time
 	entries         []authorizationEntry
@@ -362,7 +366,7 @@ func buildAuthorizationProjection(revision uint64, at time.Time, data store.Full
 			intervalsByScope[key] = intervals
 		}
 	}
-	projection := &authorizationProjection{routingRevision: revision, builtAt: at}
+	projection := &authorizationProjection{id: nextAuthorizationProjectionID.Add(1), routingRevision: revision, builtAt: at}
 	serversByRoute := map[[2]int64]map[int64]bool{}
 	transitionEnds := map[int64]time.Time{}
 	for _, user := range data.Users {
@@ -426,7 +430,7 @@ func buildAuthorizationProjection(revision uint64, at time.Time, data store.Full
 // indexEntries builds the per-server entry index and the sorted boundary list.
 // Both are derived once per projection and shared by every server that reads it.
 func (p *authorizationProjection) indexEntries() {
-	p.byServer = make(map[int64][]int, len(p.entries))
+	p.byServer = make(map[int64][]int)
 	seen := map[time.Time]bool{}
 	for index, entry := range p.entries {
 		for serverID := range entry.servers {
@@ -646,7 +650,7 @@ func (s *Server) currentAuthorizationLease(ctx context.Context, serverID int64) 
 		lease.Denied = append(lease.Denied, denial.CredentialID)
 	}
 	sort.Strings(lease.Denied)
-	state.projection = projection
+	state.projectionID = projection.id
 	state.lease = lease
 	state.issuedAt = now
 	state.nextBoundary = projection.nextServerTransition(serverID, now)

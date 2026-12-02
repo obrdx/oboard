@@ -156,7 +156,7 @@ export function applyThemeToDocument(theme: ThemeName) {
   const root = document.documentElement
   root.dataset.theme = theme
   root.classList.toggle('dark', theme === 'dark')
-  const pageBg = getComputedStyle(root).getPropertyValue('--bg-page').trim() || THEME_PAGE_BG[theme]
+  const pageBg = THEME_PAGE_BG[theme]
   root.style.colorScheme = theme
   root.style.backgroundColor = pageBg
   if (document.body) {

@@ -132,6 +132,13 @@ func (s *Server) attachAgentHealth(ctx context.Context, items []model.Server) {
 	if err != nil {
 		states = nil
 	}
+	s.attachAgentHealthWithStates(ctx, items, states)
+}
+
+func (s *Server) attachAgentHealthWithStates(ctx context.Context, items []model.Server, states []store.ConfigurationSyncState) {
+	if s == nil || len(items) == 0 {
+		return
+	}
 	byServer := make(map[int64]store.ConfigurationSyncState, len(states))
 	for _, state := range states {
 		byServer[state.ServerID] = state

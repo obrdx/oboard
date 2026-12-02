@@ -38,6 +38,15 @@ func (n *taskNotifier) channel(serverID int64) <-chan struct{} {
 	return ch
 }
 
+func (n *taskNotifier) forget(serverID int64) {
+	if n == nil || serverID <= 0 {
+		return
+	}
+	n.mu.Lock()
+	delete(n.chans, serverID)
+	n.mu.Unlock()
+}
+
 // wake signals one server non-blockingly. When the channel is already full
 // the wake is dropped: the agent either has an in-flight task (and re-claims
 // on ack) or already woke (and claims), so no task is lost.

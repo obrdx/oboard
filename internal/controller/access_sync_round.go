@@ -149,7 +149,7 @@ func (s *Server) authorizationTimeBoundarySettled(projection *authorizationProje
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.lease == nil || state.projection != projection {
+	if state.lease == nil || state.projectionID == 0 || state.projectionID != projection.id {
 		return false
 	}
 	if state.nextBoundary.IsZero() {

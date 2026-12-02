@@ -6,8 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 func compressed(t *testing.T, handler http.Handler, target string, accept string) *httptest.ResponseRecorder {
@@ -159,5 +163,105 @@ func TestEmptyResponseIsUntouched(t *testing.T) {
 	}
 	if rr.Header().Get("Content-Encoding") != "" {
 		t.Fatal("an empty response was given a Content-Encoding")
+	}
+}
+
+func TestStaticServesPrecompressedBrotliAndGzip(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	staticDir := t.TempDir()
+	assetsDir := filepath.Join(staticDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawJS := strings.Repeat("console.log('oboard');\n", 100)
+	brPayload := []byte("precompressed-brotli-bytes")
+	gzPayload := []byte("precompressed-gzip-bytes")
+	if err := os.WriteFile(filepath.Join(assetsDir, "app-123.js"), []byte(rawJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app-123.js.br"), brPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app-123.js.gz"), gzPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newTestServer(db, "test-secret", staticDir).Handler()
+
+	// Prefer Brotli when client accepts both br and gzip.
+	brRes := compressed(t, h, "/assets/app-123.js", "gzip, deflate, br")
+	if brRes.Code != http.StatusOK {
+		t.Fatalf("br status = %d", brRes.Code)
+	}
+	if got := brRes.Header().Get("Content-Encoding"); got != "br" {
+		t.Fatalf("br Content-Encoding = %q, want br", got)
+	}
+	if !strings.Contains(brRes.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("br Content-Type = %q", brRes.Header().Get("Content-Type"))
+	}
+	if !bytes.Equal(brRes.Body.Bytes(), brPayload) {
+		t.Fatalf("br body = %q, want precompressed bytes", brRes.Body.Bytes())
+	}
+
+	// Fall back to precompressed gzip when br is not offered.
+	gzRes := compressed(t, h, "/assets/app-123.js", "gzip")
+	if gzRes.Code != http.StatusOK || gzRes.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(gzRes.Body.Bytes(), gzPayload) {
+		t.Fatalf("gz response unexpected: code=%d enc=%q body=%q", gzRes.Code, gzRes.Header().Get("Content-Encoding"), gzRes.Body.Bytes())
+	}
+
+	// Serve identity when client offers neither.
+	plainRes := compressed(t, h, "/assets/app-123.js", "")
+	if plainRes.Code != http.StatusOK || plainRes.Header().Get("Content-Encoding") != "" || plainRes.Body.String() != rawJS {
+		t.Fatalf("plain response unexpected: code=%d enc=%q", plainRes.Code, plainRes.Header().Get("Content-Encoding"))
+	}
+}
+
+func TestServeIndexCachesWithETagAndReturns304(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte(`<!doctype html><head><base href="/" /></head>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "favicon.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(db, "test-secret", staticDir, "/panel", nil)
+	h := srv.Handler()
+
+	first := httptest.NewRecorder()
+	h.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/panel/index.html", nil))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first status = %d", first.Code)
+	}
+	if !strings.Contains(first.Body.String(), `<base href="/panel/"`) {
+		t.Fatalf("index.html did not rewrite base href: %s", first.Body.String())
+	}
+	etag := first.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("index.html missing ETag")
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/panel/dashboard", nil)
+	req304.Header.Set("If-None-Match", etag)
+	second := httptest.NewRecorder()
+	h.ServeHTTP(second, req304)
+	if second.Code != http.StatusNotModified {
+		t.Fatalf("conditional status = %d, want 304", second.Code)
+	}
+	if second.Body.Len() != 0 {
+		t.Fatalf("304 returned body of %d bytes", second.Body.Len())
+	}
+
+	fav := httptest.NewRecorder()
+	h.ServeHTTP(fav, httptest.NewRequest(http.MethodGet, "/panel/favicon.png", nil))
+	if got := fav.Header().Get("Cache-Control"); got != "public, max-age=86400" {
+		t.Fatalf("favicon Cache-Control = %q, want public, max-age=86400", got)
 	}
 }

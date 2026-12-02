@@ -64,6 +64,16 @@ func (c *deployedSSHPlanCache) store(key deployedSSHPlanKey, projection deployed
 	c.projections[key] = projection
 }
 
+func (c *deployedSSHPlanCache) forgetServer(serverID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.projections {
+		if key.serverID == serverID {
+			delete(c.projections, key)
+		}
+	}
+}
+
 // deployedSSHPlanProjectionFor resolves the newest succeeded task of one type
 // and returns its SSH projection, decoding the payload only when the memoized
 // entry belongs to an older task.

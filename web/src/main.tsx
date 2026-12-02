@@ -2,10 +2,7 @@ import './styles/management-lists.css'
 import { SegmentedProgress } from './components/ui/segmented-progress'
 import './styles/resource-forms.css'
 import './styles/dashboard.css'
-import { ControllerBackupPanel } from './features/backups/Backups'
-import { DatabaseSettingsPanel } from './features/database/DatabaseSettings'
 import { UpdateVersionSummary, AgentUpdateSummary, agentUpdateCompletion, formatAgentUpdateError } from './features/backups/update-presentation'
-import { Tasks, taskServerLabel } from './features/tasks/Tasks'
 import { Panel } from './shared/Panel'
 import { cell, formatTableTime, labelValue, formatBytes, formatDate, timeCorrectionModeLabel } from './shared/presentation'
 import { parseJSONLoose } from './shared/parse-json'
@@ -14,7 +11,6 @@ import { SnellShapingFields, normalizeSnellShaping, snellShapingChecker, type Sn
 import { userAccountDisplay, userPlanDisplay, userUsageDisplay } from './components/users/user-display'
 import { useUserAction } from './components/users/useUserAction'
 import { connectivityLatencyLabel, serverMonitoring, type LatencyChartStyle } from './server-monitoring'
-import { ServerMonitoringTargetDialog } from './components/server/ServerMonitoringTargetDialog'
 import { ServerTile, ServerRow, ServerListHeader } from './components/server/fleet/ServerTile'
 import { FleetSummary, FleetSearch, RegionFilter, FilterPopover, ViewToggle, fleetStats, serverNeedsAttention, type FleetView } from './components/server/fleet/FleetToolbar'
 import { buildNeedsUpdate, compactBuildLabel, cpuCoresLabel, serverDeliveryStatus } from './components/server/fleet/fleet-format'
@@ -22,6 +18,10 @@ import { SignalRing } from './components/ui/SignalRing'
 import { SignalEmptyState } from './components/ui/SignalEmptyState'
 import { lazyDialog, lazySurface } from './components/ui/lazy-surface'
 import { useMobileNavigation } from './hooks/use-mobile-navigation'
+const ControllerBackupPanel = lazySurface(() => import('./features/backups/Backups').then(module => ({ default: module.ControllerBackupPanel })))
+const DatabaseSettingsPanel = lazySurface(() => import('./features/database/DatabaseSettings').then(module => ({ default: module.DatabaseSettingsPanel })))
+const Tasks = lazySurface(() => import('./features/tasks/Tasks').then(module => ({ default: module.Tasks })))
+const ServerMonitoringTargetDialog = lazySurface(() => import('./components/server/ServerMonitoringTargetDialog').then(module => ({ default: module.ServerMonitoringTargetDialog })))
 const ReturnLatencyPage = lazySurface(() => import('./components/server/ReturnLatencyPage').then(module => ({ default: module.ReturnLatencyPage })))
 const VPNGatePage = lazySurface(() => import('./components/vpngate/VPNGatePage').then(module => ({ default: module.VPNGatePage })))
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -50,9 +50,8 @@ import {
   writeTabViewNumber,
   writeTabViewOption,
 } from './browser-storage'
-import ReactFlow, { Background, BackgroundVariant, BaseEdge, Connection, ConnectionLineType, Controls, Edge, EdgeChange, Handle, Node, NodeChange, Position, applyEdgeChanges, applyNodeChanges, getNodesBounds, getViewportForBounds } from 'reactflow'
-import type { EdgeProps, ReactFlowInstance } from 'reactflow'
-import 'reactflow/dist/style.css'
+import type { Connection, Edge, EdgeChange, EdgeProps, Node, NodeChange, ReactFlowInstance } from 'reactflow'
+import { getLoadedReactFlow, loadReactFlow } from './components/proxy-path/reactflow-loader'
 import type {
   CertificateMode,
   ConnectivityProbeTarget,
@@ -71,12 +70,12 @@ import type {
   Server,
   TimeCorrectionMode,
 } from './components/proxy-path/types'
-import { TransportDialog } from './components/proxy-path/TransportDialog'
-import { NextHopFamilyDialog } from './components/proxy-path/NextHopFamilyDialog'
+const TransportDialog = lazySurface(() => import('./components/proxy-path/TransportDialog').then(module => ({ default: module.TransportDialog })))
+const NextHopFamilyDialog = lazySurface(() => import('./components/proxy-path/NextHopFamilyDialog').then(module => ({ default: module.NextHopFamilyDialog })))
 import { nextHopSteps, sharedStepGroup, stepAddressFamily, summarizeAddressFamily, withAddressFamily, type NextHopNode } from './components/proxy-path/next-hop-family'
 import { AddThirdPartyNodeDialog, ThirdPartyNodesDialog, checkThirdPartyNode, externalProtocolChainOnly, externalProtocolLabel, newThirdPartyNodeDraft, submitThirdPartyNode, type ExternalOutboundCheck, type ThirdPartyNodeDraft } from './components/proxy-path/ThirdPartyNodes'
-import { FamilySplitTemplateEditor } from './components/proxy-path/FamilySplitTemplateEditor'
-import { TrafficForwardingPage } from './components/traffic-forwarding/TrafficForwardingPage'
+const FamilySplitTemplateEditor = lazySurface(() => import('./components/proxy-path/FamilySplitTemplateEditor').then(module => ({ default: module.FamilySplitTemplateEditor })))
+const TrafficForwardingPage = lazySurface(() => import('./components/traffic-forwarding/TrafficForwardingPage').then(module => ({ default: module.TrafficForwardingPage })))
 import {
   GRAPH_ENTRY_NODE_WIDTH,
   GRAPH_LAYOUT_DEFAULT_NODE_HEIGHT,
@@ -108,7 +107,8 @@ import {
 import type { GraphDirectExitInstance, GraphPosition } from './components/proxy-path/layout'
 import type { AddressFamily, ProxyPathReusePreview, ProxyPathReuseSource, ProxyPathReuseTargetOption, TransportDialogTarget, TransportMode as PathTransportMode, TransportSelection } from './components/proxy-path/TransportDialog'
 import { SERVER_GRAPH_SOURCE_HANDLE, graphConnectionSourceIntent, graphServerEntrySourceOptions, inboundIDFromServerHandle, isGenericServerSourceHandle, serverEntryHandleID, serverEntryTargetHandleID, type GraphEntrySource, type GraphPathSource, type GraphSourceOption } from './components/proxy-path/graph-sources'
-import { GraphSourceSelectionDialog, type GraphSourceSelectionRequest } from './components/proxy-path/GraphSourceSelectionDialog'
+import type { GraphSourceSelectionRequest } from './components/proxy-path/GraphSourceSelectionDialog'
+const GraphSourceSelectionDialog = lazySurface(() => import('./components/proxy-path/GraphSourceSelectionDialog').then(module => ({ default: module.GraphSourceSelectionDialog })))
 import { buildSharedProxyPathTopology, canonicalProxyPathStep, graphExpandedPathIDsByStep, graphFocusState, mergeGraphPathIDs } from './components/proxy-path/graph-topology'
 import type { GraphFocusScope, GraphPathFocusState } from './components/proxy-path/graph-topology'
 import { curvedGraphPath, pointToPolylineDistance, roundedOrthogonalPath, type GraphPoint, type GraphRect } from './components/proxy-path/graph-geometry'
@@ -135,15 +135,14 @@ import { TELEGRAM_BINDING_PROMPT, telegramBindingCommand } from './telegram-bind
 import { localizeManagedPublicPortExhaustion, localizeRelayUpdateFailure } from './error-localization'
 import { canManageAdministratorAccounts, effectiveUserRole, hasManagementAccess } from './permissions'
 import './style.css'
-import './components/proxy-path/ProxyCanvas.css'
 import './styles/surface-system.css'
 import './styles/server-fleet.css'
 import './styles/server-monitor.css'
 import './styles/inbound-editor.css'
 import './components/users/user-list.css'
 import { findCanvasPlacement, graphConnectionIssue, useCanvasScope } from './components/proxy-path/canvas-interaction'
-import { LatencyDashboard } from './components/server/LatencyDashboard'
-import { ConnectivityDetails } from './components/server/ConnectivityDetails'
+const LatencyDashboard = lazySurface(() => import('./components/server/LatencyDashboard').then(module => ({ default: module.LatencyDashboard })))
+const ConnectivityDetails = lazySurface(() => import('./components/server/ConnectivityDetails').then(module => ({ default: module.ConnectivityDetails })))
 import { Badge } from './components/ui/badge'
 import { AuthorizationStatusBadge } from './components/authorization/AuthorizationStatusBadge'
 import { Switch } from './components/ui/switch'
@@ -175,7 +174,7 @@ import { DialogContext, useDialogs, type DialogApi, type DialogState } from './c
 import { FormField, FieldHelp, TrafficLimitInput } from './components/ui/form-field'
 import { TableSkeleton, CardSkeleton, DashboardSkeleton } from './components/ui/skeleton'
 const MCPAccessPage = lazySurface(() => import('./features/mcp/MCPAccessPage').then(module => ({ default: module.MCPAccessPage })))
-import { AnimatePresence, LazyMotion, domAnimation, m, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'motion/react'
 import { MotionPage, MotionDialogPanel, MotionList, MotionCard } from './components/ui/motion'
 import { CustomSelect } from './components/ui/CustomSelect'
 import { SearchableMultiSelect } from './components/ui/SearchableMultiSelect'
@@ -193,17 +192,17 @@ import type { NodePreset } from './components/NodePresetsPanel'
 const NodePresetsPanel = lazySurface(() => import('./components/NodePresetsPanel').then(module => ({ default: module.NodePresetsPanel })))
 const SubscriptionTemplatesPanel = lazySurface(() => import('./components/SubscriptionTemplatesPanel').then(module => ({ default: module.SubscriptionTemplatesPanel })))
 import { OfflineIsolationCard, OfflineIsolationPrompt } from './offline-isolation'
-import { StealthTransportSettings } from './components/settings/StealthTransportSettings'
-import { AppearanceSettingsPanel } from './components/settings/AppearanceSettingsPanel'
+const StealthTransportSettings = lazySurface(() => import('./components/settings/StealthTransportSettings').then(module => ({ default: module.StealthTransportSettings })))
+const AppearanceSettingsPanel = lazySurface(() => import('./components/settings/AppearanceSettingsPanel').then(module => ({ default: module.AppearanceSettingsPanel })))
 import { SettingsDisclosure, SettingsGroup, SettingsRow, SettingsSwitchRow } from './components/settings/SettingsLayout'
 import { DNSRecordDialog, dnsRecordDraftFromRecord, dnsRecordPayload, emptyDNSRecordDraft } from './components/DNSRecordDialog'
 import { InboundDDNSField } from './components/server/ProbeDDNS'
 import { ServerPickerSelect } from './components/server/ServerPickerSelect'
-import { ServerAboutDialog } from './components/server/ServerAboutDialog'
-import { ServerBasicSettingsDialog } from './components/server/ServerBasicSettingsDialog'
-import { ServerNetworkDialog } from './components/server/ServerNetworkDialog'
-import { ServerSystemDialog } from './components/server/ServerSystemDialog'
-import { ServerTasksDialog } from './components/server/ServerTasksDialog'
+const ServerAboutDialog = lazySurface(() => import('./components/server/ServerAboutDialog').then(module => ({ default: module.ServerAboutDialog })))
+const ServerBasicSettingsDialog = lazySurface(() => import('./components/server/ServerBasicSettingsDialog').then(module => ({ default: module.ServerBasicSettingsDialog })))
+const ServerNetworkDialog = lazySurface(() => import('./components/server/ServerNetworkDialog').then(module => ({ default: module.ServerNetworkDialog })))
+const ServerSystemDialog = lazySurface(() => import('./components/server/ServerSystemDialog').then(module => ({ default: module.ServerSystemDialog })))
+const ServerTasksDialog = lazySurface(() => import('./components/server/ServerTasksDialog').then(module => ({ default: module.ServerTasksDialog })))
 import { ServerActionMenu } from './components/server/ServerActionMenu'
 import { ServerListPage, SERVER_PAGE_SIZE } from './components/server/ServerListPage'
 import { OverflowMenu, type OverflowMenuGroup } from './components/ui/overflow-menu'
@@ -226,10 +225,10 @@ import { createAPIClientFactory, SupersededAuthRequestError } from './api-client
 import { useSessionBoundary } from './session-boundary'
 import { useMutationCoordinator } from './use-mutation-coordinator'
 import { PagePrefetchScheduler, type PrefetchPriority } from './page-prefetch'
-import { AuditCenter } from './audit-center'
-import { AuditCollectionSettings } from './audit-collection-settings'
-import { AuditRetirement } from './audit-retirement'
-import { AuditPolicySettings } from './audit-policy-settings'
+const AuditCenter = lazySurface(() => import('./audit-center').then(module => ({ default: module.AuditCenter })))
+const AuditCollectionSettings = lazySurface(() => import('./audit-collection-settings').then(module => ({ default: module.AuditCollectionSettings })))
+const AuditRetirement = lazySurface(() => import('./audit-retirement').then(module => ({ default: module.AuditRetirement })))
+const AuditPolicySettings = lazySurface(() => import('./audit-policy-settings').then(module => ({ default: module.AuditPolicySettings })))
 import { useServerMonitorQuery } from './use-server-monitor-query'
 import { clearLatencyWindowCache } from './latency-window-cache'
 import { usePollingEvents, useServerTelemetry, type RealtimeEvent, type RealtimeStatus, type ServerTelemetrySnapshot } from './realtime'
@@ -1712,11 +1711,12 @@ export function App() {
       lastSentAt = now
       void client.request('/controller-update/activity', { method: 'POST', body: '{}' }).catch(() => undefined)
     }
-    reportActivity()
+    const initialTimer = window.setTimeout(reportActivity, 2000)
     document.addEventListener('pointerdown', reportActivity, true)
     document.addEventListener('keydown', reportActivity, true)
     document.addEventListener('input', reportActivity, true)
     return () => {
+      window.clearTimeout(initialTimer)
       document.removeEventListener('pointerdown', reportActivity, true)
       document.removeEventListener('keydown', reportActivity, true)
       document.removeEventListener('input', reportActivity, true)
@@ -2015,7 +2015,7 @@ export function App() {
   const serverTelemetryStatus = useServerTelemetry(serverTelemetryEnabled, appWebSocketURL('/api/v1/ui/events'), handleServerTelemetry)
 
   useEffect(() => {
-    if (!serverTelemetryEnabled || !['dashboard', 'return-latency'].includes(tab) || serverTelemetryStatus === 'open') return
+    if (!serverTelemetryEnabled || !['dashboard', 'return-latency'].includes(tab) || serverTelemetryStatus !== 'fallback') return
     let cancelled = false
     let timer: number | undefined
     const scheduleNext = () => {
@@ -2689,7 +2689,7 @@ $ _`}</pre>
       </section>
 
       <section className="login-panel">
-        <motion.div
+        <m.div
           className="login-panel-card"
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -2802,7 +2802,7 @@ $ _`}</pre>
 
           {/* Shown when the left hero (and its theme control) is hidden on narrow screens. */}
           <ThemeSelector value={theme} onChange={onThemeChange} variant="login" />
-        </motion.div>
+        </m.div>
       </section>
     </div>
   )
@@ -3902,17 +3902,47 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
 
   useEffect(() => {
     let cancelled = false
+    let remoteCheckTimer: number | undefined
     const checkAfterLogin = async () => {
       const request = statusRequestGuardRef.current.beginRequest()
       try {
-        const result = await client.request('/controller-update/check', { method: 'POST' }) as ControllerUpdateStatus
-        if (!cancelled && statusRequestGuardRef.current.isLatest(request)) setSnapshot(result)
-      } catch (error: any) {
-        if (!cancelled && statusRequestGuardRef.current.isLatest(request)) notify?.(`自动检查更新失败：${localizeErrorMessage(error?.message || error)}`, 'warning')
+        // Read cached update status first so page loads never block on an
+        // outbound GitHub release check or emit redundant check audit logs.
+        const cached = await client.request('/controller-update') as ControllerUpdateStatus
+        if (!cancelled && statusRequestGuardRef.current.isLatest(request)) applyStatus(cached)
+      } catch {
+        // Ignore initial cached status read errors; manual or scheduled checks still work.
       }
+      if (cancelled) return
+      const now = Date.now()
+      let lastChecked = 0
+      try {
+        lastChecked = Number(sessionStorage.getItem('oboard.update.last_checked_at') || '0')
+      } catch {
+        lastChecked = 0
+      }
+      if (now - lastChecked < 30 * 60 * 1000) return
+      remoteCheckTimer = window.setTimeout(async () => {
+        if (cancelled) return
+        try {
+          sessionStorage.setItem('oboard.update.last_checked_at', String(Date.now()))
+        } catch {
+          // Proceed even when sessionStorage is unavailable.
+        }
+        const checkRequest = statusRequestGuardRef.current.beginRequest()
+        try {
+          const result = await client.request('/controller-update/check', { method: 'POST' }) as ControllerUpdateStatus
+          if (!cancelled && statusRequestGuardRef.current.isLatest(checkRequest)) setSnapshot(result)
+        } catch (error: any) {
+          if (!cancelled && statusRequestGuardRef.current.isLatest(checkRequest)) notify?.(`自动检查更新失败：${localizeErrorMessage(error?.message || error)}`, 'warning')
+        }
+      }, 2500)
     }
     void checkAfterLogin()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (remoteCheckTimer !== undefined) window.clearTimeout(remoteCheckTimer)
+    }
   }, [client])
 
   useEffect(() => {
@@ -9561,6 +9591,13 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
   })
   const positionsRef = useRef(positions)
   positionsRef.current = positions
+  const [rf, setRf] = useState(getLoadedReactFlow)
+  useEffect(() => {
+    if (rf) return
+    let cancelled = false
+    void loadReactFlow().then(mod => { if (!cancelled) setRf(mod) })
+    return () => { cancelled = true }
+  }, [rf])
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance | null>(null)
 	const [canvasImportedIDs, setCanvasImportedIDs] = useCanvasScope<number[]>(selected?.id || 0, [])
 	const [canvasServerInstances, setCanvasServerInstances] = useCanvasScope<CanvasServerInstance[]>(selected?.id || 0, [])
@@ -9979,15 +10016,16 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
       rightInset = Math.max(rightInset, 24)
     }
 
+    if (!rf) return false
     const usableWidth = Math.max(120, width - leftInset - rightInset)
     const usableHeight = Math.max(120, height - topInset - bottomInset)
-    const bounds = getNodesBounds(instance.getNodes().filter(node => builtFlow.nodes.some(item => item.id === node.id)))
+    const bounds = rf.getNodesBounds(instance.getNodes().filter(node => builtFlow.nodes.some(item => item.id === node.id)))
     if (!Number.isFinite(bounds.width) || !Number.isFinite(bounds.height) || bounds.width <= 0 || bounds.height <= 0) {
       instance.fitView({ padding: 0.18, maxZoom: 0.92, duration })
       return true
     }
 
-    const viewport = getViewportForBounds(bounds, usableWidth, usableHeight, 0.3, 0.92, 0.12)
+    const viewport = rf.getViewportForBounds(bounds, usableWidth, usableHeight, 0.3, 0.92, 0.12)
     instance.setViewport(
       {
         x: viewport.x + leftInset,
@@ -10163,7 +10201,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     return () => window.clearTimeout(timer)
   }, [builtFlow, flowInstance, selected?.id])
   const onNodesChange = (changes: NodeChange[]) => setNodes(nds => {
-    const next = applyNodeChanges(changes, nds)
+    const next = rf ? rf.applyNodeChanges(changes, nds) : nds
     return next
   })
 	const onNodeDragStart = () => setGraphDragging(true)
@@ -10187,7 +10225,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
       return next
     })
 	}
-	const onEdgesChange = (changes: EdgeChange[]) => setEdges(eds => applyEdgeChanges(changes, eds))
+	const onEdgesChange = (changes: EdgeChange[]) => setEdges(eds => rf ? rf.applyEdgeChanges(changes, eds) : eds)
 	const graphEntity = (id: string) => nodes.find(n => n.id === id)?.data?.entity as GraphEntity | undefined
 	const targetStepForGraphTarget = async (targetID: string): Promise<({ node_type: 'imported'; external_outbound_id: number } | { node_type: 'server_inbound'; server_id?: number; inbound_id?: number }) | null> => {
 	  const entity = graphEntity(targetID)
@@ -12058,7 +12096,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
           onOpenChange={setNodePickerOpen}
         />
         <div className={`flow proxy-flow ${initialViewportReady ? 'initial-viewport-ready' : 'initial-viewport-pending'}`}>
-        <ReactFlow 
+        {rf ? <rf.default 
 		  nodes={displayNodes}
 		  edges={displayEdgesWithProvisional}
           nodeTypes={proxyGraphNodeTypes}
@@ -12135,7 +12173,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
           onMoveEnd={(_, viewport) => { if (!pendingServerSafeFit.current) canvasViewports.current.set(activeCanvasID.current, viewport) }}
           connectionRadius={28}
           nodeDragThreshold={5}
-          connectionLineType={ConnectionLineType.SmoothStep}
+          connectionLineType={rf.ConnectionLineType.SmoothStep}
           panOnScroll={false}
           zoomOnScroll
           zoomOnPinch 
@@ -12150,10 +12188,10 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
           deleteKeyCode={null}
           proOptions={{ hideAttribution: true }}
         >
-          <Background id="minor-grid" color="var(--graph-grid-line)" gap={32} lineWidth={1} variant={BackgroundVariant.Lines} />
-          <Controls position="bottom-right" showFitView={false} showInteractive={false} />
-        </ReactFlow>
-        {!initialViewportReady && <div className="graph-canvas-loading" role="status">正在整理画布…</div>}
+          <rf.Background id="minor-grid" color="var(--graph-grid-line)" gap={32} lineWidth={1} variant={rf.BackgroundVariant.Lines} />
+          <rf.Controls position="bottom-right" showFitView={false} showInteractive={false} />
+        </rf.default> : null}
+        {(!rf || !initialViewportReady) && <div className="graph-canvas-loading" role="status">正在整理画布…</div>}
         <div className="graph-workbench-bar" aria-label="画布工具">
           {provisionalEdges.length > 0 && <span className="graph-workbench-status" role="status" aria-live="polite">
             {transportRequest || sourceSelectionRequest ? '等待确认连接' : '正在保存连接…'}
@@ -15465,6 +15503,9 @@ function ProxyGraphEdge({
     if (import.meta.env.DEV) console.warn('[proxy-routing] failed to route edge', id)
     return null
   }
+  const rf = getLoadedReactFlow()
+  if (!rf) return null
+  const { BaseEdge } = rf
   const path = curvedGraphPath(points, 24)
   let phaseHash = 0
   for (let index = 0; index < id.length; index++) phaseHash = (phaseHash * 31 + id.charCodeAt(index)) >>> 0
@@ -16355,6 +16396,9 @@ type GraphEntryHandle = GraphEntrySource
 type GraphPathHandle = GraphPathSource
 
 function DirectExitGraphNode({ connected = false, title, meta, exitRegion }: { connected?: boolean; title: string; meta: string; exitRegion?: { code?: string; status?: string } }) {
+  const rf = getLoadedReactFlow()
+  if (!rf) return null
+  const { Handle, Position } = rf
   return <div className="direct-exit-card">
     <Handle id="target-top" className="connect-handle connect-target connect-target-top" type="target" position={Position.Top} isConnectable={!connected} />
     <span className="direct-exit-icon"><LogOut size={18} /></span>
@@ -16365,6 +16409,9 @@ function DirectExitGraphNode({ connected = false, title, meta, exitRegion }: { c
 }
 
 function WARPGraphNode({ connected = false, icon = 'warp', title, meta, exitRegion }: { connected?: boolean; icon?: 'warp' | 'vpngate'; title: string; meta: string; exitRegion?: { code?: string; status?: string } }) {
+  const rf = getLoadedReactFlow()
+  if (!rf) return null
+  const { Handle, Position } = rf
   return <div className="warp-exit-card">
     <Handle id="target-top" className="connect-handle connect-target connect-target-top" type="target" position={Position.Top} isConnectable={!connected} />
     <span className="warp-exit-icon">{icon === 'vpngate' ? <ShieldCheck size={18} /> : <Zap size={18} />}</span>
@@ -16375,6 +16422,9 @@ function WARPGraphNode({ connected = false, icon = 'warp', title, meta, exitRegi
 }
 
 function RoutingGraphNode({ connected = false, pathID = 0, stageStepID = 0, title, meta, rules = [] }: { connected?: boolean; pathID?: number; stageStepID?: number; title: string; meta: string; rules?: RoutingRule[] }) {
+  const rf = getLoadedReactFlow()
+  if (!rf) return null
+  const { Handle, Position } = rf
 	  return <div className="routing-exit-card">
 	    <Handle id="target-top" className="connect-handle connect-target connect-target-top" type="target" position={Position.Top} isConnectable={!connected} />
 	    {connected && <Handle id={graphRoutingStageSourceHandleID(pathID, stageStepID)} className="connect-handle connect-source connect-source-bottom" type="source" position={Position.Bottom} />}
@@ -16421,6 +16471,9 @@ function GraphNode({
   memory?: number;
   exitRegion?: { code?: string; status?: string; error?: string };
 }) {
+  const rf = getLoadedReactFlow()
+  if (!rf) return null
+  const { Handle, Position } = rf
   const isOnline = status === 'online'
   const metaParts = meta.split(' · ')
   const subtitle1 = metaParts[0] || ''

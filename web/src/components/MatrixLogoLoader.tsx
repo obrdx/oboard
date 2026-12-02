@@ -16,9 +16,9 @@ export function MatrixLogoLoader({ loading }: { loading: boolean }) {
       safeToRemove?.()
       return
     }
-    // A hidden tab or disabled animation must not hold the loading screen open.
+    // Keep the exit transition snappy so loaded pages reveal without a multi-second delay.
     const next = phase === 'loading' ? 'settled' : phase === 'settled' ? 'finished' : 'fading'
-    const delay = phase === 'loading' ? 900 : phase === 'settled' ? 200 : phase === 'finished' ? 500 : 280
+    const delay = phase === 'loading' ? 120 : phase === 'settled' ? 40 : phase === 'finished' ? 60 : 140
     const corner = cornerRef.current
     const settle = () => setPhase('settled')
     if (phase === 'loading') corner?.addEventListener('animationiteration', settle, { once: true })

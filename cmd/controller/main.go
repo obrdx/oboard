@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,6 +50,7 @@ func main() {
 		log.Println("OBoard Controller", version.String())
 		return
 	}
+	configureRuntimeMemory()
 	logOutput, err := parseLogOutput(os.Getenv("OBOARD_LOG_OUTPUT"))
 	if err != nil {
 		log.Fatal(err)
@@ -82,13 +84,20 @@ func main() {
 		log.Fatal(err)
 	}
 	sqliteOptions := store.DefaultSQLiteOptions()
-	// Default is 8. A busy fleet can raise this (max 16) when Agent callbacks
-	// wait on the pool instead of SQLite itself.
+	// Default is 8 open / 2 idle readers. Burst readers retire automatically
+	// after ConnMaxIdleTime so their SQLite page caches return to the OS.
 	sqliteOptions.MaxOpenConns = envIntRange("OBOARD_SQLITE_MAX_OPEN_CONNS", sqliteOptions.MaxOpenConns, 1, 16)
-	sqliteOptions.MaxIdleConns = sqliteOptions.MaxOpenConns
+	if sqliteOptions.MaxIdleConns > sqliteOptions.MaxOpenConns {
+		sqliteOptions.MaxIdleConns = sqliteOptions.MaxOpenConns
+	}
 	sqliteOptions.BusyTimeout = time.Duration(envIntRange("OBOARD_SQLITE_BUSY_TIMEOUT_MS", int(sqliteOptions.BusyTimeout/time.Millisecond), 1000, 30000)) * time.Millisecond
-	// Per connection, so the resident ceiling is this value times MaxOpenConns.
 	sqliteOptions.CacheKB = envIntRange("OBOARD_SQLITE_CACHE_KB", sqliteOptions.CacheKB, 2048, 262144)
+	if mmapMB := envIntRange("OBOARD_SQLITE_MMAP_MB", int(sqliteOptions.MmapBytes>>20), 0, 256); mmapMB == 0 {
+		sqliteOptions.DisableMmap = true
+		sqliteOptions.MmapBytes = 0
+	} else {
+		sqliteOptions.MmapBytes = int64(mmapMB) << 20
+	}
 	db, err := store.OpenWithOptions(*dbPath, sqliteOptions)
 	if err != nil {
 		log.Fatal(err)
@@ -339,4 +348,46 @@ func ensureFirstAdmin(ctx context.Context, db *store.Store, username, password s
 	}
 	log.Println("============================================================")
 	return nil
+}
+
+const (
+	defaultControllerGCPercent   = 50
+	minAutoMemoryLimitBytes      = 128 << 20
+	cgroupMemoryMaxPath          = "/sys/fs/cgroup/memory.max"
+	autoMemoryLimitPercent       = 75
+)
+
+func configureRuntimeMemory() {
+	if strings.TrimSpace(os.Getenv("GOGC")) == "" {
+		debug.SetGCPercent(defaultControllerGCPercent)
+	}
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return
+	}
+	if limit, ok := detectCgroupMemoryLimit(cgroupMemoryMaxPath); ok {
+		debug.SetMemoryLimit(limit)
+	}
+}
+
+func detectCgroupMemoryLimit(path string) (int64, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" || strings.EqualFold(text, "max") {
+		return 0, false
+	}
+	total, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || total <= 0 {
+		return 0, false
+	}
+	target := (total / 100) * autoMemoryLimitPercent
+	if target < minAutoMemoryLimitBytes {
+		target = minAutoMemoryLimitBytes
+	}
+	if target >= total {
+		return 0, false
+	}
+	return target, true
 }

@@ -59,7 +59,7 @@ func TestStaticAssetsUseImmutableCache(t *testing.T) {
 		t.Fatalf("page Cache-Control = %q", got)
 	}
 	csp := page.Header().Get("Content-Security-Policy")
-	for _, source := range []string{"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com", "script-src 'self'"} {
+	for _, source := range []string{"style-src 'self' 'unsafe-inline'", "font-src 'self'", "script-src 'self'"} {
 		if !strings.Contains(csp, source) {
 			t.Errorf("Content-Security-Policy missing %q: %s", source, csp)
 		}

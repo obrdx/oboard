@@ -1346,6 +1346,16 @@ func (s *Server) logPeriodicError(key, format string, args ...any) {
 		s.periodicLogMu.Unlock()
 		return
 	}
+	if len(s.periodicLogNext) >= 1024 {
+		for existing, until := range s.periodicLogNext {
+			if !now.Before(until) {
+				delete(s.periodicLogNext, existing)
+			}
+		}
+		if len(s.periodicLogNext) >= 1024 {
+			clear(s.periodicLogNext)
+		}
+	}
 	s.periodicLogNext[key] = now.Add(periodicErrorLogInterval)
 	s.periodicLogMu.Unlock()
 	log.Printf(format, args...)

@@ -454,8 +454,9 @@ func HistoryPathFor(corePath string) string {
 func historySQLiteOptions(base SQLiteOptions) SQLiteOptions {
 	opts := base
 	opts.MaxOpenConns = 2
-	opts.MaxIdleConns = 2
+	opts.MaxIdleConns = 1
 	opts.CacheKB = historyCacheKB
+	opts.ReaderCacheKB = minSQLiteCacheKB
 	return opts
 }
 
@@ -830,7 +831,11 @@ func (s *Store) attachHistoryReader(base SQLiteOptions) error {
 		return nil
 	}
 	opts := historySQLiteOptions(base)
-	dsn, err := sqliteDSN(s.historyPath, opts.BusyTimeout, opts.CacheKB, false)
+	mmapBytes, err := resolvedSQLiteMmapBytes(opts)
+	if err != nil {
+		return err
+	}
+	dsn, err := sqliteDSNWithMmap(s.historyPath, opts.BusyTimeout, resolvedReaderCacheKB(opts), mmapBytes, false)
 	if err != nil {
 		return err
 	}
@@ -840,6 +845,9 @@ func (s *Store) attachHistoryReader(base SQLiteOptions) error {
 	}
 	reader.SetMaxOpenConns(opts.MaxOpenConns)
 	reader.SetMaxIdleConns(opts.MaxIdleConns)
+	if opts.ConnMaxIdleTime > 0 {
+		reader.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
+	}
 	if err := reader.PingContext(context.Background()); err != nil {
 		_ = reader.Close()
 		return err
@@ -856,7 +864,11 @@ func openHistorySQLite(path string, opts SQLiteOptions, restore bool) (*counting
 			}
 		}
 	}
-	dsn, err := sqliteDSN(path, opts.BusyTimeout, opts.CacheKB, restore)
+	mmapBytes, err := resolvedSQLiteMmapBytes(opts)
+	if err != nil {
+		return nil, err
+	}
+	dsn, err := sqliteDSNWithMmap(path, opts.BusyTimeout, opts.CacheKB, mmapBytes, restore)
 	if err != nil {
 		return nil, err
 	}

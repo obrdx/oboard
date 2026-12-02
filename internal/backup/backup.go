@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -640,6 +641,9 @@ func (m *Manager) writeStreamingArchive(ctx context.Context, destination, databa
 }
 
 func (m *Manager) writePayload(ctx context.Context, output io.Writer, database, historyDatabase, password string) error {
+	// Return the transient scrypt key-derivation buffer to the OS once the
+	// backup archive finishes instead of letting it sit on the Go heap.
+	defer debug.FreeOSMemory()
 	recipient, err := age.NewScryptRecipient(password)
 	if err != nil {
 		return err
@@ -653,7 +657,11 @@ func (m *Manager) writePayload(ctx context.Context, output io.Writer, database, 
 		_ = ageWriter.Close()
 		return err
 	}
-	if err := gzipWriter.SetConcurrency(1<<20, backupGzipWorkers()); err != nil {
+	workers := backupGzipWorkers()
+	if workers > 2 {
+		workers = 2
+	}
+	if err := gzipWriter.SetConcurrency(256<<10, workers); err != nil {
 		_ = gzipWriter.Close()
 		_ = ageWriter.Close()
 		return err
@@ -881,6 +889,7 @@ func extractArchiveWithReport(archivePath, password, stage string, record func(s
 		return Manifest{}, "", err
 	}
 	defer input.Close()
+	defer debug.FreeOSMemory()
 	identity, err := age.NewScryptIdentity(password)
 	if err != nil {
 		return Manifest{}, "", err

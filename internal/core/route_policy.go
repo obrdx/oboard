@@ -111,18 +111,13 @@ func ValidateRoutingDNSOverride(rule model.RoutingRule, sets []model.RoutingRule
 	if rule.MatchSource == model.RoutingMatchSourceRuleSet {
 		for _, set := range sets {
 			if rule.RuleSetID != nil && set.ID == *rule.RuleSetID {
-				var source struct {
-					Rules []map[string]any `json:"rules"`
-				}
-				if set.Revision == "" || json.Unmarshal(set.Content, &source) != nil || len(source.Rules) == 0 {
-					break
-				}
-				for _, item := range source.Rules {
-					if err := preResolveMatch(item, 0); err != nil {
-						return err
+				if set.Revision != "" && set.PreResolveError != nil {
+					if *set.PreResolveError == "" {
+						return nil
 					}
+					return markInvalidDesiredState(errors.New(*set.PreResolveError))
 				}
-				return nil
+				return EvaluateRoutingRuleSetPreResolve(set.Revision, set.Content)
 			}
 		}
 		return markInvalidDesiredState(errors.New("dns_override_requires_pre_resolve_match: rule-set snapshot cannot be proven domain-only; use stage DNS policy"))
@@ -133,6 +128,21 @@ func ValidateRoutingDNSOverride(rule model.RoutingRule, sets []model.RoutingRule
 		return err
 	}
 	return preResolveMatch(match, 0)
+}
+
+func EvaluateRoutingRuleSetPreResolve(revision string, content []byte) error {
+	var source struct {
+		Rules []map[string]any `json:"rules"`
+	}
+	if revision == "" || json.Unmarshal(content, &source) != nil || len(source.Rules) == 0 {
+		return markInvalidDesiredState(errors.New("dns_override_requires_pre_resolve_match: rule-set snapshot cannot be proven domain-only; use stage DNS policy"))
+	}
+	for _, item := range source.Rules {
+		if err := preResolveMatch(item, 0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func preResolveMatch(match map[string]any, depth int) error {

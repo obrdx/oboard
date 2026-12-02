@@ -12,6 +12,7 @@ import (
 const (
 	runtimeUserPackageTTL         = 30 * time.Second
 	runtimeUserPackageMaxEntries  = 512
+	runtimeUserPackageMaxBytes    = 32 << 20
 	runtimeUserPackageMaxBuilds   = 4
 	runtimeUserPackageBuildBudget = coalesceBuildTimeout
 )
@@ -34,7 +35,22 @@ func (c *runtimeUserPackageCache) init() {
 	c.once.Do(func() {
 		c.cache = newCoalesceCache[int64, runtimeUserPackageValue](runtimeUserPackageTTL, runtimeUserPackageMaxEntries, runtimeUserPackageMaxBuilds)
 		c.cache.maxStale = 0 // enforcement path: never serve expired packages
+		c.cache.maxBytes = runtimeUserPackageMaxBytes
+		c.cache.sizeFunc = estimateRuntimeUserPackageBytes
 	})
+}
+
+func estimateRuntimeUserPackageBytes(v runtimeUserPackageValue) int {
+	// Struct overhead plus average string payloads per UsersInstallEntry.
+	size := 512 + len(v.pkg.UsersDigest) + len(v.pkg.ContentDigest)
+	for _, s := range v.pkg.Scope {
+		size += 16 + len(s)
+	}
+	size += len(v.pkg.Entries) * 256
+	for _, e := range v.pkg.Entries {
+		size += len(e.InboundTag) + len(e.AuthUser) + len(e.AuthorizationKey) + len(e.RouteOutbound) + len(e.Credential.UUID) + len(e.Credential.Password) + len(e.Credential.UserKey) + len(e.Credential.PSK) + len(e.Credential.Flow)
+	}
+	return size
 }
 
 func cloneRuntimeUserPackage(pkg core.RuntimeUserPackage) core.RuntimeUserPackage {

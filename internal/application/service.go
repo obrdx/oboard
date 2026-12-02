@@ -291,7 +291,7 @@ func (s *Service) ListRoutingRules(ctx context.Context, principal Principal) ([]
 }
 
 func (s *Service) ListRoutingRuleSets(ctx context.Context, principal Principal) ([]RoutingRuleSetDTO, error) {
-	items, err := s.store.ListRoutingRuleSets(ctx)
+	items, err := s.store.ListRoutingRuleSetMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -1502,9 +1502,11 @@ type RoutingRuleSet struct {
 	Format         string     `json:"format"`
 	MihomoBehavior string     `json:"mihomo_behavior,omitempty"`
 	ETag           string     `json:"etag,omitempty"`
-	LastModified   string     `json:"last_modified,omitempty"`
-	Content        []byte     `json:"-"`
-	Revision       string     `json:"revision,omitempty"`
+	LastModified    string     `json:"last_modified,omitempty"`
+	Content         []byte     `json:"-"`
+	HasContent      bool       `json:"-"`
+	PreResolveError *string    `json:"-"`
+	Revision        string     `json:"revision,omitempty"`
 	Status         string     `json:"status"`
 	LastError      string     `json:"last_error,omitempty"`
 	LastAttemptAt  *time.Time `json:"last_attempt_at,omitempty"`

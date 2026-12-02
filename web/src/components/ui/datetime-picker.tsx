@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, X, Check } from 'lucide-react'
-import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
+import { m, AnimatePresence, useReducedMotion } from 'motion/react'
 
 export interface DateTimePickerProps {
   value?: string // Formats: "YYYY-MM-DDTHH:mm" or "YYYY-MM-DD HH:mm:ss"
@@ -211,7 +211,7 @@ export function DateTimePicker({
 
       <AnimatePresence>
         {isOpen && (
-          <motion.div
+          <m.div
             className="ui-datetime-popover"
             initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
             animate={{ opacity: 1, y: 0 }}
@@ -318,7 +318,7 @@ export function DateTimePicker({
                 <Check size={14} /> 确认
               </button>
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

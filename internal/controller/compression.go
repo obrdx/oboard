@@ -63,7 +63,12 @@ func compressibleContentType(value string) bool {
 }
 
 var gzipWriterPool = sync.Pool{
-	New: func() any { return gzip.NewWriter(io.Discard) },
+	New: func() any {
+		// BestSpeed uses ~130 KiB per pooled writer instead of ~800 KiB at
+		// DefaultCompression while compressing JSON/JS/CSS several times faster.
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
 }
 
 func (s *Server) withCompression(next http.Handler) http.Handler {
@@ -83,11 +88,32 @@ func (s *Server) withCompression(next http.Handler) http.Handler {
 }
 
 func clientAcceptsGzip(r *http.Request) bool {
+	return clientAcceptsEncoding(r, "gzip")
+}
+
+func clientAcceptsEncoding(r *http.Request, target string) bool {
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		name, _, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
-			return true
+		name, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(name), target) {
+			continue
 		}
+		if hasParams {
+			rejected := false
+			for _, param := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					v = strings.TrimSpace(v)
+					if v == "0" || v == "0.0" || v == "0.00" || v == "0.000" {
+						rejected = true
+						break
+					}
+				}
+			}
+			if rejected {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -110,6 +136,11 @@ func (w *compressingWriter) WriteHeader(status int) {
 	}
 	w.status = status
 	w.wroteHeader = true
+	if w.ResponseWriter.Header().Get("Content-Encoding") != "" {
+		w.decided = true
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
 	// The header is not sent yet: the compression decision may still add
 	// Content-Encoding and drop Content-Length. It is flushed by decide().
 }
@@ -179,6 +210,7 @@ func (w *compressingWriter) Close() {
 	_ = w.decide(len(w.buffered) >= compressionThreshold)
 	if w.gz != nil {
 		_ = w.gz.Close()
+		w.gz.Reset(io.Discard)
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil
 	}

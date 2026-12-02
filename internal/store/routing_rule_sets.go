@@ -8,10 +8,17 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
 const routingRuleSetSelectSQL = `select id,name,url,format,mihomo_behavior,etag,last_modified,content,revision,status,last_error,last_attempt_at,last_success_at,created_at,updated_at from routing_rule_sets`
+const routingRuleSetMetadataSelectSQL = `select id,name,url,format,mihomo_behavior,etag,last_modified,length(content)>0,revision,status,last_error,last_attempt_at,last_success_at,created_at,updated_at from routing_rule_sets`
+
+type ruleSetPreResolveCacheEntry struct {
+	revision string
+	errText  string
+}
 
 func (s *Store) CreateRoutingRuleSet(ctx context.Context, value *model.RoutingRuleSet) error {
 	ts := now()
@@ -35,6 +42,7 @@ func (s *Store) UpdateRoutingRuleSet(ctx context.Context, value *model.RoutingRu
 	if err == nil && rows == 0 {
 		return sql.ErrNoRows
 	}
+	s.forgetRuleSetPreResolve(value.ID)
 	return err
 }
 
@@ -49,6 +57,25 @@ func (s *Store) ListRoutingRuleSets(ctx context.Context) ([]model.RoutingRuleSet
 	out := make([]model.RoutingRuleSet, 0)
 	for rows.Next() {
 		value, err := scanRoutingRuleSet(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, value)
+	}
+	return out, rows.Err()
+}
+
+// ListRoutingRuleSetMetadata returns routing rule sets without loading their
+// multi-megabyte content BLOBs into memory.
+func (s *Store) ListRoutingRuleSetMetadata(ctx context.Context) ([]model.RoutingRuleSet, error) {
+	rows, err := s.db.QueryContext(ctx, routingRuleSetMetadataSelectSQL+` order by name collate nocase,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.RoutingRuleSet, 0)
+	for rows.Next() {
+		value, err := scanRoutingRuleSetMetadata(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -76,6 +103,7 @@ func scanRoutingRuleSet(scanner routingRuleSetScanner) (model.RoutingRuleSet, er
 	if err != nil {
 		return value, err
 	}
+	value.HasContent = len(value.Content) > 0
 	if attempt.Valid {
 		parsed := parseTime(attempt.String)
 		value.LastAttemptAt = &parsed
@@ -89,6 +117,63 @@ func scanRoutingRuleSet(scanner routingRuleSetScanner) (model.RoutingRuleSet, er
 	return value, nil
 }
 
+func scanRoutingRuleSetMetadata(scanner routingRuleSetScanner) (model.RoutingRuleSet, error) {
+	var value model.RoutingRuleSet
+	var hasContent int
+	var attempt, success sql.NullString
+	var created, updated string
+	err := scanner.Scan(&value.ID, &value.Name, &value.URL, &value.Format, &value.MihomoBehavior, &value.ETag, &value.LastModified, &hasContent, &value.Revision, &value.Status, &value.LastError, &attempt, &success, &created, &updated)
+	if err != nil {
+		return value, err
+	}
+	value.HasContent = hasContent != 0
+	if attempt.Valid {
+		parsed := parseTime(attempt.String)
+		value.LastAttemptAt = &parsed
+	}
+	if success.Valid {
+		parsed := parseTime(success.String)
+		value.LastSuccessAt = &parsed
+	}
+	value.CreatedAt = parseTime(created)
+	value.UpdatedAt = parseTime(updated)
+	return value, nil
+}
+
+func (s *Store) forgetRuleSetPreResolve(id int64) {
+	s.ruleSetPreResolveMu.Lock()
+	delete(s.ruleSetPreResolve, id)
+	s.ruleSetPreResolveMu.Unlock()
+}
+
+func (s *Store) routingRuleSetPreResolveError(ctx context.Context, id int64, revision string) (string, error) {
+	if revision == "" {
+		return "dns_override_requires_pre_resolve_match: rule-set snapshot cannot be proven domain-only; use stage DNS policy", nil
+	}
+	s.ruleSetPreResolveMu.Lock()
+	if entry, ok := s.ruleSetPreResolve[id]; ok && entry.revision == revision {
+		s.ruleSetPreResolveMu.Unlock()
+		return entry.errText, nil
+	}
+	s.ruleSetPreResolveMu.Unlock()
+
+	var content []byte
+	if err := s.db.QueryRowContext(ctx, `select content from routing_rule_sets where id=?`, id).Scan(&content); err != nil {
+		return "", err
+	}
+	var errText string
+	if err := core.EvaluateRoutingRuleSetPreResolve(revision, content); err != nil {
+		errText = err.Error()
+	}
+	s.ruleSetPreResolveMu.Lock()
+	if s.ruleSetPreResolve == nil {
+		s.ruleSetPreResolve = make(map[int64]ruleSetPreResolveCacheEntry)
+	}
+	s.ruleSetPreResolve[id] = ruleSetPreResolveCacheEntry{revision: revision, errText: errText}
+	s.ruleSetPreResolveMu.Unlock()
+	return errText, nil
+}
+
 func (s *Store) DeleteRoutingRuleSet(ctx context.Context, id int64) error {
 	result, err := s.db.ExecContext(ctx, `delete from routing_rule_sets where id=?`, id)
 	if err != nil {
@@ -98,6 +183,7 @@ func (s *Store) DeleteRoutingRuleSet(ctx context.Context, id int64) error {
 	if err == nil && rows == 0 {
 		return sql.ErrNoRows
 	}
+	s.forgetRuleSetPreResolve(id)
 	return err
 }
 

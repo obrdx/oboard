@@ -50,7 +50,7 @@ func TestSQLiteDSNPreservesSupportedPathsAndQueries(t *testing.T) {
 		}
 		// Accounting and authorization commits fsync the WAL (FULL). Compare
 		// benchmarks against the prior NORMAL (1) setting explicitly.
-		if !strings.Contains(dsn, "_pragma=synchronous%282%29") || !strings.Contains(dsn, "_pragma=cache_size%28-16384%29") {
+		if !strings.Contains(dsn, "_pragma=synchronous%282%29") || !strings.Contains(dsn, fmt.Sprintf("_pragma=cache_size%%28-%d%%29", defaultSQLiteCacheKB)) {
 			t.Fatalf("sqliteDSN(%q) = %q, missing storage tuning pragmas", path, dsn)
 		}
 		// Restore runs in DELETE journal mode and keeps the driver FULL default

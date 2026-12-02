@@ -328,6 +328,17 @@ func (s *Server) forgetServerRuntimeState(serverID int64) {
 	s.forgetAuthorizationLease(serverID)
 	s.forgetRuntimeUsersSettled(serverID)
 	s.store.ForgetMetricSampleAdmission(serverID)
+	s.serverDeletionLocks.Delete(serverID)
+	s.runtimeSecurityReports.Delete(serverID)
+	s.deployedSSHPlans.forgetServer(serverID)
+	s.tasks.forget(serverID)
+	s.forgetVPNGateServer(serverID)
+	s.dnsDDNSMu.Lock()
+	delete(s.dnsDDNSNext, serverID)
+	s.dnsDDNSMu.Unlock()
+	s.agentAuthMu.Lock()
+	delete(s.agentAuthCode, serverID)
+	s.agentAuthMu.Unlock()
 }
 
 // StartServerDeletionWorker resumes deletions that a restart interrupted and

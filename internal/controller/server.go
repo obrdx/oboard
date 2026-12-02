@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -177,6 +178,8 @@ type Server struct {
 	controllerUpdateMaintenance   atomic.Bool
 	periodicLogMu                 sync.Mutex
 	periodicLogNext               map[string]time.Time
+	indexCacheMu                  sync.Mutex
+	indexCache                    map[string]cachedIndexEntry
 	controllerNTPMu               sync.RWMutex
 	controllerNTPState            controllerNTPState
 	controllerNTPQuery            controllerNTPQueryFunc
@@ -895,7 +898,7 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; base-uri 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; base-uri 'self'; frame-ancestors 'none'")
 		if origin := r.Header.Get("Origin"); origin != "" && s.originAllowed(r, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
@@ -2141,6 +2144,16 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}
 		return laneStates
 	}
+	var configSyncStates []store.ConfigurationSyncState
+	configSyncStatesLoaded := false
+	var configSyncStatesErr error
+	loadConfigSyncStates := func() ([]store.ConfigurationSyncState, error) {
+		if !configSyncStatesLoaded {
+			configSyncStates, configSyncStatesErr = s.store.ListAllConfigurationSyncStates(ctx)
+			configSyncStatesLoaded = true
+		}
+		return configSyncStates, configSyncStatesErr
+	}
 	var settingsSnapshot map[string]string
 	settingsSnapshotLoaded := false
 	loadSettingsSnapshot := func() (map[string]string, error) {
@@ -2174,7 +2187,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if page == "servers" {
+		if page != "settings" {
 			out["settings"] = s.publicSettingsValues(ctx, items)
 		} else {
 			out["settings"] = s.publicSettings(ctx, items)
@@ -2268,7 +2281,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := timing.run("routing_rule_sets", func() error {
 			var listErr error
-			ruleSets, listErr = s.store.ListRoutingRuleSets(ctx)
+			ruleSets, listErr = s.store.ListRoutingRuleSetMetadata(ctx)
 			return listErr
 		}); err != nil {
 			return err
@@ -2499,7 +2512,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ruleSets, err := s.store.ListRoutingRuleSets(ctx)
+		ruleSets, err := s.store.ListRoutingRuleSetMetadata(ctx)
 		if err != nil {
 			return err
 		}
@@ -2677,7 +2690,8 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil && serverSnapshotLoaded {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
-				s.attachAgentHealth(ctx, serverSnapshot)
+				states, _ := loadConfigSyncStates()
+				s.attachAgentHealthWithStates(ctx, serverSnapshot, states)
 				return nil
 			})
 		}
@@ -2751,7 +2765,8 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil && serverSnapshotLoaded {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
-				s.attachAgentHealth(ctx, serverSnapshot)
+				states, _ := loadConfigSyncStates()
+				s.attachAgentHealthWithStates(ctx, serverSnapshot, states)
 				return nil
 			})
 		}
@@ -3189,7 +3204,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = timing.run("config_sync", func() error {
-			configurationStates, syncErr := s.store.ListAllConfigurationSyncStates(ctx)
+			configurationStates, syncErr := loadConfigSyncStates()
 			if syncErr != nil {
 				return syncErr
 			}
@@ -16945,6 +16960,13 @@ func (s *Server) authAgent(w http.ResponseWriter, r *http.Request) (*model.Serve
 	return server, true
 }
 
+type cachedIndexEntry struct {
+	modTimeUnixNano int64
+	size            int64
+	body            []byte
+	etag            string
+}
+
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		method(w)
@@ -16964,6 +16986,15 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(urlpath.Clean("/"+r.URL.Path), "/")
+	if rel == "index.html" {
+		index := filepath.Join(root, "index.html")
+		if !pathContained(root, index) {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveIndex(w, r, index)
+		return
+	}
 	candidate := filepath.Join(root, filepath.FromSlash(rel))
 	candidateAbs, err := filepath.Abs(candidate)
 	if err != nil || !pathContained(root, candidateAbs) {
@@ -16973,8 +17004,13 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	if info, err := os.Stat(candidateAbs); err == nil && !info.IsDir() {
 		if strings.HasPrefix(rel, "assets/") || strings.HasPrefix(rel, "region-flags/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if rel == "favicon.png" || rel == "favicon.ico" || rel == "favicon.svg" {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if s.tryServePrecompressed(w, r, root, candidateAbs) {
+			return
 		}
 		http.ServeFile(w, r, candidateAbs)
 		return
@@ -16991,21 +17027,124 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	s.serveIndex(w, r, index)
 }
 
+func (s *Server) tryServePrecompressed(w http.ResponseWriter, r *http.Request, root, candidateAbs string) bool {
+	if r.Header.Get("Range") != "" {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(candidateAbs))
+	switch ext {
+	case ".js", ".mjs", ".css", ".svg", ".json", ".wasm", ".txt", ".xml":
+	default:
+		return false
+	}
+	contentType := mime.TypeByExtension(ext)
+	if contentType == "" {
+		return false
+	}
+	encodings := [2]struct {
+		name   string
+		suffix string
+	}{
+		{name: "br", suffix: ".br"},
+		{name: "gzip", suffix: ".gz"},
+	}
+	for _, enc := range encodings {
+		if !clientAcceptsEncoding(r, enc.name) {
+			continue
+		}
+		encodedAbs := candidateAbs + enc.suffix
+		if !pathContained(root, encodedAbs) {
+			continue
+		}
+		info, err := os.Stat(encodedAbs)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		// #nosec G304 -- encodedAbs is derived from candidateAbs and verified with pathContained(root, encodedAbs).
+		file, err := os.Open(encodedAbs)
+		if err != nil {
+			continue
+		}
+		defer file.Close()
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Encoding", enc.name)
+		if !strings.Contains(strings.ToLower(w.Header().Get("Vary")), "accept-encoding") {
+			w.Header().Add("Vary", "Accept-Encoding")
+		}
+		http.ServeContent(w, r, filepath.Base(candidateAbs), info.ModTime(), file)
+		return true
+	}
+	return false
+}
+
 func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request, index string) {
-	// #nosec G304 -- the caller constructs index under staticDir and verifies path containment.
-	content, err := os.ReadFile(index)
-	if err != nil {
+	info, err := os.Stat(index)
+	if err != nil || info.IsDir() {
 		http.NotFound(w, r)
 		return
 	}
 	baseHref := requestBasePath(r, s.currentBasePath()) + "/"
-	content = []byte(strings.Replace(string(content), `<base href="/"`, `<base href="`+baseHref+`"`, 1))
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(content)
+	cacheKey := index + "\x00" + baseHref
+	modNano := info.ModTime().UnixNano()
+	size := info.Size()
+
+	s.indexCacheMu.Lock()
+	entry, hit := s.indexCache[cacheKey]
+	s.indexCacheMu.Unlock()
+
+	if !hit || entry.modTimeUnixNano != modNano || entry.size != size {
+		// #nosec G304 -- the caller constructs index under staticDir and verifies path containment.
+		raw, readErr := os.ReadFile(index)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		rendered := []byte(strings.Replace(string(raw), `<base href="/"`, `<base href="`+baseHref+`"`, 1))
+		sum := sha256.Sum256(rendered)
+		entry = cachedIndexEntry{
+			modTimeUnixNano: modNano,
+			size:            size,
+			body:            rendered,
+			etag:            fmt.Sprintf(`"%x"`, sum[:16]),
+		}
+		s.indexCacheMu.Lock()
+		if s.indexCache == nil {
+			s.indexCache = make(map[string]cachedIndexEntry, 4)
+		} else if len(s.indexCache) >= 16 {
+			clear(s.indexCache)
+		}
+		s.indexCache[cacheKey] = entry
+		s.indexCacheMu.Unlock()
 	}
+
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", entry.etag)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if etagHeaderMatches(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(entry.body)))
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(entry.body)
+	}
+}
+
+func etagHeaderMatches(headerValue, currentETag string) bool {
+	if headerValue == "" || currentETag == "" {
+		return false
+	}
+	trimmedCurrent := strings.TrimPrefix(strings.TrimSpace(currentETag), "W/")
+	for _, part := range strings.Split(headerValue, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" {
+			return true
+		}
+		if strings.TrimPrefix(candidate, "W/") == trimmedCurrent {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {

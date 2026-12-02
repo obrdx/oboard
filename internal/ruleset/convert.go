@@ -69,34 +69,207 @@ func canonicalSource(content []byte) ([]byte, error) {
 	return json.Marshal(document)
 }
 
-func convertMihomo(format string, content []byte) ([]byte, error) {
-	entries, err := mihomoEntries(content)
-	if err != nil {
-		return nil, err
+type groupedRuleCollector struct {
+	order   []string
+	strings map[string][]string
+	ports   []int
+	hasPort bool
+}
+
+func (g *groupedRuleCollector) addString(field, value string) {
+	if g.strings == nil {
+		g.strings = make(map[string][]string, 4)
 	}
-	rules := make([]map[string]any, 0, len(entries))
-	for _, entry := range entries {
-		var rule map[string]any
+	if _, exists := g.strings[field]; !exists {
+		g.order = append(g.order, field)
+	}
+	g.strings[field] = append(g.strings[field], value)
+}
+
+func (g *groupedRuleCollector) addPort(port int) {
+	if !g.hasPort {
+		g.hasPort = true
+		g.order = append(g.order, "port")
+	}
+	g.ports = append(g.ports, port)
+}
+
+func (g *groupedRuleCollector) build() []map[string]any {
+	if len(g.order) == 0 {
+		return nil
+	}
+	rules := make([]map[string]any, 0, len(g.order))
+	for _, field := range g.order {
+		if field == "port" {
+			rules = append(rules, map[string]any{"port": g.ports})
+			continue
+		}
+		rules = append(rules, map[string]any{field: g.strings[field]})
+	}
+	return rules
+}
+
+func convertMihomo(format string, content []byte) ([]byte, error) {
+	var collector groupedRuleCollector
+	handle := func(line int, value string) error {
+		var err error
 		switch format {
 		case model.RoutingRuleSetFormatMihomoDomain:
-			rule, err = convertDomain(entry.value)
+			err = collectDomain(&collector, value)
 		case model.RoutingRuleSetFormatMihomoIPCIDR:
-			rule, err = convertIPCIDR(entry.value)
+			err = collectIPCIDR(&collector, value)
 		default:
-			rule, err = convertClassical(entry.value)
+			err = collectClassical(&collector, value)
 		}
 		if err != nil {
 			if format == model.RoutingRuleSetFormatBlackmatrixClassical && (strings.Contains(err.Error(), "not a domain rule") || strings.Contains(err.Error(), "not supported for domain routing")) {
-				continue
+				return nil
 			}
-			return nil, fmt.Errorf("line %d: %w", entry.line, err)
+			return fmt.Errorf("line %d: %w", line, err)
 		}
-		rules = append(rules, rule)
+		return nil
 	}
+	if ok, err := scanSimpleMihomoEntries(content, handle); ok {
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		entries, err := mihomoEntries(content)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if err := handle(entry.line, entry.value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	rules := collector.build()
 	if len(rules) == 0 {
 		return nil, errors.New("Mihomo rule set contains no rules")
 	}
 	return json.Marshal(sourceDocument{Version: 1, Rules: rules})
+}
+
+// scanSimpleMihomoEntries fast-paths standard line-oriented Mihomo/Clash rule
+// lists ("payload:\n  - item" or plain newline-separated entries) without
+// allocating a full yaml.Node DOM. Returns ok=false whenever non-trivial YAML
+// syntax is encountered so the full YAML parser handles edge cases identically.
+func scanSimpleMihomoEntries(content []byte, visit func(line int, value string) error) (bool, error) {
+	sawPayload := false
+	sawSequence := false
+	sawPlain := false
+	lineNo := 0
+	// First validate structure with zero extra allocations before invoking
+	// visit, so any fallback to YAML never sees partial collector state.
+	rest := content
+	for len(rest) > 0 {
+		var rawLine []byte
+		if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+			rawLine = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			rawLine = rest
+			rest = nil
+		}
+		line := strings.TrimSpace(string(rawLine))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == "---" || line == "..." || strings.ContainsAny(line, "[]{}&*|>") {
+			return false, nil
+		}
+		if strings.HasPrefix(line, "- ") || line == "-" {
+			if sawPlain {
+				return false, nil
+			}
+			sawSequence = true
+			item := strings.TrimSpace(line[1:])
+			if _, ok := unquoteSimpleYAMLScalar(item); !ok {
+				return false, nil
+			}
+			continue
+		}
+		if !sawPayload && !sawSequence && !sawPlain && strings.EqualFold(line, "payload:") {
+			sawPayload = true
+			continue
+		}
+		if strings.Contains(line, ": ") || strings.HasSuffix(line, ":") {
+			return false, nil
+		}
+		if sawPayload || sawSequence {
+			return false, nil
+		}
+		sawPlain = true
+	}
+	if sawPayload && !sawSequence {
+		return false, nil
+	}
+	rest = content
+	for len(rest) > 0 {
+		lineNo++
+		var rawLine []byte
+		if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+			rawLine = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			rawLine = rest
+			rest = nil
+		}
+		line := strings.TrimSpace(string(rawLine))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if sawPayload && strings.EqualFold(line, "payload:") {
+			continue
+		}
+		value := line
+		if sawSequence {
+			item := strings.TrimSpace(line[1:])
+			unquoted, ok := unquoteSimpleYAMLScalar(item)
+			if !ok {
+				return false, nil
+			}
+			value = unquoted
+		}
+		if value == "" {
+			return true, fmt.Errorf("line %d: payload entries must be non-empty strings", lineNo)
+		}
+		if err := visit(lineNo, value); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+func unquoteSimpleYAMLScalar(item string) (string, bool) {
+	if item == "" {
+		return "", true
+	}
+	if item[0] == '\'' {
+		if len(item) < 2 || item[len(item)-1] != '\'' {
+			return "", false
+		}
+		inner := item[1 : len(item)-1]
+		if strings.ContainsRune(inner, '\'') {
+			return "", false
+		}
+		return strings.TrimSpace(inner), true
+	}
+	if item[0] == '"' {
+		if len(item) < 2 || item[len(item)-1] != '"' {
+			return "", false
+		}
+		inner := item[1 : len(item)-1]
+		if strings.ContainsAny(inner, `\"`) {
+			return "", false
+		}
+		return strings.TrimSpace(inner), true
+	}
+	if strings.Contains(item, " #") || strings.Contains(item, "\t#") {
+		return "", false
+	}
+	return strings.TrimSpace(item), true
 }
 
 type mihomoEntry struct {
@@ -148,83 +321,97 @@ func yamlSequenceEntries(node *yaml.Node) ([]mihomoEntry, error) {
 	return entries, nil
 }
 
-func convertDomain(value string) (map[string]any, error) {
+func collectDomain(c *groupedRuleCollector, value string) error {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "+.") {
 		value = strings.TrimPrefix(value, "+.")
 		if err := validateDomain(value); err != nil {
-			return nil, err
+			return err
 		}
-		return map[string]any{"domain_suffix": []string{"." + value}}, nil
+		c.addString("domain_suffix", "."+value)
+		return nil
 	}
 	if strings.HasPrefix(value, ".") {
 		domain := strings.TrimPrefix(value, ".")
 		if err := validateDomain(domain); err != nil {
-			return nil, err
+			return err
 		}
-		return map[string]any{"domain_suffix": []string{"." + domain}}, nil
+		c.addString("domain_suffix", "."+domain)
+		return nil
 	}
 	if err := validateDomain(value); err != nil {
-		return nil, err
+		return err
 	}
-	return map[string]any{"domain": []string{value}}, nil
+	c.addString("domain", value)
+	return nil
 }
 
-func convertIPCIDR(value string) (map[string]any, error) {
-	value = strings.TrimSpace(strings.Split(value, ",")[0])
+func collectIPCIDR(c *groupedRuleCollector, value string) error {
+	if idx := strings.IndexByte(value, ','); idx >= 0 {
+		value = value[:idx]
+	}
+	value = strings.TrimSpace(value)
 	if _, err := netip.ParsePrefix(value); err != nil {
-		return nil, fmt.Errorf("invalid IP CIDR %q", value)
+		return fmt.Errorf("invalid IP CIDR %q", value)
 	}
-	return map[string]any{"ip_cidr": []string{value}}, nil
+	c.addString("ip_cidr", value)
+	return nil
 }
 
-func convertClassical(value string) (map[string]any, error) {
-	parts := strings.Split(value, ",")
-	if len(parts) < 2 {
-		return nil, errors.New("classical rule requires TYPE,VALUE")
+func collectClassical(c *groupedRuleCollector, value string) error {
+	kindRaw, rest, ok := strings.Cut(value, ",")
+	if !ok {
+		return errors.New("classical rule requires TYPE,VALUE")
 	}
-	kind := strings.ToUpper(strings.TrimSpace(parts[0]))
-	target := strings.TrimSpace(parts[1])
+	target, _, _ := strings.Cut(rest, ",")
+	kind := strings.ToUpper(strings.TrimSpace(kindRaw))
+	target = strings.TrimSpace(target)
 	switch kind {
 	case "DOMAIN":
 		if err := validateDomain(target); err != nil {
-			return nil, err
+			return err
 		}
-		return map[string]any{"domain": []string{target}}, nil
+		c.addString("domain", target)
+		return nil
 	case "DOMAIN-SUFFIX":
 		if err := validateDomain(target); err != nil {
-			return nil, err
+			return err
 		}
-		return map[string]any{"domain_suffix": []string{"." + target}}, nil
+		c.addString("domain_suffix", "."+target)
+		return nil
 	case "DOMAIN-KEYWORD":
 		if target == "" {
-			return nil, errors.New("domain keyword is empty")
+			return errors.New("domain keyword is empty")
 		}
-		return map[string]any{"domain_keyword": []string{target}}, nil
+		c.addString("domain_keyword", target)
+		return nil
 	case "URL-REGEX":
-		return nil, errors.New("URL-REGEX is not a domain rule")
+		return errors.New("URL-REGEX is not a domain rule")
 	case "USER-AGENT", "PROCESS-NAME", "IP-ASN":
-		return nil, fmt.Errorf("rule type %q is not supported for domain routing", kind)
+		return fmt.Errorf("rule type %q is not supported for domain routing", kind)
 	case "IP-CIDR", "IP-CIDR6":
-		return convertIPCIDR(target)
+		return collectIPCIDR(c, target)
 	case "GEOIP":
 		if target == "" {
-			return nil, errors.New("GeoIP code is empty")
+			return errors.New("GeoIP code is empty")
 		}
-		return map[string]any{"geoip": []string{strings.ToLower(target)}}, nil
+		c.addString("geoip", strings.ToLower(target))
+		return nil
 	case "GEOSITE":
 		if target == "" {
-			return nil, errors.New("Geosite code is empty")
+			return errors.New("Geosite code is empty")
 		}
-		return map[string]any{"geosite": []string{strings.ToLower(target)}}, nil
+		c.addString("geosite", strings.ToLower(target))
+		return nil
 	case "DST-PORT":
 		port, err := strconv.Atoi(target)
 		if err != nil || port < 1 || port > 65535 {
-			return nil, fmt.Errorf("invalid destination port %q", target)
+			return fmt.Errorf("invalid destination port %q", target)
 		}
-		return map[string]any{"port": []int{port}}, nil
+		c.addPort(port)
+		return nil
 	default:
-		return nil, fmt.Errorf("unsupported Mihomo rule type %q", kind)
+		return fmt.Errorf("unsupported Mihomo rule type %q", kind)
 	}
 }
 

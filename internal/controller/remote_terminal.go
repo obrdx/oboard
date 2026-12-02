@@ -82,13 +82,24 @@ func (b *TerminalOutputBuffer) Write(p []byte) int64 {
 	b.chunks = append(b.chunks, bufferChunk{seq: seq, data: cp})
 	b.total += len(cp)
 	// evict oldest until within limit
-	for b.total > b.maxBytes && len(b.chunks) > 0 {
-		b.total -= len(b.chunks[0].data)
-		b.chunks = b.chunks[1:]
-		if len(b.chunks) > 0 {
-			b.oldestSeq = b.chunks[0].seq
-		} else {
+	evicted := 0
+	for b.total > b.maxBytes && evicted < len(b.chunks) {
+		b.total -= len(b.chunks[evicted].data)
+		b.chunks[evicted].data = nil
+		evicted++
+	}
+	if evicted > 0 {
+		if evicted >= len(b.chunks) {
+			b.chunks = nil
 			b.oldestSeq = b.nextSeq
+		} else {
+			remaining := len(b.chunks) - evicted
+			copy(b.chunks, b.chunks[evicted:])
+			for i := remaining; i < len(b.chunks); i++ {
+				b.chunks[i] = bufferChunk{}
+			}
+			b.chunks = b.chunks[:remaining]
+			b.oldestSeq = b.chunks[0].seq
 		}
 	}
 	if len(b.chunks) == 1 && seq == 1 {

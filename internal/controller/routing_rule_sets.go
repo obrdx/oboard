@@ -63,7 +63,7 @@ func (s *Server) routingRuleSets(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, map[string]any{"routing_rule_set": item})
 			return
 		}
-		items, err := s.store.ListRoutingRuleSets(r.Context())
+		items, err := s.store.ListRoutingRuleSetMetadata(r.Context())
 		if err != nil {
 			fail(w, err, 500)
 			return
@@ -334,7 +334,7 @@ func (s *Server) StartRoutingRuleSetRefresh(ctx context.Context) {
 }
 
 func (s *Server) refreshDueRoutingRuleSets(ctx context.Context, now time.Time) {
-	items, err := s.store.ListRoutingRuleSets(ctx)
+	items, err := s.store.ListRoutingRuleSetMetadata(ctx)
 	if err != nil {
 		log.Printf("list routing rule sets for refresh: %v", err)
 		return

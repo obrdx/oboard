@@ -485,20 +485,37 @@ func tailFileLines(path string, maxLines int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	const blockSize int64 = 32 << 10
+	const (
+		blockSize        int64 = 32 << 10
+		maxTailScanBytes int64 = 8 << 20
+	)
 	position := info.Size()
-	buffer := []byte{}
-	for position > 0 && bytes.Count(buffer, []byte{'\n'}) <= maxLines {
+	var blocks [][]byte
+	var totalBytes int64
+	newlineCount := 0
+	for position > 0 && newlineCount <= maxLines && totalBytes < maxTailScanBytes {
 		readSize := blockSize
 		if position < readSize {
 			readSize = position
+		}
+		if remaining := maxTailScanBytes - totalBytes; readSize > remaining {
+			readSize = remaining
 		}
 		position -= readSize
 		block := make([]byte, readSize)
 		if _, err := file.ReadAt(block, position); err != nil && err != io.EOF {
 			return nil, err
 		}
-		buffer = append(block, buffer...)
+		newlineCount += bytes.Count(block, []byte{'\n'})
+		blocks = append(blocks, block)
+		totalBytes += readSize
+	}
+	if totalBytes == 0 {
+		return nil, nil
+	}
+	buffer := make([]byte, 0, totalBytes)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		buffer = append(buffer, blocks[i]...)
 	}
 	text := strings.TrimRight(string(buffer), "\r\n")
 	if text == "" {

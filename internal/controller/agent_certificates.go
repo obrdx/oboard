@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,7 @@ func (s *Server) agentManagedAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	response := model.ManagedAssetResponse{Assets: make([]model.ManagedAsset, 0, len(req.Assets))}
 	seen := map[string]bool{}
-	routingRuleSets, err := s.authorizedRoutingRuleSetAssets(r.Context(), server.ID)
+	authorizedRuleSetIDs, err := s.authorizedRoutingRuleSetIDs(r.Context(), server.ID)
 	if err != nil {
 		fail(w, err, 500)
 		return
@@ -55,9 +56,17 @@ func (s *Server) agentManagedAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[key] = true
 		if reference.Kind == "routing_rule_set" {
-			set, ok := routingRuleSets[reference.ID]
-			if !ok {
+			if !authorizedRuleSetIDs[reference.ID] {
 				fail(w, errors.New("managed asset is not authorized for this agent"), 403)
+				return
+			}
+			set, getErr := s.store.GetRoutingRuleSet(r.Context(), reference.ID)
+			if getErr != nil {
+				if errors.Is(getErr, sql.ErrNoRows) {
+					fail(w, errors.New("managed asset revision is unavailable"), http.StatusConflict)
+					return
+				}
+				fail(w, getErr, 500)
 				return
 			}
 			if set.Revision != reference.Revision || len(set.Content) == 0 {
@@ -109,19 +118,15 @@ func routingRuleSetAssetReferences(serverID int64, rules []model.RoutingRule, se
 	}
 	assets := make([]model.ManagedAssetReference, 0, len(wanted))
 	for _, set := range sets {
-		if wanted[set.ID] && set.Revision != "" && len(set.Content) > 0 {
+		if wanted[set.ID] && set.Revision != "" && (set.HasContent || len(set.Content) > 0) {
 			assets = append(assets, model.ManagedAssetReference{Kind: "routing_rule_set", ID: set.ID, Revision: set.Revision})
 		}
 	}
 	return assets
 }
 
-func (s *Server) authorizedRoutingRuleSetAssets(ctx context.Context, serverID int64) (map[int64]model.RoutingRuleSet, error) {
+func (s *Server) authorizedRoutingRuleSetIDs(ctx context.Context, serverID int64) (map[int64]bool, error) {
 	rules, err := s.store.ListRoutingRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-	sets, err := s.store.ListRoutingRuleSets(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -131,13 +136,7 @@ func (s *Server) authorizedRoutingRuleSetAssets(ctx context.Context, serverID in
 			wanted[*rule.RuleSetID] = true
 		}
 	}
-	out := map[int64]model.RoutingRuleSet{}
-	for _, set := range sets {
-		if wanted[set.ID] {
-			out[set.ID] = set
-		}
-	}
-	return out, nil
+	return wanted, nil
 }
 
 func (s *Server) authorizedCertificateAssets(ctx context.Context, serverID int64) (map[int64]model.Certificate, error) {

@@ -5,6 +5,7 @@ import { LazyMotion, domAnimation } from 'motion/react'
 import type { Connection, Edge, Node, ReactFlowProps } from 'reactflow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProxyOverview, ProxyPathNameDialog } from '../../main'
+import { loadReactFlow } from './reactflow-loader'
 import { DialogContext } from '../ui/dialog-context'
 import type { Inbound, Server } from './types'
 
@@ -52,6 +53,7 @@ describe('ProxyOverview canvas behavior', () => {
     return found!
   }
   const render = async (selectedServer = 1, pageData = data) => {
+    await loadReactFlow()
     await act(async () => root.render(<LazyMotion features={domAnimation}>
       <DialogContext.Provider value={{ confirm: async () => true, alert, prompt: async () => null }}>
         <ProxyOverview data={pageData} client={{ request }} selectedServer={selectedServer}
@@ -71,7 +73,10 @@ describe('ProxyOverview canvas behavior', () => {
   const startConnection = async () => {
     const target = await stage()
     const connection = connect(target.id)
-    await act(async () => flow.props.onConnect!(connection))
+    await act(async () => {
+      flow.props.onConnect!(connection)
+      await import('./TransportDialog')
+    })
     return connection
   }
   const cancel = async () => { await act(async () => button('取消').click()) }

@@ -68,6 +68,22 @@ func vpngatePairKey(poolID, serverID int64) [2]int64 {
 	return [2]int64{poolID, serverID}
 }
 
+func (s *Server) forgetVPNGateServer(serverID int64) {
+	runtime := s.vpngateState()
+	runtime.inbox.Lock()
+	for key := range runtime.status {
+		if key[1] == serverID {
+			delete(runtime.status, key)
+		}
+	}
+	for key := range runtime.pending {
+		if key[1] == serverID {
+			delete(runtime.pending, key)
+		}
+	}
+	runtime.inbox.Unlock()
+}
+
 // vpngateOverlayStatus attaches the latest in-memory health report.
 func (s *Server) vpngateOverlayStatus(state *model.VPNGatePoolServer) {
 	runtime := s.vpngateState()

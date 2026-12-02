@@ -19,7 +19,7 @@ const request = vi.fn(async (path: string) => {
 const getPasskeyCredential = vi.fn(async () => { throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }) })
 const dependencies = {
   React, useEffect, useState, api: () => ({ request }), passkeyAvailable: () => true,
-  getPasskeyCredential, localizeErrorMessage: String, motion: { div: 'div' },
+  getPasskeyCredential, localizeErrorMessage: String, m: { div: 'div' }, motion: { div: 'div' },
   ThemeSelector: () => null, User: Icon, Lock: Icon, Eye: Icon, EyeOff: Icon,
   Smartphone: Icon, Fingerprint: Icon,
 }

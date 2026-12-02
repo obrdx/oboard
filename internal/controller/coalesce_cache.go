@@ -17,6 +17,8 @@ const coalesceBuildTimeout = 2 * time.Minute
 type coalesceCache[K comparable, V any] struct {
 	mu             sync.Mutex
 	budget         *coalesceBudget[V]
+	maxBytes       int
+	sizeFunc       func(V) int
 	retain         func(K) bool
 	retainedBytes  int
 	accessSequence uint64
@@ -93,6 +95,11 @@ func (c *coalesceCache[K, V]) get(key K, now time.Time) (coalesceLookup[V], *coa
 	if entry, ok := c.entries[key]; ok {
 		if now.Before(entry.expiresAt) {
 			c.hits.Add(1)
+			if c.maxBytes > 0 {
+				c.accessSequence++
+				entry.access = c.accessSequence
+				c.entries[key] = entry
+			}
 			return coalesceLookup[V]{
 				hit:              true,
 				value:            entry.value,
@@ -117,6 +124,7 @@ func (c *coalesceCache[K, V]) get(key K, now time.Time) (coalesceLookup[V], *coa
 			}
 			// Keep the expired entry for failure fallback; start a refresh.
 		} else {
+			c.retainedBytes -= entry.size
 			delete(c.entries, key)
 		}
 	}
@@ -179,13 +187,42 @@ func (c *coalesceCache[K, V]) finish(call *coalesceCall[V], key K, generation, b
 		entry = existing
 	}
 	if publish {
-		if len(c.entries) >= c.maxEntries {
-			c.evictExpiredLocked(completed)
-			if len(c.entries) >= c.maxEntries {
-				c.entries = make(map[K]coalesceEntry[V], c.maxEntries)
+		if c.maxBytes > 0 && c.sizeFunc != nil {
+			entry.size = c.sizeFunc(entry.value)
+			if entry.size <= c.maxBytes {
+				if old, ok := c.entries[key]; ok {
+					c.retainedBytes -= old.size
+					delete(c.entries, key)
+				}
+				if len(c.entries) >= c.maxEntries || c.retainedBytes+entry.size > c.maxBytes {
+					c.evictExpiredLocked(completed)
+				}
+				for len(c.entries) > 0 && (len(c.entries) >= c.maxEntries || c.retainedBytes+entry.size > c.maxBytes) {
+					var oldestKey K
+					oldest := ^uint64(0)
+					for k, v := range c.entries {
+						if v.access < oldest {
+							oldestKey, oldest = k, v.access
+						}
+					}
+					c.retainedBytes -= c.entries[oldestKey].size
+					delete(c.entries, oldestKey)
+				}
+				c.accessSequence++
+				entry.access = c.accessSequence
+				c.entries[key] = entry
+				c.retainedBytes += entry.size
 			}
+		} else {
+			if len(c.entries) >= c.maxEntries {
+				c.evictExpiredLocked(completed)
+				if len(c.entries) >= c.maxEntries {
+					c.entries = make(map[K]coalesceEntry[V], c.maxEntries)
+					c.retainedBytes = 0
+				}
+			}
+			c.entries[key] = entry
 		}
-		c.entries[key] = entry
 	} else if existing, ok := c.entries[key]; ok {
 		entry = existing
 	}
@@ -200,6 +237,7 @@ func (c *coalesceCache[K, V]) finish(call *coalesceCall[V], key K, generation, b
 func (c *coalesceCache[K, V]) evictExpiredLocked(now time.Time) {
 	for key, entry := range c.entries {
 		if !now.Before(entry.expiresAt) && (c.maxStale <= 0 || now.Sub(entry.buildCompletedAt) > c.maxStale) {
+			c.retainedBytes -= entry.size
 			delete(c.entries, key)
 		}
 	}

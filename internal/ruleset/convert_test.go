@@ -65,3 +65,27 @@ func TestConvertSingBoxSourceCanonicalizes(t *testing.T) {
 		t.Fatalf("unexpected canonical JSON %s", converted)
 	}
 }
+
+func TestConvertMihomoGroupsRulesByMatchField(t *testing.T) {
+	body := "payload:\n  - DOMAIN-SUFFIX,a.example\n  - DOMAIN-SUFFIX,b.example\n  - DOMAIN,exact.example\n  - IP-CIDR,203.0.113.0/24,no-resolve\n  - IP-CIDR,198.51.100.0/24\n"
+	converted, err := Convert(model.RoutingRuleSetFormatMihomoClassical, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document sourceDocument
+	if err := json.Unmarshal(converted, &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Rules) != 3 {
+		t.Fatalf("expected 3 grouped rule objects (domain_suffix, domain, ip_cidr), got %d: %s", len(document.Rules), converted)
+	}
+	if got := len(document.Rules[0]["domain_suffix"].([]any)); got != 2 {
+		t.Fatalf("domain_suffix count = %d, want 2: %s", got, converted)
+	}
+	if got := len(document.Rules[1]["domain"].([]any)); got != 1 {
+		t.Fatalf("domain count = %d, want 1: %s", got, converted)
+	}
+	if got := len(document.Rules[2]["ip_cidr"].([]any)); got != 2 {
+		t.Fatalf("ip_cidr count = %d, want 2: %s", got, converted)
+	}
+}

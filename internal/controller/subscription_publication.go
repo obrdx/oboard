@@ -23,6 +23,11 @@ const subscriptionPublicationTTL = 5 * time.Minute
 // that misses simply rebuilds, so the cap trades a rebuild for a memory bound.
 const subscriptionPublicationCapacity = 512
 
+// subscriptionPublicationMaxBytes caps total retained subscription body bytes
+// in memory across all cached entries.
+const subscriptionPublicationMaxBytes = 16 << 20
+const subscriptionPublicationMaxEntryBytes = 4 << 20
+
 // subscriptionPublication is one rendered subscription: the body a client
 // receives before optional age encryption, plus the revision and ETag derived
 // from it.
@@ -31,6 +36,7 @@ type subscriptionPublication struct {
 	etag     string
 	body     string
 	builtAt  time.Time
+	lastUsed uint64
 }
 
 // subscriptionPublicationInputs is everything a rendered body depends on that
@@ -135,8 +141,10 @@ func (i subscriptionPublicationInputs) key() string {
 
 // subscriptionPublicationCache keeps rendered bodies keyed by their inputs.
 type subscriptionPublicationCache struct {
-	mu      sync.Mutex
-	entries map[string]subscriptionPublication
+	mu         sync.Mutex
+	entries    map[string]subscriptionPublication
+	totalBytes int
+	accessSeq  uint64
 }
 
 func newSubscriptionPublicationCache() *subscriptionPublicationCache {
@@ -154,9 +162,13 @@ func (c *subscriptionPublicationCache) load(key string, now time.Time) (subscrip
 		return subscriptionPublication{}, false
 	}
 	if now.Sub(entry.builtAt) > subscriptionPublicationTTL {
+		c.totalBytes -= len(entry.body)
 		delete(c.entries, key)
 		return subscriptionPublication{}, false
 	}
+	c.accessSeq++
+	entry.lastUsed = c.accessSeq
+	c.entries[key] = entry
 	return entry, true
 }
 
@@ -164,25 +176,43 @@ func (c *subscriptionPublicationCache) store(key string, entry subscriptionPubli
 	if c == nil || key == "" {
 		return
 	}
+	entryBytes := len(entry.body)
+	if entryBytes > subscriptionPublicationMaxEntryBytes {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= subscriptionPublicationCapacity {
+	if old, ok := c.entries[key]; ok {
+		c.totalBytes -= len(old.body)
+		delete(c.entries, key)
+	}
+	if len(c.entries) >= subscriptionPublicationCapacity || c.totalBytes+entryBytes > subscriptionPublicationMaxBytes {
 		for existing, value := range c.entries {
 			if now.Sub(value.builtAt) > subscriptionPublicationTTL {
+				c.totalBytes -= len(value.body)
 				delete(c.entries, existing)
 			}
 		}
 	}
-	// Still full of live entries: drop one so a busy panel cannot grow without
-	// bound. Which one does not matter; a miss only costs a rebuild.
-	if len(c.entries) >= subscriptionPublicationCapacity {
-		for existing := range c.entries {
-			delete(c.entries, existing)
+	for len(c.entries) > 0 && (len(c.entries) >= subscriptionPublicationCapacity || c.totalBytes+entryBytes > subscriptionPublicationMaxBytes) {
+		var oldestKey string
+		oldestSeq := ^uint64(0)
+		for existing, value := range c.entries {
+			if value.lastUsed < oldestSeq {
+				oldestKey, oldestSeq = existing, value.lastUsed
+			}
+		}
+		if oldestKey == "" {
 			break
 		}
+		c.totalBytes -= len(c.entries[oldestKey].body)
+		delete(c.entries, oldestKey)
 	}
+	c.accessSeq++
 	entry.builtAt = now
+	entry.lastUsed = c.accessSeq
 	c.entries[key] = entry
+	c.totalBytes += entryBytes
 }
 
 // publishSubscription renders the body for these inputs, or reuses the one

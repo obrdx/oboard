@@ -32,12 +32,11 @@ type authorizationLeaseCache struct {
 type serverAuthorizationLease struct {
 	mu sync.Mutex
 
-	// projection identifies the exact authorization input the lease was derived
-	// from. A new routing revision, a credential reconciliation, or any other
-	// invalidation produces a different projection and therefore a miss.
-	projection *authorizationProjection
-	lease      *model.AuthorizationLease
-	issuedAt   time.Time
+	// projectionID identifies the exact authorization projection the lease was
+	// derived from without retaining a strong pointer to obsolete projections.
+	projectionID uint64
+	lease        *model.AuthorizationLease
+	issuedAt     time.Time
 	// nextBoundary is the first business time boundary after issuedAt that could
 	// change this server's grant set, including the start of a grant it is not
 	// authorized for yet. Zero means no boundary is scheduled.
@@ -71,7 +70,7 @@ func (s *Server) invalidateAuthorizationLease(serverID int64) {
 		return
 	}
 	state.mu.Lock()
-	state.projection = nil
+	state.projectionID = 0
 	state.lease = nil
 	state.mu.Unlock()
 }
@@ -88,7 +87,7 @@ func (s *Server) forgetAuthorizationLease(serverID int64) {
 // own validity is in doubt is never reused. It never extends an expiry and
 // never rewrites issued_at - a reused lease is returned exactly as issued.
 func (state *serverAuthorizationLease) reusable(projection *authorizationProjection, now time.Time) bool {
-	if state.lease == nil || state.projection != projection {
+	if state.lease == nil || projection == nil || state.projectionID == 0 || state.projectionID != projection.id {
 		return false
 	}
 	elapsed := now.Sub(state.issuedAt)

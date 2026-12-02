@@ -374,7 +374,21 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 	if err := s.recordMaintenanceResult(ctx, at, result); err != nil {
 		return result, fmt.Errorf("record maintenance result: %w", err)
 	}
+	s.shrinkSQLiteMemory(ctx)
 	return result, nil
+}
+
+func (s *Store) shrinkSQLiteMemory(ctx context.Context) {
+	_, _ = s.db.ExecContext(ctx, `pragma shrink_memory`)
+	if s.db.reader != nil {
+		_, _ = s.db.reader.ExecContext(ctx, `pragma shrink_memory`)
+	}
+	if s.history != nil {
+		_, _ = s.history.ExecContext(ctx, `pragma shrink_memory`)
+		if s.history.reader != nil {
+			_, _ = s.history.reader.ExecContext(ctx, `pragma shrink_memory`)
+		}
+	}
 }
 
 // CheckpointWAL flushes as many WAL frames as current readers allow. A
