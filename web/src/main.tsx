@@ -6,7 +6,6 @@ import { UpdateVersionSummary, AgentUpdateSummary, agentUpdateCompletion, format
 import { Panel } from './shared/Panel'
 import { cell, formatTableTime, labelValue, formatBytes, formatDate, timeCorrectionModeLabel } from './shared/presentation'
 import { parseJSONLoose } from './shared/parse-json'
-import { MatrixLogoLoader } from './components/MatrixLogoLoader'
 import { SnellShapingFields, normalizeSnellShaping, snellShapingChecker, type SnellShapingChecker, type SnellShapingPolicy } from './components/SnellShapingFields'
 import { userAccountDisplay, userPlanDisplay, userUsageDisplay } from './components/users/user-display'
 import { useUserAction } from './components/users/useUserAction'
@@ -1609,10 +1608,6 @@ function sleep(ms: number) {
 
 const api = createAPIClientFactory(appPath, apiRequestError)
 
-function PortalLoader({ loading }: { loading: boolean }) {
-  return <MatrixLogoLoader loading={loading} />
-}
-
 export function App() {
   const [token, setToken] = useState(sessionStorage.getItem('oboard.token') || '')
   const { advance: advanceSessionBoundary, isCurrentSession } = useSessionBoundary()
@@ -1723,7 +1718,7 @@ export function App() {
     }
   }, [token, client])
 
-  const [showPortalLoader, setShowPortalLoader] = useState(Boolean(token))
+  const [initialPagePending, setInitialPagePending] = useState(Boolean(token))
 
   useEffect(() => {
     if (!restoringSession) return
@@ -1752,7 +1747,7 @@ export function App() {
           return
         }
         setSessionUser(result.user)
-        setShowPortalLoader(true)
+        setInitialPagePending(true)
         setToken('cookie')
       } catch (error: any) {
         if (!cancelled) setRestoreError(`无法恢复登录状态：${localizeErrorMessage(error?.message || error)}`)
@@ -1852,7 +1847,7 @@ export function App() {
     const page = typeof targetTab === 'string' && targetTab ? targetTab : tab
     if (page === 'automation') {
       setLoading(false)
-      setShowPortalLoader(false)
+      setInitialPagePending(false)
       return
     }
     const seq = ++loadSeq.current
@@ -1910,7 +1905,7 @@ export function App() {
     } finally {
       if (seq === loadSeq.current) {
         setLoading(false)
-        setShowPortalLoader(false)
+        setInitialPagePending(false)
         prefetchSchedulerRef.current?.resumeIdle()
       }
       if (page === activeTabRef.current && dirtyPagesRef.current.has(page)) scheduleRealtimePageRefresh(page)
@@ -2066,7 +2061,7 @@ export function App() {
   // tab switch, so changing pages never tears down the warm-up pipeline. The
   // active tab and cache freshness are re-checked at dequeue time.
   useEffect(() => {
-    if (!token || !sessionUser || showPortalLoader) return
+    if (!token || !sessionUser || initialPagePending) return
     const guard = (page: string) => {
       if (page === activeTabRef.current) return true
       if (page === 'automation') return true
@@ -2097,7 +2092,7 @@ export function App() {
       scheduler.clear()
       prefetchSchedulerRef.current = null
     }
-  }, [token, sessionUser?.role, showPortalLoader])
+  }, [token, sessionUser?.role, initialPagePending])
 
   useEffect(() => {
     if (!token) return
@@ -2262,7 +2257,7 @@ export function App() {
     }
   }
 
-  if (restoringSession) return <PortalLoader loading={false} />
+  if (restoringSession) return null
 
   if (!token) return <><TopToast toast={toast} onClose={id => setToast(current => current?.id === id ? null : current)} /><Login theme={theme} onThemeChange={changeTheme} initialError={restoreError} onToast={(message, kind) => showToast(setToast, message, kind)} onToken={(v, user, csrfToken) => {
     const oauthReturn = pendingOAuthReturn()
@@ -2285,7 +2280,7 @@ export function App() {
     dirtyPagesRef.current.clear()
     prefetchSchedulerRef.current?.clear()
     setToast(null)
-    setShowPortalLoader(true)
+    setInitialPagePending(true)
     setToken(v)
   }} /></>
 
@@ -2338,12 +2333,6 @@ export function App() {
       <OnboardingProvider client={client} isAdmin={sessionUser?.role === 'admin'} navigate={navigateTab} notify={notifyToast} realtimeRevision={realtimeRevision}>
       <PageRefreshProvider register={registerPageRefresh} refresh={refreshCurrentPage} refreshing={pageRefreshing} refreshResources={refreshPageResources}>
       <LoadingContext.Provider value={loading}>
-        <AnimatePresence>
-          {showPortalLoader && (
-            <PortalLoader key="portal-loader" loading={loading} />
-          )}
-        </AnimatePresence>
-
         <div className={`app${!isMobile && isSidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
           <TopToast toast={toast} onClose={id => setToast(current => current?.id === id ? null : current)} />
           <DialogHost dialog={dialog} onClose={() => setDialog(null)} />

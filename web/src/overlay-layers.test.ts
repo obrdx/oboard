@@ -39,7 +39,6 @@ describe('global overlay layers', () => {
     expect(stylesheet).not.toMatch(/--z-dialog-(nested|system)/)
     expect(stylesheet).not.toMatch(/\.dialog-backdrop-(nested|system)/)
     expect(stylesheet).toMatch(/\.custom-select-menu\s*\{[^}]*z-index:\s*var\(--z-popover\)/s)
-    expect(stylesheet).toMatch(/\.portal-loader\s*\{[^}]*z-index:\s*var\(--z-loading\)/s)
   })
 
   it('optimizes mobile dialog touch-action and prevents mobile auto-zoom', () => {
