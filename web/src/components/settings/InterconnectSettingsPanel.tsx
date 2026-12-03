@@ -332,20 +332,51 @@ export function InterconnectSettingsPanel({
             </header>
             <div className="dialog-body mesh-dialog-body">
               <form id="interconnect-network-form" className="form labeled-form" onSubmit={saveDraft}>
+                <details
+                  open={!draft.id}
+                  className="mesh-scope-box"
+                  style={{ gridColumn: '1 / -1', fontSize: 12, lineHeight: 1.65 }}
+                >
+                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                    Cloudflare API Token 权限与参数获取指引
+                  </summary>
+                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>
+                      <strong>1. 创建入口：</strong>Cloudflare 控制台 → 右上角头像 <code>My Profile → API Tokens → Create Token → Create Custom Token</code>（也支持 <code>Manage Account → Account API Tokens</code>）。不要复用普通 DNS Token。
+                    </div>
+                    <div>
+                      <strong>2. 所需权限（Permissions，均选 Account 级别）：</strong>
+                      <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                        <li><code>Account</code> → <code>Cloudflare One Connector: WARP</code> → <strong>Edit</strong>（若列表显示为 <code>Cloudflare One Connectors</code> 则选 <strong>Edit</strong>）：用于创建/删除服务器独立 Mesh 节点并获取 Connector Token。</li>
+                        <li><code>Account</code> → <code>Zero Trust</code> → <strong>Edit</strong>：用于管理 OBoard 专用设备配置（MASQUE + Include Split Tunnel）、开启设备可达（<code>offramp_warp_enabled</code>）与 Gateway 放行规则。</li>
+                      </ul>
+                    </div>
+                    <div>
+                      <strong>3. 账户范围（Account Resources）：</strong>选择 <code>Include → 目标 Cloudflare 账户</code>。
+                    </div>
+                    <div>
+                      <strong>4. 参数获取位置：</strong>
+                      <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                        <li><strong>Account ID</strong>：Cloudflare 控制台网址 <code>dash.cloudflare.com/&lt;Account ID&gt;/...</code> 中的 32 位十六进制字符串。</li>
+                        <li><strong>Zero Trust 组织名</strong>：Zero Trust 控制台 → <code>Settings → Custom Pages / Team domain</code> 中 <code>&lt;组织名&gt;.cloudflareaccess.com</code> 的前缀部分。</li>
+                      </ul>
+                    </div>
+                  </div>
+                </details>
                 <FormField label="名称" required full>
                   <input required value={draft.name} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} placeholder="例如 主网络" />
                 </FormField>
-                <FormField label="Cloudflare Account ID" required full>
+                <FormField label="Cloudflare Account ID" required full hint="位于 dash.cloudflare.com/<Account ID> 地址栏或账户概览右侧。">
                   <input required value={draft.account_id} onChange={e => setDraft(d => ({ ...d, account_id: e.target.value }))} placeholder="32 位账户 ID" />
                 </FormField>
-                <FormField label="Zero Trust 组织名" required full>
+                <FormField label="Zero Trust 组织名" required full hint="仅填写 <组织名>.cloudflareaccess.com 的前缀部分。">
                   <input required value={draft.organization} onChange={e => setDraft(d => ({ ...d, organization: e.target.value }))} placeholder="例如 my-team（不含 .cloudflareaccess.com）" />
                 </FormField>
                 <FormField
                   label="专用 API Token"
                   required={!draft.id}
                   full
-                  hint={draft.id ? '留空表示保留当前已加密保存的 Token。' : '仅加密保存在 Controller，永不返回前端或下发给 Agent。'}
+                  hint={draft.id ? '留空表示保留当前已加密保存的 Token；需要 Account 级 Cloudflare One Connector: WARP (Edit) 与 Zero Trust (Edit) 权限。' : '需要 Account 级 Cloudflare One Connector: WARP (Edit) 与 Zero Trust (Edit) 权限；仅加密保存在 Controller，永不返回前端或下发给 Agent。'}
                 >
                   <input
                     type="password"

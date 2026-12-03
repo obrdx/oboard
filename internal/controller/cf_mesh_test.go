@@ -47,12 +47,17 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 		switch {
 		case path == "/user/tokens/verify" && r.Method == http.MethodGet:
 			ok(map[string]any{"id": "tok-mesh-1", "status": "active"})
+		case strings.HasSuffix(path, "/tokens/verify") && r.Method == http.MethodGet:
+			ok(map[string]any{"id": "tok-mesh-acc-1", "status": "active"})
 		case strings.HasSuffix(path, "/zerotrust/connectivity_settings") && r.Method == http.MethodGet:
 			ok(map[string]any{"offramp_warp_enabled": m.offrampEnabled})
 		case strings.HasSuffix(path, "/zerotrust/connectivity_settings") && r.Method == http.MethodPatch:
 			m.offrampEnabled = true
 			ok(map[string]any{"offramp_warp_enabled": true})
 		case strings.HasSuffix(path, "/devices/policy") && r.Method == http.MethodGet:
+			// Cloudflare's singular /devices/policy returns a single default policy object, not an array.
+			ok(cfDevicePolicy{PolicyID: "default", Name: "Default", Default: true, Enabled: true})
+		case strings.HasSuffix(path, "/devices/policies") && r.Method == http.MethodGet:
 			policies := append([]cfDevicePolicy(nil), m.devicePolicies...)
 			if m.conflictProfile {
 				policies = append(policies, cfDevicePolicy{

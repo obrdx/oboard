@@ -146,9 +146,27 @@ func (c *cloudflareMeshClient) enableOfframpWarp(ctx context.Context, accountID 
 	}, nil)
 }
 
+func (c *cloudflareMeshClient) verifyMeshToken(ctx context.Context, accountID string) (cloudflareTokenStatus, error) {
+	if status, err := c.verifyToken(ctx); err == nil {
+		return status, nil
+	} else if strings.TrimSpace(accountID) != "" {
+		// Support Account API Tokens (cfat_...) which verify at the account-scoped endpoint.
+		var accStatus cloudflareTokenStatus
+		if accErr := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/tokens/verify", nil, nil, &accStatus); accErr == nil {
+			if strings.EqualFold(strings.TrimSpace(accStatus.Status), "active") {
+				return accStatus, nil
+			}
+			return cloudflareTokenStatus{}, fmt.Errorf("cloudflare account token status is %s", accStatus.Status)
+		}
+		return cloudflareTokenStatus{}, err
+	} else {
+		return cloudflareTokenStatus{}, err
+	}
+}
+
 func (c *cloudflareMeshClient) listDevicePolicies(ctx context.Context, accountID string) ([]cfDevicePolicy, error) {
 	var out []cfDevicePolicy
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/policy", nil, nil, &out)
+	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/policies", nil, nil, &out)
 	return out, err
 }
 
@@ -247,7 +265,7 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 		Conflicts:    []string{},
 		ManagedScope: net.ManagedScope,
 	}
-	tokStatus, err := c.verifyToken(ctx)
+	tokStatus, err := c.verifyMeshToken(ctx, net.AccountID)
 	if err != nil {
 		result.Error = "Cloudflare API Token 校验失败: " + err.Error()
 		return result, errors.New(result.Error)
@@ -344,9 +362,12 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 			}
 			savedID := firstNonEmptyString(saved.PolicyID, saved.ID, existingID)
 			if savedID != "" {
-				_ = c.setDevicePolicyInclude(ctx, net.AccountID, savedID, []cfSplitTunnelEntry{
+				if err := c.setDevicePolicyInclude(ctx, net.AccountID, savedID, []cfSplitTunnelEntry{
 					{Address: net.MeshCIDR, Description: "OBoard CF Mesh CIDR"},
-				})
+				}); err != nil {
+					result.Error = "设置设备配置 Include Split Tunnel 失败: " + err.Error()
+					return result, errors.New(result.Error)
+				}
 				result.ManagedScope.DeviceProfileID = savedID
 				result.ManagedScope.DeviceProfileName = desiredProfileName
 			}
