@@ -71,12 +71,14 @@ it('marks servers lacking cf_mesh_installer_v1 as pending upgrade and disables s
     requestV2: vi.fn(async () => ({
       networks: [{ id: 1, name: '主网络', organization: 'my-org' }],
       members: [],
-      server_installer_ready: { 1: true, 2: false },
+      server_installer_skipped_stealth: { 3: true },
+      server_installer_ready: { 1: true, 2: false, 3: false },
     })),
   }
   const servers = [
     { id: 1, name: 'KT-ready', status: 'online' },
     { id: 2, name: 'Debian-legacy', status: 'online' },
+    { id: 3, name: 'Security-process layout', status: 'online' },
   ] as Server[]
 
   await act(async () => {
@@ -91,9 +93,11 @@ it('marks servers lacking cf_mesh_installer_v1 as pending upgrade and disables s
   })
 
   expect(document.body.textContent).toContain('安装组件待升级')
+  expect(document.body.textContent).toContain('安全进程未部署组件')
   const checkboxes = [...document.body.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[]
   expect(checkboxes[0].disabled).toBe(false)
   expect(checkboxes[1].disabled).toBe(true)
+  expect(checkboxes[2].disabled).toBe(true)
 })
 
 it('retries only retryable failed nodes after a partial batch activation failure', async () => {

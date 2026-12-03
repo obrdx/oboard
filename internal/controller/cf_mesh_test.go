@@ -563,6 +563,25 @@ func TestCFMeshBlocksActivationUntilInstallerCapabilityReported(t *testing.T) {
 	if len(ops) != 0 {
 		t.Fatalf("expected 0 mesh operations dispatched when installer capability missing, got %+v", ops)
 	}
+	stealth := &model.Server{
+		Name:               "stealth-debian",
+		AgentID:            "agent-stealth",
+		AgentTokenHash:     "hash-stealth",
+		EntryAddress:       "198.51.100.51",
+		Status:             model.ServerOnline,
+		KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityStealthActive},
+	}
+	if err := db.CreateServer(ctx, stealth); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = app.interconnectServerDetail(ctx, stealth.ID)
+	if err != nil || detail["installer_skipped_stealth"] != true {
+		t.Fatalf("expected an explicit installer reason for the security-process layout: detail=%+v err=%v", detail, err)
+	}
+	_, err = app.StartServerMeshActivation(ctx, stealth.ID, netID, "mesh-admin-pr2")
+	if err == nil || err.Error() != cfMeshInstallerStealthReason || mockCF.createCalls != 0 {
+		t.Fatalf("expected no Cloudflare write when the security-process layout skipped the installer: err=%v creates=%d", err, mockCF.createCalls)
+	}
 }
 
 func TestCFMeshPR3ConcurrencyTimeoutReconcileAndBatchRetryFailedOnly(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"github.com/OboardProject/oboard/internal/model"
 )
 
+const cfMeshInstallerStealthReason = "安全进程模式未自动部署 CF Mesh 安装服务；重复升级不会补装该服务"
+
 type interconnectNetworkInput struct {
 	ID           int64                           `json:"id,omitempty"`
 	Name         string                          `json:"name,omitempty"`
@@ -201,6 +203,7 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		}
 	}
 	installerReadyByServer := map[int64]bool{}
+	installerStealthByServer := map[int64]bool{}
 	cfMeshReadyByServer := map[int64]bool{}
 	for _, srv := range data.Servers {
 		if !p.AllowsInt64("server_ids", srv.ID) {
@@ -208,6 +211,7 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		}
 		installerReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshInstaller)
 		cfMeshReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMesh)
+		installerStealthByServer[srv.ID] = !installerReadyByServer[srv.ID] && serverSupportsCapability(srv, model.AgentCapabilityStealthActive)
 	}
 	members := make([]model.ServerMeshMember, 0, len(data.ServerMeshMembers))
 	for _, m := range data.ServerMeshMembers {
@@ -229,11 +233,12 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		networks[i] = n
 	}
 	return map[string]any{
-		"networks":               networks,
-		"members":                members,
-		"probes":                 probes,
-		"server_installer_ready": installerReadyByServer,
-		"server_cf_mesh_ready":   cfMeshReadyByServer,
+		"networks":                         networks,
+		"members":                          members,
+		"probes":                           probes,
+		"server_installer_ready":           installerReadyByServer,
+		"server_installer_skipped_stealth": installerStealthByServer,
+		"server_cf_mesh_ready":             cfMeshReadyByServer,
 	}, nil
 }
 
@@ -267,11 +272,12 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 		}
 	}
 	return map[string]any{
-		"member":              member,
-		"references":          refs,
-		"operations":          ops,
-		"installer_ready":     installerReady,
-		"agent_cf_mesh_ready": cfMeshReady,
+		"member":                    member,
+		"references":                refs,
+		"operations":                ops,
+		"installer_ready":           installerReady,
+		"installer_skipped_stealth": srv != nil && !installerReady && serverSupportsCapability(*srv, model.AgentCapabilityStealthActive),
+		"agent_cf_mesh_ready":       cfMeshReady,
 	}, nil
 }
 
@@ -590,7 +596,7 @@ func (s *Server) registerInterconnectOperations() {
 				failed++
 				failCode := ""
 				retryable := true
-				if strings.Contains(err.Error(), "安装组件待升级") {
+				if strings.Contains(err.Error(), "安装组件待升级") || err.Error() == cfMeshInstallerStealthReason {
 					failCode = model.CFMeshFailureInstallerUnavailable
 					retryable = false
 				} else if strings.Contains(err.Error(), "唯一匹配") {

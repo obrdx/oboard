@@ -19119,7 +19119,7 @@ setup_cf_mesh_installer_service() {
   agent_bin=$1
   [ "$SERVICE_MANAGER" = systemd ] || return 0
   [ -x "$agent_bin" ] || return 1
-  if ! "$agent_bin" -cf-mesh-installer-setup -binary "$agent_bin" >> "$INSTALL_LOG" 2>&1; then
+  if ! "$agent_bin" -cf-mesh-installer-setup -cf-mesh-installer-binary "$agent_bin" >> "$INSTALL_LOG" 2>&1; then
     echo "CF Mesh 安装服务（oboard-cf-mesh-installer）部署或接口校验失败，详细信息见 $INSTALL_LOG。" >&2
     return 1
   fi

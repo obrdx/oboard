@@ -41,6 +41,7 @@ export function BatchMeshActivateDialog({
   const [networks, setNetworks] = useState<InterconnectNetwork[]>([])
   const [members, setMembers] = useState<Record<number, ServerMeshMember>>({})
   const [installerReadyByServer, setInstallerReadyByServer] = useState<Record<number, boolean> | null>(null)
+  const [installerSkippedStealth, setInstallerSkippedStealth] = useState<Record<number, boolean>>({})
   const [networkID, setNetworkID] = useState<number>(0)
   const [selected, setSelected] = useState<Record<number, boolean>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -70,6 +71,7 @@ export function BatchMeshActivateDialog({
         } else {
           setInstallerReadyByServer(null)
         }
+        setInstallerSkippedStealth(res?.server_installer_skipped_stealth || {})
         setNetworkID(nets[0]?.id || 0)
       } catch (err: any) {
         if (active) notify(err?.message || '读取互联网络信息失败', 'error')
@@ -248,7 +250,7 @@ export function BatchMeshActivateDialog({
                       </span>
                     </span>
                     <span className={`status-pill${tone ? ` ${tone}` : ''}`}>
-                      {pendingInstaller ? '安装组件待升级' : meshActivationLabel(m?.activation_state)}
+                      {pendingInstaller ? (installerSkippedStealth[s.id] ? '安全进程未部署组件' : '安装组件待升级') : meshActivationLabel(m?.activation_state)}
                     </span>
                   </label>
                 )

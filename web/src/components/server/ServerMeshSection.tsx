@@ -37,6 +37,8 @@ export function ServerMeshSection({
   const [installerReady, setInstallerReady] = useState<boolean>(true)
   const [agentCFMeshReady, setAgentCFMeshReady] = useState<boolean>(true)
 
+  const [installerSkippedStealth, setInstallerSkippedStealth] = useState(false)
+
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
@@ -49,6 +51,7 @@ export function ServerMeshSection({
       setMember(detail?.member || null)
       setReferences(Array.isArray(detail?.references) ? detail.references : [])
       setOperations(Array.isArray(detail?.operations) ? detail.operations : [])
+      setInstallerSkippedStealth(detail?.installer_skipped_stealth === true)
       if (typeof detail?.installer_ready === 'boolean') {
         setInstallerReady(detail.installer_ready)
       }
@@ -158,7 +161,7 @@ export function ServerMeshSection({
             {meshActivationLabel(member?.activation_state)}
           </span>
           {!installerReady && member?.activation_state !== 'active' && (
-            <span className="status-pill warning">{agentCFMeshReady ? '安装组件待升级' : 'Agent 待升级'}</span>
+            <span className="status-pill warning">{installerSkippedStealth ? '安全进程未部署组件' : agentCFMeshReady ? '安装组件待升级' : 'Agent 待升级'}</span>
           )}
           {active && (
             <span className={`status-pill ${member?.online ? 'ok' : 'warning'}`}>
@@ -204,7 +207,7 @@ export function ServerMeshSection({
           {!installerReady && (
             <div className="access-note warning">
               <AlertTriangle size={15} />
-              <span>{agentCFMeshReady ? '安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 服务，升级期间不会自动安装 Cloudflare 客户端或连接 Mesh。' : '请先升级该服务器的 Agent 至支持 CF Mesh 与安装服务的版本。'}</span>
+              <span>{installerSkippedStealth ? '安全进程模式不会自动部署 CF Mesh 安装服务；重复升级不会补装该服务。' : agentCFMeshReady ? '安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 服务，升级期间不会自动安装 Cloudflare 客户端或连接 Mesh。' : '请先升级该服务器的 Agent 至支持 CF Mesh 与安装服务的版本。'}</span>
             </div>
           )}
           <p className="muted" style={{ margin: 0, fontSize: 12 }}>
