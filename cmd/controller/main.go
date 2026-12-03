@@ -112,6 +112,9 @@ func main() {
 		}
 	}
 	app := controller.New(db, *secret, *staticDir, normalizedBasePath, logManager)
+	if err := app.ConfigureOProtoFence(*dbPath + ".oproto-generation"); err != nil {
+		log.Printf("load OProto receive-generation floor: %v", err)
+	}
 	if err := app.InitializeProxyCredentials(context.Background()); err != nil {
 		log.Fatalf("initialize proxy credentials: %v", err)
 	}

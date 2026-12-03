@@ -100,6 +100,13 @@ func singBoxInboundListenTransport(inbound map[string]any) listenTransport {
 	switch strings.ToLower(strings.TrimSpace(stringFromAny(inbound["type"]))) {
 	case "hysteria2", "hy2", "tuic":
 		return listenUDP
+	case "oproto":
+		if boolValue(inbound["native_udp"]) {
+			return listenTCP | listenUDP
+		}
+		return listenTCP
+	case "oproto-entry":
+		return listenTCP | listenUDP
 	case "shadowsocks", "socks":
 		switch strings.ToLower(strings.TrimSpace(stringFromAny(inbound["network"]))) {
 		case "tcp":

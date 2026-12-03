@@ -522,6 +522,10 @@ func (s *Server) generateServerCoreConfigForProjection(ctx context.Context, serv
 	if err != nil {
 		return generatedServerCoreConfig{}, err
 	}
+	config, err = s.managedOProtoConfig(ctx, server.ID, config)
+	if err != nil {
+		return generatedServerCoreConfig{}, err
+	}
 	config, err = s.attachAuthorizationLease(ctx, server.ID, config)
 	if err != nil {
 		return generatedServerCoreConfig{}, err

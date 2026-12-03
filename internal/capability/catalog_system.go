@@ -37,6 +37,11 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		"listen_address": map[string]any{"type": "string", "description": "本机监听 IP:端口，支持通配 IP；如 0.0.0.0:24443"},
 		"public_address": map[string]any{"type": "string", "minLength": 1, "description": "必填：所有模式 Agent 共用的 AgentLink 专用 IP 或域名:端口；不能使用通配 IP；IPv6 使用 [地址]:端口"},
 	}, "enabled", "listen_address", "public_address")
+	port := map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}
+	oprotoLinks := map[string]any{"type": "array", "maxItems": 64, "items": closedObject(map[string]any{
+		"name": stringValue, "sender_server_id": positiveID, "receiver_server_id": positiveID,
+		"source_port": port, "receiver": stringValue, "receive_listen": stringValue, "target": stringValue,
+	}, "name", "sender_server_id", "receiver_server_id", "source_port", "receiver", "receive_listen", "target")}
 	stealthStatus := closedObject(map[string]any{
 		"enabled": boolValue, "listen_address": stringValue, "public_address": stringValue,
 		"active": boolValue, "error": stringValue, "source": stringValue,
@@ -170,7 +175,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		"created_at":            stringValue, "updated_at": stringValue,
 	})
 	descriptors := []Descriptor{
-		adminRead("settings.get", "读取主控全局设置（审计、订阅、通知、Agent 设置等，不含秘密）", schemaObject(nil), schemaObject(map[string]any{"settings": map[string]any{"type": "object", "properties": map[string]any{"agent_continue_when_disconnected": boolValue, "stealth_transport": stealthStatus, "storage_diagnostics": storageDiagnosticsSchema()}, "additionalProperties": map[string]any{"type": []string{"string", "number", "integer", "boolean", "array", "object", "null"}}}}, "settings")),
+		adminRead("settings.get", "读取主控全局设置（审计、订阅、通知、Agent 设置等，不含秘密）", schemaObject(nil), schemaObject(map[string]any{"settings": map[string]any{"type": "object", "properties": map[string]any{"oproto_cold_0rtt_enabled": boolValue, "oproto_links": oprotoLinks, "agent_continue_when_disconnected": boolValue, "stealth_transport": stealthStatus, "storage_diagnostics": storageDiagnosticsSchema()}, "additionalProperties": map[string]any{"type": []string{"string", "number", "integer", "boolean", "array", "object", "null"}}}}, "settings")),
 		adminRead("telegram_bot.get", "读取统一 Telegram Bot 状态（不返回 Bot Token）", schemaObject(nil), schemaObject(map[string]any{"telegram_bot": telegramBot}, "telegram_bot")),
 		adminRead("controller_update.status", "读取主控更新通道、当前版本、异步更新状态及下载字节、速度、尝试次数和真实耗时", schemaObject(nil), rawSchema(controllerUpdate)),
 		adminRead("controller_update.diagnostics", "读取主控更新诊断报告：更新器状态、最近一次更新任务的阶段与耗时，以及主控日志中与更新相关的记录，用于排查更新失败或卡住", schemaObject(nil), schemaObject(map[string]any{
@@ -201,6 +206,8 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 			"server_default_bbr_qdisc":               map[string]any{"type": "string", "enum": []string{"off", "fq", "cake", "fq_pie"}, "description": "首次安装 Agent 时与 BBR 搭配的队列算法，默认 fq；off 表示安装时不修改拥塞控制。只在安装阶段生效，已安装服务器需重新运行安装脚本；已签发过接入令牌的服务器保持签发时的选择，不受之后修改影响。内核版本不足时安装脚本自动改用 fq。"},
 			"server_default_bbr_cake_bandwidth_mbit": map[string]any{"type": "integer", "minimum": 0, "maximum": 100000, "description": "仅 cake 使用：出站整形带宽（Mbit/s），0 表示不限速。建议设为服务器实际上行带宽的 90%-95%。"},
 			"server_default_tcp_tuning_enabled":      boolValue,
+			"oproto_cold_0rtt_enabled":               boolValue,
+			"oproto_links":                           oprotoLinks,
 			"agent_continue_when_disconnected":       boolValue,
 			"server_default_time_correction_mode":    stringValue, "time_check_ntp_servers": stringArray(0, 8),
 			"server_monitoring_retention_days":          map[string]any{"type": "integer", "minimum": 1, "maximum": 30},

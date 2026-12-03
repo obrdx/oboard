@@ -49,6 +49,21 @@ describe('AgentSettingsPanel', () => {
     expect(client.request).toHaveBeenLastCalledWith('/settings', { method: 'POST', body: JSON.stringify({ agent_continue_when_disconnected: false }) })
   })
 
+  it('defaults OProto cold 0-RTT off and saves both directions', async () => {
+    const client = { request: vi.fn(async () => ({})) }
+    const load = vi.fn(async () => undefined)
+    const notify = vi.fn()
+    act(() => root.render(<AgentSettingsPanel data={mockData} client={client} load={load} notify={notify} />))
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="OProto 冷链路 0-RTT"]')!
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    await act(async () => toggle.click())
+    expect(client.request).toHaveBeenLastCalledWith('/settings', { method: 'POST', body: JSON.stringify({ oproto_cold_0rtt_enabled: true }) })
+    act(() => root.render(<AgentSettingsPanel data={{ settings: { oproto_cold_0rtt_enabled: true } }} client={client} load={load} notify={notify} />))
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    await act(async () => toggle.click())
+    expect(client.request).toHaveBeenLastCalledWith('/settings', { method: 'POST', body: JSON.stringify({ oproto_cold_0rtt_enabled: false }) })
+  })
+
   it('renders all sections and labels correctly', () => {
     const mockClient = { request: vi.fn() }
     const mockLoad = vi.fn()

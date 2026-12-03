@@ -117,6 +117,7 @@ type Server struct {
 	runtimeUsersSyncInFlight   map[int64]bool
 	store                      *store.Store
 	sessionSecret              string
+	oproto                     oprotoAuthority
 	staticDir                  string
 	application                *application.Service
 	capabilities               *capability.Catalog
@@ -666,6 +667,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/agent/certificate-issues", s.agentCertificateIssues)
 	mux.HandleFunc("/api/v1/agent/traffic-reports", s.agentTrafficReports)
 	mux.HandleFunc("/api/v1/agent/authorization", s.agentAuthorization)
+	mux.HandleFunc(oprotoAuthorityURL, s.agentOProto)
 	mux.HandleFunc("/api/v1/agent/users-snapshot", s.agentUsersSnapshot)
 	mux.HandleFunc("/api/v1/agent/connection-reports", s.agentConnectionReports)
 	mux.HandleFunc("/api/v1/agent/account-activity", s.agentAccountActivity)
@@ -1091,6 +1093,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]any{"settings": s.publicSettings(r.Context(), items), "reverse_proxy_status": s.reverseProxyStatus(r)})
 	case http.MethodPost, http.MethodPatch:
 		var req struct {
+			OProtoCold                                json.RawMessage    `json:"oproto_cold_0rtt_enabled"`
+			OProtoLinks                               json.RawMessage    `json:"oproto_links"`
 			ControllerURL                             *string            `json:"controller_url"`
 			SubscriptionRelayURL                      *string            `json:"subscription_relay_url"`
 			SubscriptionControllerDirect              *bool              `json:"subscription_controller_direct_enabled"`
@@ -1572,6 +1576,27 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			}
 			changed = append(changed, settingServerDefaultCakeBandwidth)
 		}
+		if len(req.OProtoCold) != 0 || len(req.OProtoLinks) != 0 {
+			fields := map[string]json.RawMessage{}
+			if len(req.OProtoCold) != 0 {
+				fields[settingOProtoCold] = req.OProtoCold
+			}
+			if len(req.OProtoLinks) != 0 {
+				fields[settingOProtoLinks] = req.OProtoLinks
+			}
+			values := map[string]string{}
+			if err := s.prepareOProtoSettings(r.Context(), fields, values, true); err != nil {
+				fail(w, err, http.StatusBadRequest)
+				return
+			}
+			if err := s.saveOProtoSettings(r.Context(), values); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			for field := range fields {
+				changed = append(changed, field)
+			}
+		}
 		if req.AgentContinueWhenDisconnected != nil {
 			if err := s.store.SetSetting(r.Context(), settingAgentContinueWhenDisconnected, strconv.FormatBool(*req.AgentContinueWhenDisconnected)); err != nil {
 				fail(w, err, http.StatusInternalServerError)
@@ -1835,12 +1860,15 @@ func (s *Server) publicSettingsValues(ctx context.Context, items map[string]stri
 	out[updateWindowStartHourSetting] = updateWindowDefaultStartHour
 	out[updateWindowEndHourSetting] = updateWindowDefaultEndHour
 	for key, value := range items {
-		if key == "traffic_enforcement_mode" || strings.HasPrefix(key, "controller_base_path") || strings.HasPrefix(key, "server_stealth_layout.") || strings.HasPrefix(key, "server_runtime_security.") || strings.HasPrefix(key, "server_proxy_dscp.") || key == controllerBackupSetting || key == controllerBackupTargetBuildSetting || key == controllerUpdateErrorSetting || key == controllerAutoUpdateSetting || key == controllerAutoUpdateIntervalSetting || key == settingAuditPolicy || key == settingTrustedProxyCIDRs || key == settingRegistrationEnabled || key == settingRegistrationDefaultGroupID || key == store.DatabaseLastMaintenanceAtSetting || key == store.DatabaseLastMaintenanceSummarySetting || key == store.DatabaseHistoryLastMaintenanceAtSetting || key == store.DatabaseHistoryLastMaintenanceSummarySetting || key == settingStealthTransport || key == ipDataKeysSetting {
+		if key == oprotoStoredLinks || key == "traffic_enforcement_mode" || strings.HasPrefix(key, "controller_base_path") || strings.HasPrefix(key, "server_stealth_layout.") || strings.HasPrefix(key, "server_runtime_security.") || strings.HasPrefix(key, "server_proxy_dscp.") || key == controllerBackupSetting || key == controllerBackupTargetBuildSetting || key == controllerUpdateErrorSetting || key == controllerAutoUpdateSetting || key == controllerAutoUpdateIntervalSetting || key == settingAuditPolicy || key == settingTrustedProxyCIDRs || key == settingRegistrationEnabled || key == settingRegistrationDefaultGroupID || key == store.DatabaseLastMaintenanceAtSetting || key == store.DatabaseLastMaintenanceSummarySetting || key == store.DatabaseHistoryLastMaintenanceAtSetting || key == store.DatabaseHistoryLastMaintenanceSummarySetting || key == settingStealthTransport || key == ipDataKeysSetting {
 			continue
 		}
 		out[key] = value
 	}
 	out[settingStealthTransport] = s.publicStealthSettings(items)
+	out[settingOProtoCold] = settingBool(items, settingOProtoCold, false)
+	oproto, _ := readOProtoLinkSet(items[oprotoStoredLinks])
+	out[settingOProtoLinks] = oproto.Links
 	out[controllerAutoUpdateSetting] = settingBool(items, controllerAutoUpdateSetting, false)
 	out[controllerAutoUpdateIntervalSetting] = controllerUpdateIntervalHours(items)
 	out[settingAgentContinueWhenDisconnected] = settingBool(items, settingAgentContinueWhenDisconnected, false)
@@ -14981,6 +15009,10 @@ func (s *Server) generateServerCoreConfigInner(ctx context.Context, server model
 		RuntimeUsersOut:     &runtimeUsers,
 		DisableRuntimeUsers: !flags.RuntimeUsersEnabled,
 	})
+	if err != nil {
+		return generatedServerCoreConfig{}, err
+	}
+	config, err = s.managedOProtoConfig(ctx, server.ID, config)
 	if err != nil {
 		return generatedServerCoreConfig{}, err
 	}

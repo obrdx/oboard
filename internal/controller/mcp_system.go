@@ -275,6 +275,7 @@ func (s *Server) validateSubscriptionRelayIDOperation(ctx context.Context, princ
 // ---- settings ----
 
 var settingsAutomationFields = map[string]bool{
+	settingOProtoCold: true, settingOProtoLinks: true,
 	settingStealthTransport:             true,
 	resourceDownloadSourceSetting:       true,
 	resourceDownloadCNControllerSetting: true,
@@ -477,6 +478,9 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 		changed = append(changed, field)
 	}
 	updates := map[string]string{}
+	if err := s.prepareOProtoSettings(ctx, fields, updates, apply); err != nil {
+		return nil, err
+	}
 	setBool := func(key string, value json.RawMessage) error {
 		var v bool
 		if err := json.Unmarshal(value, &v); err != nil {
@@ -790,7 +794,7 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 	if !apply {
 		return changed, nil
 	}
-	if err := s.store.SetSettings(ctx, updates); err != nil {
+	if err := s.saveOProtoSettings(ctx, updates); err != nil {
 		return nil, err
 	}
 	if _, ok := updates[settingAgentContinueWhenDisconnected]; ok {

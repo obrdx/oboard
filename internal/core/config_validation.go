@@ -399,7 +399,7 @@ func (v *configValidator) validateOutbounds(outbounds []map[string]any) {
 			if fallback, ok := outbound["fallback"].(bool); !ok || !fallback {
 				v.addf("%s must enable bounded family fallback", path)
 			}
-		case "vless", "hysteria2", "anytls", "shadowsocks", "mieru", "snell", "socks", "http":
+		case "vless", "hysteria2", "anytls", "shadowsocks", "mieru", "snell", "socks", "http", "oproto":
 			v.validateRemoteAdapter(path, typ, outbound)
 		case "user-selector":
 		case "vpngate-pool":
@@ -515,6 +515,15 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 			v.listens = append(v.listens, resource)
 		}
 		switch typ {
+		case "oproto-entry":
+			if listen != "127.0.0.1" || !strings.HasPrefix(tag, "oproto-") {
+				v.addf("%s direct OProto entry requires an IPv4 loopback listener", path)
+			}
+		case "oproto":
+			v.validateManagedOProto(path, inbound)
+			if len(mapList(inbound["tcp_peers"])) != 1 {
+				v.addf("%s requires one OProto peer", path)
+			}
 		case "vless":
 			v.validateVLESSInbound(path, inbound)
 		case "hysteria2", "anytls":
@@ -600,6 +609,11 @@ func (v *configValidator) validateRemoteAdapter(path, typ string, item map[strin
 		}
 	}
 	switch typ {
+	case "oproto":
+		v.validateManagedOProto(path, item)
+		if len(stringFromAny(item["credential"])) != 98 {
+			v.addf("%s requires an OProto credential", path)
+		}
 	case "vless":
 		if strings.TrimSpace(stringFromAny(item["uuid"])) == "" {
 			v.addf("%s missing uuid", path)
@@ -1135,4 +1149,12 @@ func transportType(item map[string]any) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(stringFromAny(transport["type"])))
+}
+
+func (v *configValidator) validateManagedOProto(path string, item map[string]any) {
+	authority, _ := item["managed"].(map[string]any)
+	if stringFromAny(item["transport"]) != "tcp" ||
+		!strings.HasPrefix(stringFromAny(authority["url"]), "https://") || stringFromAny(authority["token"]) == "" {
+		v.addf("%s requires native TCP and a managed OProto authority", path)
+	}
 }
