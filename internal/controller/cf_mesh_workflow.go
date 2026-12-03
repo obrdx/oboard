@@ -310,6 +310,9 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 		ConnectionState:  model.MeshConnectionUnknown,
 		DistroSupported:  true,
 		LastError:        "",
+		FailureCode:      "",
+		FailedStage:      "",
+		Retryable:        false,
 	}
 	if existing != nil {
 		member.ActualIdentity = existing.ActualIdentity
@@ -374,12 +377,12 @@ func (s *Server) RetryServerMeshActivation(ctx context.Context, serverID int64, 
 func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOperation) {
 	srv, err := s.store.GetServer(ctx, op.ServerID)
 	if err != nil || srv == nil {
-		s.failMeshOperation(ctx, op, "服务器不存在", false)
+		s.failMeshOperation(ctx, op, "服务器不存在", "", op.Stage, false)
 		return
 	}
 	net, err := s.store.GetInterconnectNetwork(ctx, op.NetworkID)
 	if err != nil || net == nil {
-		s.failMeshOperation(ctx, op, "互联网络不存在", false)
+		s.failMeshOperation(ctx, op, "互联网络不存在", "", op.Stage, false)
 		return
 	}
 	if srv.Status != model.ServerOnline {
@@ -396,7 +399,7 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 	case model.MeshStageWaitingAgent, "", model.MeshStageEnvCheck:
 		op.Stage = model.MeshStageEnvCheck
 		op.Status = model.MeshOperationStatusRunning
-		appendOpStep(&op, model.MeshStageEnvCheck, "running", "正在检查系统、架构、权限与已有 VPN", "")
+		appendOpStep(&op, model.MeshStageEnvCheck, "running", "正在检查系统、架构、权限与已有 WARP 冲突", "")
 		payload := model.CFMeshManageTaskPayload{
 			OperationID:  op.ID,
 			Action:       model.CFMeshActionEnvCheck,
@@ -406,7 +409,26 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 		}
 		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
 		if err != nil {
-			s.failMeshOperation(ctx, op, "下发环境检查任务失败: "+err.Error(), false)
+			s.failMeshOperation(ctx, op, "下发环境检查任务失败: "+err.Error(), "", model.MeshStageEnvCheck, true)
+			return
+		}
+		op.AgentTaskID = task.ID
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+
+	case model.MeshStageInstall:
+		appendOpStep(&op, model.MeshStageInstall, "running", "正在检查依赖并安装官方 Cloudflare 客户端", "")
+		payload := model.CFMeshManageTaskPayload{
+			OperationID:  op.ID,
+			Action:       model.CFMeshActionInstall,
+			NetworkID:    net.ID,
+			Organization: net.Organization,
+			CFNodeID:     op.CFNodeID,
+			MeshCIDR:     net.MeshCIDR,
+		}
+		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "下发客户端安装任务失败: "+err.Error(), model.CFMeshFailureInstallFailed, model.MeshStageInstall, true)
 			return
 		}
 		op.AgentTaskID = task.ID
@@ -418,88 +440,59 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 		_, _ = s.store.UpsertMeshOperation(ctx, op)
 		client, err := s.cfMeshClientForNetwork(*net)
 		if err != nil {
-			s.failMeshOperation(ctx, op, err.Error(), false)
+			appendOpStep(&op, model.MeshStageCreateNode, "failed", "", err.Error())
+			s.failMeshOperation(ctx, op, err.Error(), model.CFMeshFailureCreateNodeFailed, model.MeshStageCreateNode, true)
 			return
 		}
-		nodeID, createdFresh, err := s.ensureCFMeshCloudNode(ctx, client, *net, op.ServerID, op.CFNodeID)
+		nodeID, _, err := s.ensureCFMeshCloudNode(ctx, client, *net, op.ServerID, op.CFNodeID)
 		if err != nil {
-			s.failMeshOperation(ctx, op, "创建或核对 CF Mesh 节点失败: "+err.Error(), false)
+			appendOpStep(&op, model.MeshStageCreateNode, "failed", "", err.Error())
+			s.failMeshOperation(ctx, op, "创建或核对 CF Mesh 节点失败: "+err.Error(), model.CFMeshFailureCreateNodeFailed, model.MeshStageCreateNode, true)
 			return
 		}
+		// Persist node ID immediately BEFORE entering the separate fetch_token
+		// stage so any token fetch failure retries against the exact same node.
 		op.CFNodeID = nodeID
-		if createdFresh {
-			op.CleanupState = "created_unused"
-		}
 		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
 			member.CFNodeID = nodeID
 			member.CFNodeName = cfMeshServerNodeName(op.ServerID, net.ID)
 			_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 		}
 		appendOpStep(&op, model.MeshStageCreateNode, "succeeded", "已就绪独立节点 "+nodeID, "")
-		op.Stage = model.MeshStageInstall
+		op.Stage = model.MeshStageFetchToken
 		_, _ = s.store.UpsertMeshOperation(ctx, op)
 		s.advanceActivateOperation(ctx, op)
 
-	case model.MeshStageInstall:
-		appendOpStep(&op, model.MeshStageInstall, "running", "正在检查/安装官方 Cloudflare 客户端", "")
-		payload := model.CFMeshManageTaskPayload{
-			OperationID:  op.ID,
-			Action:       model.CFMeshActionInstall,
-			NetworkID:    net.ID,
-			Organization: net.Organization,
-			CFNodeID:     op.CFNodeID,
-			MeshCIDR:     net.MeshCIDR,
-		}
-		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
-		if err != nil {
-			s.failMeshOperation(ctx, op, "下发客户端安装任务失败: "+err.Error(), true)
+	case model.MeshStageFetchToken, model.MeshStageRegister:
+		if strings.TrimSpace(op.CFNodeID) == "" {
+			op.Stage = model.MeshStageCreateNode
+			_, _ = s.store.UpsertMeshOperation(ctx, op)
+			s.advanceActivateOperation(ctx, op)
 			return
 		}
-		op.AgentTaskID = task.ID
-		_, _ = s.store.UpsertMeshOperation(ctx, op)
-		s.publishRealtime("servers")
-
-	case model.MeshStageRegister:
+		op.Stage = model.MeshStageFetchToken
 		appendOpStep(&op, model.MeshStageFetchToken, "running", "正在获取该节点独立的 Connector Token", "")
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
 		client, err := s.cfMeshClientForNetwork(*net)
 		if err != nil {
-			s.failMeshOperation(ctx, op, err.Error(), true)
+			appendOpStep(&op, model.MeshStageFetchToken, "failed", "", err.Error())
+			s.failMeshOperation(ctx, op, err.Error(), model.CFMeshFailureFetchTokenFailed, model.MeshStageFetchToken, true)
 			return
 		}
 		connectorToken, err := client.getWarpConnectorToken(ctx, net.AccountID, op.CFNodeID)
 		if err != nil {
 			appendOpStep(&op, model.MeshStageFetchToken, "failed", "", err.Error())
-			s.failMeshOperation(ctx, op, "获取节点注册凭据失败: "+err.Error(), true)
+			s.failMeshOperation(ctx, op, "获取节点注册凭据失败: "+err.Error(), model.CFMeshFailureFetchTokenFailed, model.MeshStageFetchToken, true)
 			return
 		}
 		appendOpStep(&op, model.MeshStageFetchToken, "succeeded", "已获取节点独立注册凭据（已脱敏保护）", "")
+		op.Stage = model.MeshStageRegister
 		appendOpStep(&op, model.MeshStageRegister, "running", "正在执行无交互节点注册", "")
-		gen := int64(1)
-		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
-			gen = member.ConfigGeneration
-		}
-		payload := model.CFMeshManageTaskPayload{
-			OperationID:      op.ID,
-			Action:           model.CFMeshActionRegister,
-			NetworkID:        net.ID,
-			Organization:     net.Organization,
-			CFNodeID:         op.CFNodeID,
-			MeshCIDR:         net.MeshCIDR,
-			ConnectorToken:   connectorToken,
-			AcceptTOS:        net.ManagedScope.TOSAccepted,
-			ConfigGeneration: gen,
-		}
-		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
-		if err != nil {
-			s.failMeshOperation(ctx, op, "下发节点注册任务失败: "+err.Error(), true)
-			return
-		}
-		op.AgentTaskID = task.ID
 		_, _ = s.store.UpsertMeshOperation(ctx, op)
-		s.publishRealtime("servers")
+		s.dispatchRegisterTask(ctx, op, *srv, *net, connectorToken)
 
 	case model.MeshStageConnect:
-		appendOpStep(&op, model.MeshStageConnect, "running", "正在建立连接并核验限定路由与 DNS", "")
+		appendOpStep(&op, model.MeshStageConnect, "running", "正在建立连接并核验实际路由与主控连通性", "")
 		gen := int64(1)
 		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
 			gen = member.ConfigGeneration
@@ -515,13 +508,40 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 		}
 		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
 		if err != nil {
-			s.failMeshOperation(ctx, op, "下发建连核验任务失败: "+err.Error(), true)
+			s.failMeshOperation(ctx, op, "下发建连核验任务失败: "+err.Error(), model.CFMeshFailureRouteVerification, model.MeshStageConnect, true)
 			return
 		}
 		op.AgentTaskID = task.ID
 		_, _ = s.store.UpsertMeshOperation(ctx, op)
 		s.publishRealtime("servers")
 	}
+}
+
+func (s *Server) dispatchRegisterTask(ctx context.Context, op model.MeshOperation, srv model.Server, net model.InterconnectNetwork, connectorToken string) {
+	gen := int64(1)
+	if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+		gen = member.ConfigGeneration
+	}
+	payload := model.CFMeshManageTaskPayload{
+		OperationID:      op.ID,
+		Action:           model.CFMeshActionRegister,
+		NetworkID:        net.ID,
+		Organization:     net.Organization,
+		CFNodeID:         op.CFNodeID,
+		MeshCIDR:         net.MeshCIDR,
+		ConnectorToken:   connectorToken,
+		AcceptTOS:        net.ManagedScope.TOSAccepted,
+		ConfigGeneration: gen,
+	}
+	task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+	if err != nil {
+		appendOpStep(&op, model.MeshStageRegister, "failed", "", err.Error())
+		s.failMeshOperation(ctx, op, "下发节点注册任务失败: "+err.Error(), model.CFMeshFailureRegisterFailed, model.MeshStageRegister, true)
+		return
+	}
+	op.AgentTaskID = task.ID
+	_, _ = s.store.UpsertMeshOperation(ctx, op)
+	s.publishRealtime("servers")
 }
 
 func (s *Server) ensureCFMeshCloudNode(ctx context.Context, client *cloudflareMeshClient, net model.InterconnectNetwork, serverID int64, existingNodeID string) (string, bool, error) {
@@ -592,35 +612,39 @@ func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTas
 	case model.MeshOperationKindActivate:
 		if status != "succeeded" || !res.OK {
 			errMsg := firstNonEmptyString(res.Error, res.ConflictReason, res.UnsupportedReason, "CF Mesh 激活阶段失败")
+			failureCode, retryable := classifyCFMeshTaskFailure(op.Stage, res)
 			appendOpStep(op, op.Stage, "failed", "", errMsg)
-			s.failMeshOperation(ctx, *op, errMsg, op.Stage != model.MeshStageEnvCheck)
+			s.failMeshOperation(ctx, *op, errMsg, failureCode, op.Stage, retryable)
 			return
 		}
 		switch op.Stage {
 		case model.MeshStageEnvCheck:
 			appendOpStep(op, model.MeshStageEnvCheck, "succeeded", "环境与冲突检查通过", "")
-			op.Stage = model.MeshStageCreateNode
+			op.Stage = model.MeshStageInstall
 			_, _ = s.store.UpsertMeshOperation(ctx, *op)
 			s.advanceActivateOperation(ctx, *op)
 		case model.MeshStageInstall:
-			appendOpStep(op, model.MeshStageInstall, "succeeded", "官方客户端已就绪 "+res.ClientVersion, "")
-			op.Stage = model.MeshStageRegister
+			msg := strings.TrimSpace("官方客户端已就绪 " + firstNonEmptyString(res.PackageName, "") + " " + res.ClientVersion)
+			appendOpStep(op, model.MeshStageInstall, "succeeded", msg, "")
+			op.Stage = model.MeshStageCreateNode
 			_, _ = s.store.UpsertMeshOperation(ctx, *op)
 			s.advanceActivateOperation(ctx, *op)
 		case model.MeshStageRegister:
 			appendOpStep(op, model.MeshStageRegister, "succeeded", "无交互节点注册已完成", "")
-			// Once registered, the cloud node is in use and no longer "created_unused".
 			op.CleanupState = ""
 			op.Stage = model.MeshStageConnect
 			_, _ = s.store.UpsertMeshOperation(ctx, *op)
 			s.advanceActivateOperation(ctx, *op)
 		case model.MeshStageConnect:
 			appendOpStep(op, model.MeshStageConnect, "succeeded", "连接已建立，Mesh 地址 "+res.MeshIP, "")
-			appendOpStep(op, model.MeshStageVerifyState, "succeeded", "本机身份、限定路由与 DNS 核验通过", "")
+			appendOpStep(op, model.MeshStageVerifyState, "succeeded", "本机身份、实际策略路由与主控连通核验通过", "")
 			nowTime := time.Now().UTC()
 			op.Stage = model.MeshStageCompleted
 			op.Status = model.MeshOperationStatusSucceeded
 			op.LastError = ""
+			op.FailureCode = ""
+			op.FailedStage = ""
+			op.Retryable = false
 			op.CompletedAt = &nowTime
 			_, _ = s.store.UpsertMeshOperation(ctx, *op)
 			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
@@ -637,6 +661,9 @@ func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTas
 				member.LastReportedAt = &nowTime
 				member.LastCheckedAt = &nowTime
 				member.LastError = ""
+				member.FailureCode = ""
+				member.FailedStage = ""
+				member.Retryable = false
 				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 			}
 			s.publishRealtime("servers", "topology")
@@ -705,31 +732,59 @@ func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTas
 	}
 }
 
-func (s *Server) failMeshOperation(ctx context.Context, op model.MeshOperation, errMsg string, maybeCleanup bool) {
+func classifyCFMeshTaskFailure(stage string, res model.CFMeshManageTaskResult) (string, bool) {
+	if code := strings.TrimSpace(res.FailureCode); code != "" {
+		return code, res.Retryable
+	}
+	if res.ConflictReason != "" {
+		return model.CFMeshFailureConflict, false
+	}
+	if res.UnsupportedReason != "" {
+		return model.CFMeshFailureUnsupportedSystem, false
+	}
+	if strings.Contains(res.Error, "缺少 root 权限") {
+		return model.CFMeshFailurePermissionDenied, false
+	}
+	switch stage {
+	case model.MeshStageInstall:
+		if len(res.MissingDependencies) > 0 || strings.Contains(res.Error, "缺少必要系统依赖") || strings.Contains(strings.ToLower(res.Error), "gpg") {
+			return model.CFMeshFailureMissingDependency, true
+		}
+		return model.CFMeshFailureInstallFailed, true
+	case model.MeshStageRegister:
+		return model.CFMeshFailureRegisterFailed, true
+	case model.MeshStageConnect, model.MeshStageVerifyState:
+		return model.CFMeshFailureRouteVerification, true
+	default:
+		return "", false
+	}
+}
+
+func (s *Server) failMeshOperation(ctx context.Context, op model.MeshOperation, errMsg, failureCode, failedStage string, retryable bool) {
 	nowTime := time.Now().UTC()
+	if failedStage == "" {
+		failedStage = op.Stage
+	}
 	op.Status = model.MeshOperationStatusFailed
 	op.Stage = model.MeshStageFailed
 	op.LastError = errMsg
+	op.FailureCode = strings.TrimSpace(failureCode)
+	op.FailedStage = strings.TrimSpace(failedStage)
+	op.Retryable = retryable
 	op.CompletedAt = &nowTime
 
-	// If this operation freshly created an unused cloud node, clean it up cleanly.
-	if maybeCleanup && op.CleanupState == "created_unused" && op.CFNodeID != "" {
-		if err := s.revokeCloudNodeOrEnqueue(ctx, op.NetworkID, op.ServerID, op.CFNodeID, "failed_activation_cleanup"); err != nil {
-			op.CleanupState = "failed"
-		} else {
-			op.CleanupState = "done"
-		}
-	}
+	// Preserve any already-persisted CFNodeID so retrying after fetch_token,
+	// register_node, or connect failure reuses the same cloud node without churn.
 	_, _ = s.store.UpsertMeshOperation(ctx, op)
 	if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
 		if member.ActivationState == model.MeshActivationActivating {
 			member.ActivationState = model.MeshActivationError
 		}
 		member.LastError = errMsg
+		member.FailureCode = op.FailureCode
+		member.FailedStage = op.FailedStage
+		member.Retryable = op.Retryable
 		member.LastCheckedAt = &nowTime
-		if op.CleanupState == "done" && member.CFNodeID == op.CFNodeID {
-			member.CFNodeID = ""
-		}
 		_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 	}
 	s.publishRealtime("servers")
@@ -867,6 +922,9 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 		member.LastError = report.Error
 	} else if report.Connected && report.RouteVerified {
 		member.LastError = ""
+		member.FailureCode = ""
+		member.FailedStage = ""
+		member.Retryable = false
 	}
 	// Notice: brief disconnect NEVER downgrades activation_state from active to inactive!
 	_, _ = s.store.UpsertServerMeshMember(ctx, *member)

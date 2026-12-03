@@ -760,9 +760,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists warp_profiles (id integer primary key autoincrement, server_id integer not null unique references servers(id) on delete cascade, name text not null, status text not null default 'needed', config_json text not null default '{}', underlay_json text not null default '{}', mtu integer not null default 0, dns_strategy text not null default '', last_requested_at text, error text not null default '', enabled integer not null default 1, created_at text not null, updated_at text not null)`,
 		`create table if not exists interconnect_networks (id integer primary key autoincrement, name text not null, provider text not null default 'cloudflare_mesh', account_id text not null, organization text not null, token_encrypted text not null default '', mesh_cidr text not null default '100.96.0.0/12', managed_scope_json text not null default '{}', status text not null default 'pending', last_checked_at text, last_error text not null default '', created_at text not null, updated_at text not null)`,
 		`create unique index if not exists idx_interconnect_networks_name_nocase on interconnect_networks(lower(trim(name)))`,
-		`create table if not exists server_mesh_members (server_id integer primary key references servers(id) on delete cascade, network_id integer not null references interconnect_networks(id) on delete restrict, desired_state text not null default 'inactive', activation_state text not null default 'inactive', cf_node_id text not null default '', cf_node_name text not null default '', actual_identity text not null default '', mesh_ip text not null default '', mesh_ipv6 text not null default '', mesh_interface text not null default '', client_version text not null default '', config_generation integer not null default 1, connection_state text not null default 'unknown', route_verified integer not null default 0, dns_verified integer not null default 0, distro_supported integer not null default 1, unsupported_reason text not null default '', conflict_reason text not null default '', pending_cloud_cleanup integer not null default 0, last_reported_at text, last_checked_at text, last_error text not null default '', created_at text not null, updated_at text not null)`,
+		`create table if not exists server_mesh_members (server_id integer primary key references servers(id) on delete cascade, network_id integer not null references interconnect_networks(id) on delete restrict, desired_state text not null default 'inactive', activation_state text not null default 'inactive', cf_node_id text not null default '', cf_node_name text not null default '', actual_identity text not null default '', mesh_ip text not null default '', mesh_ipv6 text not null default '', mesh_interface text not null default '', client_version text not null default '', config_generation integer not null default 1, connection_state text not null default 'unknown', route_verified integer not null default 0, dns_verified integer not null default 0, distro_supported integer not null default 1, unsupported_reason text not null default '', conflict_reason text not null default '', pending_cloud_cleanup integer not null default 0, last_reported_at text, last_checked_at text, last_error text not null default '', failure_code text not null default '', failed_stage text not null default '', retryable integer not null default 0, created_at text not null, updated_at text not null)`,
 		`create index if not exists idx_server_mesh_members_network on server_mesh_members(network_id,activation_state)`,
-		`create table if not exists mesh_operations (id text primary key, kind text not null, network_id integer not null default 0, server_id integer not null default 0, target_server_id integer not null default 0, stage text not null default '', status text not null default 'pending', cf_node_id text not null default '', agent_task_id integer not null default 0, steps_json text not null default '[]', attempt_count integer not null default 1, last_error text not null default '', cleanup_state text not null default '', created_by text not null default '', created_at text not null, updated_at text not null, completed_at text)`,
+		`create table if not exists mesh_operations (id text primary key, kind text not null, network_id integer not null default 0, server_id integer not null default 0, target_server_id integer not null default 0, stage text not null default '', status text not null default 'pending', cf_node_id text not null default '', agent_task_id integer not null default 0, steps_json text not null default '[]', attempt_count integer not null default 1, last_error text not null default '', failure_code text not null default '', failed_stage text not null default '', retryable integer not null default 0, cleanup_state text not null default '', created_by text not null default '', created_at text not null, updated_at text not null, completed_at text)`,
 		`create index if not exists idx_mesh_operations_server on mesh_operations(server_id,created_at desc)`,
 		`create index if not exists idx_mesh_operations_status on mesh_operations(status,updated_at desc)`,
 		`create table if not exists mesh_cloud_cleanups (id integer primary key autoincrement, network_id integer not null, server_id integer, cf_node_id text not null, reason text not null default '', status text not null default 'pending', attempts integer not null default 0, last_error text not null default '', created_at text not null, updated_at text not null)`,
@@ -1427,6 +1427,22 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create index if not exists idx_subscription_pull_audits_route_time on subscription_pull_audits(route_id,requested_at desc)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	for _, column := range []struct {
+		table string
+		name  string
+		sql   string
+	}{
+		{table: "server_mesh_members", name: "failure_code", sql: `alter table server_mesh_members add column failure_code text not null default ''`},
+		{table: "server_mesh_members", name: "failed_stage", sql: `alter table server_mesh_members add column failed_stage text not null default ''`},
+		{table: "server_mesh_members", name: "retryable", sql: `alter table server_mesh_members add column retryable integer not null default 0`},
+		{table: "mesh_operations", name: "failure_code", sql: `alter table mesh_operations add column failure_code text not null default ''`},
+		{table: "mesh_operations", name: "failed_stage", sql: `alter table mesh_operations add column failed_stage text not null default ''`},
+		{table: "mesh_operations", name: "retryable", sql: `alter table mesh_operations add column retryable integer not null default 0`},
+	} {
+		if err := s.ensureColumn(ctx, column.table, column.name, column.sql); err != nil {
 			return err
 		}
 	}

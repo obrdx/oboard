@@ -19,6 +19,7 @@ type mockCloudflareMeshAPI struct {
 	offrampEnabled    bool
 	conflictProfile   bool
 	failDeleteNode    bool
+	failFetchToken    bool
 	createdNodes      map[string]cfWarpConnector
 	createCalls       int
 	deleteCalls       int
@@ -109,6 +110,10 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 			m.createdNodes[id] = node
 			ok(node)
 		case strings.Contains(path, "/warp_connector/") && strings.HasSuffix(path, "/token") && r.Method == http.MethodGet:
+			if m.failFetchToken {
+				fail(500, "temporary cloudflare token fetch error")
+				return
+			}
 			m.connectorTokenSeq++
 			ok(fmt.Sprintf("secret-connector-token-%d", m.connectorTokenSeq))
 		case strings.Contains(path, "/warp_connector/") && r.Method == http.MethodGet:
@@ -254,17 +259,17 @@ func TestCFMeshEndToEndActivationRedactionPreflightAndLifecycle(t *testing.T) {
 		app.handleCFMeshTaskResult(ctx, *task, "succeeded", string(raw))
 	}
 
-	// Stage 1: env_check passes -> automatically creates CF node & dispatches install
+	// Stage 1: env_check passes -> dispatches local install BEFORE creating any CF node!
 	completeTask(opA.AgentTaskID, model.CFMeshManageTaskResult{OperationID: opA.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
 	opA2, _ := db.GetMeshOperation(ctx, opA.ID)
-	if opA2.Stage != model.MeshStageInstall || opA2.CFNodeID == "" || mockCF.createCalls != 1 {
-		t.Fatalf("expected install stage with 1 CF node, got op=%+v calls=%d", opA2, mockCF.createCalls)
+	if opA2.Stage != model.MeshStageInstall || opA2.CFNodeID != "" || mockCF.createCalls != 0 {
+		t.Fatalf("expected install stage with 0 CF nodes before local install, got op=%+v calls=%d", opA2, mockCF.createCalls)
 	}
-	// Stage 2: install passes -> fetches connector token & dispatches register
+	// Stage 2: install passes -> creates CF node (1 call), fetches token, & dispatches register
 	completeTask(opA2.AgentTaskID, model.CFMeshManageTaskResult{OperationID: opA.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.1"})
 	opA3, _ := db.GetMeshOperation(ctx, opA.ID)
-	if opA3.Stage != model.MeshStageRegister || opA3.AgentTaskID == 0 {
-		t.Fatalf("expected register stage, got %+v", opA3)
+	if opA3.Stage != model.MeshStageRegister || opA3.CFNodeID == "" || mockCF.createCalls != 1 || opA3.AgentTaskID == 0 {
+		t.Fatalf("expected register stage with 1 CF node, got op=%+v calls=%d", opA3, mockCF.createCalls)
 	}
 	// Verify connector_token is REDACTED even for RoleAdmin in sanitizeTaskForRole!
 	regTask, _ := db.GetTask(ctx, opA3.AgentTaskID)
@@ -293,6 +298,8 @@ func TestCFMeshEndToEndActivationRedactionPreflightAndLifecycle(t *testing.T) {
 		t.Fatalf("retry activation A: %v", err)
 	}
 	completeTask(opARetry.AgentTaskID, model.CFMeshManageTaskResult{OperationID: opARetry.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
+	opARetryInstall, _ := db.GetMeshOperation(ctx, opARetry.ID)
+	completeTask(opARetryInstall.AgentTaskID, model.CFMeshManageTaskResult{OperationID: opARetry.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.1"})
 	if mockCF.createCalls != 1 {
 		t.Fatalf("expected retry to reuse existing CF node (1 total create), got %d", mockCF.createCalls)
 	}
@@ -355,5 +362,129 @@ func TestCFMeshEndToEndActivationRedactionPreflightAndLifecycle(t *testing.T) {
 	remaining, _ := db.ListMeshCloudCleanups(ctx, false)
 	if len(remaining) != 0 {
 		t.Fatalf("expected 0 pending cleanups after retry, got %+v", remaining)
+	}
+}
+
+func TestCFMeshDebian13MissingDependencyAndSplitTokenRetry(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "mesh-master-secret", "")
+	mockCF, cfSrv := newMockCloudflareMeshAPI(t)
+	app.cfMeshAPIBase = cfSrv.URL
+
+	admin := &model.User{Username: "mesh-admin-2", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "66666666-6666-4666-8666-666666666666", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	applyAutomationChangeset(t, app, p, "mesh-net-create-d13", automation.OperationRequest{
+		Capability: "interconnect.networks.create",
+		Input: json.RawMessage(`{
+			"name":"主网络",
+			"account_id":"acc-d13",
+			"organization":"obrdx",
+			"api_token":"cf-secret-token",
+			"mesh_cidr":"100.96.0.0/12",
+			"managed_scope":{"manage_device_profile":true,"manage_connectivity":true,"manage_gateway_proxy":true,"manage_gateway_policy":true,"tos_accepted":true}
+		}`),
+	})
+	nets, _ := db.ListInterconnectNetworks(ctx)
+	netID := nets[0].ID
+
+	srvKT := &model.Server{Name: "KT-15", AgentID: "agent-kt15", AgentTokenHash: "hash-kt15", EntryAddress: "198.51.100.15", PublicIPv4: "198.51.100.15", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.KernelCapabilityMeshOutboundProbe}}
+	if err := db.CreateServer(ctx, srvKT); err != nil {
+		t.Fatal(err)
+	}
+
+	finishTask := func(taskID int64, status string, res model.CFMeshManageTaskResult) {
+		t.Helper()
+		task, err := db.GetTask(ctx, taskID)
+		if err != nil || task == nil {
+			t.Fatalf("get task %d: %v", taskID, err)
+		}
+		raw, _ := json.Marshal(res)
+		_ = db.CompleteTask(ctx, taskID, status, string(raw))
+		app.handleCFMeshTaskResult(ctx, *task, status, string(raw))
+	}
+
+	// Path 1: Debian 13 missing gpg fails at install_client -> 0 cloud nodes created!
+	op1, err := app.StartServerMeshActivation(ctx, srvKT.ID, netID, "mesh-admin-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishTask(op1.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op1.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
+	op1AfterEnv, _ := db.GetMeshOperation(ctx, op1.ID)
+	if op1AfterEnv.Stage != model.MeshStageInstall || mockCF.createCalls != 0 {
+		t.Fatalf("expected install stage with 0 cloud creates, got op=%+v creates=%d", op1AfterEnv, mockCF.createCalls)
+	}
+	finishTask(op1AfterEnv.AgentTaskID, "failed", model.CFMeshManageTaskResult{
+		OperationID:         op1.ID,
+		Action:              model.CFMeshActionInstall,
+		OK:                  false,
+		Stage:               "install_client",
+		FailureCode:         model.CFMeshFailureMissingDependency,
+		Retryable:           true,
+		MissingDependencies: []string{"gnupg"},
+		DistroSupported:     true,
+		Error:               "缺少必要系统依赖（gnupg）: unable to locate package",
+	})
+	op1Failed, _ := db.GetMeshOperation(ctx, op1.ID)
+	member1, _ := db.GetServerMeshMember(ctx, srvKT.ID)
+	if mockCF.createCalls != 0 {
+		t.Fatalf("expected 0 cloud node creates when local dependency fails, got %d", mockCF.createCalls)
+	}
+	if op1Failed.FailureCode != model.CFMeshFailureMissingDependency || op1Failed.FailedStage != model.MeshStageInstall || !op1Failed.Retryable {
+		t.Fatalf("unexpected failed operation metadata: %+v", op1Failed)
+	}
+	if member1 == nil || member1.CFNodeID != "" || member1.FailureCode != model.CFMeshFailureMissingDependency || member1.FailedStage != model.MeshStageInstall || !member1.Retryable {
+		t.Fatalf("unexpected member metadata after missing dep failure: %+v", member1)
+	}
+
+	// Path 2: After gpg is installed, retry installs client -> creates 1 cloud node & persists ID ->
+	// fails at separate fetch_token stage -> CFNodeID stays persisted!
+	mockCF.failFetchToken = true
+	op2, err := app.RetryServerMeshActivation(ctx, srvKT.ID, "mesh-admin-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishTask(op2.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op2.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
+	op2Install, _ := db.GetMeshOperation(ctx, op2.ID)
+	finishTask(op2Install.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op2.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.10"})
+
+	op2Failed, _ := db.GetMeshOperation(ctx, op2.ID)
+	member2, _ := db.GetServerMeshMember(ctx, srvKT.ID)
+	if mockCF.createCalls != 1 {
+		t.Fatalf("expected exactly 1 cloud node create, got %d", mockCF.createCalls)
+	}
+	if op2Failed.Status != model.MeshOperationStatusFailed || op2Failed.FailureCode != model.CFMeshFailureFetchTokenFailed || op2Failed.FailedStage != model.MeshStageFetchToken || !op2Failed.Retryable {
+		t.Fatalf("expected fetch_token_failed at fetch_token stage, got %+v", op2Failed)
+	}
+	if member2 == nil || member2.CFNodeID != "cf-node-1" {
+		t.Fatalf("expected persisted CFNodeID=cf-node-1 after fetch_token failure, got %+v", member2)
+	}
+
+	// Path 3: Token endpoint recovers -> retry reuses persisted cf-node-1 (createCalls stays 1!) and completes!
+	mockCF.failFetchToken = false
+	op3, err := app.RetryServerMeshActivation(ctx, srvKT.ID, "mesh-admin-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishTask(op3.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
+	op3Install, _ := db.GetMeshOperation(ctx, op3.ID)
+	finishTask(op3Install.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.10"})
+	op3Reg, _ := db.GetMeshOperation(ctx, op3.ID)
+	if op3Reg.Stage != model.MeshStageRegister || op3Reg.CFNodeID != "cf-node-1" || mockCF.createCalls != 1 {
+		t.Fatalf("expected retry to reuse cf-node-1 with createCalls=1, got op=%+v creates=%d", op3Reg, mockCF.createCalls)
+	}
+	finishTask(op3Reg.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionRegister, OK: true, DistroSupported: true, Installed: true, Registered: true, Organization: "obrdx", DeviceID: "dev-kt15"})
+	op3Conn, _ := db.GetMeshOperation(ctx, op3.ID)
+	finishTask(op3Conn.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionConnect, OK: true, DistroSupported: true, Installed: true, Registered: true, Connected: true, Organization: "obrdx", DeviceID: "dev-kt15", MeshIP: "100.96.0.15", InterfaceName: "CloudflareWARP", ClientVersion: "2026.5.10", RouteVerified: true, DNSVerified: true, DefaultRouteIntact: true, ControllerRouteIntact: true, PublicIPv4RouteIntact: true, PublicIPv6RouteIntact: true, ControllerDialOK: true, FailClosedRouteActive: true})
+
+	member3, _ := db.GetServerMeshMember(ctx, srvKT.ID)
+	if member3 == nil || member3.ActivationState != model.MeshActivationActive || !member3.Online || member3.MeshIP != "100.96.0.15" || member3.FailureCode != "" || member3.CFNodeID != "cf-node-1" {
+		t.Fatalf("expected KT-15 active with cleared failure state and single cf-node-1, got %+v", member3)
+	}
+	if mockCF.createCalls != 1 {
+		t.Fatalf("expected total cloud node creates == 1 across full flow, got %d", mockCF.createCalls)
 	}
 }

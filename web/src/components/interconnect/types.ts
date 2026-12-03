@@ -59,6 +59,9 @@ export type ServerMeshMember = {
   last_reported_at?: string
   last_checked_at?: string
   last_error?: string
+  failure_code?: string
+  failed_stage?: string
+  retryable?: boolean
   active_operation_id?: string
   active_operation_stage?: string
   created_at?: string
@@ -87,6 +90,9 @@ export type MeshOperation = {
   steps: MeshOperationStep[]
   attempt_count: number
   last_error?: string
+  failure_code?: string
+  failed_stage?: string
+  retryable?: boolean
   cleanup_state?: string
   created_by?: string
   created_at?: string
@@ -215,5 +221,20 @@ export function meshStageLabel(stage?: string): string {
     case 'completed': return '已完成'
     case 'failed': return '失败'
     default: return stage || '-'
+  }
+}
+
+export function meshFailureLabel(code?: string): string {
+  switch (code) {
+    case 'missing_dependency': return '缺依赖'
+    case 'install_failed': return '安装失败'
+    case 'create_node_failed': return '创建节点失败'
+    case 'fetch_token_failed': return '获取凭据失败'
+    case 'register_failed': return '注册失败'
+    case 'route_verification_failed': return '路由核验失败'
+    case 'conflict': return '客户端冲突'
+    case 'unsupported_system': return '系统不支持'
+    case 'permission_denied': return '权限不足'
+    default: return ''
   }
 }

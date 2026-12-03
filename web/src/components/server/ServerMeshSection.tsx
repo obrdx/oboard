@@ -5,6 +5,7 @@ import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
 import {
   meshActivationLabel,
+  meshFailureLabel,
   meshStageLabel,
   type InterconnectNetwork,
   type MeshOperation,
@@ -126,6 +127,17 @@ export function ServerMeshSection({
 
   const latestOp = operations[0] || null
   const active = member && member.activation_state !== 'inactive'
+  const failureCode = member?.failure_code || (latestOp?.status === 'failed' ? latestOp.failure_code || '' : '')
+  const failedStage = member?.failed_stage || (latestOp?.status === 'failed' ? latestOp.failed_stage || '' : '')
+  const failureLabel = meshFailureLabel(failureCode)
+  const hasFailure = Boolean(member?.last_error || failureCode || latestOp?.status === 'failed')
+  const isRetryable = member?.activation_state === 'disabled'
+    ? true
+    : typeof member?.retryable === 'boolean' && (member.failure_code || member.failed_stage)
+      ? member.retryable
+      : typeof latestOp?.retryable === 'boolean' && latestOp.status === 'failed'
+        ? latestOp.retryable
+        : true
 
   return (
     <div className="setting-group" style={{ marginTop: 12 }}>
@@ -192,13 +204,33 @@ export function ServerMeshSection({
           {member.conflict_reason && (
             <div className="access-note danger"><ShieldAlert size={15} /><span>{member.conflict_reason}</span></div>
           )}
-          {member.last_error && (
-            <div className="access-note danger"><ShieldAlert size={15} /><span>{member.last_error}</span></div>
+          {(member.last_error || failureLabel) && (
+            <div className="access-note danger" style={{ alignItems: 'flex-start' }}>
+              <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {(failureLabel || failedStage) && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {failureLabel && <span className="status-pill danger">{failureLabel}</span>}
+                    {failedStage && <span className="muted" style={{ fontSize: 12 }}>失败步骤：{meshStageLabel(failedStage)}</span>}
+                    <span className={`status-pill ${isRetryable ? 'warning' : 'danger'}`}>
+                      {isRetryable ? '可重试' : '需先人工处理'}
+                    </span>
+                  </div>
+                )}
+                {member.last_error && <span>{member.last_error}</span>}
+              </div>
+            </div>
           )}
 
           {latestOp && (latestOp.status === 'running' || latestOp.status === 'waiting' || latestOp.status === 'failed') && (
             <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 8, background: 'var(--surface-muted, rgba(127,127,127,0.08))' }}>
-              <div><strong>最近操作：</strong>{meshStageLabel(latestOp.stage)} · {latestOp.status}</div>
+              <div>
+                <strong>最近操作：</strong>
+                {meshStageLabel(latestOp.status === 'failed' && latestOp.failed_stage ? latestOp.failed_stage : latestOp.stage)}
+                {latestOp.status === 'failed' && meshFailureLabel(latestOp.failure_code) ? ` · ${meshFailureLabel(latestOp.failure_code)}` : ''}
+                {' · '}
+                {latestOp.status}
+              </div>
               {latestOp.steps?.length > 0 && (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                   {latestOp.steps.map((st, idx) => (
@@ -214,8 +246,13 @@ export function ServerMeshSection({
               <button type="button" className="ghost" disabled={busy === 'check'} onClick={() => void checkStatus()}>
                 {busy === 'check' ? '检测中…' : '检测连接'}
               </button>
-              {(member.activation_state === 'error' || member.activation_state === 'disabled' || latestOp?.status === 'failed') && (
-                <button type="button" disabled={busy === 'retry'} onClick={() => void retry()}>
+              {(member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
+                <button
+                  type="button"
+                  disabled={busy === 'retry' || !isRetryable}
+                  title={!isRetryable ? '当前失败原因需先在主机上处理冲突或系统限制后再重试' : undefined}
+                  onClick={() => void retry()}
+                >
                   {busy === 'retry' ? '重试中…' : member.activation_state === 'disabled' ? '重新激活' : '重试激活'}
                 </button>
               )}
