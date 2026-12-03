@@ -63,6 +63,7 @@ export type ServerMeshMember = {
   failed_stage?: string
   retryable?: boolean
   installer_ready?: boolean
+  peer_verification_state?: 'unverified' | 'verified' | 'failed' | string
   active_operation_id?: string
   active_operation_stage?: string
   created_at?: string
@@ -241,6 +242,15 @@ export function meshFailureLabel(code?: string): string {
     case 'conflict': return '客户端冲突'
     case 'unsupported_system': return '系统不支持'
     case 'permission_denied': return '权限不足'
+    default: return ''
+  }
+}
+
+export function meshPeerVerificationLabel(state?: string): string {
+  switch (state) {
+    case 'verified': return '对端链路已验证'
+    case 'failed': return '对端验证失败'
+    case 'unverified': return '对端待验证'
     default: return ''
   }
 }

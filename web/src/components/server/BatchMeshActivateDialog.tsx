@@ -4,13 +4,16 @@ import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
 import type { Server } from '../proxy-path/types'
-import { meshActivationLabel, type InterconnectNetwork, type ServerMeshMember } from '../interconnect/types'
+import { meshActivationLabel, meshFailureLabel, type InterconnectNetwork, type ServerMeshMember } from '../interconnect/types'
 import '../interconnect/interconnect.css'
 
 type BatchItemResult = {
   server_id: number
   ok: boolean
+  skipped?: boolean
   operation_id?: string
+  failure_code?: string
+  retryable?: boolean
   error?: string
 }
 
@@ -43,6 +46,7 @@ export function BatchMeshActivateDialog({
   const [submitting, setSubmitting] = useState(false)
   const [results, setResults] = useState<BatchItemResult[] | null>(null)
   const [retryingID, setRetryingID] = useState<number>(0)
+  const [retryingFailedBatch, setRetryingFailedBatch] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -114,9 +118,9 @@ export function BatchMeshActivateDialog({
   const retryOne = async (serverID: number) => {
     setRetryingID(serverID)
     try {
-      const res = await client.requestV2(`/interconnect/servers/${serverID}/activate`, {
+      const res = await client.requestV2(`/interconnect/servers/${serverID}/retry`, {
         method: 'POST',
-        body: JSON.stringify({ network_id: networkID }),
+        body: '{}',
       })
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { server_id: serverID, ok: true, operation_id: res?.operation?.id } : item) : prev)
       notify(`服务器 ${serverNameByID[serverID] || serverID} 已重新发起激活`, 'success')
@@ -125,6 +129,34 @@ export function BatchMeshActivateDialog({
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { ...item, ok: false, error: err?.message || '重试失败' } : item) : prev)
     } finally {
       setRetryingID(0)
+    }
+  }
+
+  const retryableFailedIDs = (results || [])
+    .filter(item => !item.ok && item.retryable !== false)
+    .map(item => item.server_id)
+
+  const retryFailedOnly = async () => {
+    if (!networkID || retryableFailedIDs.length === 0 || retryingFailedBatch) return
+    setRetryingFailedBatch(true)
+    try {
+      const res = await client.requestV2('/interconnect/servers/batch-activate', {
+        method: 'POST',
+        body: JSON.stringify({
+          network_id: networkID,
+          server_ids: retryableFailedIDs,
+          retry_failed_only: true,
+        }),
+      })
+      const updatedItems: BatchItemResult[] = Array.isArray(res?.results) ? res.results : []
+      const byID = new Map(updatedItems.map(item => [item.server_id, item]))
+      setResults(prev => prev ? prev.map(item => byID.get(item.server_id) || item) : updatedItems)
+      notify(`已仅重试 ${retryableFailedIDs.length} 台失败节点：成功 ${res?.succeeded || 0} 台，失败 ${res?.failed || 0} 台`, res?.failed ? 'warning' : 'success')
+      onDone?.()
+    } catch (err: any) {
+      notify(err?.message || '重试失败节点失败', 'error')
+    } finally {
+      setRetryingFailedBatch(false)
     }
   }
 
@@ -233,12 +265,23 @@ export function BatchMeshActivateDialog({
                     : <XCircle size={15} className="mesh-result-fail" aria-hidden="true" />}
                   <div>
                     <strong>{serverNameByID[item.server_id] || `服务器 #${item.server_id}`}</strong>
-                    <div className="muted mesh-result-detail">{item.ok ? '已进入持久化激活流程' : item.error}</div>
+                    {!item.ok && meshFailureLabel(item.failure_code) && (
+                      <span className="status-pill danger" style={{ marginLeft: 6 }}>{meshFailureLabel(item.failure_code)}</span>
+                    )}
+                    <div className="muted mesh-result-detail">
+                      {item.ok ? (item.skipped ? '已激活或激活中，已跳过' : '已进入持久化激活流程') : item.error}
+                    </div>
                   </div>
                 </div>
                 {!item.ok && (
-                  <button type="button" className="ghost" disabled={retryingID === item.server_id} onClick={() => void retryOne(item.server_id)}>
-                    {retryingID === item.server_id ? '重试中…' : '重试'}
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={retryingID === item.server_id || retryingFailedBatch || item.retryable === false}
+                    title={item.retryable === false ? '该失败需先人工处理后再试' : undefined}
+                    onClick={() => void retryOne(item.server_id)}
+                  >
+                    {retryingID === item.server_id ? '重试中…' : item.retryable === false ? '需人工处理' : '重试'}
                   </button>
                 )}
               </div>
@@ -248,8 +291,8 @@ export function BatchMeshActivateDialog({
       </div>
 
       <footer className="dialog-actions">
-        <button type="button" className="ghost" onClick={close} disabled={submitting}>关闭</button>
-        {!results && (
+        <button type="button" className="ghost" onClick={close} disabled={submitting || retryingFailedBatch}>关闭</button>
+        {!results ? (
           <button
             type="button"
             disabled={submitting || !networkID || selectedIDs.length === 0}
@@ -257,7 +300,15 @@ export function BatchMeshActivateDialog({
           >
             {submitting ? '提交中…' : `开始激活（${selectedIDs.length} 台）`}
           </button>
-        )}
+        ) : retryableFailedIDs.length > 0 ? (
+          <button
+            type="button"
+            disabled={retryingFailedBatch || retryingID !== 0}
+            onClick={() => void retryFailedOnly()}
+          >
+            {retryingFailedBatch ? '正在重试失败节点…' : `仅重试失败节点（${retryableFailedIDs.length} 台）`}
+          </button>
+        ) : null}
       </footer>
     </MotionDialogPanel>
   )

@@ -95,3 +95,74 @@ it('marks servers lacking cf_mesh_installer_v1 as pending upgrade and disables s
   expect(checkboxes[0].disabled).toBe(false)
   expect(checkboxes[1].disabled).toBe(true)
 })
+
+it('retries only retryable failed nodes after a partial batch activation failure', async () => {
+  const calls: Array<{ path: string; body?: any }> = []
+  const client = {
+    requestV2: vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+      calls.push({ path, body: init?.body ? JSON.parse(init.body) : undefined })
+      if (path === '/interconnect/servers') {
+        return {
+          networks: [{ id: 1, name: '主网络', organization: 'my-org' }],
+          members: [],
+          server_installer_ready: { 1: true, 2: true, 3: true },
+        }
+      }
+      if (path === '/interconnect/servers/batch-activate' && init?.body) {
+        const req = JSON.parse(init.body)
+        if (!req.retry_failed_only) {
+          return {
+            succeeded: 1,
+            failed: 2,
+            results: [
+              { server_id: 1, ok: true, operation_id: 'mop_1' },
+              { server_id: 2, ok: false, failure_code: 'apt_busy', retryable: true, error: 'APT 锁忙' },
+              { server_id: 3, ok: false, failure_code: 'apt_signature_failed', retryable: false, error: '签名失败' },
+            ],
+          }
+        }
+        return {
+          succeeded: 1,
+          failed: 0,
+          results: [{ server_id: 2, ok: true, operation_id: 'mop_2_retry' }],
+        }
+      }
+      return {}
+    }),
+  }
+  const servers = [
+    { id: 1, name: 'Node-OK', status: 'online' },
+    { id: 2, name: 'Node-Busy', status: 'online' },
+    { id: 3, name: 'Node-SigFail', status: 'online' },
+  ] as Server[]
+
+  await act(async () => {
+    root.render(
+      <BatchMeshActivateDialog
+        servers={servers}
+        client={client}
+        notify={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+  })
+
+  const selectAll = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('全选未激活服务器'))
+  await act(async () => { selectAll?.click() })
+  const submit = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('开始激活'))
+  await act(async () => { submit?.click() })
+
+  expect(document.body.textContent).toContain('APT 锁忙')
+  expect(document.body.textContent).toContain('签名校验失败')
+
+  const retryFailedBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('仅重试失败节点（1 台）'))
+  expect(retryFailedBtn).not.toBeUndefined()
+  await act(async () => { retryFailedBtn?.click() })
+
+  const retryCall = calls.filter(c => c.path === '/interconnect/servers/batch-activate')[1]
+  expect(retryCall?.body).toEqual({
+    network_id: 1,
+    server_ids: [2],
+    retry_failed_only: true,
+  })
+})

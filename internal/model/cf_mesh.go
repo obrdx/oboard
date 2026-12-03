@@ -170,11 +170,12 @@ type ServerMeshMember struct {
 	LastReportedAt       *time.Time `json:"last_reported_at,omitempty"`
 	LastCheckedAt        *time.Time `json:"last_checked_at,omitempty"`
 	LastError            string     `json:"last_error,omitempty"`
-	FailureCode          string     `json:"failure_code,omitempty"`
-	FailedStage          string     `json:"failed_stage,omitempty"`
-	Retryable            bool       `json:"retryable"`
-	InstallerReady       bool       `json:"installer_ready"`
-	ActiveOperationID    string     `json:"active_operation_id,omitempty"`
+	FailureCode           string     `json:"failure_code,omitempty"`
+	FailedStage           string     `json:"failed_stage,omitempty"`
+	Retryable             bool       `json:"retryable"`
+	InstallerReady        bool       `json:"installer_ready"`
+	PeerVerificationState string     `json:"peer_verification_state,omitempty"`
+	ActiveOperationID     string     `json:"active_operation_id,omitempty"`
 	ActiveOperationStage string     `json:"active_operation_stage,omitempty"`
 	CreatedAt            time.Time  `json:"created_at"`
 	UpdatedAt            time.Time  `json:"updated_at"`

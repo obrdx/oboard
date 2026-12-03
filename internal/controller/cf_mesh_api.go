@@ -35,8 +35,9 @@ type serverMeshActivateInput struct {
 }
 
 type serverMeshBatchActivateInput struct {
-	NetworkID int64   `json:"network_id"`
-	ServerIDs []int64 `json:"server_ids"`
+	NetworkID       int64   `json:"network_id"`
+	ServerIDs       []int64 `json:"server_ids"`
+	RetryFailedOnly bool    `json:"retry_failed_only,omitempty"`
 }
 
 type serverMeshActionInput struct {
@@ -154,6 +155,28 @@ func (s *Server) interconnectNetworksOverview(ctx context.Context) (map[string]a
 	}, nil
 }
 
+func computeServerPeerVerificationState(serverID int64, activationState string, probes []model.MeshLinkProbe) string {
+	if activationState != model.MeshActivationActive {
+		return ""
+	}
+	hasFailed := false
+	for _, p := range probes {
+		if p.SourceServerID != serverID && p.TargetServerID != serverID {
+			continue
+		}
+		if p.Status == "ok" {
+			return "verified"
+		}
+		if p.Status == "failed" {
+			hasFailed = true
+		}
+	}
+	if hasFailed {
+		return "failed"
+	}
+	return "unverified"
+}
+
 func (s *Server) interconnectServersOverview(ctx context.Context, p application.Principal) (map[string]any, error) {
 	data, err := s.store.FullRoutingConfigData(ctx)
 	if err != nil {
@@ -193,6 +216,7 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		}
 		m.ReferenceCount = refCounts[m.ServerID]
 		m.InstallerReady = installerReadyByServer[m.ServerID]
+		m.PeerVerificationState = computeServerPeerVerificationState(m.ServerID, m.ActivationState, probes)
 		if op, ok := activeOpByServer[m.ServerID]; ok {
 			m.ActiveOperationID = op.ID
 			m.ActiveOperationStage = op.Stage
@@ -229,9 +253,11 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 	if err != nil {
 		return nil, err
 	}
+	probes, _ := s.store.ListLatestMeshLinkProbes(ctx)
 	if member != nil {
 		member.ReferenceCount = len(refs)
 		member.InstallerReady = installerReady
+		member.PeerVerificationState = computeServerPeerVerificationState(serverID, member.ActivationState, probes)
 		for _, op := range ops {
 			if op.Status == model.MeshOperationStatusRunning || op.Status == model.MeshOperationStatusWaiting || op.Status == model.MeshOperationStatusPending {
 				member.ActiveOperationID = op.ID
@@ -507,30 +533,89 @@ func (s *Server) registerInterconnectOperations() {
 		type itemResult struct {
 			ServerID    int64                `json:"server_id"`
 			OK          bool                 `json:"ok"`
+			Skipped     bool                 `json:"skipped,omitempty"`
 			OperationID string               `json:"operation_id,omitempty"`
 			Operation   *model.MeshOperation `json:"operation,omitempty"`
+			FailureCode string               `json:"failure_code,omitempty"`
+			Retryable   bool                 `json:"retryable"`
 			Error       string               `json:"error,omitempty"`
 		}
 		results := make([]itemResult, 0, len(in.ServerIDs))
 		succeeded := 0
 		failed := 0
+		skipped := 0
 		seen := map[int64]bool{}
 		for _, sid := range in.ServerIDs {
 			if seen[sid] {
 				continue
 			}
 			seen[sid] = true
-			op, err := s.StartServerMeshActivation(ctx, sid, in.NetworkID, p.Name)
+			if in.RetryFailedOnly {
+				existing, _ := s.store.GetServerMeshMember(ctx, sid)
+				if existing != nil && (existing.ActivationState == model.MeshActivationActive || existing.ActivationState == model.MeshActivationActivating) {
+					skipped++
+					results = append(results, itemResult{
+						ServerID: sid,
+						OK:       true,
+						Skipped:  true,
+					})
+					continue
+				}
+				if existing != nil && existing.ActivationState == model.MeshActivationError && existing.FailureCode != "" && !existing.Retryable {
+					failed++
+					results = append(results, itemResult{
+						ServerID:    sid,
+						OK:          false,
+						FailureCode: existing.FailureCode,
+						Retryable:   false,
+						Error:       firstNonEmptyString(existing.LastError, "该失败项不支持自动批量重试，请先人工处理"),
+					})
+					continue
+				}
+			}
+			var (
+				op  model.MeshOperation
+				err error
+			)
+			if in.RetryFailedOnly {
+				if existing, _ := s.store.GetServerMeshMember(ctx, sid); existing != nil && existing.NetworkID == in.NetworkID {
+					op, err = s.RetryServerMeshActivation(ctx, sid, p.Name)
+				} else {
+					op, err = s.StartServerMeshActivation(ctx, sid, in.NetworkID, p.Name)
+				}
+			} else {
+				op, err = s.StartServerMeshActivation(ctx, sid, in.NetworkID, p.Name)
+			}
 			if err != nil {
 				failed++
-				results = append(results, itemResult{ServerID: sid, OK: false, Error: err.Error()})
+				failCode := ""
+				retryable := true
+				if strings.Contains(err.Error(), "安装组件待升级") {
+					failCode = model.CFMeshFailureInstallerUnavailable
+					retryable = false
+				} else if strings.Contains(err.Error(), "唯一匹配") {
+					failCode = model.CFMeshFailureCreateNodeAmbiguous
+					retryable = false
+				}
+				results = append(results, itemResult{
+					ServerID:    sid,
+					OK:          false,
+					FailureCode: failCode,
+					Retryable:   retryable,
+					Error:       err.Error(),
+				})
 			} else {
 				succeeded++
 				opCopy := op
-				results = append(results, itemResult{ServerID: sid, OK: true, OperationID: op.ID, Operation: &opCopy})
+				results = append(results, itemResult{
+					ServerID:    sid,
+					OK:          true,
+					OperationID: op.ID,
+					Operation:   &opCopy,
+				})
 			}
 		}
-		return map[string]any{"results": results, "succeeded": succeeded, "failed": failed}, nil
+		return map[string]any{"results": results, "succeeded": succeeded, "failed": failed, "skipped": skipped}, nil
 	})
 
 	// 7. servers.mesh.retry

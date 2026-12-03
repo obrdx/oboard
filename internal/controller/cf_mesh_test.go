@@ -15,17 +15,19 @@ import (
 )
 
 type mockCloudflareMeshAPI struct {
-	mu                sync.Mutex
-	offrampEnabled    bool
-	conflictProfile   bool
-	failDeleteNode    bool
-	failFetchToken    bool
-	createdNodes      map[string]cfWarpConnector
-	createCalls       int
-	deleteCalls       int
-	devicePolicies    []cfDevicePolicy
-	gatewayRules      []cfGatewayRule
-	connectorTokenSeq int
+	mu                     sync.Mutex
+	offrampEnabled         bool
+	conflictProfile        bool
+	failDeleteNode         bool
+	failFetchToken         bool
+	timeoutCreateNode      bool
+	timeoutCreateCommits   bool
+	createdNodes           map[string]cfWarpConnector
+	createCalls            int
+	deleteCalls            int
+	devicePolicies         []cfDevicePolicy
+	gatewayRules           []cfGatewayRule
+	connectorTokenSeq      int
 }
 
 func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.Server) {
@@ -107,6 +109,13 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 			m.createCalls++
 			id := fmt.Sprintf("cf-node-%d", m.createCalls)
 			node := cfWarpConnector{ID: id, Name: req["name"], Status: "inactive"}
+			if m.timeoutCreateNode {
+				if m.timeoutCreateCommits {
+					m.createdNodes[id] = node
+				}
+				fail(504, "gateway timeout while creating warp connector")
+				return
+			}
 			m.createdNodes[id] = node
 			ok(node)
 		case strings.Contains(path, "/warp_connector/") && strings.HasSuffix(path, "/token") && r.Method == http.MethodGet:
@@ -463,20 +472,17 @@ func TestCFMeshDebian13MissingDependencyAndSplitTokenRetry(t *testing.T) {
 		t.Fatalf("expected persisted CFNodeID=cf-node-1 after fetch_token failure, got %+v", member2)
 	}
 
-	// Path 3: Token endpoint recovers -> retry reuses persisted cf-node-1 (createCalls stays 1!) and completes!
+	// Path 3: Token endpoint recovers -> retry ONLY re-fetches token for persisted cf-node-1
+	// (skips env_check/install_client/create_node, createCalls stays 1!) and completes!
 	mockCF.failFetchToken = false
 	op3, err := app.RetryServerMeshActivation(ctx, srvKT.ID, "mesh-admin-2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	finishTask(op3.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
-	op3Install, _ := db.GetMeshOperation(ctx, op3.ID)
-	finishTask(op3Install.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.10"})
-	op3Reg, _ := db.GetMeshOperation(ctx, op3.ID)
-	if op3Reg.Stage != model.MeshStageRegister || op3Reg.CFNodeID != "cf-node-1" || mockCF.createCalls != 1 {
-		t.Fatalf("expected retry to reuse cf-node-1 with createCalls=1, got op=%+v creates=%d", op3Reg, mockCF.createCalls)
+	if op3.Stage != model.MeshStageRegister || op3.CFNodeID != "cf-node-1" || mockCF.createCalls != 1 || op3.AgentTaskID == 0 {
+		t.Fatalf("expected fetch_token retry to jump straight to register reusing cf-node-1 with createCalls=1, got op=%+v creates=%d", op3, mockCF.createCalls)
 	}
-	finishTask(op3Reg.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionRegister, OK: true, DistroSupported: true, Installed: true, Registered: true, Organization: "obrdx", DeviceID: "dev-kt15"})
+	finishTask(op3.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionRegister, OK: true, DistroSupported: true, Installed: true, Registered: true, Organization: "obrdx", DeviceID: "dev-kt15"})
 	op3Conn, _ := db.GetMeshOperation(ctx, op3.ID)
 	finishTask(op3Conn.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op3.ID, Action: model.CFMeshActionConnect, OK: true, DistroSupported: true, Installed: true, Registered: true, Connected: true, Organization: "obrdx", DeviceID: "dev-kt15", MeshIP: "100.96.0.15", InterfaceName: "CloudflareWARP", ClientVersion: "2026.5.10", RouteVerified: true, DNSVerified: true, DefaultRouteIntact: true, ControllerRouteIntact: true, PublicIPv4RouteIntact: true, PublicIPv6RouteIntact: true, ControllerDialOK: true, FailClosedRouteActive: true})
 
@@ -486,6 +492,15 @@ func TestCFMeshDebian13MissingDependencyAndSplitTokenRetry(t *testing.T) {
 	}
 	if mockCF.createCalls != 1 {
 		t.Fatalf("expected total cloud node creates == 1 across full flow, got %d", mockCF.createCalls)
+	}
+	// Verify management route healthy vs peer_verification_state=unverified separation!
+	detail3, err := app.interconnectServerDetail(ctx, srvKT.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailMember3, _ := detail3["member"].(*model.ServerMeshMember)
+	if detailMember3 == nil || detailMember3.PeerVerificationState != "unverified" {
+		t.Fatalf("expected peer_verification_state=unverified before peer probe, got %+v", detailMember3)
 	}
 }
 
@@ -547,5 +562,148 @@ func TestCFMeshBlocksActivationUntilInstallerCapabilityReported(t *testing.T) {
 	ops, _ := db.ListMeshOperations(ctx, srvLegacy.ID, 10)
 	if len(ops) != 0 {
 		t.Fatalf("expected 0 mesh operations dispatched when installer capability missing, got %+v", ops)
+	}
+}
+
+func TestCFMeshPR3ConcurrencyTimeoutReconcileAndBatchRetryFailedOnly(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "mesh-master-secret", "")
+	mockCF, cfSrv := newMockCloudflareMeshAPI(t)
+	app.cfMeshAPIBase = cfSrv.URL
+
+	admin := &model.User{Username: "mesh-admin-pr3", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "88888888-8888-4888-8888-888888888888", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	applyAutomationChangeset(t, app, p, "mesh-net-pr3", automation.OperationRequest{
+		Capability: "interconnect.networks.create",
+		Input: json.RawMessage(`{
+			"name":"主网络",
+			"account_id":"acc-pr3",
+			"organization":"obrdx",
+			"api_token":"cf-secret-token",
+			"mesh_cidr":"100.96.0.0/12",
+			"managed_scope":{"manage_device_profile":true,"manage_connectivity":true,"manage_gateway_proxy":true,"manage_gateway_policy":true,"tos_accepted":true}
+		}`),
+	})
+	nets, _ := db.ListInterconnectNetworks(ctx)
+	netID := nets[0].ID
+
+	caps := []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.KernelCapabilityMeshOutboundProbe}
+	srv1 := &model.Server{Name: "srv-1", AgentID: "agent-1", AgentTokenHash: "h1", EntryAddress: "198.51.100.1", PublicIPv4: "198.51.100.1", Status: model.ServerOnline, KernelCapabilities: caps}
+	srv2 := &model.Server{Name: "srv-2", AgentID: "agent-2", AgentTokenHash: "h2", EntryAddress: "198.51.100.2", PublicIPv4: "198.51.100.2", Status: model.ServerOnline, KernelCapabilities: caps}
+	srv3 := &model.Server{Name: "srv-3", AgentID: "agent-3", AgentTokenHash: "h3", EntryAddress: "198.51.100.3", PublicIPv4: "198.51.100.3", Status: model.ServerOnline, KernelCapabilities: caps}
+	for _, sv := range []*model.Server{srv1, srv2, srv3} {
+		if err := db.CreateServer(ctx, sv); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	finishTask := func(taskID int64, status string, res model.CFMeshManageTaskResult) {
+		t.Helper()
+		task, err := db.GetTask(ctx, taskID)
+		if err != nil || task == nil {
+			t.Fatalf("get task %d: %v", taskID, err)
+		}
+		raw, _ := json.Marshal(res)
+		_ = db.CompleteTask(ctx, taskID, status, string(raw))
+		app.handleCFMeshTaskResult(ctx, *task, status, string(raw))
+	}
+
+	// 1. Single active activation per (network_id, server_id)
+	op1, err := app.StartServerMeshActivation(ctx, srv1.ID, netID, "mesh-admin-pr3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, dupErr := app.StartServerMeshActivation(ctx, srv1.ID, netID, "mesh-admin-pr3"); dupErr == nil || !strings.Contains(dupErr.Error(), "进行中") {
+		t.Fatalf("expected concurrent activation rejected, got err=%v", dupErr)
+	}
+
+	// 2. Create timeout without committed node -> create_node_reconcile_required;
+	// retry reconciles only, finds 0 matches -> stops with create_node_ambiguous and NEVER creates a second time!
+	mockCF.timeoutCreateNode = true
+	mockCF.timeoutCreateCommits = false
+	finishTask(op1.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op1.ID, Action: model.CFMeshActionEnvCheck, OK: true, DistroSupported: true})
+	op1Install, _ := db.GetMeshOperation(ctx, op1.ID)
+	finishTask(op1Install.AgentTaskID, "succeeded", model.CFMeshManageTaskResult{OperationID: op1.ID, Action: model.CFMeshActionInstall, OK: true, DistroSupported: true, Installed: true, ClientVersion: "2026.5.10"})
+
+	op1Failed, _ := db.GetMeshOperation(ctx, op1.ID)
+	if op1Failed.FailureCode != model.CFMeshFailureCreateNodeUncertain || !op1Failed.Retryable || mockCF.createCalls != 1 {
+		t.Fatalf("expected create_node_reconcile_required with 1 create call, got op=%+v creates=%d", op1Failed, mockCF.createCalls)
+	}
+	op1Reconcile, err := app.RetryServerMeshActivation(ctx, srv1.ID, "mesh-admin-pr3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op1Reconcile.Status != model.MeshOperationStatusFailed || op1Reconcile.FailureCode != model.CFMeshFailureCreateNodeAmbiguous || op1Reconcile.Retryable {
+		t.Fatalf("expected reconcile-only with 0 matches to stop as create_node_ambiguous non-retryable, got %+v", op1Reconcile)
+	}
+	if mockCF.createCalls != 1 {
+		t.Fatalf("reconcile-only MUST NOT call POST /warp_connector again, got createCalls=%d", mockCF.createCalls)
+	}
+
+	// 3. Batch retry_failed_only: srv1 active (skipped), srv2 retryable apt_busy (retried), srv3 non-retryable apt_signature_failed (blocked)
+	nowTime := time.Now().UTC()
+	_, _ = db.UpsertServerMeshMember(ctx, model.ServerMeshMember{
+		ServerID: srv1.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationActive,
+		CFNodeID: "cf-node-ready", MeshIP: "100.96.0.1", ConnectionState: model.MeshConnectionConnected, RouteVerified: true, LastReportedAt: &nowTime,
+	})
+	_, _ = db.UpsertServerMeshMember(ctx, model.ServerMeshMember{
+		ServerID: srv2.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationError,
+		FailureCode: model.CFMeshFailureAptBusy, FailedStage: model.MeshStageInstall, Retryable: true, LastError: "apt lock busy",
+	})
+	_, _ = db.UpsertServerMeshMember(ctx, model.ServerMeshMember{
+		ServerID: srv3.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationError,
+		FailureCode: model.CFMeshFailureAptSignatureFailed, FailedStage: model.MeshStageInstall, Retryable: false, LastError: "signature verification failed",
+	})
+
+	batchInput := json.RawMessage(fmt.Sprintf(`{"network_id":%d,"server_ids":[%d,%d,%d],"retry_failed_only":true}`, netID, srv1.ID, srv2.ID, srv3.ID))
+	cs, err := app.automation.Create(ctx, p, automation.CreateRequest{
+		IdempotencyKey: "batch-retry-failed-only",
+		Operations:     []automation.OperationRequest{{Capability: "servers.mesh.batch_activate", Input: batchInput}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.automation.Validate(ctx, p, cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := app.automation.Approve(ctx, p, cs.ID, "ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := approved
+	if applied.Status != model.ChangesetSucceeded {
+		applied, err = app.automation.Apply(ctx, p, cs.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(applied.Operations) != 1 {
+		t.Fatalf("expected 1 applied operation, got %+v", applied.Operations)
+	}
+	rawRes := []byte(applied.Operations[0].Result)
+	var parsed struct {
+		Succeeded int `json:"succeeded"`
+		Failed    int `json:"failed"`
+		Skipped   int `json:"skipped"`
+		Results   []struct {
+			ServerID    int64  `json:"server_id"`
+			OK          bool   `json:"ok"`
+			Skipped     bool   `json:"skipped"`
+			FailureCode string `json:"failure_code"`
+			Retryable   bool   `json:"retryable"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(rawRes, &parsed); err != nil {
+		t.Fatalf("unmarshal batch result %q: %v", string(rawRes), err)
+	}
+	if parsed.Skipped != 1 || parsed.Succeeded != 1 || parsed.Failed != 1 {
+		t.Fatalf("expected skipped=1 succeeded=1 failed=1, got %+v (raw=%s)", parsed, string(rawRes))
+	}
+	if !parsed.Results[0].Skipped || !parsed.Results[1].OK || parsed.Results[2].OK || parsed.Results[2].FailureCode != model.CFMeshFailureAptSignatureFailed || parsed.Results[2].Retryable {
+		t.Fatalf("unexpected per-server batch retry results: %+v", parsed.Results)
 	}
 }

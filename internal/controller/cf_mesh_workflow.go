@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -247,7 +248,56 @@ func appendOpStep(op *model.MeshOperation, stage, status, message, errMsg string
 	op.Steps = append(op.Steps, step)
 }
 
+var (
+	errCFMeshCreateNodeUncertain = errors.New("创建云端节点超时或状态未知，待对账")
+	errCFMeshCreateNodeAmbiguous = errors.New("云端节点对账未找到唯一匹配，已停止自动创建")
+)
+
+func opStepHasStatus(op model.MeshOperation, stage, status string) bool {
+	for _, st := range op.Steps {
+		if st.Stage == stage && st.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
+func isUncertainCloudCreateError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, hint := range []string{"timeout", "deadline exceeded", "eof", "connection reset", "http 502", "http 503", "http 504", "http 524"} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networkID int64, actor string) (model.MeshOperation, error) {
+	return s.startServerMeshActivation(ctx, serverID, networkID, actor, false)
+}
+
+func (s *Server) RetryServerMeshActivation(ctx context.Context, serverID int64, actor string) (model.MeshOperation, error) {
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if member == nil || member.NetworkID == 0 {
+		return model.MeshOperation{}, errors.New("该服务器尚未选择互联网络，请先执行激活")
+	}
+	return s.startServerMeshActivation(ctx, serverID, member.NetworkID, actor, true)
+}
+
+func (s *Server) startServerMeshActivation(ctx context.Context, serverID, networkID int64, actor string, retryMode bool) (model.MeshOperation, error) {
 	s.cfMeshMu.Lock()
 	defer s.cfMeshMu.Unlock()
 
@@ -260,17 +310,17 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 	if err != nil {
 		return model.MeshOperation{}, err
 	}
-	net, err := s.store.GetInterconnectNetwork(ctx, networkID)
+	netCfg, err := s.store.GetInterconnectNetwork(ctx, networkID)
 	if err != nil {
 		return model.MeshOperation{}, err
 	}
-	if net == nil {
+	if netCfg == nil {
 		return model.MeshOperation{}, errors.New("互联网络不存在")
 	}
-	if !net.TokenConfigured {
+	if !netCfg.TokenConfigured {
 		return model.MeshOperation{}, errors.New("互联网络尚未配置专用 Cloudflare API Token")
 	}
-	if !net.ManagedScope.TOSAccepted {
+	if !netCfg.ManagedScope.TOSAccepted {
 		return model.MeshOperation{}, errors.New("请先在互联网络配置中确认 Cloudflare 官方客户端条款")
 	}
 	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) {
@@ -278,6 +328,13 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 	}
 	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller) {
 		return model.MeshOperation{}, errors.New("安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 安装服务")
+	}
+
+	// Enforce single in-progress activation per (network_id, server_id).
+	if activeOp, err := s.store.GetActiveMeshActivation(ctx, networkID, serverID); err != nil {
+		return model.MeshOperation{}, err
+	} else if activeOp != nil {
+		return model.MeshOperation{}, fmt.Errorf("该服务器在此互联网络中已有进行中的激活任务（%s，阶段：%s），请等待完成后再操作", activeOp.ID, activeOp.Stage)
 	}
 
 	existing, err := s.store.GetServerMeshMember(ctx, serverID)
@@ -288,10 +345,16 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 	if existing != nil && existing.NetworkID != 0 && existing.NetworkID != networkID && existing.ActivationState != model.MeshActivationInactive {
 		return model.MeshOperation{}, fmt.Errorf("服务器已加入其他互联网络（ID=%d），第一版不支持同机多组织注册，请先移除原注册", existing.NetworkID)
 	}
+	if retryMode && existing != nil && existing.FailureCode == model.CFMeshFailureCreateNodeAmbiguous {
+		return model.MeshOperation{}, errors.New("上次创建节点超时后对账未找到唯一匹配节点，已停止自动重试；请在 Cloudflare 核对节点状态后再重新激活")
+	}
 
 	gen := int64(1)
 	cfNodeID := ""
 	cfNodeName := cfMeshServerNodeName(serverID, networkID)
+	initialStage := model.MeshStageEnvCheck
+	cleanupState := ""
+	initialSteps := []model.MeshOperationStep{}
 	if existing != nil {
 		gen = existing.ConfigGeneration + 1
 		if existing.NetworkID == networkID && existing.CFNodeID != "" {
@@ -299,6 +362,28 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 		}
 		if existing.CFNodeName != "" {
 			cfNodeName = existing.CFNodeName
+		}
+		if retryMode && existing.NetworkID == networkID {
+			switch {
+			case existing.FailureCode == model.CFMeshFailureFetchTokenFailed && cfNodeID != "":
+				// Token fetch failed after cloud node was persisted: ONLY re-fetch token!
+				initialStage = model.MeshStageFetchToken
+				nowStr := time.Now().UTC().Format(time.RFC3339)
+				initialSteps = []model.MeshOperationStep{
+					{Stage: model.MeshStageEnvCheck, Status: "skipped", Message: "已通过环境检查，直接重试获取节点凭据", StartedAt: nowStr, CompletedAt: nowStr},
+					{Stage: model.MeshStageInstall, Status: "skipped", Message: "客户端已就绪，跳过重复安装", StartedAt: nowStr, CompletedAt: nowStr},
+					{Stage: model.MeshStageCreateNode, Status: "skipped", Message: "复用已持久化节点 " + cfNodeID, StartedAt: nowStr, CompletedAt: nowStr},
+				}
+			case existing.FailureCode == model.CFMeshFailureCreateNodeUncertain:
+				// Create timed out with uncertain outcome: reconcile ONLY, never create blindly!
+				initialStage = model.MeshStageCreateNode
+				cleanupState = "reconcile_only"
+				nowStr := time.Now().UTC().Format(time.RFC3339)
+				initialSteps = []model.MeshOperationStep{
+					{Stage: model.MeshStageEnvCheck, Status: "skipped", Message: "已通过环境检查，执行云端节点对账", StartedAt: nowStr, CompletedAt: nowStr},
+					{Stage: model.MeshStageInstall, Status: "skipped", Message: "客户端已就绪，跳过重复安装", StartedAt: nowStr, CompletedAt: nowStr},
+				}
+			}
 		}
 	}
 
@@ -337,12 +422,13 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 		Kind:         model.MeshOperationKindActivate,
 		NetworkID:    networkID,
 		ServerID:     serverID,
-		Stage:        model.MeshStageEnvCheck,
+		Stage:        initialStage,
 		Status:       model.MeshOperationStatusRunning,
 		CFNodeID:     cfNodeID,
+		CleanupState: cleanupState,
 		AttemptCount: 1,
 		CreatedBy:    actor,
-		Steps:        []model.MeshOperationStep{},
+		Steps:        initialSteps,
 	}
 	if srv.Status != model.ServerOnline {
 		op.Stage = model.MeshStageWaitingAgent
@@ -364,17 +450,6 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 		return *latest, nil
 	}
 	return saved, nil
-}
-
-func (s *Server) RetryServerMeshActivation(ctx context.Context, serverID int64, actor string) (model.MeshOperation, error) {
-	member, err := s.store.GetServerMeshMember(ctx, serverID)
-	if err != nil {
-		return model.MeshOperation{}, err
-	}
-	if member == nil || member.NetworkID == 0 {
-		return model.MeshOperation{}, errors.New("该服务器尚未选择互联网络，请先执行激活")
-	}
-	return s.StartServerMeshActivation(ctx, serverID, member.NetworkID, actor)
 }
 
 func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOperation) {
@@ -439,7 +514,18 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 		s.publishRealtime("servers")
 
 	case model.MeshStageCreateNode:
-		appendOpStep(&op, model.MeshStageCreateNode, "running", "正在核对或创建 Cloudflare Mesh 独立节点", "")
+		reconcileOnly := op.CleanupState == "reconcile_only"
+		if !reconcileOnly && !opStepHasStatus(op, model.MeshStageInstall, "succeeded") {
+			errMsg := "客户端尚未完成安装与校验，拒绝提前创建云端节点"
+			appendOpStep(&op, model.MeshStageCreateNode, "failed", "", errMsg)
+			s.failMeshOperation(ctx, op, errMsg, model.CFMeshFailureInstallFailed, model.MeshStageInstall, true)
+			return
+		}
+		stepMsg := "正在核对或创建 Cloudflare Mesh 独立节点"
+		if reconcileOnly {
+			stepMsg = "上次创建超时，正在仅对账 Cloudflare 云端节点（不重复创建）"
+		}
+		appendOpStep(&op, model.MeshStageCreateNode, "running", stepMsg, "")
 		_, _ = s.store.UpsertMeshOperation(ctx, op)
 		client, err := s.cfMeshClientForNetwork(*net)
 		if err != nil {
@@ -447,15 +533,26 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 			s.failMeshOperation(ctx, op, err.Error(), model.CFMeshFailureCreateNodeFailed, model.MeshStageCreateNode, true)
 			return
 		}
-		nodeID, _, err := s.ensureCFMeshCloudNode(ctx, client, *net, op.ServerID, op.CFNodeID)
+		nodeID, _, err := s.ensureCFMeshCloudNode(ctx, client, *net, op.ServerID, op.CFNodeID, reconcileOnly)
 		if err != nil {
 			appendOpStep(&op, model.MeshStageCreateNode, "failed", "", err.Error())
-			s.failMeshOperation(ctx, op, "创建或核对 CF Mesh 节点失败: "+err.Error(), model.CFMeshFailureCreateNodeFailed, model.MeshStageCreateNode, true)
+			code := model.CFMeshFailureCreateNodeFailed
+			retryable := true
+			switch {
+			case errors.Is(err, errCFMeshCreateNodeAmbiguous):
+				code = model.CFMeshFailureCreateNodeAmbiguous
+				retryable = false
+			case errors.Is(err, errCFMeshCreateNodeUncertain):
+				code = model.CFMeshFailureCreateNodeUncertain
+				retryable = true
+			}
+			s.failMeshOperation(ctx, op, err.Error(), code, model.MeshStageCreateNode, retryable)
 			return
 		}
 		// Persist node ID immediately BEFORE entering the separate fetch_token
 		// stage so any token fetch failure retries against the exact same node.
 		op.CFNodeID = nodeID
+		op.CleanupState = ""
 		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
 			member.CFNodeID = nodeID
 			member.CFNodeName = cfMeshServerNodeName(op.ServerID, net.ID)
@@ -547,28 +644,65 @@ func (s *Server) dispatchRegisterTask(ctx context.Context, op model.MeshOperatio
 	s.publishRealtime("servers")
 }
 
-func (s *Server) ensureCFMeshCloudNode(ctx context.Context, client *cloudflareMeshClient, net model.InterconnectNetwork, serverID int64, existingNodeID string) (string, bool, error) {
+func (s *Server) ensureCFMeshCloudNode(ctx context.Context, client *cloudflareMeshClient, netCfg model.InterconnectNetwork, serverID int64, existingNodeID string, reconcileOnly bool) (string, bool, error) {
 	if strings.TrimSpace(existingNodeID) != "" {
-		if node, err := client.getWarpConnector(ctx, net.AccountID, existingNodeID); err == nil && node != nil && node.ID != "" && node.DeletedAt == "" {
+		if node, err := client.getWarpConnector(ctx, netCfg.AccountID, existingNodeID); err == nil && node != nil && node.ID != "" && node.DeletedAt == "" {
 			return node.ID, false, nil
 		}
 	}
 	// Reconcile by deterministic node name before creating a new one so API
 	// timeouts or Controller restarts never produce duplicate CF nodes.
-	nodeName := cfMeshServerNodeName(serverID, net.ID)
-	if list, err := client.listWarpConnectors(ctx, net.AccountID); err == nil {
+	nodeName := cfMeshServerNodeName(serverID, netCfg.ID)
+	findUnique := func() (string, int, error) {
+		list, err := client.listWarpConnectors(ctx, netCfg.AccountID)
+		if err != nil {
+			return "", 0, err
+		}
+		var matches []string
 		for _, item := range list {
 			if strings.EqualFold(strings.TrimSpace(item.Name), nodeName) && item.ID != "" && item.DeletedAt == "" {
-				return item.ID, false, nil
+				matches = append(matches, item.ID)
 			}
 		}
+		if len(matches) == 1 {
+			return matches[0], 1, nil
+		}
+		return "", len(matches), nil
 	}
-	created, err := client.createWarpConnector(ctx, net.AccountID, nodeName)
+
+	matchID, matchCount, listErr := findUnique()
+	if listErr != nil {
+		return "", false, fmt.Errorf("%w: 核对 Cloudflare 现有节点列表失败: %v", errCFMeshCreateNodeUncertain, listErr)
+	}
+	if matchCount == 1 {
+		return matchID, false, nil
+	}
+	if matchCount > 1 {
+		return "", false, fmt.Errorf("%w: Cloudflare 存在 %d 个同名节点（%s），请先清理重复节点", errCFMeshCreateNodeAmbiguous, matchCount, nodeName)
+	}
+	if reconcileOnly {
+		return "", false, fmt.Errorf("%w: 上次创建超时后对账未找到唯一匹配节点（%s），已停止自动创建", errCFMeshCreateNodeAmbiguous, nodeName)
+	}
+
+	created, err := client.createWarpConnector(ctx, netCfg.AccountID, nodeName)
 	if err != nil {
-		return "", false, err
+		// Reconcile immediately after a failed create in case Cloudflare
+		// committed the node before the response was lost.
+		if recID, recCount, recErr := findUnique(); recErr == nil {
+			if recCount == 1 {
+				return recID, false, nil
+			}
+			if recCount > 1 {
+				return "", false, fmt.Errorf("%w: 创建异常后对账发现 %d 个同名节点（%s）", errCFMeshCreateNodeAmbiguous, recCount, nodeName)
+			}
+		}
+		if isUncertainCloudCreateError(err) {
+			return "", false, fmt.Errorf("%w: 创建 CF Mesh 节点超时或响应未知（%v），重试将仅执行云端对账而不重复创建", errCFMeshCreateNodeUncertain, err)
+		}
+		return "", false, fmt.Errorf("创建 CF Mesh 节点失败: %w", err)
 	}
 	if strings.TrimSpace(created.ID) == "" {
-		return "", false, errors.New("cloudflare API returned empty warp connector ID")
+		return "", false, fmt.Errorf("%w: cloudflare API 返回空节点 ID", errCFMeshCreateNodeUncertain)
 	}
 	return created.ID, true, nil
 }

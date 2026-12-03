@@ -6,6 +6,7 @@ import { Select } from '../ui/select'
 import {
   meshActivationLabel,
   meshFailureLabel,
+  meshPeerVerificationLabel,
   meshStageLabel,
   type InterconnectNetwork,
   type MeshOperation,
@@ -167,6 +168,11 @@ export function ServerMeshSection({
           {active && member?.route_verified && (
             <span className="status-pill ok">限定路由正常</span>
           )}
+          {active && member?.peer_verification_state && (
+            <span className={`status-pill ${member.peer_verification_state === 'verified' ? 'ok' : member.peer_verification_state === 'failed' ? 'danger' : 'warning'}`}>
+              {meshPeerVerificationLabel(member.peer_verification_state)}
+            </span>
+          )}
         </div>
         <button type="button" className="ghost" style={{ padding: '4px 8px', fontSize: 12 }} onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={12} aria-hidden="true" />刷新
@@ -215,6 +221,12 @@ export function ServerMeshSection({
             <div><span className="muted">引用连接：</span><strong>{references.length} 条</strong></div>
           </div>
 
+          {member.activation_state === 'active' && member.online && member.peer_verification_state === 'unverified' && (
+            <div className="access-note warning">
+              <AlertTriangle size={15} />
+              <span>本机管理路由与公网出口核验通过，对端链式协议尚未验证；现有代理路径未切换。请在第二台节点就绪后在拓扑连接上执行协议探测。</span>
+            </div>
+          )}
           {member.unsupported_reason && (
             <div className="access-note warning"><AlertTriangle size={15} /><span>{member.unsupported_reason}</span></div>
           )}

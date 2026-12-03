@@ -332,6 +332,18 @@ func (s *Store) ListActiveMeshOperations(ctx context.Context) ([]model.MeshOpera
 	return out, rows.Err()
 }
 
+func (s *Store) GetActiveMeshActivation(ctx context.Context, networkID, serverID int64) (*model.MeshOperation, error) {
+	row := s.db.QueryRowContext(ctx, `select id,kind,network_id,server_id,target_server_id,stage,status,cf_node_id,agent_task_id,steps_json,attempt_count,last_error,failure_code,failed_stage,retryable,cleanup_state,created_by,created_at,updated_at,coalesce(completed_at,'') from mesh_operations where kind='activate' and network_id=? and server_id=? and status in ('pending','running','waiting') order by created_at desc limit 1`, networkID, serverID)
+	item, err := scanMeshOperation(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
 func scanMeshOperation(scanner interface{ Scan(...any) error }) (model.MeshOperation, error) {
 	var op model.MeshOperation
 	var retryable int

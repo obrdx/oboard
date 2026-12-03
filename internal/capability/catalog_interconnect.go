@@ -141,8 +141,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 		}),
 		adminWrite(Descriptor{
 			Name:                "servers.mesh.batch_activate",
-			Description:         "批量激活多台服务器的 CF Mesh，每台服务器独立记录结果，部分失败不影响已成功服务器",
-			InputSchema:         schemaObject(map[string]any{"network_id": id, "server_ids": map[string]any{"type": "array", "items": id, "minItems": 1, "maxLength": 100}}, "network_id", "server_ids"),
+			Description:         "批量激活多台服务器的 CF Mesh，每台服务器独立记录结果，部分失败不影响已成功服务器；支持 retry_failed_only 仅重试失败节点",
+			InputSchema:         schemaObject(map[string]any{"network_id": id, "server_ids": map[string]any{"type": "array", "items": id, "minItems": 1, "maxLength": 100}, "retry_failed_only": boolean}, "network_id", "server_ids"),
 			OutputSchema:        object,
 			ResolveResourceRefs: serverRefsFromIDs,
 		}),
