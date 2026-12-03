@@ -32,6 +32,7 @@ func (s *Server) registerAPIV1Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/global-probes/", s.apiAuth(s.apiGlobalProbes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/probe-ddns", s.apiAuth(s.apiProbeDDNS, model.RoleOperator))
 	mux.HandleFunc("/api/v1/vpngate", s.apiAuth(s.apiVPNGate, model.RoleOperator))
+	mux.HandleFunc("/api/v1/interconnect/", s.apiAuth(s.apiInterconnect, model.RoleOperator))
 	mux.HandleFunc("/api/v1/ip-data/providers", s.apiAuth(s.apiIPData, model.RoleOperator))
 	mux.HandleFunc("/api/v1/ip-data/lookup", s.apiAuth(s.apiIPData, model.RoleOperator))
 	mux.HandleFunc("/api/v1/vpngate/catalog", s.apiAuth(s.apiVPNGate, model.RoleOperator))

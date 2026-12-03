@@ -258,7 +258,7 @@ export function TransportDialog({
     setSaving(true)
     setSaveError('')
     try {
-      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily })
+      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily, interconnect: mode === 'singbox' ? existing.interconnect : undefined })
       await onSubmit({
         transport_mode: mode,
         processing_role: false,
@@ -400,10 +400,13 @@ export function buildProxyPathReuseRequest(input: {
   return request
 }
 
-function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily }) {
-  const config: Record<string, string | number> = {}
+function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily; interconnect?: any }) {
+  const config: Record<string, any> = {}
   if (input.addressFamily !== 'auto') config.address_family = input.addressFamily
   if (input.mode === 'port_forward') return JSON.stringify(config)
+  if (input.mode === 'singbox' && input.interconnect && typeof input.interconnect === 'object' && input.interconnect.type === 'cloudflare_mesh' && Number(input.interconnect.network_id) > 0) {
+    config.interconnect = { type: 'cloudflare_mesh', network_id: Number(input.interconnect.network_id) }
+  }
   if (input.targetKind === 'generated') {
     config.chain_protocol = input.chainProtocol
     if (input.chainProtocol === 'shadowsocks') config.chain_method = input.chainMethod

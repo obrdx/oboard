@@ -110,6 +110,15 @@ func (s *Store) RewrapEncryptedSecrets(ctx context.Context, sourceSecret, target
 	if err := rewrapColumn(ctx, tx, `select id,signing_secret_encrypted from subscription_relays where signing_secret_encrypted<>''`, `update subscription_relays set signing_secret_encrypted=?,updated_at=? where id=?`, sourceSecret, targetSecret, "subscription-relay-signing-secret"); err != nil {
 		return err
 	}
+	if err := rewrapColumn(ctx, tx, `select id,token_encrypted from interconnect_networks where token_encrypted<>''`, `update interconnect_networks set token_encrypted=?,updated_at=? where id=?`, sourceSecret, targetSecret, "interconnect-network-token"); err != nil {
+		return err
+	}
+	// After restoring a database snapshot, require fresh host identity
+	// verification from each Agent before treating cloned Mesh registrations as
+	// verified/online.
+	if _, err := tx.ExecContext(ctx, `update server_mesh_members set connection_state=?,route_verified=0,dns_verified=0,last_reported_at=null,updated_at=? where activation_state<>?`, model.MeshConnectionUnknown, now(), model.MeshActivationInactive); err != nil {
+		return err
+	}
 	if err := rewrapPluginSecrets(ctx, tx, sourceSecret, targetSecret); err != nil {
 		return err
 	}

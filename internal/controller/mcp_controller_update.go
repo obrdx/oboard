@@ -32,6 +32,8 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 		return s.queryIPData(ctx, principal, capabilityName, input)
 	case "vpngate.overview", "vpngate.catalog.list":
 		return s.queryVPNGate(ctx, principal, capabilityName, input)
+	case "interconnect.networks.list", "servers.mesh.list", "servers.mesh.get", "interconnect.operations.list", "proxy_paths.steps.interconnect.preflight":
+		return s.queryInterconnect(ctx, principal, capabilityName, input)
 	case "device_retirement.read":
 		return s.queryDeviceRetirement(ctx, principal, input)
 	case "audit.policy.get":

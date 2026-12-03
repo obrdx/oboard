@@ -143,6 +143,9 @@ type Server struct {
 	trustedProxyEnvironmentCIDRs  []string
 	allowedOrigins                map[string]bool
 	dnsEndpoints                  dnsProviderEndpoints
+	cfMeshAPIBase                 string
+	cfMeshMu                      sync.Mutex
+	cfMeshWake                    chan struct{}
 	dnsDDNSMu                     sync.Mutex
 	dnsDDNSNext                   map[int64]time.Time
 	acmeCommand                   string
@@ -371,7 +374,7 @@ func New(store *store.Store, sessionSecret, staticDir, basePath string, logs *ob
 	if pollerID == "" {
 		pollerID = fmt.Sprintf("controller-%d", time.Now().UnixNano())
 	}
-	s := &Server{store: store, sessionSecret: sessionSecret, staticDir: staticDir, basePath: basePath, application: application.NewService(store), capabilities: catalog, automation: automation.NewService(store, catalog), auditIntel: auditIntel, auditReviews: auditreview.New(store, auditIntel, sessionSecret), aiModelDiscoveries: newAIModelDiscoveryQueue(), aiModelDiscoveryTimeout: aiModelDiscoveryTimeout, aiTests: newAITaskQueue[airpc.AITestRequest, aiTestResult](), aiTestTimeout: aiTestTimeout, apiInFlight: map[string]int{}, allowedOrigins: parseAllowedOrigins(os.Getenv("OBOARD_CORS_ORIGINS")), dnsEndpoints: defaultDNSProviderEndpoints(), acmeCommand: acmeCommand, acmeHome: acmeHome, logs: logs, realtime: newRealtimeBroker(), activeProbes: map[int64]bool{}, agentConnectionCount: map[int64]int{}, notificationWake: make(chan struct{}, 1), periodicLogNext: map[string]time.Time{}, controllerNTPQuery: queryControllerNTP, notificationSender: sendNotification, telegramAPI: telegramBotHTTP, telegramPollerID: pollerID, certificateIssues: map[int64]bool{}, controllerUpdater: controllerupdate.NewClient(socketPath), geoIPStatus: model.GeoDatabaseStatus{Provider: "ip2region", Error: "IP 归属库不可用"}, subscriptionRelayNonces: map[string]time.Time{}, tasks: newTaskNotifier(), taskRecoveryScanMin: defaultTaskRecoveryScanMin, taskRecoveryScanMax: defaultTaskRecoveryScanMax, configurationWake: make(chan struct{}, 1), configurationDelay: defaultConfigurationReconcileDelay, agentCallbackRate: newMemoryRateLimiter(), agentAuthFailures: newMemoryRateLimiter(), unknownAgents: newTTLCache(), agentAuthBans: newTTLCache(), agentDiagnosticRate: newMemoryRateLimiter(), accessWorkersWake: make(chan struct{}, 1), accessDeadlineWake: make(chan struct{}, 1), authorizationSyncWake: make(chan struct{}, 1), authorizationSyncInFlight: map[int64]bool{}, accessSyncDatabaseSem: make(chan struct{}, accessSyncDatabaseConcurrency), runtimeUsersSyncWake: make(chan struct{}, 1), runtimeUsersSyncInFlight: map[int64]bool{}, planReconcileWake: make(chan struct{}, 1), nodeRefreshSem: make(chan struct{}, 4), nodeRefreshUsers: map[int64]bool{}, backupJobs: make(chan controllerBackupJob, 4)}
+	s := &Server{store: store, sessionSecret: sessionSecret, staticDir: staticDir, basePath: basePath, application: application.NewService(store), capabilities: catalog, automation: automation.NewService(store, catalog), auditIntel: auditIntel, auditReviews: auditreview.New(store, auditIntel, sessionSecret), aiModelDiscoveries: newAIModelDiscoveryQueue(), aiModelDiscoveryTimeout: aiModelDiscoveryTimeout, aiTests: newAITaskQueue[airpc.AITestRequest, aiTestResult](), aiTestTimeout: aiTestTimeout, apiInFlight: map[string]int{}, allowedOrigins: parseAllowedOrigins(os.Getenv("OBOARD_CORS_ORIGINS")), dnsEndpoints: defaultDNSProviderEndpoints(), cfMeshWake: make(chan struct{}, 1), acmeCommand: acmeCommand, acmeHome: acmeHome, logs: logs, realtime: newRealtimeBroker(), activeProbes: map[int64]bool{}, agentConnectionCount: map[int64]int{}, notificationWake: make(chan struct{}, 1), periodicLogNext: map[string]time.Time{}, controllerNTPQuery: queryControllerNTP, notificationSender: sendNotification, telegramAPI: telegramBotHTTP, telegramPollerID: pollerID, certificateIssues: map[int64]bool{}, controllerUpdater: controllerupdate.NewClient(socketPath), geoIPStatus: model.GeoDatabaseStatus{Provider: "ip2region", Error: "IP 归属库不可用"}, subscriptionRelayNonces: map[string]time.Time{}, tasks: newTaskNotifier(), taskRecoveryScanMin: defaultTaskRecoveryScanMin, taskRecoveryScanMax: defaultTaskRecoveryScanMax, configurationWake: make(chan struct{}, 1), configurationDelay: defaultConfigurationReconcileDelay, agentCallbackRate: newMemoryRateLimiter(), agentAuthFailures: newMemoryRateLimiter(), unknownAgents: newTTLCache(), agentAuthBans: newTTLCache(), agentDiagnosticRate: newMemoryRateLimiter(), accessWorkersWake: make(chan struct{}, 1), accessDeadlineWake: make(chan struct{}, 1), authorizationSyncWake: make(chan struct{}, 1), authorizationSyncInFlight: map[int64]bool{}, accessSyncDatabaseSem: make(chan struct{}, accessSyncDatabaseConcurrency), runtimeUsersSyncWake: make(chan struct{}, 1), runtimeUsersSyncInFlight: map[int64]bool{}, planReconcileWake: make(chan struct{}, 1), nodeRefreshSem: make(chan struct{}, 4), nodeRefreshUsers: map[int64]bool{}, backupJobs: make(chan controllerBackupJob, 4)}
 	s.subscriptionPublications = newSubscriptionPublicationCache()
 	s.auditRisk = newAuditRiskQueue(s.evaluateConnectionAuditRisks)
 	s.oauthRefreshGrace = oauthRefreshReplayGrace
@@ -2796,6 +2799,13 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil && roleAllows(role, model.RoleAdmin) {
 			err = addSettings()
 		}
+		if err == nil {
+			if overview, meshErr := s.interconnectServersOverview(ctx, application.Principal{Role: role, Scopes: []string{"*"}}); meshErr == nil {
+				out["interconnect_networks"] = overview["networks"]
+				out["server_mesh_members"] = overview["members"]
+				out["mesh_link_probes"] = overview["probes"]
+			}
+		}
 	case "proxy-paths":
 		if err = require(model.RoleOperator); err == nil {
 			err = addProxy()
@@ -2823,6 +2833,13 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 				out["vpngate_pools"] = s.vpngateCanvasPools(pools, states)
 				return nil
 			})
+		}
+		if err == nil {
+			if overview, meshErr := s.interconnectServersOverview(ctx, application.Principal{Role: role, Scopes: []string{"*"}}); meshErr == nil {
+				out["interconnect_networks"] = overview["networks"]
+				out["server_mesh_members"] = overview["members"]
+				out["mesh_link_probes"] = overview["probes"]
+			}
 		}
 	case "inbounds":
 		if err = require(model.RoleOperator); err == nil {
@@ -4906,7 +4923,7 @@ func (s *Server) deleteServerRecord(ctx context.Context, id int64, actorID *int6
 		return http.StatusInternalServerError, err
 	}
 	var cleanup serverDeletionPayload
-	if json.Unmarshal([]byte(deletion.Payload), &cleanup) == nil && len(cleanup.DNSRecords) == 0 {
+	if json.Unmarshal([]byte(deletion.Payload), &cleanup) == nil && len(cleanup.DNSRecords) == 0 && len(cleanup.MeshNodes) == 0 {
 		if err := s.completeServerDeletion(ctx, deletion); err != nil {
 			s.releaseServerDeletionInBackground(deletion)
 		}
@@ -5764,6 +5781,7 @@ func sanitizeTasksForRole(items []model.AgentTask, role model.Role) []model.Agen
 }
 
 func sanitizeTaskForRole(task model.AgentTask, role model.Role) model.AgentTask {
+	task.PayloadJSON = scrubCFMeshTaskPayloadJSON(task.PayloadJSON)
 	if roleAllows(role, model.RoleAdmin) {
 		task.PayloadJSON = scrubManagedTunnelSecretsJSON(task.PayloadJSON)
 		task.ResultJSON = scrubManagedTunnelSecretsJSON(task.ResultJSON)
@@ -11468,16 +11486,33 @@ func (s *Server) normalizeProxyPathStepConfig(ctx context.Context, path *model.P
 		}
 		switch v.TransportMode {
 		case model.ProxyPathTransportTunnel:
+			if ic, err := core.ValidateStepInterconnectConfig(cfg); err != nil {
+				return err
+			} else if ic != nil {
+				return errors.New("当前连接方式暂不支持 CF Mesh")
+			}
 			if err := normalizeProxyPathTunnelConfig(v, cfg); err != nil {
 				return err
 			}
 		case model.ProxyPathTransportPortForward:
+			if ic, err := core.ValidateStepInterconnectConfig(cfg); err != nil {
+				return err
+			} else if ic != nil {
+				return errors.New("当前连接方式暂不支持 CF Mesh")
+			}
 			if err := normalizeProxyPathForwardConfig(v, cfg); err != nil {
 				return err
 			}
 		default:
+			ic, icErr := core.ValidateStepInterconnectConfig(cfg)
+			if icErr != nil {
+				return icErr
+			}
 			if v.InboundID != nil && *v.InboundID != 0 {
 				managed := map[string]any{}
+				if ic != nil {
+					managed["interconnect"] = ic
+				}
 				if path != nil && path.Kind == model.ProxyPathKindFamilyBranch {
 					if err := mergeFamilyBranchBindFields(managed, cfg); err != nil {
 						return err
@@ -11490,6 +11525,17 @@ func (s *Server) normalizeProxyPathStepConfig(ctx context.Context, path *model.P
 				v.ConfigJSON = string(encoded)
 			} else if err := normalizeProxyPathChainConfig(v, cfg); err != nil {
 				return err
+			} else if ic != nil {
+				var managed map[string]any
+				if err := json.Unmarshal([]byte(v.ConfigJSON), &managed); err != nil {
+					return err
+				}
+				managed["interconnect"] = ic
+				encoded, err := json.Marshal(managed)
+				if err != nil {
+					return err
+				}
+				v.ConfigJSON = string(encoded)
 			}
 			if path != nil && path.Kind == model.ProxyPathKindFamilyBranch && (v.InboundID == nil || *v.InboundID == 0) {
 				var managed map[string]any
@@ -14925,7 +14971,7 @@ func (s *Server) generateServerCoreConfigInner(ctx context.Context, server model
 	var runtimeUsers *core.RuntimeUserPackage
 	config, err := core.GenerateServerConfigWithOptions(server, inbounds, data.Outbounds, dnsState, data.Users, core.ConfigOptions{
 		RoutingRules: data.RoutingRules, RoutingRuleSets: data.RoutingRuleSets, ExternalOutbounds: data.ExternalOutbounds, ProxyPaths: data.ProxyPaths, ProxyPathSteps: data.ProxyPathSteps,
-		Servers: data.Servers, Inbounds: inbounds, WARPProfiles: data.WARPProfiles, InboundUsers: bindings, ProxyPathUsers: pathBindings,
+		Servers: data.Servers, Inbounds: inbounds, WARPProfiles: data.WARPProfiles, InterconnectNetworks: data.InterconnectNetworks, ServerMeshMembers: data.ServerMeshMembers, InboundUsers: bindings, ProxyPathUsers: pathBindings,
 		UserPolicies: userPolicies, TrafficPolicies: trafficPolicies,
 		PortLedger:          ledger,
 		RuntimeUsersOut:     &runtimeUsers,
@@ -16073,6 +16119,7 @@ func (s *Server) processAgentSocketMessage(ctx context.Context, server *model.Se
 				s.recordAuthorizationApplied(ctx, server, h.AppliedAuthorization)
 				s.recordUsersApplied(ctx, server, h.AppliedUsers)
 				s.recordVPNGateHealth(ctx, server.ID, h.VPNGatePools)
+				s.recordCFMeshHealth(ctx, server, h.CFMesh)
 				s.syncLanes.recordProbe(server.ID, h.AppliedLatencyProbe)
 				s.completeAgentUpdateAfterReconnect(ctx, server.ID, h.AgentBuild)
 				if result.AgentUpdateRetryReset {
@@ -16086,6 +16133,7 @@ func (s *Server) processAgentSocketMessage(ctx context.Context, server *model.Se
 			if err == nil && result.StatusChanged && result.OldStatus == model.ServerOffline && result.NewStatus == model.ServerOnline {
 				log.Printf("server %d(%s) recovered and is online again", server.ID, safeLogField(server.Name))
 				s.handleServerRecovered(ctx, server.ID)
+				s.wakeCFMeshWorker()
 			}
 		}
 	}
@@ -16464,6 +16512,9 @@ func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
 	s.wakeAccessWorkers()
 	log.Printf("task result server=%d(%s) id=%d type=%s status=%s duration_ms=%d", task.ServerID, safeLogField(server.Name), task.ID, task.Type, req.Status, time.Since(task.CreatedAt.UTC()).Milliseconds())
 	defer s.publishRealtime(realtimeResourcesForTask(task.Type)...)
+	if task.Type == model.AgentTaskTypeCFMeshManage || task.Type == model.AgentTaskTypeProbeMeshLink {
+		s.handleCFMeshTaskResult(r.Context(), *task, req.Status, req.ResultJSON)
+	}
 	if task.Type == model.AgentTaskTypeApplyCoreConfig {
 		if err := s.store.CompleteDNSBenchmarkApplyTask(r.Context(), task.ID, req.Status == "succeeded", req.ResultJSON); err != nil {
 			fail(w, err, 500)

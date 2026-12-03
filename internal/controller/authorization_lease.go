@@ -48,6 +48,7 @@ func proxyScopeKey(c model.ProxyCredential) credentialScopeKey {
 
 func credentialOptions(data store.FullRoutingConfig, snap *core.EffectiveAccessSnapshot) core.ConfigOptions {
 	return core.ConfigOptions{Servers: data.Servers, Inbounds: data.Inbounds, ProxyPaths: data.ProxyPaths, ProxyPathSteps: data.ProxyPathSteps,
+		InterconnectNetworks: data.InterconnectNetworks, ServerMeshMembers: data.ServerMeshMembers,
 		InboundUsers: snap.InboundUserBindings(), ProxyPathUsers: snap.ProxyPathUserBindings(), AccessSnapshot: snap}
 }
 

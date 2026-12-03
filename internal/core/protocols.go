@@ -87,10 +87,12 @@ type ConfigOptions struct {
 	ExternalOutbounds []model.ExternalOutbound
 	ProxyPaths        []model.ProxyPath
 	ProxyPathSteps    []model.ProxyPathStep
-	Servers           []model.Server
-	Inbounds          []model.Inbound
-	WARPProfiles      []model.WARPProfile
-	InboundUsers      []model.InboundUser
+	Servers              []model.Server
+	Inbounds             []model.Inbound
+	WARPProfiles         []model.WARPProfile
+	InterconnectNetworks []model.InterconnectNetwork
+	ServerMeshMembers    []model.ServerMeshMember
+	InboundUsers         []model.InboundUser
 	ProxyPathUsers    []model.ProxyPathUser
 	// AccessSnapshot, when non-nil, is the plan authorization source. It
 	// replaces InboundUsers/ProxyPathUsers as the user-node relation for this
@@ -656,7 +658,7 @@ func buildServerConfig(server model.Server, inbounds []model.Inbound, outbounds 
 	// the internal inbound builder, the outbound/rule builder, and the family
 	// split builder. Two independent derivations could pick different ports for
 	// the same hop, and each rebuild re-walked the whole topology.
-	topology, err := buildProxyPathTopology(opts.ProxyPaths, opts.ProxyPathSteps, opts.Servers, opts.Inbounds, opts.PortLedger)
+	topology, err := buildProxyPathTopology(opts.ProxyPaths, opts.ProxyPathSteps, opts.Servers, opts.Inbounds, opts.PortLedger, opts.ServerMeshMembers)
 	if err != nil {
 		return SingBoxConfig{}, err
 	}
@@ -1038,10 +1040,13 @@ func buildProxyPathInternalInbounds(server model.Server, opts ConfigOptions, use
 		}
 	}
 	sort.SliceStable(serviceKeys, func(i, j int) bool {
-		if serviceKeys[i].Protocol == serviceKeys[j].Protocol {
-			return serviceKeys[i].Profile < serviceKeys[j].Profile
+		if serviceKeys[i].InterconnectScope == serviceKeys[j].InterconnectScope {
+			if serviceKeys[i].Protocol == serviceKeys[j].Protocol {
+				return serviceKeys[i].Profile < serviceKeys[j].Profile
+			}
+			return serviceKeys[i].Protocol < serviceKeys[j].Protocol
 		}
-		return serviceKeys[i].Protocol < serviceKeys[j].Protocol
+		return serviceKeys[i].InterconnectScope < serviceKeys[j].InterconnectScope
 	})
 	stepsByPath := map[int64][]model.ProxyPathStep{}
 	for _, step := range opts.ProxyPathSteps {
@@ -1324,7 +1329,7 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 				continue
 			}
 			stepTag := proxyPathStepTag(path.ID, step.Position)
-			item, err := proxyPathStepOutbound(path, step, server, serverByID, inboundByID, externalByID, users, stepTag, chainServices, opts.PortLedger)
+			item, err := proxyPathStepOutbound(path, step, server, serverByID, inboundByID, externalByID, users, stepTag, chainServices, opts.PortLedger, opts.ServerMeshMembers)
 			if err != nil {
 				return nil, nil, fmt.Errorf("proxy path %s step %d: %w", path.Name, step.Position, err)
 			}
@@ -1617,7 +1622,7 @@ func proxyPathInternalPort(server model.Server, pathID int64, position int, list
 	return proxyPathAvailablePort(server, pathID*97, position*17, start, end, listenIP, inboundByID)
 }
 
-func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourceServer model.Server, serverByID map[int64]model.Server, inboundByID map[int64]model.Inbound, externalByID map[int64]model.ExternalOutbound, users []model.User, outboundTag string, services map[proxyPathChainServiceKey]*proxyPathChainService, ledger *ProxyPathPortLedger) (map[string]any, error) {
+func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourceServer model.Server, serverByID map[int64]model.Server, inboundByID map[int64]model.Inbound, externalByID map[int64]model.ExternalOutbound, users []model.User, outboundTag string, services map[proxyPathChainServiceKey]*proxyPathChainService, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) (map[string]any, error) {
 	switch step.NodeType {
 	case model.ProxyPathStepImported:
 		if step.ExternalOutboundID == nil || *step.ExternalOutboundID == 0 {
@@ -1671,9 +1676,35 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 		if !ok {
 			return nil, fmt.Errorf("target server not found")
 		}
-		address, resolverStrategy, err := resolveProxyPathStepDial(sourceServer, targetServer, &inbound, ProxyPathStepAddressFamily(step))
-		if err != nil {
-			return nil, err
+		var address string
+		var resolverStrategy string
+		var sourceMeshMember model.ServerMeshMember
+		useCFMesh := false
+		if ic, hasIC := ParseStepInterconnect(step.ConfigJSON); hasIC && ic.Type == model.InterconnectProviderCloudflareMesh {
+			var members map[int64]model.ServerMeshMember
+			if len(meshMembersOpt) > 0 {
+				members = meshMemberMap(meshMembersOpt[0])
+			}
+			srcMember, err := resolveVerifiedMeshIP(members, sourceServer.ID, ic.NetworkID)
+			if err != nil {
+				return nil, markInvalidDesiredState(fmt.Errorf("CF Mesh 源端不可用: %w", err))
+			}
+			dstMember, err := resolveVerifiedMeshIP(members, targetServer.ID, ic.NetworkID)
+			if err != nil {
+				return nil, markInvalidDesiredState(fmt.Errorf("CF Mesh 目标端不可用: %w", err))
+			}
+			if step.InboundID != nil && *step.InboundID != 0 && !InboundAcceptsMeshIP(inbound, targetServer, dstMember.MeshIP) {
+				return nil, markInvalidDesiredState(fmt.Errorf("复用入口 %s 的监听范围不接受目标 Mesh 地址 %s，且不会自动扩大公网监听范围", inbound.Name, dstMember.MeshIP))
+			}
+			address = strings.TrimSpace(dstMember.MeshIP)
+			sourceMeshMember = srcMember
+			useCFMesh = true
+		} else {
+			var err error
+			address, resolverStrategy, err = resolveProxyPathStepDial(sourceServer, targetServer, &inbound, ProxyPathStepAddressFamily(step))
+			if err != nil {
+				return nil, err
+			}
 		}
 		targetServer.EntryAddress = address
 		user := proxyPathLinkUser(path, inbound)
@@ -1694,7 +1725,16 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 			}
 		}
 		item["tag"] = outboundTag
-		if resolverStrategy != "" {
+		if useCFMesh {
+			// Fail-closed: pin outbound to the server's verified Mesh IP and
+			// interface so CF Mesh outages fail instead of leaking to public routes.
+			if srcIP := strings.TrimSpace(sourceMeshMember.MeshIP); srcIP != "" {
+				item["inet4_bind_address"] = srcIP
+			}
+			if iface := strings.TrimSpace(sourceMeshMember.MeshInterface); iface != "" {
+				item["bind_interface"] = iface
+			}
+		} else if resolverStrategy != "" {
 			resolver := domainResolverMap(item["domain_resolver"])
 			resolver["strategy"] = resolverStrategy
 			item["domain_resolver"] = resolver
@@ -2551,7 +2591,7 @@ func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path 
 	}
 	baseTag := proxyPathStepTag(path.ID, first.Position)
 	if !outboundTagExists(pathOutbounds, baseTag) {
-		item, err := proxyPathStepOutbound(path, first, server, serverByID, inboundByID, externalByID, nil, baseTag, chainServices, opts.PortLedger)
+		item, err := proxyPathStepOutbound(path, first, server, serverByID, inboundByID, externalByID, nil, baseTag, chainServices, opts.PortLedger, opts.ServerMeshMembers)
 		if err != nil {
 			return "", nil, nil, err
 		}

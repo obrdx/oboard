@@ -181,6 +181,11 @@ import { SearchableCombobox } from './components/ui/SearchableCombobox'
 import { NetworkInterfacePicker } from './components/NetworkInterfacePicker'
 const AgentSettingsPanel = lazySurface(() => import('./components/AgentSettingsPanel').then(module => ({ default: module.AgentSettingsPanel })))
 const IPDataSettings = lazySurface(() => import('./components/settings/IPDataSettings').then(module => ({ default: module.IPDataSettings })))
+const InterconnectSettingsPanel = lazySurface(() => import('./components/settings/InterconnectSettingsPanel').then(module => ({ default: module.InterconnectSettingsPanel })))
+import { ServerMeshSection } from './components/server/ServerMeshSection'
+import { BatchMeshActivateDialog } from './components/server/BatchMeshActivateDialog'
+import { EdgeMeshMenuItem } from './components/proxy-path/EdgeMeshMenuItem'
+import { parseStepInterconnect, type InterconnectNetwork, type MeshLinkProbe, type ServerMeshMember } from './components/interconnect/types'
 const ProxyDSCPSettings = lazySurface(() => import('./components/settings/ProxyDSCPSettings').then(module => ({ default: module.ProxyDSCPSettings })))
 const RemoteAccessSettings = lazySurface(() => import('./components/remote-access/RemoteAccessSettings').then(module => ({ default: module.RemoteAccessSettings })))
 import { RemoteAccessStatus } from './components/remote-access/RemoteAccessStatus'
@@ -3337,6 +3342,7 @@ const settingsCategories: Array<{ key: SettingsCategory; label: string; icon: an
   ] },
   { key: 'nodes', label: '节点', icon: ServerCog, sections: [
     { key: 'general', label: '通用' },
+    { key: 'interconnect', label: '互联网络' },
     { key: 'presets', label: '节点预设' },
     { key: 'certificates', label: '证书' },
     { key: 'ip-data', label: 'IP 与路由数据' },
@@ -3749,6 +3755,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
           <ProxyDSCPSettings data={data} client={client} load={load} notify={notify} />
         </section>
       </>}
+      {showing('nodes', 'interconnect') && <InterconnectSettingsPanel client={client} notify={notify} confirm={dialogs.confirm} />}
       {showing('nodes', 'presets') && <NodePresetsPanel data={data} client={client} load={load} notify={notify} />}
       {showing('nodes', 'certificates') && <CertificateSettings data={data} client={client} load={load} notify={notify} />}
       {showing('nodes', 'ip-data') && <section id="settings-panel-ip-data" className="settings-card"><IPDataSettings client={client} notify={notify} /></section>}
@@ -6451,6 +6458,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   const [deleteServerBusy, setDeleteServerBusy] = useState(false)
   const [deleteServerError, setDeleteServerError] = useState('')
   const [uninstallingServerIDs, setUninstallingServerIDs] = useState<Set<number>>(() => new Set())
+  const [batchMeshOpen, setBatchMeshOpen] = useState(false)
+  const [editServerInitialTab, setEditServerInitialTab] = useState<ServerSettingsTab | undefined>(undefined)
 
   // URL panel state sync: /servers?server=12&panel=network&tab=diagnostics
   const syncURLPanel = (serverId: number | null, panel: string | null, tab: string | null) => {
@@ -6478,14 +6487,18 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       if(!target) return
       if(panel==='about') setAboutServer(target)
       else if(panel==='basic') setBasicServer(target)
+      else if(panel==='settings') {
+        setEditServerInitialTab((tab as ServerSettingsTab) || 'network')
+        setEditServer(target)
+      }
       else if(panel==='network') setNetworkServer({ server: target, tab: (tab as any) || 'overview' })
       else if(panel==='system') setSystemServer({ server: target, tab: (tab as any) || 'overview' })
       else if(panel==='tasks') setTasksServer(target)
       else if(panel==='terminal') setTerminalWorkspace({ serverId: target.id })
     } catch {}
-    // only on mount
+    // react when servers load so deep-links from topology open cleanly
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [data.servers?.length])
 
   useEffect(() => {
     const incoming = (data.servers || []) as Server[]
@@ -7173,6 +7186,17 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
             <SquareTerminal size={15} aria-hidden="true" />
             <span className="fleet-tool-label">终端</span>
           </button>
+          <button
+            type="button"
+            className="ghost fleet-tool-button"
+            disabled={servers.length === 0}
+            onClick={() => setBatchMeshOpen(true)}
+            aria-label="批量激活 CF Mesh"
+            title="批量激活服务器的 CF Mesh 互联"
+          >
+            <Network size={15} aria-hidden="true" />
+            <span className="fleet-tool-label">CF Mesh</span>
+          </button>
           {agentUpdateButton}
           <button type="button" className="fleet-add" onClick={() => { setDraft(defaultServerDraft(creationDefaults)); setCreateOpen(true) }}>
             <Plus size={15} aria-hidden="true" />
@@ -7203,7 +7227,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
           />
         </div>}
     <AnimatePresence>{createOpen && <ServerCreateDialog draft={draft} setDraft={setDraft} onCancel={() => setCreateOpen(false)} onSubmit={createServer} servers={data.servers || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
-    <AnimatePresence>{editServer && <ServerEditDialog server={editServer} client={client} notify={notify} role={role} onCancel={() => setEditServer(null)} onSubmit={updateServer} servers={data.servers || []} credentials={data.dns_credentials || []} inbounds={data.inbounds || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
+    <AnimatePresence>{editServer && <ServerEditDialog server={editServer} initialTab={editServerInitialTab} client={client} notify={notify} role={role} onCancel={() => { setEditServer(null); setEditServerInitialTab(undefined) }} onSubmit={updateServer} servers={data.servers || []} credentials={data.dns_credentials || []} inbounds={data.inbounds || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
+    <AnimatePresence>{batchMeshOpen && <BatchMeshActivateDialog servers={servers} client={client} notify={notify} onClose={() => setBatchMeshOpen(false)} onDone={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{extendServer && <ServerExtendExpiryDialog server={extendServer} onCancel={() => setExtendServer(null)} onSubmit={extendServerExpiry} />}</AnimatePresence>
     <AnimatePresence>{detailServer && <ServerDetailDialog server={detailServer} role={role} onResetTraffic={() => void resetServerTraffic(detailServer)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
     <AnimatePresence>{aboutServer && <ServerAboutDialog server={aboutServer} onClose={() => setAboutServer(null)} />}</AnimatePresence>
@@ -7691,6 +7716,7 @@ type ServerSettingsDialogProps = {
   panelBBR?: PanelBBRDefaults
   credentials?: DNSCredential[]
   inbounds?: Inbound[]
+  initialTab?: ServerSettingsTab
 }
 
 type PanelBBRDefaults = { qdisc?: string; cakeMbit?: number; tcpTuning?: boolean }
@@ -7743,9 +7769,9 @@ function ServerBBRSettings({ draft, update, creating, enrolled, panelBBR }: { dr
   </SettingGroup>
 }
 
-export function ServerSettingsDialog({ mode, server, draft, update, onCancel, onSubmit, servers, connectionAuditGated, client, notify, role = 'viewer', panelBBR, credentials = [], inbounds = [] }: ServerSettingsDialogProps) {
+export function ServerSettingsDialog({ mode, server, draft, update, onCancel, onSubmit, servers, connectionAuditGated, client, notify, role = 'viewer', panelBBR, credentials = [], inbounds = [], initialTab }: ServerSettingsDialogProps) {
   const creating = mode === 'create'
-  const [tab, setTab] = useState<ServerSettingsTab>('basic')
+  const [tab, setTab] = useState<ServerSettingsTab>(initialTab || 'basic')
   const [mtuDialogOpen, setMtuDialogOpen] = useState(false)
   const [portRangeValid, setPortRangeValid] = useState(true)
   const [internalPortRangeValid, setInternalPortRangeValid] = useState(true)
@@ -7966,6 +7992,9 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                 <button type="button" className="ghost ss-inline-action" onClick={() => setMtuDialogOpen(true)} aria-haspopup="dialog"><SlidersHorizontal size={14} aria-hidden="true" />MTU 检测设置</button>
               </SettingRow>
             </SettingGroup>
+            {!creating && server && client ? (
+              <ServerMeshSection serverId={server.id} client={client} notify={notify} editable={hasManagementAccess(role)} />
+            ) : null}
           </>}
 
           {tab === 'monitor' && <>
@@ -8058,10 +8087,10 @@ function serverToDraft(server: Server) {
   }
 }
 
-function ServerEditDialog({ server, client, notify, role = 'viewer', onCancel, onSubmit, servers, connectionAuditGated, panelBBR, credentials, inbounds }: { server: Server; client: any; notify?: (message: string, tone?: string) => void; role?: Role; onCancel: () => void; onSubmit: (server: any) => Promise<boolean>; servers?: Server[]; connectionAuditGated?: boolean; panelBBR?: PanelBBRDefaults; credentials?: DNSCredential[]; inbounds?: Inbound[] }) {
+function ServerEditDialog({ server, initialTab, client, notify, role = 'viewer', onCancel, onSubmit, servers, connectionAuditGated, panelBBR, credentials, inbounds }: { server: Server; initialTab?: ServerSettingsTab; client: any; notify?: (message: string, tone?: string) => void; role?: Role; onCancel: () => void; onSubmit: (server: any) => Promise<boolean>; servers?: Server[]; connectionAuditGated?: boolean; panelBBR?: PanelBBRDefaults; credentials?: DNSCredential[]; inbounds?: Inbound[] }) {
   const [draft, setDraft] = useState<any>(() => serverToDraft(server))
   const update = (patch: Record<string, any>) => setDraft((old: any) => applyBillingAnchorReset(old, patch))
-  return <ServerSettingsDialog mode="edit" server={server} draft={draft} update={update} onCancel={onCancel} onSubmit={() => onSubmit(draft)} servers={servers} connectionAuditGated={connectionAuditGated} client={client} notify={notify} role={role} panelBBR={panelBBR} credentials={credentials} inbounds={inbounds} />
+  return <ServerSettingsDialog mode="edit" server={server} initialTab={initialTab} draft={draft} update={update} onCancel={onCancel} onSubmit={() => onSubmit(draft)} servers={servers} connectionAuditGated={connectionAuditGated} client={client} notify={notify} role={role} panelBBR={panelBBR} credentials={credentials} inbounds={inbounds} />
 }
 
 type ServerExtendUnit = 'days' | 'months' | 'years'
@@ -12253,6 +12282,15 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
               {graphMenu.source === 'node' && relationTargetForEntity(graphMenu.entity, graphMenu.pathIDs) && <button type="button" role="menuitem" onClick={() => openRelatedPaths(graphMenu.entity, graphMenu.pathIDs)}><Workflow size={14} aria-hidden="true" />相关链路</button>}
               {graphMenu.source === 'node' && nextHopStepsForEntity(graphMenu.entity).length > 0 && <button type="button" role="menuitem" onClick={openNextHopFamily}><Network size={14} aria-hidden="true" />后续连接地址族</button>}
               {graphMenuPrimaryLabel && <button type="button" role="menuitem" onClick={() => void openGraphMenuEntity()}>{graphMenu.entity.type === 'proxy-path-step' ? <ArrowLeftRight size={14} /> : <Edit3 size={14} />}{graphMenuPrimaryLabel}</button>}
+              {graphMenu.source === 'edge' && graphMenu.entity.type === 'proxy-path-step' && (
+                <EdgeMeshMenuItem
+                  stepId={graphMenu.entity.id}
+                  client={client}
+                  notify={notify}
+                  onOpenServerSettings={sid => { setGraphMenu(null); openServerPanel(sid, 'settings', 'network') }}
+                  onUpdated={async () => { setGraphMenu(null); await load('proxy-paths', { background: true }) }}
+                />
+              )}
               {graphMenu.entity.type === 'direct' && <button type="button" role="menuitem" onClick={copyGraphMenuDirectExit}><Copy size={14} />复制</button>}
               {graphMenu.source === 'node' && graphMenuServerID(graphMenu.entity) > 0 && <button type="button" role="menuitem" onClick={createEntryFromGraphMenu}><ProxyToolIcon kind="entry" />创建入口</button>}
               {graphMenu.source === 'node' && graphMenu.entity.type === 'entry' && <button type="button" role="menuitem" onClick={addRoutingFromGraphMenu}><ProxyToolIcon kind="routing" />添加分流</button>}
@@ -15359,6 +15397,12 @@ type GraphTransportEdgeData = GraphRoutingEdgeData & {
   unhealthy?: boolean
   pathIDs?: number[]
   focusState?: GraphPathFocusState
+  cfMesh?: {
+    enabled: boolean
+    healthy: boolean
+    label: string
+    tooltip: string
+  }
   onContextMenu?: (event: React.MouseEvent) => void
 }
 
@@ -15494,14 +15538,40 @@ function ProxyGraphEdge({
   }
   const rf = getLoadedReactFlow()
   if (!rf) return null
-  const { BaseEdge } = rf
+  const { BaseEdge, EdgeLabelRenderer } = rf
   const path = curvedGraphPath(points, 24)
+  const midPoint = points[Math.floor(points.length / 2)] || points[0]
   let phaseHash = 0
   for (let index = 0; index < id.length; index++) phaseHash = (phaseHash * 31 + id.charCodeAt(index)) >>> 0
   const phase = (phaseHash % 2400) / 1000
   return <>
     <path d={path} className="proxy-edge-casing" pointerEvents="none" />
     <BaseEdge id={id} path={path} style={style} interactionWidth={40} />
+    {data?.cfMesh?.enabled && EdgeLabelRenderer && (
+      <EdgeLabelRenderer>
+        <div
+          title={data.cfMesh.tooltip}
+          style={{
+            position: 'absolute',
+            transform: `translate(-50%, -50%) translate(${midPoint.x}px, ${midPoint.y}px)`,
+            pointerEvents: 'all',
+            fontSize: 10,
+            fontWeight: 600,
+            lineHeight: 1.2,
+            padding: '2px 6px',
+            borderRadius: 999,
+            border: `1px solid ${data.cfMesh.healthy ? 'var(--ok, #16a34a)' : 'var(--danger, #dc2626)'}`,
+            background: 'var(--surface, #ffffff)',
+            color: data.cfMesh.healthy ? 'var(--ok, #16a34a)' : 'var(--danger, #dc2626)',
+            boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
+            whiteSpace: 'nowrap',
+            zIndex: 5,
+          }}
+        >
+          {data.cfMesh.label}
+        </div>
+      </EdgeLabelRenderer>
+    )}
     {!data?.unhealthy && data?.focusState === 'active' && (
       <g className="edge-flow" pointerEvents="none" style={{ color: style?.stroke as string }}>
         <circle r="1.7" fill="currentColor" opacity="0.5">
@@ -16181,7 +16251,9 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
 	      if (!target) return
 	      const routedFromStage = insertRoutingStage()
 	      const transport = proxyPathTransportPresentation(step)
-	      const sharedEdgeKey = `${source}\u001f${sourceHandle || ''}\u001f${target}\u001f${transport.kind}`
+	      const stepMesh = parseStepInterconnect(step.config_json)
+	      const meshTagKey = stepMesh ? `cf_mesh:${stepMesh.network_id}` : ''
+	      const sharedEdgeKey = `${source}\u001f${sourceHandle || ''}\u001f${target}\u001f${transport.kind}\u001f${meshTagKey}`
 		    const existingEdge = renderedPathEdges.get(sharedEdgeKey)
 	      const stepPathIDs = routedFromStage ? [path.id] : expandedPathIDsByStep.get(step.id) || [path.id]
       if (existingEdge) {
@@ -16190,6 +16262,35 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
           pathIDs: stepPathIDs.reduce((pathIDs, pathID) => mergeGraphPathIDs(pathIDs, pathID), existingEdge.data?.pathIDs),
         }
       } else {
+        let cfMeshBadge: GraphTransportEdgeData['cfMesh']
+        if (stepMesh) {
+          const meshMembers = (data.server_mesh_members || []) as ServerMeshMember[]
+          const meshNetworks = (data.interconnect_networks || []) as InterconnectNetwork[]
+          const meshProbes = (data.mesh_link_probes || []) as MeshLinkProbe[]
+          const prevStep = index > 0 ? renderedSteps[index - 1] : null
+          const allInbounds = (data.inbounds || []) as Inbound[]
+          const srcSrvID = prevStep ? (prevStep.server_id || allInbounds.find(i => i.id === prevStep.inbound_id)?.server_id || 0) : (root?.server_id || 0)
+          const dstSrvID = step.server_id || allInbounds.find(i => i.id === step.inbound_id)?.server_id || 0
+          const srcM = meshMembers.find(m => m.server_id === srcSrvID)
+          const dstM = meshMembers.find(m => m.server_id === dstSrvID)
+          const netObj = meshNetworks.find(n => n.id === stepMesh.network_id)
+          const probe = meshProbes.find(p => (p.step_id === step.id) || (p.source_server_id === srcSrvID && p.target_server_id === dstSrvID))
+          const bothOnline = Boolean(srcM?.online && dstM?.online && srcM.activation_state === 'active' && dstM.activation_state === 'active')
+          const probeFailed = Boolean(probe && probe.status !== 'ok')
+          const healthy = bothOnline && !probeFailed
+          const parts = [
+            `CF Mesh（${netObj?.name || `#${stepMesh.network_id}`}）`,
+            `源端：${srcM?.online ? `在线 (${srcM.mesh_ip || '-'})` : '离线/异常'}`,
+            `目标端：${dstM?.online ? `在线 (${dstM.mesh_ip || '-'})` : '离线/异常'}`,
+            probe ? (probe.status === 'ok' ? `最近协议验证：通过${probe.latency_ms ? ` (${probe.latency_ms}ms)` : ''}` : `最近协议验证失败：${probe.error || '未知原因'}`) : '最近协议验证：待验证',
+          ]
+          cfMeshBadge = {
+            enabled: true,
+            healthy,
+            label: healthy ? 'CF Mesh' : 'CF Mesh 异常',
+            tooltip: parts.join('\n'),
+          }
+        }
 	      const edge = graphTransportEdge(
           `proxy-path-${path.id}-${step.id}`,
           source,
@@ -16201,6 +16302,8 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
             detail: index === 0 ? (path.name || root.name || `路径 ${path.id}`) : `第 ${step.position} 跳`,
 			pathIDs: stepPathIDs,
             routingClass: 'primary',
+            unhealthy: cfMeshBadge ? !cfMeshBadge.healthy : undefined,
+            cfMesh: cfMeshBadge,
           },
           { sourceHandle, targetHandle: 'target-top', animated: path.enabled !== false },
 	      ) as Edge<GraphTransportEdgeData>

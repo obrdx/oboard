@@ -751,6 +751,17 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists proxy_path_steps (id integer primary key autoincrement, path_id integer not null references proxy_paths(id) on delete cascade, position integer not null, node_type text not null, transport_mode text not null default 'singbox', processing_role integer not null default 0, server_id integer references servers(id) on delete set null, inbound_id integer references inbounds(id) on delete set null, external_outbound_id integer references external_outbounds(id) on delete set null, config_json text not null default '{}', created_at text not null, updated_at text not null)`,
 		`create table if not exists proxy_path_port_allocations (id integer primary key autoincrement, kind text not null, scope_key text not null, server_id integer not null references servers(id) on delete cascade, pool text not null default 'public', listen_ip text not null default '', network text not null default 'tcp_udp', generation integer not null default 1, ordinal integer not null default 0, port integer not null, state text not null default 'active', policy_revision integer not null default 0, created_at text not null, updated_at text not null, unique(kind,scope_key,server_id,generation,ordinal))`,
 		`create table if not exists warp_profiles (id integer primary key autoincrement, server_id integer not null unique references servers(id) on delete cascade, name text not null, status text not null default 'needed', config_json text not null default '{}', underlay_json text not null default '{}', mtu integer not null default 0, dns_strategy text not null default '', last_requested_at text, error text not null default '', enabled integer not null default 1, created_at text not null, updated_at text not null)`,
+		`create table if not exists interconnect_networks (id integer primary key autoincrement, name text not null, provider text not null default 'cloudflare_mesh', account_id text not null, organization text not null, token_encrypted text not null default '', mesh_cidr text not null default '100.96.0.0/12', managed_scope_json text not null default '{}', status text not null default 'pending', last_checked_at text, last_error text not null default '', created_at text not null, updated_at text not null)`,
+		`create unique index if not exists idx_interconnect_networks_name_nocase on interconnect_networks(lower(trim(name)))`,
+		`create table if not exists server_mesh_members (server_id integer primary key references servers(id) on delete cascade, network_id integer not null references interconnect_networks(id) on delete restrict, desired_state text not null default 'inactive', activation_state text not null default 'inactive', cf_node_id text not null default '', cf_node_name text not null default '', actual_identity text not null default '', mesh_ip text not null default '', mesh_ipv6 text not null default '', mesh_interface text not null default '', client_version text not null default '', config_generation integer not null default 1, connection_state text not null default 'unknown', route_verified integer not null default 0, dns_verified integer not null default 0, distro_supported integer not null default 1, unsupported_reason text not null default '', conflict_reason text not null default '', pending_cloud_cleanup integer not null default 0, last_reported_at text, last_checked_at text, last_error text not null default '', created_at text not null, updated_at text not null)`,
+		`create index if not exists idx_server_mesh_members_network on server_mesh_members(network_id,activation_state)`,
+		`create table if not exists mesh_operations (id text primary key, kind text not null, network_id integer not null default 0, server_id integer not null default 0, target_server_id integer not null default 0, stage text not null default '', status text not null default 'pending', cf_node_id text not null default '', agent_task_id integer not null default 0, steps_json text not null default '[]', attempt_count integer not null default 1, last_error text not null default '', cleanup_state text not null default '', created_by text not null default '', created_at text not null, updated_at text not null, completed_at text)`,
+		`create index if not exists idx_mesh_operations_server on mesh_operations(server_id,created_at desc)`,
+		`create index if not exists idx_mesh_operations_status on mesh_operations(status,updated_at desc)`,
+		`create table if not exists mesh_cloud_cleanups (id integer primary key autoincrement, network_id integer not null, server_id integer, cf_node_id text not null, reason text not null default '', status text not null default 'pending', attempts integer not null default 0, last_error text not null default '', created_at text not null, updated_at text not null)`,
+		`create index if not exists idx_mesh_cloud_cleanups_status on mesh_cloud_cleanups(status,updated_at asc)`,
+		`create table if not exists mesh_link_probes (id integer primary key autoincrement, network_id integer not null, source_server_id integer not null references servers(id) on delete cascade, target_server_id integer not null references servers(id) on delete cascade, step_id integer not null default 0, target_mesh_ip text not null default '', target_port integer not null default 0, protocol text not null default '', status text not null default 'failed', latency_ms integer not null default 0, exit_ip text not null default '', error text not null default '', checked_at text not null)`,
+		`create index if not exists idx_mesh_link_probes_pair on mesh_link_probes(source_server_id,target_server_id,checked_at desc)`,
 		`create table if not exists dns_lists (id integer primary key autoincrement, name text not null unique, kind text not null, revision integer not null default 1, candidates_json text not null, enabled integer not null default 1, protected integer not null default 0, owner_server_id integer, created_at text not null, updated_at text not null)`,
 		`create table if not exists snell_listener_runtime(inbound_id integer primary key references inbounds(id) on delete cascade, server_id integer not null, listener_mode text not null, port integer not null, protocol_version integer not null, config_version integer not null, updated_at text not null)`,
 		`create table if not exists snell_runtime_confirmations (server_id integer primary key references servers(id) on delete cascade, config_version integer not null, digest text not null)`,
@@ -8386,6 +8397,8 @@ type FullRoutingConfig struct {
 	ProxyPathSteps           []model.ProxyPathStep           `json:"proxy_path_steps"`
 	ProxyPathEgressResults   []model.ProxyPathEgressResult   `json:"proxy_path_egress_results"`
 	WARPProfiles             []model.WARPProfile             `json:"warp_profiles"`
+	InterconnectNetworks     []model.InterconnectNetwork     `json:"interconnect_networks,omitempty"`
+	ServerMeshMembers        []model.ServerMeshMember        `json:"server_mesh_members,omitempty"`
 	DNSLists                 []model.DNSList                 `json:"dns_lists"`
 	ServerDNSPolicies        []model.ServerDNSPolicy         `json:"server_dns_policies"`
 	Users                    []model.User                    `json:"users"`
@@ -8483,6 +8496,14 @@ func (s *Store) FullRoutingConfigData(ctx context.Context) (FullRoutingConfig, e
 	if err != nil {
 		return FullRoutingConfig{}, err
 	}
+	interconnectNetworks, err := s.ListInterconnectNetworks(ctx)
+	if err != nil {
+		return FullRoutingConfig{}, err
+	}
+	serverMeshMembers, err := s.ListServerMeshMembers(ctx)
+	if err != nil {
+		return FullRoutingConfig{}, err
+	}
 	groups, err := s.ListUserGroups(ctx)
 	if err != nil {
 		return FullRoutingConfig{}, err
@@ -8515,7 +8536,7 @@ func (s *Store) FullRoutingConfigData(ctx context.Context) (FullRoutingConfig, e
 	if err != nil {
 		return FullRoutingConfig{}, err
 	}
-	return FullRoutingConfig{SubscriptionPlanNodes: subscriptionNodes, SubscriptionPlanBindings: subscriptionBindings, Servers: servers, Inbounds: in, UserGroups: groups, UserGroupMembers: members, Outbounds: out, RoutingRules: rules, RoutingRuleSets: ruleSets, ExternalOutbounds: external, ProxyPaths: proxyPaths, ProxyPathSteps: proxyPathSteps, ProxyPathEgressResults: proxyPathEgressResults, WARPProfiles: warp, DNSLists: dnsLists, ServerDNSPolicies: dnsPolicies, Users: users, UserDevices: userDevices, ProxyPathPortAllocations: portAllocations, SubscriptionPlans: plans, ActivePlanNodes: activePlanNodes, PlanBindings: planBindings, UserNodeExceptions: planExceptions}, nil
+	return FullRoutingConfig{SubscriptionPlanNodes: subscriptionNodes, SubscriptionPlanBindings: subscriptionBindings, Servers: servers, Inbounds: in, UserGroups: groups, UserGroupMembers: members, Outbounds: out, RoutingRules: rules, RoutingRuleSets: ruleSets, ExternalOutbounds: external, ProxyPaths: proxyPaths, ProxyPathSteps: proxyPathSteps, ProxyPathEgressResults: proxyPathEgressResults, WARPProfiles: warp, InterconnectNetworks: interconnectNetworks, ServerMeshMembers: serverMeshMembers, DNSLists: dnsLists, ServerDNSPolicies: dnsPolicies, Users: users, UserDevices: userDevices, ProxyPathPortAllocations: portAllocations, SubscriptionPlans: plans, ActivePlanNodes: activePlanNodes, PlanBindings: planBindings, UserNodeExceptions: planExceptions}, nil
 }
 
 func nullEmpty(v string) any {

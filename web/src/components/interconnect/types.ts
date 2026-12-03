@@ -1,0 +1,219 @@
+export type InterconnectManagedScope = {
+  manage_device_profile: boolean
+  manage_connectivity: boolean
+  manage_gateway_proxy: boolean
+  manage_gateway_policy: boolean
+  tos_accepted: boolean
+  device_profile_id?: string
+  device_profile_name?: string
+  gateway_rule_id?: string
+  gateway_rule_name?: string
+  adopted_connectivity?: boolean
+  adopted_gateway_proxy?: boolean
+}
+
+export type InterconnectNetwork = {
+  id: number
+  name: string
+  provider: string
+  account_id: string
+  organization: string
+  token_configured: boolean
+  mesh_cidr: string
+  managed_scope: InterconnectManagedScope
+  status: 'pending' | 'ready' | 'conflict' | 'error' | string
+  last_checked_at?: string
+  last_error?: string
+  member_count?: number
+  active_count?: number
+  created_at?: string
+  updated_at?: string
+}
+
+export type ServerMeshMember = {
+  server_id: number
+  server_name?: string
+  network_id: number
+  network_name?: string
+  organization?: string
+  desired_state: string
+  activation_state: 'inactive' | 'activating' | 'active' | 'disabled' | 'disable_pending' | 'removing' | 'error' | string
+  cf_node_id?: string
+  cf_node_name?: string
+  actual_identity?: string
+  mesh_ip?: string
+  mesh_ipv6?: string
+  mesh_interface?: string
+  client_version?: string
+  config_generation: number
+  connection_state: 'unknown' | 'connected' | 'disconnected' | 'error' | string
+  online: boolean
+  report_stale: boolean
+  route_verified: boolean
+  dns_verified: boolean
+  distro_supported: boolean
+  unsupported_reason?: string
+  conflict_reason?: string
+  reference_count: number
+  pending_cloud_cleanup?: boolean
+  last_reported_at?: string
+  last_checked_at?: string
+  last_error?: string
+  active_operation_id?: string
+  active_operation_stage?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export type MeshOperationStep = {
+  stage: string
+  status: string
+  message?: string
+  error?: string
+  started_at?: string
+  completed_at?: string
+}
+
+export type MeshOperation = {
+  id: string
+  kind: string
+  network_id: number
+  server_id: number
+  target_server_id?: number
+  stage: string
+  status: string
+  cf_node_id?: string
+  agent_task_id?: number
+  steps: MeshOperationStep[]
+  attempt_count: number
+  last_error?: string
+  cleanup_state?: string
+  created_by?: string
+  created_at?: string
+  updated_at?: string
+  completed_at?: string
+}
+
+export type MeshCloudCleanup = {
+  id: number
+  network_id: number
+  server_id?: number | null
+  cf_node_id: string
+  reason: string
+  status: string
+  attempts: number
+  last_error?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export type MeshLinkProbe = {
+  id: number
+  network_id: number
+  source_server_id: number
+  target_server_id: number
+  step_id?: number
+  target_mesh_ip?: string
+  target_port?: number
+  protocol?: string
+  status: 'ok' | 'failed' | string
+  latency_ms?: number
+  exit_ip?: string
+  error?: string
+  checked_at: string
+}
+
+export type MeshStepReference = {
+  path_id: number
+  path_name: string
+  path_enabled: boolean
+  step_id: number
+  position: number
+  source_server_id: number
+  target_server_id: number
+  network_id: number
+  pending_deploy?: boolean
+}
+
+export type CFMeshStepPreflight = {
+  eligible: boolean
+  enabled: boolean
+  reason_code?: string
+  reason?: string
+  action_server_ids?: number[]
+  source_server_id?: number
+  target_server_id?: number
+  network_id?: number
+  network_name?: string
+  source_mesh_ip?: string
+  target_mesh_ip?: string
+  source_online: boolean
+  target_online: boolean
+  last_probe?: MeshLinkProbe | null
+}
+
+export type CFMeshAccountChange = {
+  resource: string
+  action: string
+  detail: string
+  applied: boolean
+}
+
+export type CFMeshAccountCheckResult = {
+  ok: boolean
+  applied: boolean
+  ready: boolean
+  token_id?: string
+  changes: CFMeshAccountChange[]
+  conflicts: string[]
+  managed_scope: InterconnectManagedScope
+  error?: string
+}
+
+export type StepInterconnectConfig = {
+  type: 'cloudflare_mesh' | string
+  network_id: number
+}
+
+export function parseStepInterconnect(configJSON?: string): StepInterconnectConfig | null {
+  if (!configJSON) return null
+  try {
+    const parsed = JSON.parse(configJSON)
+    const ic = parsed?.interconnect
+    if (ic && typeof ic === 'object' && ic.type === 'cloudflare_mesh' && Number(ic.network_id) > 0) {
+      return { type: 'cloudflare_mesh', network_id: Number(ic.network_id) }
+    }
+  } catch {}
+  return null
+}
+
+export function meshActivationLabel(state?: string): string {
+  switch (state) {
+    case 'active': return '已激活'
+    case 'activating': return '激活中'
+    case 'disabled': return '已停用'
+    case 'disable_pending': return '停用待确认'
+    case 'removing': return '移除中'
+    case 'error': return '异常'
+    default: return '未激活'
+  }
+}
+
+export function meshStageLabel(stage?: string): string {
+  switch (stage) {
+    case 'env_check': return '环境检查'
+    case 'create_node': return '创建节点'
+    case 'fetch_token': return '获取凭据'
+    case 'install_client': return '安装客户端'
+    case 'register_node': return '注册节点'
+    case 'connect': return '建立连接'
+    case 'verify_state': return '状态核验'
+    case 'waiting_agent': return '等待 Agent 上线'
+    case 'disconnect': return '断开客户端'
+    case 'remove': return '移除本机注册'
+    case 'probe_link': return '协议连接验证'
+    case 'completed': return '已完成'
+    case 'failed': return '失败'
+    default: return stage || '-'
+  }
+}

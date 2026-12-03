@@ -3589,6 +3589,7 @@ type HealthReport struct {
 	ProxyDSCP                 *ProxyDSCPReport           `json:"proxy_dscp,omitempty"`
 	RuntimeSecurity           *RuntimeSecurityReport     `json:"runtime_security,omitempty"`
 	VPNGatePools              []VPNGatePoolStatus        `json:"vpngate_pools,omitempty"`
+	CFMesh                    *CFMeshHealthReport        `json:"cf_mesh,omitempty"`
 	AgentID                   string                     `json:"agent_id"`
 	Status                    ServerStatus               `json:"status"`
 	PublicIPv4                string                     `json:"public_ipv4"`

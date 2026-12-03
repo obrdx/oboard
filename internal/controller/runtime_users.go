@@ -197,7 +197,7 @@ func (s *Server) projectRuntimeUserPackage(ctx context.Context, server model.Ser
 	pkg, err := core.ProjectServerRuntimeUsers(server, data.Inbounds, data.Outbounds, dnsState, data.Users, core.ConfigOptions{
 		RoutingRules: data.RoutingRules, RoutingRuleSets: data.RoutingRuleSets, ExternalOutbounds: data.ExternalOutbounds,
 		ProxyPaths: data.ProxyPaths, ProxyPathSteps: data.ProxyPathSteps, Servers: data.Servers, Inbounds: data.Inbounds,
-		WARPProfiles: data.WARPProfiles, InboundUsers: bindings, ProxyPathUsers: pathBindings,
+		WARPProfiles: data.WARPProfiles, InterconnectNetworks: data.InterconnectNetworks, ServerMeshMembers: data.ServerMeshMembers, InboundUsers: bindings, ProxyPathUsers: pathBindings,
 		UserPolicies: userPolicies, TrafficPolicies: trafficPolicies,
 		PortLedger: ledger,
 	})

@@ -532,6 +532,7 @@ func defaultDescriptors() []Descriptor {
 	descriptors = append(descriptors, probeDDNSDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, ipDataDescriptors(stringValue, boolValue)...)
 	descriptors = append(descriptors, vpngateDescriptors(positiveID, stringValue, boolValue)...)
+	descriptors = append(descriptors, interconnectDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, proxyDSCPDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, agentPolicyDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, configHealthDescriptors(positiveID, stringValue, boolValue)...)

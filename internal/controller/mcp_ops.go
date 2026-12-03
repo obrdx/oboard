@@ -27,6 +27,7 @@ func (s *Server) registerOpsAutomationOperations() {
 	s.registerGlobalProbeOperations()
 	s.registerProbeDDNSOperations()
 	s.registerVPNGateOperations()
+	s.registerInterconnectOperations()
 }
 
 // ---- task triggers (diagnose / update agent / agents update all) ----

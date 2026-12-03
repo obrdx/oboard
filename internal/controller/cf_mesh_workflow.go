@@ -1,0 +1,1362 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/OboardProject/oboard/internal/core"
+	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/security"
+	"github.com/OboardProject/oboard/internal/store"
+)
+
+const (
+	interconnectTokenPurpose = "interconnect-network-token"
+	cfMeshCleanupInterval    = 2 * time.Minute
+)
+
+func (s *Server) cfMeshClientForNetwork(net model.InterconnectNetwork) (*cloudflareMeshClient, error) {
+	if strings.TrimSpace(net.TokenEncrypted) == "" {
+		return nil, errors.New("互联网络尚未配置专用 Cloudflare API Token")
+	}
+	token, err := security.DecryptSecret(s.sessionSecret, interconnectTokenPurpose, net.TokenEncrypted)
+	if err != nil {
+		return nil, fmt.Errorf("解密互联网络 API Token 失败: %w", err)
+	}
+	baseURL := strings.TrimSpace(s.cfMeshAPIBase)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(s.dnsEndpoints.cloudflare)
+	}
+	return newCloudflareMeshClient(token, baseURL), nil
+}
+
+func (s *Server) encryptInterconnectToken(plain string) (string, error) {
+	plain = strings.TrimSpace(plain)
+	if plain == "" {
+		return "", nil
+	}
+	return security.EncryptSecret(s.sessionSecret, interconnectTokenPurpose, plain)
+}
+
+func (s *Server) CheckInterconnectNetwork(ctx context.Context, networkID int64, apply bool) (CFMeshAccountCheckResult, *model.InterconnectNetwork, error) {
+	net, err := s.store.GetInterconnectNetwork(ctx, networkID)
+	if err != nil {
+		return CFMeshAccountCheckResult{}, nil, err
+	}
+	if net == nil {
+		return CFMeshAccountCheckResult{}, nil, errors.New("互联网络不存在")
+	}
+	client, err := s.cfMeshClientForNetwork(*net)
+	if err != nil {
+		return CFMeshAccountCheckResult{Error: err.Error()}, net, err
+	}
+	checkRes, checkErr := client.inspectAndApplyAccountSetup(ctx, *net, apply)
+	nowTime := time.Now().UTC()
+	net.LastCheckedAt = &nowTime
+	net.ManagedScope = checkRes.ManagedScope
+	switch {
+	case len(checkRes.Conflicts) > 0:
+		net.Status = model.InterconnectNetworkStatusConflict
+		net.LastError = checkRes.Error
+	case checkErr != nil:
+		net.Status = model.InterconnectNetworkStatusError
+		net.LastError = checkRes.Error
+	case checkRes.Ready:
+		net.Status = model.InterconnectNetworkStatusReady
+		net.LastError = ""
+	default:
+		net.Status = model.InterconnectNetworkStatusPending
+		net.LastError = ""
+	}
+	updated, updateErr := s.store.UpdateInterconnectNetwork(ctx, *net)
+	if updateErr != nil {
+		return checkRes, net, updateErr
+	}
+	s.publishRealtime("settings", "servers")
+	return checkRes, &updated, checkErr
+}
+
+// StartCFMeshWorker reconciles interrupted Mesh operations after Controller
+// restarts and retries failed cloud node cleanups so orphaned CF nodes are
+// never forgotten.
+func (s *Server) StartCFMeshWorker(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(cfMeshCleanupInterval)
+		defer ticker.Stop()
+		s.reconcileCFMeshOnWake(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.reconcileCFMeshOnWake(ctx)
+			case <-s.cfMeshWake:
+				s.reconcileCFMeshOnWake(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Server) wakeCFMeshWorker() {
+	if s.cfMeshWake == nil {
+		return
+	}
+	select {
+	case s.cfMeshWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) reconcileCFMeshOnWake(ctx context.Context) {
+	// 1. Retry pending/failed cloud cleanups.
+	cleanups, err := s.store.ListMeshCloudCleanups(ctx, false)
+	if err == nil {
+		for _, item := range cleanups {
+			_ = s.executeMeshCloudCleanup(ctx, item)
+		}
+	}
+	// 2. Resume active/waiting operations when their Agent is online or task finished.
+	ops, err := s.store.ListActiveMeshOperations(ctx)
+	if err != nil {
+		return
+	}
+	for _, op := range ops {
+		s.resumeMeshOperationIfReady(ctx, op)
+	}
+}
+
+func (s *Server) executeMeshCloudCleanup(ctx context.Context, item model.MeshCloudCleanup) error {
+	if item.Status == "done" {
+		return nil
+	}
+	net, err := s.store.GetInterconnectNetwork(ctx, item.NetworkID)
+	if err != nil || net == nil {
+		return s.store.UpdateMeshCloudCleanup(ctx, item.ID, "failed", item.Attempts+1, "互联网络配置已不存在，无法自动撤销云端节点")
+	}
+	client, err := s.cfMeshClientForNetwork(*net)
+	if err != nil {
+		return s.store.UpdateMeshCloudCleanup(ctx, item.ID, "failed", item.Attempts+1, err.Error())
+	}
+	if err := client.deleteWarpConnector(ctx, net.AccountID, item.CFNodeID); err != nil {
+		// Treat already-deleted (404) as cleaned up.
+		if !strings.Contains(strings.ToLower(err.Error()), "404") && !strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return s.store.UpdateMeshCloudCleanup(ctx, item.ID, "failed", item.Attempts+1, err.Error())
+		}
+	}
+	if err := s.store.UpdateMeshCloudCleanup(ctx, item.ID, "done", item.Attempts+1, ""); err != nil {
+		return err
+	}
+	if item.ServerID != nil && *item.ServerID > 0 {
+		if m, _ := s.store.GetServerMeshMember(ctx, *item.ServerID); m != nil && m.PendingCloudCleanup && m.CFNodeID == item.CFNodeID {
+			m.PendingCloudCleanup = false
+			m.CFNodeID = ""
+			_, _ = s.store.UpsertServerMeshMember(ctx, *m)
+		}
+	}
+	return nil
+}
+
+func (s *Server) resumeMeshOperationIfReady(ctx context.Context, op model.MeshOperation) {
+	if op.ServerID <= 0 {
+		return
+	}
+	// If waiting on a dispatched Agent task, check if that task already reached terminal state.
+	if op.AgentTaskID > 0 {
+		task, err := s.store.GetTask(ctx, op.AgentTaskID)
+		if err == nil && task != nil {
+			if task.Status == "succeeded" || task.Status == "failed" || task.Status == "rollback_failed" {
+				s.handleCFMeshTaskResult(ctx, *task, task.Status, task.ResultJSON)
+				return
+			}
+			// Still running or queued.
+			return
+		}
+	}
+	// If waiting for Agent to come online, check online status and advance.
+	if op.Status == model.MeshOperationStatusWaiting || op.Status == model.MeshOperationStatusPending {
+		srv, err := s.store.GetServer(ctx, op.ServerID)
+		if err != nil || srv == nil || srv.Status != model.ServerOnline {
+			return
+		}
+		switch op.Kind {
+		case model.MeshOperationKindActivate:
+			s.advanceActivateOperation(ctx, op)
+		case model.MeshOperationKindDeactivate:
+			s.dispatchDeactivateTask(ctx, op)
+		case model.MeshOperationKindRemove:
+			s.dispatchRemoveTask(ctx, op)
+		}
+	}
+}
+
+func cfMeshServerNodeName(serverID, networkID int64) string {
+	return fmt.Sprintf("oboard-srv-%d-net-%d", serverID, networkID)
+}
+
+func newMeshOperationID() string {
+	tok, err := security.RandomToken(12)
+	if err != nil || tok == "" {
+		return fmt.Sprintf("mop_%d", time.Now().UnixNano())
+	}
+	return "mop_" + tok
+}
+
+func (s *Server) markMeshConfigDirty(ctx context.Context, serverIDs ...int64) {
+	if len(serverIDs) == 0 {
+		return
+	}
+	rev, err := s.store.RoutingCacheRevision(ctx)
+	if err != nil {
+		return
+	}
+	if _, err := s.store.MarkConfigurationSyncPending(ctx, rev, serverIDs); err == nil {
+		s.signalConfigurationReconcile()
+	}
+}
+
+func appendOpStep(op *model.MeshOperation, stage, status, message, errMsg string) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	for i := range op.Steps {
+		if op.Steps[i].Stage == stage {
+			op.Steps[i].Status = status
+			if message != "" {
+				op.Steps[i].Message = message
+			}
+			op.Steps[i].Error = errMsg
+			if status == "succeeded" || status == "failed" || status == "skipped" {
+				op.Steps[i].CompletedAt = nowStr
+			}
+			return
+		}
+	}
+	step := model.MeshOperationStep{
+		Stage:     stage,
+		Status:    status,
+		Message:   message,
+		Error:     errMsg,
+		StartedAt: nowStr,
+	}
+	if status == "succeeded" || status == "failed" || status == "skipped" {
+		step.CompletedAt = nowStr
+	}
+	op.Steps = append(op.Steps, step)
+}
+
+func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networkID int64, actor string) (model.MeshOperation, error) {
+	s.cfMeshMu.Lock()
+	defer s.cfMeshMu.Unlock()
+
+	if deleting, err := s.store.HasServerDeletion(ctx, serverID); err != nil {
+		return model.MeshOperation{}, err
+	} else if deleting {
+		return model.MeshOperation{}, store.ErrServerDeleting
+	}
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	net, err := s.store.GetInterconnectNetwork(ctx, networkID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if net == nil {
+		return model.MeshOperation{}, errors.New("互联网络不存在")
+	}
+	if !net.TokenConfigured {
+		return model.MeshOperation{}, errors.New("互联网络尚未配置专用 Cloudflare API Token")
+	}
+	if !net.ManagedScope.TOSAccepted {
+		return model.MeshOperation{}, errors.New("请先在互联网络配置中确认 Cloudflare 官方客户端条款")
+	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) {
+		return model.MeshOperation{}, errors.New("请先更新对应服务器的 Agent")
+	}
+
+	existing, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	// First version: one server belongs to at most one interconnect network.
+	if existing != nil && existing.NetworkID != 0 && existing.NetworkID != networkID && existing.ActivationState != model.MeshActivationInactive {
+		return model.MeshOperation{}, fmt.Errorf("服务器已加入其他互联网络（ID=%d），第一版不支持同机多组织注册，请先移除原注册", existing.NetworkID)
+	}
+
+	gen := int64(1)
+	cfNodeID := ""
+	cfNodeName := cfMeshServerNodeName(serverID, networkID)
+	if existing != nil {
+		gen = existing.ConfigGeneration + 1
+		if existing.NetworkID == networkID && existing.CFNodeID != "" {
+			cfNodeID = existing.CFNodeID
+		}
+		if existing.CFNodeName != "" {
+			cfNodeName = existing.CFNodeName
+		}
+	}
+
+	member := model.ServerMeshMember{
+		ServerID:         serverID,
+		NetworkID:        networkID,
+		DesiredState:     model.MeshDesiredActive,
+		ActivationState:  model.MeshActivationActivating,
+		CFNodeID:         cfNodeID,
+		CFNodeName:       cfNodeName,
+		ConfigGeneration: gen,
+		ConnectionState:  model.MeshConnectionUnknown,
+		DistroSupported:  true,
+		LastError:        "",
+	}
+	if existing != nil {
+		member.ActualIdentity = existing.ActualIdentity
+		member.MeshIP = existing.MeshIP
+		member.MeshIPv6 = existing.MeshIPv6
+		member.MeshInterface = existing.MeshInterface
+		member.ClientVersion = existing.ClientVersion
+		member.ConnectionState = existing.ConnectionState
+		member.RouteVerified = existing.RouteVerified
+		member.DNSVerified = existing.DNSVerified
+		member.LastReportedAt = existing.LastReportedAt
+	}
+	if _, err := s.store.UpsertServerMeshMember(ctx, member); err != nil {
+		return model.MeshOperation{}, err
+	}
+
+	op := model.MeshOperation{
+		ID:           newMeshOperationID(),
+		Kind:         model.MeshOperationKindActivate,
+		NetworkID:    networkID,
+		ServerID:     serverID,
+		Stage:        model.MeshStageEnvCheck,
+		Status:       model.MeshOperationStatusRunning,
+		CFNodeID:     cfNodeID,
+		AttemptCount: 1,
+		CreatedBy:    actor,
+		Steps:        []model.MeshOperationStep{},
+	}
+	if srv.Status != model.ServerOnline {
+		op.Stage = model.MeshStageWaitingAgent
+		op.Status = model.MeshOperationStatusWaiting
+		op.LastError = "Agent 当前离线，已进入等待状态，上线后自动继续激活"
+		appendOpStep(&op, model.MeshStageWaitingAgent, "waiting", op.LastError, "")
+		saved, saveErr := s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+		return saved, saveErr
+	}
+
+	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	s.advanceActivateOperation(ctx, saved)
+	latest, _ := s.store.GetMeshOperation(ctx, saved.ID)
+	if latest != nil {
+		return *latest, nil
+	}
+	return saved, nil
+}
+
+func (s *Server) RetryServerMeshActivation(ctx context.Context, serverID int64, actor string) (model.MeshOperation, error) {
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if member == nil || member.NetworkID == 0 {
+		return model.MeshOperation{}, errors.New("该服务器尚未选择互联网络，请先执行激活")
+	}
+	return s.StartServerMeshActivation(ctx, serverID, member.NetworkID, actor)
+}
+
+func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOperation) {
+	srv, err := s.store.GetServer(ctx, op.ServerID)
+	if err != nil || srv == nil {
+		s.failMeshOperation(ctx, op, "服务器不存在", false)
+		return
+	}
+	net, err := s.store.GetInterconnectNetwork(ctx, op.NetworkID)
+	if err != nil || net == nil {
+		s.failMeshOperation(ctx, op, "互联网络不存在", false)
+		return
+	}
+	if srv.Status != model.ServerOnline {
+		op.Stage = model.MeshStageWaitingAgent
+		op.Status = model.MeshOperationStatusWaiting
+		op.LastError = "Agent 当前离线，等待恢复上线后继续"
+		appendOpStep(&op, model.MeshStageWaitingAgent, "waiting", op.LastError, "")
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+		return
+	}
+
+	switch op.Stage {
+	case model.MeshStageWaitingAgent, "", model.MeshStageEnvCheck:
+		op.Stage = model.MeshStageEnvCheck
+		op.Status = model.MeshOperationStatusRunning
+		appendOpStep(&op, model.MeshStageEnvCheck, "running", "正在检查系统、架构、权限与已有 VPN", "")
+		payload := model.CFMeshManageTaskPayload{
+			OperationID:  op.ID,
+			Action:       model.CFMeshActionEnvCheck,
+			NetworkID:    net.ID,
+			Organization: net.Organization,
+			MeshCIDR:     net.MeshCIDR,
+		}
+		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "下发环境检查任务失败: "+err.Error(), false)
+			return
+		}
+		op.AgentTaskID = task.ID
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+
+	case model.MeshStageCreateNode:
+		appendOpStep(&op, model.MeshStageCreateNode, "running", "正在核对或创建 Cloudflare Mesh 独立节点", "")
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		client, err := s.cfMeshClientForNetwork(*net)
+		if err != nil {
+			s.failMeshOperation(ctx, op, err.Error(), false)
+			return
+		}
+		nodeID, createdFresh, err := s.ensureCFMeshCloudNode(ctx, client, *net, op.ServerID, op.CFNodeID)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "创建或核对 CF Mesh 节点失败: "+err.Error(), false)
+			return
+		}
+		op.CFNodeID = nodeID
+		if createdFresh {
+			op.CleanupState = "created_unused"
+		}
+		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+			member.CFNodeID = nodeID
+			member.CFNodeName = cfMeshServerNodeName(op.ServerID, net.ID)
+			_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+		}
+		appendOpStep(&op, model.MeshStageCreateNode, "succeeded", "已就绪独立节点 "+nodeID, "")
+		op.Stage = model.MeshStageInstall
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.advanceActivateOperation(ctx, op)
+
+	case model.MeshStageInstall:
+		appendOpStep(&op, model.MeshStageInstall, "running", "正在检查/安装官方 Cloudflare 客户端", "")
+		payload := model.CFMeshManageTaskPayload{
+			OperationID:  op.ID,
+			Action:       model.CFMeshActionInstall,
+			NetworkID:    net.ID,
+			Organization: net.Organization,
+			CFNodeID:     op.CFNodeID,
+			MeshCIDR:     net.MeshCIDR,
+		}
+		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "下发客户端安装任务失败: "+err.Error(), true)
+			return
+		}
+		op.AgentTaskID = task.ID
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+
+	case model.MeshStageRegister:
+		appendOpStep(&op, model.MeshStageFetchToken, "running", "正在获取该节点独立的 Connector Token", "")
+		client, err := s.cfMeshClientForNetwork(*net)
+		if err != nil {
+			s.failMeshOperation(ctx, op, err.Error(), true)
+			return
+		}
+		connectorToken, err := client.getWarpConnectorToken(ctx, net.AccountID, op.CFNodeID)
+		if err != nil {
+			appendOpStep(&op, model.MeshStageFetchToken, "failed", "", err.Error())
+			s.failMeshOperation(ctx, op, "获取节点注册凭据失败: "+err.Error(), true)
+			return
+		}
+		appendOpStep(&op, model.MeshStageFetchToken, "succeeded", "已获取节点独立注册凭据（已脱敏保护）", "")
+		appendOpStep(&op, model.MeshStageRegister, "running", "正在执行无交互节点注册", "")
+		gen := int64(1)
+		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+			gen = member.ConfigGeneration
+		}
+		payload := model.CFMeshManageTaskPayload{
+			OperationID:      op.ID,
+			Action:           model.CFMeshActionRegister,
+			NetworkID:        net.ID,
+			Organization:     net.Organization,
+			CFNodeID:         op.CFNodeID,
+			MeshCIDR:         net.MeshCIDR,
+			ConnectorToken:   connectorToken,
+			AcceptTOS:        net.ManagedScope.TOSAccepted,
+			ConfigGeneration: gen,
+		}
+		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "下发节点注册任务失败: "+err.Error(), true)
+			return
+		}
+		op.AgentTaskID = task.ID
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+
+	case model.MeshStageConnect:
+		appendOpStep(&op, model.MeshStageConnect, "running", "正在建立连接并核验限定路由与 DNS", "")
+		gen := int64(1)
+		if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+			gen = member.ConfigGeneration
+		}
+		payload := model.CFMeshManageTaskPayload{
+			OperationID:      op.ID,
+			Action:           model.CFMeshActionConnect,
+			NetworkID:        net.ID,
+			Organization:     net.Organization,
+			CFNodeID:         op.CFNodeID,
+			MeshCIDR:         net.MeshCIDR,
+			ConfigGeneration: gen,
+		}
+		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
+		if err != nil {
+			s.failMeshOperation(ctx, op, "下发建连核验任务失败: "+err.Error(), true)
+			return
+		}
+		op.AgentTaskID = task.ID
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers")
+	}
+}
+
+func (s *Server) ensureCFMeshCloudNode(ctx context.Context, client *cloudflareMeshClient, net model.InterconnectNetwork, serverID int64, existingNodeID string) (string, bool, error) {
+	if strings.TrimSpace(existingNodeID) != "" {
+		if node, err := client.getWarpConnector(ctx, net.AccountID, existingNodeID); err == nil && node != nil && node.ID != "" && node.DeletedAt == "" {
+			return node.ID, false, nil
+		}
+	}
+	// Reconcile by deterministic node name before creating a new one so API
+	// timeouts or Controller restarts never produce duplicate CF nodes.
+	nodeName := cfMeshServerNodeName(serverID, net.ID)
+	if list, err := client.listWarpConnectors(ctx, net.AccountID); err == nil {
+		for _, item := range list {
+			if strings.EqualFold(strings.TrimSpace(item.Name), nodeName) && item.ID != "" && item.DeletedAt == "" {
+				return item.ID, false, nil
+			}
+		}
+	}
+	created, err := client.createWarpConnector(ctx, net.AccountID, nodeName)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(created.ID) == "" {
+		return "", false, errors.New("cloudflare API returned empty warp connector ID")
+	}
+	return created.ID, true, nil
+}
+
+func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTask, status, resultJSON string) {
+	// Always scrub connector_token from stored agent_tasks.payload_json once
+	// the task finishes so sensitive registration material never sits in DB history.
+	if task.Type == model.AgentTaskTypeCFMeshManage && strings.Contains(task.PayloadJSON, "connector_token") {
+		_ = s.scrubTaskPayloadInStore(ctx, task.ID, task.PayloadJSON)
+	}
+
+	if task.Type == model.AgentTaskTypeProbeMeshLink {
+		s.handleProbeMeshLinkResult(ctx, task, status, resultJSON)
+		return
+	}
+	if task.Type != model.AgentTaskTypeCFMeshManage {
+		return
+	}
+
+	var res model.CFMeshManageTaskResult
+	_ = json.Unmarshal([]byte(resultJSON), &res)
+
+	// Update member snapshot from any returned telemetry.
+	s.applyCFMeshResultToMember(ctx, task.ServerID, res)
+
+	if strings.TrimSpace(res.OperationID) == "" {
+		var reqPayload model.CFMeshManageTaskPayload
+		if json.Unmarshal([]byte(task.PayloadJSON), &reqPayload) == nil {
+			res.OperationID = reqPayload.OperationID
+		}
+	}
+	if strings.TrimSpace(res.OperationID) == "" {
+		s.publishRealtime("servers")
+		return
+	}
+
+	op, err := s.store.GetMeshOperation(ctx, res.OperationID)
+	if err != nil || op == nil {
+		return
+	}
+	op.AgentTaskID = 0
+
+	switch op.Kind {
+	case model.MeshOperationKindActivate:
+		if status != "succeeded" || !res.OK {
+			errMsg := firstNonEmptyString(res.Error, res.ConflictReason, res.UnsupportedReason, "CF Mesh 激活阶段失败")
+			appendOpStep(op, op.Stage, "failed", "", errMsg)
+			s.failMeshOperation(ctx, *op, errMsg, op.Stage != model.MeshStageEnvCheck)
+			return
+		}
+		switch op.Stage {
+		case model.MeshStageEnvCheck:
+			appendOpStep(op, model.MeshStageEnvCheck, "succeeded", "环境与冲突检查通过", "")
+			op.Stage = model.MeshStageCreateNode
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			s.advanceActivateOperation(ctx, *op)
+		case model.MeshStageInstall:
+			appendOpStep(op, model.MeshStageInstall, "succeeded", "官方客户端已就绪 "+res.ClientVersion, "")
+			op.Stage = model.MeshStageRegister
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			s.advanceActivateOperation(ctx, *op)
+		case model.MeshStageRegister:
+			appendOpStep(op, model.MeshStageRegister, "succeeded", "无交互节点注册已完成", "")
+			// Once registered, the cloud node is in use and no longer "created_unused".
+			op.CleanupState = ""
+			op.Stage = model.MeshStageConnect
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			s.advanceActivateOperation(ctx, *op)
+		case model.MeshStageConnect:
+			appendOpStep(op, model.MeshStageConnect, "succeeded", "连接已建立，Mesh 地址 "+res.MeshIP, "")
+			appendOpStep(op, model.MeshStageVerifyState, "succeeded", "本机身份、限定路由与 DNS 核验通过", "")
+			nowTime := time.Now().UTC()
+			op.Stage = model.MeshStageCompleted
+			op.Status = model.MeshOperationStatusSucceeded
+			op.LastError = ""
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.ActivationState = model.MeshActivationActive
+				member.DesiredState = model.MeshDesiredActive
+				member.ConnectionState = model.MeshConnectionConnected
+				member.MeshIP = res.MeshIP
+				member.MeshIPv6 = res.MeshIPv6
+				member.MeshInterface = res.InterfaceName
+				member.ClientVersion = res.ClientVersion
+				member.ActualIdentity = formatMeshIdentity(res.Organization, res.DeviceID)
+				member.RouteVerified = res.RouteVerified
+				member.DNSVerified = res.DNSVerified
+				member.LastReportedAt = &nowTime
+				member.LastCheckedAt = &nowTime
+				member.LastError = ""
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+			s.publishRealtime("servers", "topology")
+		}
+
+	case model.MeshOperationKindDeactivate:
+		nowTime := time.Now().UTC()
+		if status != "succeeded" || !res.OK {
+			errMsg := firstNonEmptyString(res.Error, "停用 CF Mesh 失败")
+			appendOpStep(op, "disconnect", "failed", "", errMsg)
+			op.Status = model.MeshOperationStatusFailed
+			op.LastError = errMsg
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.LastError = errMsg
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		} else {
+			appendOpStep(op, "disconnect", "succeeded", "已断开本机 CF Mesh 客户端（保留节点身份）", "")
+			op.Stage = model.MeshStageCompleted
+			op.Status = model.MeshOperationStatusSucceeded
+			op.LastError = ""
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.ActivationState = model.MeshActivationDisabled
+				member.DesiredState = model.MeshDesiredDisabled
+				member.ConnectionState = model.MeshConnectionDisconnected
+				member.RouteVerified = false
+				member.LastCheckedAt = &nowTime
+				member.LastError = ""
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		}
+		s.publishRealtime("servers", "topology")
+
+	case model.MeshOperationKindRemove:
+		nowTime := time.Now().UTC()
+		if status != "succeeded" || !res.OK {
+			errMsg := firstNonEmptyString(res.Error, "移除本机 CF Mesh 注册失败")
+			appendOpStep(op, "remove", "failed", "", errMsg)
+			op.Status = model.MeshOperationStatusFailed
+			op.LastError = errMsg
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			s.publishRealtime("servers")
+			return
+		}
+		appendOpStep(op, "remove", "succeeded", "本机注册已删除", "")
+		// Revoke cloud node if still present.
+		if op.CFNodeID != "" {
+			if err := s.revokeCloudNodeOrEnqueue(ctx, op.NetworkID, op.ServerID, op.CFNodeID, "remove_registration"); err != nil {
+				op.CleanupState = "failed"
+				op.LastError = "本机已移除，但云端节点清理失败，已加入待清理列表: " + err.Error()
+			} else {
+				op.CleanupState = "done"
+			}
+		}
+		op.Stage = model.MeshStageCompleted
+		op.Status = model.MeshOperationStatusSucceeded
+		op.CompletedAt = &nowTime
+		_, _ = s.store.UpsertMeshOperation(ctx, *op)
+		_ = s.store.DeleteServerMeshMember(ctx, op.ServerID)
+		s.publishRealtime("servers", "topology")
+	}
+}
+
+func (s *Server) failMeshOperation(ctx context.Context, op model.MeshOperation, errMsg string, maybeCleanup bool) {
+	nowTime := time.Now().UTC()
+	op.Status = model.MeshOperationStatusFailed
+	op.Stage = model.MeshStageFailed
+	op.LastError = errMsg
+	op.CompletedAt = &nowTime
+
+	// If this operation freshly created an unused cloud node, clean it up cleanly.
+	if maybeCleanup && op.CleanupState == "created_unused" && op.CFNodeID != "" {
+		if err := s.revokeCloudNodeOrEnqueue(ctx, op.NetworkID, op.ServerID, op.CFNodeID, "failed_activation_cleanup"); err != nil {
+			op.CleanupState = "failed"
+		} else {
+			op.CleanupState = "done"
+		}
+	}
+	_, _ = s.store.UpsertMeshOperation(ctx, op)
+	if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+		if member.ActivationState == model.MeshActivationActivating {
+			member.ActivationState = model.MeshActivationError
+		}
+		member.LastError = errMsg
+		member.LastCheckedAt = &nowTime
+		if op.CleanupState == "done" && member.CFNodeID == op.CFNodeID {
+			member.CFNodeID = ""
+		}
+		_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+	}
+	s.publishRealtime("servers")
+}
+
+func (s *Server) revokeCloudNodeOrEnqueue(ctx context.Context, networkID, serverID int64, cfNodeID, reason string) error {
+	net, err := s.store.GetInterconnectNetwork(ctx, networkID)
+	if err != nil || net == nil {
+		var srvPtr *int64
+		if serverID > 0 {
+			srvPtr = &serverID
+		}
+		_, _ = s.store.EnqueueMeshCloudCleanup(ctx, model.MeshCloudCleanup{
+			NetworkID: networkID,
+			ServerID:  srvPtr,
+			CFNodeID:  cfNodeID,
+			Reason:    reason,
+			Status:    "failed",
+			Attempts:  1,
+			LastError: "互联网络不存在",
+		})
+		return errors.New("互联网络不存在")
+	}
+	client, err := s.cfMeshClientForNetwork(*net)
+	if err == nil {
+		err = client.deleteWarpConnector(ctx, net.AccountID, cfNodeID)
+		if err != nil && (strings.Contains(strings.ToLower(err.Error()), "404") || strings.Contains(strings.ToLower(err.Error()), "not found")) {
+			err = nil
+		}
+	}
+	if err != nil {
+		var srvPtr *int64
+		if serverID > 0 {
+			srvPtr = &serverID
+		}
+		_, _ = s.store.EnqueueMeshCloudCleanup(ctx, model.MeshCloudCleanup{
+			NetworkID: networkID,
+			ServerID:  srvPtr,
+			CFNodeID:  cfNodeID,
+			Reason:    reason,
+			Status:    "pending",
+			Attempts:  1,
+			LastError: err.Error(),
+		})
+		if serverID > 0 {
+			if m, _ := s.store.GetServerMeshMember(ctx, serverID); m != nil {
+				m.PendingCloudCleanup = true
+				_, _ = s.store.UpsertServerMeshMember(ctx, *m)
+			}
+		}
+		s.wakeCFMeshWorker()
+		return err
+	}
+	return nil
+}
+
+func (s *Server) applyCFMeshResultToMember(ctx context.Context, serverID int64, res model.CFMeshManageTaskResult) {
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil || member == nil {
+		return
+	}
+	nowTime := time.Now().UTC()
+	member.DistroSupported = res.DistroSupported
+	member.UnsupportedReason = res.UnsupportedReason
+	member.ConflictReason = res.ConflictReason
+	if res.ClientVersion != "" {
+		member.ClientVersion = res.ClientVersion
+	}
+	if res.MeshIP != "" {
+		member.MeshIP = res.MeshIP
+	}
+	if res.MeshIPv6 != "" {
+		member.MeshIPv6 = res.MeshIPv6
+	}
+	if res.InterfaceName != "" {
+		member.MeshInterface = res.InterfaceName
+	}
+	if res.Organization != "" || res.DeviceID != "" {
+		member.ActualIdentity = formatMeshIdentity(res.Organization, res.DeviceID)
+	}
+	if res.Action == model.CFMeshActionStatus || res.Action == model.CFMeshActionReconcile || res.Action == model.CFMeshActionConnect {
+		if res.Connected {
+			member.ConnectionState = model.MeshConnectionConnected
+		} else {
+			member.ConnectionState = model.MeshConnectionDisconnected
+		}
+		member.RouteVerified = res.RouteVerified
+		member.DNSVerified = res.DNSVerified
+		member.LastReportedAt = &nowTime
+	}
+	member.LastCheckedAt = &nowTime
+	if res.Error != "" {
+		member.LastError = res.Error
+	}
+	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+}
+
+func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, report *model.CFMeshHealthReport) {
+	if server == nil || report == nil || !report.Managed {
+		return
+	}
+	member, err := s.store.GetServerMeshMember(ctx, server.ID)
+	if err != nil || member == nil {
+		return
+	}
+	nowTime := time.Now().UTC()
+	oldIP := member.MeshIP
+	member.DistroSupported = report.DistroSupported
+	member.UnsupportedReason = report.UnsupportedReason
+	member.ConflictReason = report.ConflictReason
+	if report.ClientVersion != "" {
+		member.ClientVersion = report.ClientVersion
+	}
+	if report.MeshIP != "" {
+		member.MeshIP = report.MeshIP
+	}
+	if report.MeshIPv6 != "" {
+		member.MeshIPv6 = report.MeshIPv6
+	}
+	if report.InterfaceName != "" {
+		member.MeshInterface = report.InterfaceName
+	}
+	if report.Organization != "" || report.DeviceID != "" {
+		member.ActualIdentity = formatMeshIdentity(report.Organization, report.DeviceID)
+	}
+	if report.Connected {
+		member.ConnectionState = model.MeshConnectionConnected
+	} else {
+		member.ConnectionState = model.MeshConnectionDisconnected
+	}
+	member.RouteVerified = report.RouteVerified
+	member.DNSVerified = report.DNSVerified
+	member.LastReportedAt = &nowTime
+	if report.Error != "" {
+		member.LastError = report.Error
+	} else if report.Connected && report.RouteVerified {
+		member.LastError = ""
+	}
+	// Notice: brief disconnect NEVER downgrades activation_state from active to inactive!
+	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+
+	// If a verified Mesh IP changed while active paths reference this server over
+	// CF Mesh, mark affected servers dirty for controlled configuration sync.
+	if oldIP != "" && member.MeshIP != "" && oldIP != member.MeshIP {
+		refs, _ := s.FindServerMeshReferences(ctx, server.ID)
+		if len(refs) > 0 {
+			affected := map[int64]bool{server.ID: true}
+			for _, ref := range refs {
+				if ref.PathEnabled {
+					affected[ref.SourceServerID] = true
+					affected[ref.TargetServerID] = true
+				}
+			}
+			ids := make([]int64, 0, len(affected))
+			for id := range affected {
+				ids = append(ids, id)
+			}
+			s.markMeshConfigDirty(ctx, ids...)
+		}
+	}
+}
+
+func (s *Server) DeactivateServerMesh(ctx context.Context, serverID int64, forceDisablePaths bool, actor string) (model.MeshOperation, []model.MeshStepReference, error) {
+	s.cfMeshMu.Lock()
+	defer s.cfMeshMu.Unlock()
+
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	if member == nil || member.ActivationState == model.MeshActivationInactive {
+		return model.MeshOperation{}, nil, errors.New("该服务器尚未激活 CF Mesh")
+	}
+	refs, err := s.FindServerMeshReferences(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	if len(refs) > 0 {
+		if !forceDisablePaths {
+			return model.MeshOperation{}, refs, fmt.Errorf("存在 %d 条引用该服务器 CF Mesh 的代理链路，请先解除引用或显式停用受影响链路（不会自动改回公网直连）", len(refs))
+		}
+		if err := s.disableReferencedMeshPaths(ctx, refs); err != nil {
+			return model.MeshOperation{}, refs, err
+		}
+	}
+
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	op := model.MeshOperation{
+		ID:           newMeshOperationID(),
+		Kind:         model.MeshOperationKindDeactivate,
+		NetworkID:    member.NetworkID,
+		ServerID:     serverID,
+		Stage:        "disconnect",
+		Status:       model.MeshOperationStatusRunning,
+		CFNodeID:     member.CFNodeID,
+		AttemptCount: 1,
+		CreatedBy:    actor,
+	}
+
+	if srv.Status != model.ServerOnline {
+		member.DesiredState = model.MeshDesiredDisabled
+		member.ActivationState = model.MeshActivationDisablePending
+		member.LastError = "服务器当前离线，停用待确认"
+		_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+		op.Stage = model.MeshStageWaitingAgent
+		op.Status = model.MeshOperationStatusWaiting
+		op.LastError = "服务器离线，无法确认本机客户端已停止，上线后将自动完成停用确认"
+		appendOpStep(&op, model.MeshStageWaitingAgent, "waiting", op.LastError, "")
+		saved, saveErr := s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers", "topology")
+		return saved, refs, saveErr
+	}
+
+	member.DesiredState = model.MeshDesiredDisabled
+	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	if err != nil {
+		return model.MeshOperation{}, refs, err
+	}
+	s.dispatchDeactivateTask(ctx, saved)
+	latest, _ := s.store.GetMeshOperation(ctx, saved.ID)
+	if latest != nil {
+		return *latest, refs, nil
+	}
+	return saved, refs, nil
+}
+
+func (s *Server) dispatchDeactivateTask(ctx context.Context, op model.MeshOperation) {
+	net, _ := s.store.GetInterconnectNetwork(ctx, op.NetworkID)
+	cidr := model.DefaultCFMeshCIDR
+	org := ""
+	if net != nil {
+		cidr = net.MeshCIDR
+		org = net.Organization
+	}
+	appendOpStep(&op, "disconnect", "running", "正在断开本机 CF Mesh 客户端", "")
+	task, err := s.queueAgentTask(ctx, op.ServerID, model.AgentTaskTypeCFMeshManage, model.CFMeshManageTaskPayload{
+		OperationID:  op.ID,
+		Action:       model.CFMeshActionDisconnect,
+		NetworkID:    op.NetworkID,
+		Organization: org,
+		CFNodeID:     op.CFNodeID,
+		MeshCIDR:     cidr,
+	}, 0)
+	if err != nil {
+		op.Status = model.MeshOperationStatusWaiting
+		op.Stage = model.MeshStageWaitingAgent
+		op.LastError = "下发停用任务失败，等待重试: " + err.Error()
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		return
+	}
+	op.AgentTaskID = task.ID
+	op.Stage = "disconnect"
+	op.Status = model.MeshOperationStatusRunning
+	_, _ = s.store.UpsertMeshOperation(ctx, op)
+	s.publishRealtime("servers")
+}
+
+func (s *Server) RemoveServerMesh(ctx context.Context, serverID int64, forceDisablePaths bool, actor string) (model.MeshOperation, []model.MeshStepReference, error) {
+	s.cfMeshMu.Lock()
+	defer s.cfMeshMu.Unlock()
+
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	if member == nil {
+		return model.MeshOperation{}, nil, errors.New("该服务器没有 CF Mesh 注册记录")
+	}
+	refs, err := s.FindServerMeshReferences(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	if len(refs) > 0 {
+		if !forceDisablePaths {
+			return model.MeshOperation{}, refs, fmt.Errorf("存在 %d 条引用该服务器 CF Mesh 的代理链路，移除注册前请先解除引用或停用相关链路", len(refs))
+		}
+		if err := s.disableReferencedMeshPaths(ctx, refs); err != nil {
+			return model.MeshOperation{}, refs, err
+		}
+	}
+
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, nil, err
+	}
+	op := model.MeshOperation{
+		ID:           newMeshOperationID(),
+		Kind:         model.MeshOperationKindRemove,
+		NetworkID:    member.NetworkID,
+		ServerID:     serverID,
+		Stage:        "remove",
+		Status:       model.MeshOperationStatusRunning,
+		CFNodeID:     member.CFNodeID,
+		AttemptCount: 1,
+		CreatedBy:    actor,
+	}
+
+	if srv.Status != model.ServerOnline {
+		// Offline server: revoke cloud identity immediately so it cannot reconnect,
+		// and track pending local cleanup until Agent returns online.
+		if member.CFNodeID != "" {
+			if err := s.revokeCloudNodeOrEnqueue(ctx, member.NetworkID, serverID, member.CFNodeID, "offline_remove_registration"); err != nil {
+				op.CleanupState = "failed"
+			} else {
+				op.CleanupState = "done"
+				member.CFNodeID = ""
+			}
+		}
+		member.DesiredState = model.MeshDesiredRemoving
+		member.ActivationState = model.MeshActivationRemoving
+		member.LastError = "云端身份已触发撤销，服务器离线，等待上线后完成本机清理"
+		_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+		op.Stage = model.MeshStageWaitingAgent
+		op.Status = model.MeshOperationStatusWaiting
+		op.LastError = member.LastError
+		appendOpStep(&op, model.MeshStageWaitingAgent, "waiting", op.LastError, "")
+		saved, saveErr := s.store.UpsertMeshOperation(ctx, op)
+		s.publishRealtime("servers", "topology")
+		return saved, refs, saveErr
+	}
+
+	member.DesiredState = model.MeshDesiredRemoving
+	member.ActivationState = model.MeshActivationRemoving
+	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	if err != nil {
+		return model.MeshOperation{}, refs, err
+	}
+	s.dispatchRemoveTask(ctx, saved)
+	latest, _ := s.store.GetMeshOperation(ctx, saved.ID)
+	if latest != nil {
+		return *latest, refs, nil
+	}
+	return saved, refs, nil
+}
+
+func (s *Server) dispatchRemoveTask(ctx context.Context, op model.MeshOperation) {
+	net, _ := s.store.GetInterconnectNetwork(ctx, op.NetworkID)
+	cidr := model.DefaultCFMeshCIDR
+	org := ""
+	if net != nil {
+		cidr = net.MeshCIDR
+		org = net.Organization
+	}
+	appendOpStep(&op, "remove", "running", "正在移除本机 CF Mesh 注册与路由", "")
+	task, err := s.queueAgentTask(ctx, op.ServerID, model.AgentTaskTypeCFMeshManage, model.CFMeshManageTaskPayload{
+		OperationID:  op.ID,
+		Action:       model.CFMeshActionRemove,
+		NetworkID:    op.NetworkID,
+		Organization: org,
+		CFNodeID:     op.CFNodeID,
+		MeshCIDR:     cidr,
+	}, 0)
+	if err != nil {
+		op.Status = model.MeshOperationStatusWaiting
+		op.Stage = model.MeshStageWaitingAgent
+		op.LastError = "下发移除任务失败，等待重试: " + err.Error()
+		_, _ = s.store.UpsertMeshOperation(ctx, op)
+		return
+	}
+	op.AgentTaskID = task.ID
+	op.Stage = "remove"
+	op.Status = model.MeshOperationStatusRunning
+	_, _ = s.store.UpsertMeshOperation(ctx, op)
+	s.publishRealtime("servers")
+}
+
+func (s *Server) CheckServerMeshStatus(ctx context.Context, serverID int64) (model.AgentTask, error) {
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.AgentTask{}, err
+	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) {
+		return model.AgentTask{}, errors.New("请先更新对应服务器的 Agent")
+	}
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.AgentTask{}, err
+	}
+	cidr := model.DefaultCFMeshCIDR
+	org := ""
+	var netID int64
+	nodeID := ""
+	if member != nil {
+		netID = member.NetworkID
+		nodeID = member.CFNodeID
+		if net, _ := s.store.GetInterconnectNetwork(ctx, member.NetworkID); net != nil {
+			cidr = net.MeshCIDR
+			org = net.Organization
+		}
+	}
+	return s.queueAgentTask(ctx, serverID, model.AgentTaskTypeCFMeshManage, model.CFMeshManageTaskPayload{
+		Action:       model.CFMeshActionStatus,
+		NetworkID:    netID,
+		Organization: org,
+		CFNodeID:     nodeID,
+		MeshCIDR:     cidr,
+	}, 0)
+}
+
+func (s *Server) disableReferencedMeshPaths(ctx context.Context, refs []model.MeshStepReference) error {
+	seen := map[int64]bool{}
+	affectedServers := map[int64]bool{}
+	for _, ref := range refs {
+		if !ref.PathEnabled || seen[ref.PathID] {
+			continue
+		}
+		seen[ref.PathID] = true
+		path, err := s.store.GetProxyPath(ctx, ref.PathID)
+		if err != nil {
+			continue
+		}
+		path.Enabled = false
+		if err := s.store.UpdateProxyPath(ctx, path); err != nil {
+			return err
+		}
+		affectedServers[ref.SourceServerID] = true
+		affectedServers[ref.TargetServerID] = true
+	}
+	if len(affectedServers) > 0 {
+		ids := make([]int64, 0, len(affectedServers))
+		for id := range affectedServers {
+			ids = append(ids, id)
+		}
+		s.markMeshConfigDirty(ctx, ids...)
+	}
+	return nil
+}
+
+// FindServerMeshReferences inspects ALL proxy paths (enabled, disabled, and
+// pending deployments) to find every segment using CF Mesh involving serverID.
+func (s *Server) FindServerMeshReferences(ctx context.Context, serverID int64) ([]model.MeshStepReference, error) {
+	data, err := s.store.FullRoutingConfigData(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return collectServerMeshReferences(data, serverID), nil
+}
+
+func collectServerMeshReferences(data store.FullRoutingConfig, serverID int64) []model.MeshStepReference {
+	inbounds := map[int64]model.Inbound{}
+	for _, in := range data.Inbounds {
+		inbounds[in.ID] = in
+	}
+	paths := map[int64]model.ProxyPath{}
+	for _, p := range data.ProxyPaths {
+		paths[p.ID] = p
+	}
+	resolvedPaths := core.ResolveProxyPathNames(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, data.ExternalOutbounds)
+	resolvedNames := map[int64]string{}
+	for _, rp := range resolvedPaths {
+		resolvedNames[rp.ID] = rp.Name
+	}
+	stepsByPath := map[int64][]model.ProxyPathStep{}
+	for _, st := range data.ProxyPathSteps {
+		stepsByPath[st.PathID] = append(stepsByPath[st.PathID], st)
+	}
+	refs := []model.MeshStepReference{}
+	for pathID, steps := range stepsByPath {
+		p, ok := paths[pathID]
+		if !ok {
+			continue
+		}
+		core.SortProxyPathSteps(steps)
+		var prevServerID int64
+		if p.InboundID > 0 {
+			if root, ok := inbounds[p.InboundID]; ok {
+				prevServerID = root.ServerID
+			}
+		}
+		for _, step := range steps {
+			var targetServerID int64
+			if step.ServerID != nil {
+				targetServerID = *step.ServerID
+			} else if step.InboundID != nil {
+				if in, ok := inbounds[*step.InboundID]; ok {
+					targetServerID = in.ServerID
+				}
+			}
+			ic, hasIC := core.ParseStepInterconnect(step.ConfigJSON)
+			if hasIC && ic.Type == model.InterconnectProviderCloudflareMesh {
+				if serverID == 0 || prevServerID == serverID || targetServerID == serverID {
+					refs = append(refs, model.MeshStepReference{
+						PathID:         p.ID,
+						PathName:       firstNonEmptyString(resolvedNames[p.ID], p.Name, fmt.Sprintf("路径 #%d", p.ID)),
+						PathEnabled:    p.Enabled,
+						StepID:         step.ID,
+						Position:       step.Position,
+						SourceServerID: prevServerID,
+						TargetServerID: targetServerID,
+						NetworkID:      ic.NetworkID,
+					})
+				}
+			}
+			if targetServerID > 0 {
+				prevServerID = targetServerID
+			}
+		}
+	}
+	return refs
+}
+
+func (s *Server) handleProbeMeshLinkResult(ctx context.Context, task model.AgentTask, status, resultJSON string) {
+	var payload model.ProbeMeshLinkTaskPayload
+	_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+	var res model.ProbeMeshLinkTaskResult
+	_ = json.Unmarshal([]byte(resultJSON), &res)
+
+	probeStatus := "failed"
+	if status == "succeeded" && res.OK && res.ProtocolVerified {
+		probeStatus = "ok"
+	}
+	errMsg := res.Error
+	if probeStatus != "ok" && errMsg == "" {
+		errMsg = "CF Mesh 真实协议连接验证失败"
+	}
+	_, _ = s.store.RecordMeshLinkProbe(ctx, model.MeshLinkProbe{
+		NetworkID:      payload.NetworkID,
+		SourceServerID: payload.SourceServerID,
+		TargetServerID: payload.TargetServerID,
+		StepID:         payload.StepID,
+		TargetMeshIP:   firstNonEmptyString(res.TargetMeshIP, payload.TargetMeshIP),
+		TargetPort:     payload.TargetPort,
+		Protocol:       firstNonEmptyString(res.Protocol, payload.Protocol),
+		Status:         probeStatus,
+		LatencyMS:      res.LatencyMS,
+		ExitIP:         res.ExitIP,
+		Error:          errMsg,
+		CheckedAt:      time.Now().UTC(),
+	})
+
+	if payload.OperationID != "" {
+		if op, _ := s.store.GetMeshOperation(ctx, payload.OperationID); op != nil {
+			nowTime := time.Now().UTC()
+			op.AgentTaskID = 0
+			op.CompletedAt = &nowTime
+			if probeStatus == "ok" {
+				op.Status = model.MeshOperationStatusSucceeded
+				op.Stage = model.MeshStageCompleted
+				op.LastError = ""
+				appendOpStep(op, "probe_link", "succeeded", fmt.Sprintf("真实链式协议验证通过（%dms）", res.LatencyMS), "")
+			} else {
+				op.Status = model.MeshOperationStatusFailed
+				op.Stage = model.MeshStageFailed
+				op.LastError = errMsg
+				appendOpStep(op, "probe_link", "failed", "", errMsg)
+			}
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+		}
+	}
+
+	// Scrub sensitive outbound credentials from stored probe_mesh_link task payload.
+	if len(payload.Outbound) > 0 {
+		_ = s.scrubTaskPayloadInStore(ctx, task.ID, task.PayloadJSON)
+	}
+	s.publishRealtime("servers", "topology")
+}
+
+func (s *Server) scrubTaskPayloadInStore(ctx context.Context, taskID int64, rawPayload string) error {
+	redacted := scrubCFMeshTaskPayloadJSON(rawPayload)
+	if redacted == rawPayload {
+		return nil
+	}
+	return s.store.UpdateAgentTaskPayload(ctx, taskID, redacted)
+}
+
+func scrubCFMeshTaskPayloadJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+		return raw
+	}
+	changed := false
+	if _, ok := m["connector_token"]; ok {
+		m["connector_token"] = "<redacted>"
+		changed = true
+	}
+	if ob, ok := m["outbound"].(map[string]any); ok {
+		for _, k := range []string{"password", "uuid", "private_key", "public_key", "psk", "user"} {
+			if _, exists := ob[k]; exists {
+				ob[k] = "<redacted>"
+				changed = true
+			}
+		}
+		if users, ok := ob["users"].([]any); ok && len(users) > 0 {
+			ob["users"] = "<redacted>"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func formatMeshIdentity(org, deviceID string) string {
+	org = strings.TrimSpace(org)
+	deviceID = strings.TrimSpace(deviceID)
+	if org != "" && deviceID != "" {
+		return org + "/" + deviceID
+	}
+	return firstNonEmptyString(org, deviceID)
+}
+
+func validateMeshCIDR(cidr string) (string, error) {
+	cidr = strings.TrimSpace(cidr)
+	if cidr == "" {
+		return model.DefaultCFMeshCIDR, nil
+	}
+	p, err := netip.ParsePrefix(cidr)
+	if err != nil || !p.IsValid() || !p.Addr().Is4() || p.Bits() < 8 || p.Bits() > 28 {
+		return "", errors.New("Mesh 网段必须是有效的 IPv4 CIDR（如 100.96.0.0/12）")
+	}
+	addr := p.Addr().Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return "", errors.New("Mesh 网段不能使用回环、链路本地或组播地址")
+	}
+	return p.Masked().String(), nil
+}

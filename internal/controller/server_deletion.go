@@ -42,8 +42,14 @@ type serverDeletionDNSRecord struct {
 	RecordID     string `json:"record_id"`
 }
 
+type serverDeletionMeshNode struct {
+	NetworkID int64  `json:"network_id"`
+	CFNodeID  string `json:"cf_node_id"`
+}
+
 type serverDeletionPayload struct {
 	DNSRecords []serverDeletionDNSRecord `json:"dns_records"`
+	MeshNodes  []serverDeletionMeshNode  `json:"mesh_nodes,omitempty"`
 }
 
 // captureServerDNSOwnership records which provider records belong to this
@@ -93,6 +99,12 @@ func (s *Server) captureServerDNSOwnership(ctx context.Context, serverID int64, 
 			seen[key] = true
 			payload.DNSRecords = append(payload.DNSRecords, serverDeletionDNSRecord{CredentialID: credential.ID, ZoneID: zone.ID, Domain: domain, RecordID: recordID})
 		}
+	}
+	if member, err := s.store.GetServerMeshMember(ctx, serverID); err == nil && member != nil && member.NetworkID > 0 && strings.TrimSpace(member.CFNodeID) != "" {
+		payload.MeshNodes = append(payload.MeshNodes, serverDeletionMeshNode{
+			NetworkID: member.NetworkID,
+			CFNodeID:  strings.TrimSpace(member.CFNodeID),
+		})
 	}
 	return payload
 }
@@ -155,6 +167,13 @@ func (s *Server) releaseServerDeletionExternals(ctx context.Context, deletion st
 	for _, work := range zones {
 		if err := s.releaseServerDeletionZone(ctx, work.credentialID, work.zoneID, work.domains, work.recordIDs); err != nil {
 			failures = append(failures, err.Error())
+		}
+	}
+	for _, node := range payload.MeshNodes {
+		if node.NetworkID > 0 && node.CFNodeID != "" {
+			if err := s.revokeCloudNodeOrEnqueue(ctx, node.NetworkID, 0, node.CFNodeID, "server_deleted"); err != nil {
+				failures = append(failures, fmt.Sprintf("cf mesh node %s: %v", node.CFNodeID, err))
+			}
 		}
 	}
 	if len(failures) > 0 {

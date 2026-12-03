@@ -619,9 +619,10 @@ func (l *ProxyPathPortLedger) Pending() []model.ProxyPathPortAllocation {
 }
 
 type proxyPathChainServiceKey struct {
-	ServerID int64
-	Protocol model.Protocol
-	Profile  string
+	ServerID          int64
+	Protocol          model.Protocol
+	Profile           string
+	InterconnectScope string
 }
 
 type proxyPathChainService struct {
@@ -819,10 +820,14 @@ func proxyPathChainServiceKeyForStep(step model.ProxyPathStep, serverID int64) (
 	if err != nil {
 		return proxyPathChainServiceKey{}, err
 	}
-	return proxyPathChainServiceKey{ServerID: serverID, Protocol: cfg.Protocol, Profile: cfg.profile()}, nil
+	return proxyPathChainServiceKey{ServerID: serverID, Protocol: cfg.Protocol, Profile: cfg.profile(), InterconnectScope: InterconnectScopeKey(step)}, nil
 }
 
-func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) (map[proxyPathChainServiceKey]*proxyPathChainService, error) {
+func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) (map[proxyPathChainServiceKey]*proxyPathChainService, error) {
+	var meshByServer map[int64]model.ServerMeshMember
+	if len(meshMembersOpt) > 0 && len(meshMembersOpt[0]) > 0 {
+		meshByServer = meshMemberMap(meshMembersOpt[0])
+	}
 	serverByID := make(map[int64]model.Server, len(servers))
 	for _, server := range servers {
 		serverByID[server.ID] = server
@@ -862,7 +867,7 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 		if !ok {
 			return nil, fmt.Errorf("proxy path %s step %d: target server not found", path.Name, step.Position)
 		}
-		key := proxyPathChainServiceKey{ServerID: server.ID, Protocol: chainConfig.Protocol, Profile: chainConfig.profile()}
+		key := proxyPathChainServiceKey{ServerID: server.ID, Protocol: chainConfig.Protocol, Profile: chainConfig.profile(), InterconnectScope: InterconnectScopeKey(step)}
 		service := services[key]
 		if service == nil {
 			service = &proxyPathChainService{Key: key, ChainConfig: chainConfig}
@@ -881,10 +886,13 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 	}
 	sort.SliceStable(keys, func(i, j int) bool {
 		if keys[i].ServerID == keys[j].ServerID {
-			if keys[i].Protocol == keys[j].Protocol {
-				return keys[i].Profile < keys[j].Profile
+			if keys[i].InterconnectScope == keys[j].InterconnectScope {
+				if keys[i].Protocol == keys[j].Protocol {
+					return keys[i].Profile < keys[j].Profile
+				}
+				return keys[i].Protocol < keys[j].Protocol
 			}
-			return keys[i].Protocol < keys[j].Protocol
+			return keys[i].InterconnectScope < keys[j].InterconnectScope
 		}
 		return keys[i].ServerID < keys[j].ServerID
 	})
@@ -893,6 +901,21 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 		server := serverByID[key.ServerID]
 		seed := int(stableProxyPathResourceID("proxy-path-chain-service", key.Protocol, key.Profile) % 1000000)
 		start, end := proxyPathServerPortRange(server)
+		pool := model.PortPoolPublic
+		listenIP := firstNonEmpty(server.ListenIP, "0.0.0.0")
+		if key.InterconnectScope != "" {
+			// CF Mesh shared chain services bind strictly to the server's
+			// verified Mesh IP and allocate from the internal port pool so they
+			// never collide with or widen public listeners.
+			seed = int(stableProxyPathResourceID("proxy-path-mesh-chain-service", key.InterconnectScope, key.Protocol, key.Profile) % 1000000)
+			pool = model.PortPoolInternal
+			start, end = proxyPathInternalPortRange(server)
+			if member, ok := meshByServer[server.ID]; ok && strings.TrimSpace(member.MeshIP) != "" {
+				listenIP = strings.TrimSpace(member.MeshIP)
+			} else {
+				listenIP = "127.0.0.1"
+			}
+		}
 		portProtocol := model.ForwardProtocolTCP
 		if key.Protocol == model.ProtocolSS || key.Protocol == model.ProtocolSocks {
 			portProtocol = model.ForwardProtocolTCPUDP
@@ -901,18 +924,18 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 			Kind:           model.ProxyPathPortKindChainService,
 			ScopeKey:       proxyPathChainServiceScopeKey(key),
 			ServerID:       server.ID,
-			Pool:           model.PortPoolPublic,
-			ListenIP:       firstNonEmpty(server.ListenIP, "0.0.0.0"),
+			Pool:           pool,
+			ListenIP:       listenIP,
 			Network:        portProtocol,
 			PolicyRevision: serverPortPolicyRevision(server),
 			Allocate: func() int {
-				return proxyPathAvailablePortForProtocol(server, server.ID*977, seed, start, end, portProtocol, firstNonEmpty(server.ListenIP, "0.0.0.0"), occupied)
+				return proxyPathAvailablePortForProtocol(server, server.ID*977, seed, start, end, portProtocol, listenIP, occupied)
 			},
 		})
 		if port == 0 {
 			capacity, used := proxyPathPortRangeUsage(server.ID, start, end, occupied)
 			return nil, fmt.Errorf(
-				"服务器 %s 的自动分配公网端口段 %d-%d 已耗尽（共 %d 个端口，已占用 %d 个），无法为代理链共享 %s 监听分配端口；请在服务器设置中扩大该端口段，或释放段内不再使用的入站端口",
+				"服务器 %s 的自动分配端口段 %d-%d 已耗尽（共 %d 个端口，已占用 %d 个），无法为代理链共享 %s 监听分配端口；请在服务器设置中扩大该端口段，或释放段内不再使用的入站端口",
 				server.Name, start, end, capacity, used, proxyPathChainServiceDisplayLabel(key),
 			)
 		}
@@ -926,7 +949,7 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 			ServerID:   key.ServerID,
 			Name:       fmt.Sprintf("共享链路 / %s", proxyPathChainServiceLabel(key)),
 			Protocol:   key.Protocol,
-			ListenIP:   firstNonEmpty(server.ListenIP, "0.0.0.0"),
+			ListenIP:   listenIP,
 			Port:       port,
 			ConfigJSON: string(configJSON),
 			Enabled:    true,
@@ -956,13 +979,21 @@ func proxyPathChainServiceForStep(services map[proxyPathChainServiceKey]*proxyPa
 }
 
 func proxyPathChainServiceScopeKey(key proxyPathChainServiceKey) string {
+	base := string(key.Protocol) + ":" + key.Profile
 	if key.Protocol == model.ProtocolSS {
-		return key.Profile
+		base = key.Profile
 	}
-	return string(key.Protocol) + ":" + key.Profile
+	if key.InterconnectScope != "" {
+		return key.InterconnectScope + ":" + base
+	}
+	return base
 }
 
 func proxyPathChainServiceTag(key proxyPathChainServiceKey) string {
+	if key.InterconnectScope != "" {
+		sum := sha256.Sum256([]byte(key.InterconnectScope + ":" + string(key.Protocol) + ":" + key.Profile))
+		return fmt.Sprintf("oboard-mesh-chain-%s-%s-in", key.Protocol, hex.EncodeToString(sum[:4]))
+	}
 	if key.Protocol == model.ProtocolSS {
 		return "oboard-chain-ss-" + strings.NewReplacer("2022-blake3-", "", "-gcm", "", "-poly1305", "").Replace(key.Profile) + "-in"
 	}
@@ -971,6 +1002,9 @@ func proxyPathChainServiceTag(key proxyPathChainServiceKey) string {
 }
 
 func proxyPathChainServiceID(key proxyPathChainServiceKey) int64 {
+	if key.InterconnectScope != "" {
+		return -stableProxyPathResourceID("proxy-path-mesh-chain-inbound", key.ServerID, key.InterconnectScope, key.Protocol, key.Profile)
+	}
 	if key.Protocol == model.ProtocolSS {
 		return -(int64(1)<<41 + (key.ServerID&0xffffff)<<4 + int64(proxyPathChainMethods[normalizeProxyPathChainMethod(key.Profile)])&0xf)
 	}
@@ -1118,7 +1152,7 @@ func buildProxyPathPlansWithInbounds(paths []model.ProxyPath, steps []model.Prox
 // buildProxyPathTopology is the single-derivation core of
 // buildProxyPathPlansWithInbounds. It returns the chain services it built so
 // callers that also need them do not rebuild the same map.
-func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) (*proxyPathTopology, error) {
+func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) (*proxyPathTopology, error) {
 	steps = resolveImplicitProxyPathInboundBindings(paths, steps, inbounds)
 	inboundByID := map[int64]model.Inbound{}
 	for _, inbound := range inbounds {
@@ -1136,7 +1170,7 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 		return nil, err
 	}
 	transparentGroups := buildTransparentProxyPathGroups(paths, stepsByPath)
-	chainServices, err := buildProxyPathChainServices(paths, steps, servers, inbounds, ledger)
+	chainServices, err := buildProxyPathChainServices(paths, steps, servers, inbounds, ledger, meshMembersOpt...)
 	if err != nil {
 		return nil, err
 	}
