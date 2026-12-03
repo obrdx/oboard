@@ -342,6 +342,8 @@ type CFMeshManageTaskResult struct {
 
 type ProbeMeshLinkTaskPayload struct {
 	OperationID    string         `json:"operation_id,omitempty"`
+	Mode           string         `json:"mode,omitempty"`
+	SampleCount    int            `json:"sample_count,omitempty"`
 	NetworkID      int64          `json:"network_id,omitempty"`
 	SourceServerID int64          `json:"source_server_id,omitempty"`
 	TargetServerID int64          `json:"target_server_id,omitempty"`
@@ -354,15 +356,52 @@ type ProbeMeshLinkTaskPayload struct {
 }
 
 type ProbeMeshLinkTaskResult struct {
-	OperationID      string `json:"operation_id,omitempty"`
-	OK               bool   `json:"ok"`
-	TCPReachable     bool   `json:"tcp_reachable"`
-	ProtocolVerified bool   `json:"protocol_verified"`
-	LatencyMS        int64  `json:"latency_ms,omitempty"`
-	ExitIP           string `json:"exit_ip,omitempty"`
-	TargetMeshIP     string `json:"target_mesh_ip,omitempty"`
-	TargetPort       int    `json:"target_port,omitempty"`
-	Protocol         string `json:"protocol,omitempty"`
-	CheckedAt        string `json:"checked_at,omitempty"`
-	Error            string `json:"error,omitempty"`
+	OperationID      string  `json:"operation_id,omitempty"`
+	Mode             string  `json:"mode,omitempty"`
+	OK               bool    `json:"ok"`
+	TCPReachable     bool    `json:"tcp_reachable"`
+	ProtocolVerified bool    `json:"protocol_verified"`
+	LatencyMS        int64   `json:"latency_ms,omitempty"`
+	MinLatencyMS     int64   `json:"min_latency_ms,omitempty"`
+	AvgLatencyMS     int64   `json:"avg_latency_ms,omitempty"`
+	MaxLatencyMS     int64   `json:"max_latency_ms,omitempty"`
+	JitterMS         int64   `json:"jitter_ms,omitempty"`
+	SampleCount      int     `json:"sample_count,omitempty"`
+	SuccessCount     int     `json:"success_count,omitempty"`
+	LossRate         float64 `json:"loss_rate,omitempty"`
+	SamplesMS        []int64 `json:"samples_ms,omitempty"`
+	ExitIP           string  `json:"exit_ip,omitempty"`
+	TargetMeshIP     string  `json:"target_mesh_ip,omitempty"`
+	TargetPort       int     `json:"target_port,omitempty"`
+	Protocol         string  `json:"protocol,omitempty"`
+	CheckedAt        string  `json:"checked_at,omitempty"`
+	Error            string  `json:"error,omitempty"`
+}
+
+type CFMeshPeerLatencyLeg struct {
+	SourceServerID   int64   `json:"source_server_id"`
+	SourceServerName string  `json:"source_server_name"`
+	SourceMeshIP     string  `json:"source_mesh_ip"`
+	TargetServerID   int64   `json:"target_server_id"`
+	TargetServerName string  `json:"target_server_name"`
+	TargetMeshIP     string  `json:"target_mesh_ip"`
+	Mode             string  `json:"mode,omitempty"`
+	OK               bool    `json:"ok"`
+	SampleCount      int     `json:"sample_count"`
+	SuccessCount     int     `json:"success_count"`
+	LossRate         float64 `json:"loss_rate"`
+	MinLatencyMS     int64   `json:"min_latency_ms,omitempty"`
+	AvgLatencyMS     int64   `json:"avg_latency_ms,omitempty"`
+	MaxLatencyMS     int64   `json:"max_latency_ms,omitempty"`
+	JitterMS         int64   `json:"jitter_ms,omitempty"`
+	SamplesMS        []int64 `json:"samples_ms,omitempty"`
+	CheckedAt        string  `json:"checked_at,omitempty"`
+	Error            string  `json:"error,omitempty"`
+}
+
+type CFMeshPeerLatencyResult struct {
+	NetworkID   int64                 `json:"network_id"`
+	NetworkName string                `json:"network_name,omitempty"`
+	Forward     CFMeshPeerLatencyLeg  `json:"forward"`
+	Reverse     *CFMeshPeerLatencyLeg `json:"reverse,omitempty"`
 }

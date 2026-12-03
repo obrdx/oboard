@@ -726,3 +726,130 @@ func TestCFMeshPR3ConcurrencyTimeoutReconcileAndBatchRetryFailedOnly(t *testing.
 		t.Fatalf("unexpected per-server batch retry results: %+v", parsed.Results)
 	}
 }
+
+func TestCFMeshPeerLatencyBidirectional(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "mesh-master-secret", "")
+	_, cfSrv := newMockCloudflareMeshAPI(t)
+	app.cfMeshAPIBase = cfSrv.URL
+
+	admin := &model.User{Username: "mesh-admin-latency", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "99999999-9999-4999-8999-999999999999", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	applyAutomationChangeset(t, app, p, "mesh-net-latency", automation.OperationRequest{
+		Capability: "interconnect.networks.create",
+		Input: json.RawMessage(`{
+			"name":"主网络",
+			"account_id":"acc-latency",
+			"organization":"obrdx",
+			"api_token":"cf-secret-token",
+			"mesh_cidr":"100.96.0.0/12",
+			"managed_scope":{"manage_device_profile":true,"manage_connectivity":true,"manage_gateway_proxy":true,"manage_gateway_policy":true,"tos_accepted":true}
+		}`),
+	})
+	nets, err := db.ListInterconnectNetworks(ctx)
+	if err != nil || len(nets) != 1 {
+		t.Fatalf("list networks: %v %+v", err, nets)
+	}
+	netID := nets[0].ID
+
+	caps := []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller}
+	srvA := &model.Server{Name: "Tokyo-A", AgentID: "agent-a", AgentTokenHash: "ha", EntryAddress: "198.51.100.10", PublicIPv4: "198.51.100.10", Status: model.ServerOnline, KernelCapabilities: caps}
+	srvB := &model.Server{Name: "Singapore-B", AgentID: "agent-b", AgentTokenHash: "hb", EntryAddress: "198.51.100.20", PublicIPv4: "198.51.100.20", Status: model.ServerOnline, KernelCapabilities: caps}
+	for _, sv := range []*model.Server{srvA, srvB} {
+		if err := db.CreateServer(ctx, sv); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nowTime := time.Now().UTC()
+	for _, m := range []model.ServerMeshMember{
+		{
+			ServerID: srvA.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationActive,
+			CFNodeID: "cf-node-a", MeshIP: "100.96.0.10", ConnectionState: model.MeshConnectionConnected, RouteVerified: true,
+			PeerVerificationState: "unverified", LastReportedAt: &nowTime,
+		},
+		{
+			ServerID: srvB.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationActive,
+			CFNodeID: "cf-node-b", MeshIP: "100.96.0.20", ConnectionState: model.MeshConnectionConnected, RouteVerified: true,
+			PeerVerificationState: "unverified", LastReportedAt: &nowTime,
+		},
+	} {
+		if _, err := db.UpsertServerMeshMember(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate Agent completing queued latency probe tasks asynchronously.
+	doneCompleter := make(chan struct{})
+	go func() {
+		defer close(doneCompleter)
+		completed := map[int64]bool{}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && len(completed) < 2 {
+			for _, serverID := range []int64{srvA.ID, srvB.ID} {
+				tasks, err := db.ListTasksByServer(ctx, serverID, 10)
+				if err != nil {
+					continue
+				}
+				for _, task := range tasks {
+					if task.Type != model.AgentTaskTypeProbeMeshLink || task.Status != "pending" || completed[task.ID] {
+						continue
+					}
+					var payload model.ProbeMeshLinkTaskPayload
+					_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+					if payload.Mode != "latency" {
+						continue
+					}
+					var res model.ProbeMeshLinkTaskResult
+					if task.ServerID == srvA.ID {
+						res = model.ProbeMeshLinkTaskResult{
+							Mode: "icmp", OK: true,
+							LatencyMS: 24, MinLatencyMS: 22, AvgLatencyMS: 24, MaxLatencyMS: 27, JitterMS: 2,
+							SampleCount: 4, SuccessCount: 4, LossRate: 0, SamplesMS: []int64{22, 24, 23, 27},
+						}
+					} else {
+						res = model.ProbeMeshLinkTaskResult{
+							Mode: "icmp", OK: true,
+							LatencyMS: 25, MinLatencyMS: 23, AvgLatencyMS: 25, MaxLatencyMS: 28, JitterMS: 1,
+							SampleCount: 4, SuccessCount: 4, LossRate: 0, SamplesMS: []int64{23, 25, 24, 28},
+						}
+					}
+					raw, _ := json.Marshal(res)
+					_ = db.CompleteTask(ctx, task.ID, "succeeded", string(raw))
+					app.handleProbeMeshLinkResult(ctx, task, "succeeded", string(raw))
+					completed[task.ID] = true
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+
+	res, err := app.TestCFMeshPeerLatency(ctx, &p, srvA.ID, srvB.ID, 4, true)
+	<-doneCompleter
+	if err != nil {
+		t.Fatalf("TestCFMeshPeerLatency failed: %v", err)
+	}
+	if !res.Forward.OK || res.Forward.Mode != "icmp" || res.Forward.AvgLatencyMS != 24 || res.Forward.MinLatencyMS != 22 || res.Forward.MaxLatencyMS != 27 || res.Forward.LossRate != 0 {
+		t.Fatalf("unexpected forward latency leg: %+v", res.Forward)
+	}
+	if res.Reverse == nil || !res.Reverse.OK || res.Reverse.AvgLatencyMS != 25 || res.Reverse.JitterMS != 1 {
+		t.Fatalf("unexpected reverse latency leg: %+v", res.Reverse)
+	}
+
+	// ICMP latency test must NOT record a protocol probe or mark peer verification state as verified.
+	detailA, err := app.interconnectServerDetail(ctx, srvA.ID)
+	if err != nil {
+		t.Fatalf("interconnectServerDetail A: %v", err)
+	}
+	memberA, ok := detailA["member"].(*model.ServerMeshMember)
+	if !ok || memberA == nil {
+		t.Fatalf("expected member in detailA, got %#v", detailA["member"])
+	}
+	if memberA.PeerVerificationState != "unverified" {
+		t.Fatalf("expected peer_verification_state to remain unverified after ICMP latency test, got %q", memberA.PeerVerificationState)
+	}
+}

@@ -398,6 +398,182 @@ func (s *Server) ProbeCFMeshLink(ctx context.Context, principal *application.Pri
 	return saved, nil
 }
 
+// TestCFMeshPeerLatency measures live RTT latency (min/avg/max/jitter/loss)
+// between two active CF Mesh servers in the same interconnect network. When
+// bidirectional is true, both A->B and B->A are probed concurrently.
+func (s *Server) TestCFMeshPeerLatency(
+	ctx context.Context,
+	principal *application.Principal,
+	sourceServerID, targetServerID int64,
+	sampleCount int,
+	bidirectional bool,
+) (model.CFMeshPeerLatencyResult, error) {
+	if sourceServerID <= 0 || targetServerID <= 0 || sourceServerID == targetServerID {
+		return model.CFMeshPeerLatencyResult{}, errors.New("请选择两台不同的服务器")
+	}
+	if principal != nil {
+		if !principal.AllowsInt64("server_ids", sourceServerID) || !principal.AllowsInt64("server_ids", targetServerID) {
+			return model.CFMeshPeerLatencyResult{}, errors.New("当前账号缺少两端服务器的探测权限")
+		}
+	}
+	if sampleCount < 1 || sampleCount > 10 {
+		sampleCount = 4
+	}
+
+	data, err := s.store.FullRoutingConfigData(ctx)
+	if err != nil {
+		return model.CFMeshPeerLatencyResult{}, err
+	}
+	servers := map[int64]model.Server{}
+	for _, sv := range data.Servers {
+		servers[sv.ID] = sv
+	}
+	srcServer, ok1 := servers[sourceServerID]
+	dstServer, ok2 := servers[targetServerID]
+	if !ok1 || !ok2 {
+		return model.CFMeshPeerLatencyResult{}, errors.New("源服务器或目标服务器不存在")
+	}
+	if srcServer.Status != model.ServerOnline {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("源服务器 %s 当前离线，无法执行延迟测试", srcServer.Name)
+	}
+	if bidirectional && dstServer.Status != model.ServerOnline {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("目标服务器 %s 当前离线，无法执行双向延迟测试", dstServer.Name)
+	}
+	if !serverSupportsCapability(srcServer, model.AgentCapabilityCFMesh) {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("请先更新服务器 %s 的 Agent", srcServer.Name)
+	}
+	if bidirectional && !serverSupportsCapability(dstServer, model.AgentCapabilityCFMesh) {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("请先更新服务器 %s 的 Agent", dstServer.Name)
+	}
+
+	members := map[int64]model.ServerMeshMember{}
+	for _, m := range data.ServerMeshMembers {
+		members[m.ServerID] = m
+	}
+	srcMember, ok1 := members[sourceServerID]
+	dstMember, ok2 := members[targetServerID]
+	if !ok1 || srcMember.ActivationState != model.MeshActivationActive || !ok2 || dstMember.ActivationState != model.MeshActivationActive {
+		return model.CFMeshPeerLatencyResult{}, errors.New("请先激活两端服务器的 CF Mesh")
+	}
+	if srcMember.NetworkID != dstMember.NetworkID || srcMember.NetworkID == 0 {
+		return model.CFMeshPeerLatencyResult{}, errors.New("两端服务器不属于同一个 CF Mesh 网络")
+	}
+	if !srcMember.Online || !dstMember.Online || srcMember.MeshIP == "" || dstMember.MeshIP == "" {
+		return model.CFMeshPeerLatencyResult{}, errors.New("CF Mesh 当前未连接或尚未获得 Mesh 地址，请检查服务器")
+	}
+
+	meshCIDR := model.DefaultCFMeshCIDR
+	networkName := ""
+	for _, n := range data.InterconnectNetworks {
+		if n.ID == srcMember.NetworkID {
+			if n.MeshCIDR != "" {
+				meshCIDR = n.MeshCIDR
+			}
+			networkName = n.Name
+			break
+		}
+	}
+
+	queueLeg := func(fromSrv, toSrv model.Server, fromMem, toMem model.ServerMeshMember) (int64, model.CFMeshPeerLatencyLeg, error) {
+		leg := model.CFMeshPeerLatencyLeg{
+			SourceServerID:   fromSrv.ID,
+			SourceServerName: fromSrv.Name,
+			SourceMeshIP:     fromMem.MeshIP,
+			TargetServerID:   toSrv.ID,
+			TargetServerName: toSrv.Name,
+			TargetMeshIP:     toMem.MeshIP,
+			SampleCount:      sampleCount,
+		}
+		task, qErr := s.queueAgentTask(ctx, fromSrv.ID, model.AgentTaskTypeProbeMeshLink, model.ProbeMeshLinkTaskPayload{
+			Mode:           "latency",
+			SampleCount:    sampleCount,
+			NetworkID:      srcMember.NetworkID,
+			SourceServerID: fromSrv.ID,
+			TargetServerID: toSrv.ID,
+			MeshCIDR:       meshCIDR,
+			TargetMeshIP:   toMem.MeshIP,
+		}, 0)
+		if qErr != nil {
+			return 0, leg, qErr
+		}
+		return task.ID, leg, nil
+	}
+
+	fwdTaskID, fwdLeg, err := queueLeg(srcServer, dstServer, srcMember, dstMember)
+	if err != nil {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("下发延迟测试任务失败: %w", err)
+	}
+	var revTaskID int64
+	var revLeg model.CFMeshPeerLatencyLeg
+	if bidirectional {
+		revTaskID, revLeg, err = queueLeg(dstServer, srcServer, dstMember, srcMember)
+		if err != nil {
+			return model.CFMeshPeerLatencyResult{}, fmt.Errorf("下发反向延迟测试任务失败: %w", err)
+		}
+	}
+
+	waitLeg := func(taskID int64, leg model.CFMeshPeerLatencyLeg) model.CFMeshPeerLatencyLeg {
+		waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			task, getErr := s.store.GetTask(waitCtx, taskID)
+			if getErr == nil && task != nil && (task.Status == "succeeded" || task.Status == "failed" || task.Status == "rollback_failed") {
+				var res model.ProbeMeshLinkTaskResult
+				_ = json.Unmarshal([]byte(task.ResultJSON), &res)
+				leg.Mode = firstNonEmptyString(res.Mode, "icmp")
+				leg.OK = task.Status == "succeeded" && res.OK
+				if res.SampleCount > 0 {
+					leg.SampleCount = res.SampleCount
+				}
+				leg.SuccessCount = res.SuccessCount
+				leg.LossRate = res.LossRate
+				leg.MinLatencyMS = res.MinLatencyMS
+				leg.AvgLatencyMS = res.AvgLatencyMS
+				if leg.AvgLatencyMS == 0 && res.LatencyMS > 0 {
+					leg.AvgLatencyMS = res.LatencyMS
+				}
+				leg.MaxLatencyMS = res.MaxLatencyMS
+				leg.JitterMS = res.JitterMS
+				leg.SamplesMS = res.SamplesMS
+				leg.CheckedAt = firstNonEmptyString(res.CheckedAt, time.Now().UTC().Format(time.RFC3339))
+				leg.Error = res.Error
+				if !leg.OK && leg.Error == "" {
+					leg.Error = "延迟测试失败或目标未响应"
+				}
+				return leg
+			}
+			select {
+			case <-waitCtx.Done():
+				leg.OK = false
+				leg.LossRate = 100
+				leg.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+				leg.Error = "等待 Agent 返回延迟测试结果超时（请确认 Agent 已更新至支持延迟测试的版本）"
+				return leg
+			case <-ticker.C:
+			}
+		}
+	}
+
+	out := model.CFMeshPeerLatencyResult{
+		NetworkID:   srcMember.NetworkID,
+		NetworkName: networkName,
+	}
+	if !bidirectional {
+		out.Forward = waitLeg(fwdTaskID, fwdLeg)
+		return out, nil
+	}
+	doneFwd := make(chan model.CFMeshPeerLatencyLeg, 1)
+	doneRev := make(chan model.CFMeshPeerLatencyLeg, 1)
+	go func() { doneFwd <- waitLeg(fwdTaskID, fwdLeg) }()
+	go func() { doneRev <- waitLeg(revTaskID, revLeg) }()
+	out.Forward = <-doneFwd
+	rev := <-doneRev
+	out.Reverse = &rev
+	return out, nil
+}
+
 // UpdateStepCFMeshInterconnect toggles CF Mesh on one proxy_path_step following
 // the controlled workflow: preflight validation -> persist intent -> prepare
 // target listener -> trigger real protocol verification & controlled sync.

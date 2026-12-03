@@ -1437,6 +1437,10 @@ func collectServerMeshReferences(data store.FullRoutingConfig, serverID int64) [
 func (s *Server) handleProbeMeshLinkResult(ctx context.Context, task model.AgentTask, status, resultJSON string) {
 	var payload model.ProbeMeshLinkTaskPayload
 	_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+	// Pure network latency measurements must not alter protocol verification state.
+	if strings.EqualFold(strings.TrimSpace(payload.Mode), "latency") {
+		return
+	}
 	var res model.ProbeMeshLinkTaskResult
 	_ = json.Unmarshal([]byte(resultJSON), &res)
 

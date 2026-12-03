@@ -58,6 +58,13 @@ type meshLinkProbeInput struct {
 	StepID         int64 `json:"step_id,omitempty"`
 }
 
+type meshLinkLatencyInput struct {
+	SourceServerID int64 `json:"source_server_id"`
+	TargetServerID int64 `json:"target_server_id"`
+	SampleCount    int   `json:"sample_count,omitempty"`
+	Bidirectional  bool  `json:"bidirectional,omitempty"`
+}
+
 type stepInterconnectPreflightInput struct {
 	StepID    int64 `json:"step_id"`
 	NetworkID int64 `json:"network_id,omitempty"`
@@ -791,6 +798,28 @@ func (s *Server) registerInterconnectOperations() {
 		return map[string]any{"operation": op}, nil
 	})
 
+	// 12b. interconnect.links.latency_test
+	s.automation.RegisterValidator("interconnect.links.latency_test", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in meshLinkLatencyInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		if in.SourceServerID <= 0 || in.TargetServerID <= 0 || in.SourceServerID == in.TargetServerID {
+			return nil, errors.New("请选择两台不同的服务器")
+		}
+		if !p.AllowsInt64("server_ids", in.SourceServerID) || !p.AllowsInt64("server_ids", in.TargetServerID) {
+			return nil, errors.New("缺少两端服务器权限")
+		}
+		return map[string]any{"source_server_id": in.SourceServerID, "target_server_id": in.TargetServerID}, nil
+	})
+	s.automation.Register("interconnect.links.latency_test", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in meshLinkLatencyInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		return s.TestCFMeshPeerLatency(ctx, &p, in.SourceServerID, in.TargetServerID, in.SampleCount, in.Bidirectional)
+	})
+
 	// 13. proxy_paths.steps.interconnect.update
 	s.automation.RegisterValidator("proxy_paths.steps.interconnect.update", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
 		var in stepInterconnectUpdateInput
@@ -1036,6 +1065,14 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			execWrite("interconnect.links.probe", in, "验证 CF Mesh 真实协议连接")
+			return
+		}
+		if len(parts) == 2 && parts[1] == "latency" && r.Method == http.MethodPost {
+			var in meshLinkLatencyInput
+			if !decodeV2(w, r, &in) {
+				return
+			}
+			execWrite("interconnect.links.latency_test", in, "测试 CF Mesh 节点间连接延迟")
 			return
 		}
 

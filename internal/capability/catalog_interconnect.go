@@ -194,6 +194,13 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			OutputSchema:        object,
 			ResolveResourceRefs: interconnectServerPairRefs,
 		}),
+		opWrite(Descriptor{
+			Name:                "interconnect.links.latency_test",
+			Description:         "测试两台已激活并在线的 CF Mesh 服务器之间的网络延迟（最小/平均/最大/抖动/丢包率，支持双向测试）",
+			InputSchema:         schemaObject(map[string]any{"source_server_id": id, "target_server_id": id, "sample_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 10}, "bidirectional": boolean}, "source_server_id", "target_server_id"),
+			OutputSchema:        object,
+			ResolveResourceRefs: interconnectServerPairRefs,
+		}),
 		read(Descriptor{
 			Name:        "proxy_paths.steps.interconnect.preflight",
 			Description: "预检代理拓扑中单个连接段是否满足通过 CF Mesh 连接的全部条件及具体阻塞原因",

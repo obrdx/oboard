@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
 import {
@@ -8,11 +8,13 @@ import {
   meshFailureLabel,
   meshPeerVerificationLabel,
   meshStageLabel,
+  type CFMeshPeerLatencyResult,
   type InterconnectNetwork,
   type MeshOperation,
   type MeshStepReference,
   type ServerMeshMember,
 } from '../interconnect/types'
+import { MeshLatencyLegCard } from '../interconnect/MeshLatencyLegCard'
 import '../interconnect/interconnect.css'
 
 export function ServerMeshSection({
@@ -38,6 +40,14 @@ export function ServerMeshSection({
   const [agentCFMeshReady, setAgentCFMeshReady] = useState<boolean>(true)
 
   const [installerSkippedStealth, setInstallerSkippedStealth] = useState(false)
+  const [latencyOpen, setLatencyOpen] = useState(false)
+  const [peerMembers, setPeerMembers] = useState<ServerMeshMember[]>([])
+  const [loadingPeers, setLoadingPeers] = useState(false)
+  const [latencyPeerID, setLatencyPeerID] = useState<number>(0)
+  const [latencyBidirectional, setLatencyBidirectional] = useState(true)
+  const [testingLatency, setTestingLatency] = useState(false)
+  const [latencyResult, setLatencyResult] = useState<CFMeshPeerLatencyResult | null>(null)
+  const [latencyError, setLatencyError] = useState('')
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -117,6 +127,55 @@ export function ServerMeshSection({
       notify?.(err?.message || '发起连接检测失败', 'error')
     } finally {
       setBusy('')
+    }
+  }
+
+  const togglePeerLatency = async () => {
+    if (latencyOpen) {
+      setLatencyOpen(false)
+      return
+    }
+    setLatencyOpen(true)
+    setLatencyError('')
+    setLoadingPeers(true)
+    try {
+      const res = await client.requestV2('/interconnect/servers')
+      const allMembers: ServerMeshMember[] = Array.isArray(res?.members) ? res.members : []
+      const peers = allMembers.filter(m =>
+        m.server_id !== serverId &&
+        m.activation_state === 'active' &&
+        (!member?.network_id || m.network_id === member.network_id),
+      )
+      setPeerMembers(peers)
+      setLatencyPeerID(prev => (prev && peers.some(p => p.server_id === prev) ? prev : (peers[0]?.server_id || 0)))
+    } catch (err: any) {
+      setLatencyError(err?.message || '读取同网络 CF Mesh 对端列表失败')
+    } finally {
+      setLoadingPeers(false)
+    }
+  }
+
+  const runPeerLatency = async () => {
+    if (!latencyPeerID || testingLatency) return
+    setTestingLatency(true)
+    setLatencyError('')
+    try {
+      const res = await client.requestV2('/interconnect/links/latency', {
+        method: 'POST',
+        body: JSON.stringify({
+          source_server_id: serverId,
+          target_server_id: latencyPeerID,
+          sample_count: 4,
+          bidirectional: latencyBidirectional,
+        }),
+      })
+      setLatencyResult(res as CFMeshPeerLatencyResult)
+    } catch (err: any) {
+      const msg = err?.message || '测试 CF Mesh 对端延迟失败'
+      setLatencyError(msg)
+      notify?.(msg, 'error')
+    } finally {
+      setTestingLatency(false)
     }
   }
 
@@ -278,6 +337,12 @@ export function ServerMeshSection({
               <button type="button" className="ghost" disabled={busy === 'check'} onClick={() => void checkStatus()}>
                 {busy === 'check' ? '检测中…' : '检测连接'}
               </button>
+              {member.activation_state === 'active' && member.online && (
+                <button type="button" className="ghost" onClick={() => void togglePeerLatency()}>
+                  <Activity size={13} aria-hidden="true" style={{ marginRight: 4 }} />
+                  {latencyOpen ? '收起延迟测试' : '测试对端延迟'}
+                </button>
+              )}
               {(member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
                 <button
                   type="button"
@@ -309,6 +374,62 @@ export function ServerMeshSection({
               >
                 移除注册
               </button>
+            </div>
+          )}
+
+          {latencyOpen && member.activation_state === 'active' && (
+            <div className="mesh-inline-latency-box">
+              <div className="mesh-inline-latency-controls">
+                <span className="mesh-inline-activate-label">对端节点</span>
+                <div className="mesh-inline-latency-select">
+                  <Select
+                    aria-label="选择 CF Mesh 对端节点"
+                    value={latencyPeerID}
+                    onChange={e => setLatencyPeerID(Number(e.target.value))}
+                    disabled={loadingPeers || testingLatency || peerMembers.length === 0}
+                  >
+                    {loadingPeers ? (
+                      <option value={0}>正在加载同网络节点…</option>
+                    ) : peerMembers.length === 0 ? (
+                      <option value={0}>同网络下暂无其他已激活节点</option>
+                    ) : (
+                      peerMembers.map(p => (
+                        <option key={p.server_id} value={p.server_id}>
+                          {(p.server_name || `服务器 #${p.server_id}`)}{p.mesh_ip ? ` (${p.mesh_ip})` : ''}{p.online ? '' : ' [离线]'}
+                        </option>
+                      ))
+                    )}
+                  </Select>
+                </div>
+                <label className="mesh-latency-option-group" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={latencyBidirectional}
+                    onChange={e => setLatencyBidirectional(e.target.checked)}
+                    disabled={testingLatency}
+                  />
+                  <span>双向</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={testingLatency || loadingPeers || !latencyPeerID}
+                  onClick={() => void runPeerLatency()}
+                >
+                  {testingLatency ? '测试中…' : '开始测试'}
+                </button>
+              </div>
+              {latencyError && (
+                <div className="access-note danger" style={{ margin: 0 }}>
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>{latencyError}</span>
+                </div>
+              )}
+              {latencyResult && (
+                <div className="mesh-latency-results">
+                  <MeshLatencyLegCard leg={latencyResult.forward} />
+                  {latencyResult.reverse && <MeshLatencyLegCard leg={latencyResult.reverse} />}
+                </div>
+              )}
             </div>
           )}
         </div>

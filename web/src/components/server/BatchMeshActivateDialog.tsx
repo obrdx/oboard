@@ -1,10 +1,18 @@
-import React, { useEffect, useState } from 'react'
-import { CheckCircle2, Network, X, XCircle } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { Activity, ArrowLeftRight, CheckCircle2, Network, Search, X, XCircle } from 'lucide-react'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
+import { RegionFlag, regionFlagEmoji, regionLabel, serverRegionCode } from '../ui/RegionFlag'
 import { Select } from '../ui/select'
 import type { Server } from '../proxy-path/types'
-import { meshActivationLabel, meshFailureLabel, type InterconnectNetwork, type ServerMeshMember } from '../interconnect/types'
+import {
+  meshActivationLabel,
+  meshFailureLabel,
+  type CFMeshPeerLatencyResult,
+  type InterconnectNetwork,
+  type ServerMeshMember,
+} from '../interconnect/types'
+import { MeshLatencyLegCard } from '../interconnect/MeshLatencyLegCard'
 import '../interconnect/interconnect.css'
 
 type BatchItemResult = {
@@ -16,6 +24,9 @@ type BatchItemResult = {
   retryable?: boolean
   error?: string
 }
+
+type DialogTab = 'activate' | 'latency'
+type StatusFilter = 'all' | 'eligible' | 'active' | 'pending_upgrade' | 'error' | 'offline'
 
 function activationTone(state?: string): string {
   if (state === 'active') return 'ok'
@@ -38,6 +49,7 @@ export function BatchMeshActivateDialog({
   onDone?: () => void
 }) {
   const [loading, setLoading] = useState(true)
+  const [activeTab, setActiveTab] = useState<DialogTab>('activate')
   const [networks, setNetworks] = useState<InterconnectNetwork[]>([])
   const [members, setMembers] = useState<Record<number, ServerMeshMember>>({})
   const [installerReadyByServer, setInstallerReadyByServer] = useState<Record<number, boolean> | null>(null)
@@ -48,6 +60,20 @@ export function BatchMeshActivateDialog({
   const [results, setResults] = useState<BatchItemResult[] | null>(null)
   const [retryingID, setRetryingID] = useState<number>(0)
   const [retryingFailedBatch, setRetryingFailedBatch] = useState(false)
+
+  // Search & filter state for server selection
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [regionFilter, setRegionFilter] = useState<string>('all')
+
+  // Peer latency test state
+  const [latencySourceID, setLatencySourceID] = useState<number>(0)
+  const [latencyTargetID, setLatencyTargetID] = useState<number>(0)
+  const [latencySamples, setLatencySamples] = useState<number>(4)
+  const [latencyBidirectional, setLatencyBidirectional] = useState<boolean>(true)
+  const [testingLatency, setTestingLatency] = useState<boolean>(false)
+  const [latencyResult, setLatencyResult] = useState<CFMeshPeerLatencyResult | null>(null)
+  const [latencyError, setLatencyError] = useState<string>('')
 
   useEffect(() => {
     let active = true
@@ -84,18 +110,142 @@ export function BatchMeshActivateDialog({
 
   const isInstallerPending = (serverID: number) =>
     installerReadyByServer !== null && installerReadyByServer[serverID] === false && members[serverID]?.activation_state !== 'active'
-  const eligibleServers = servers.filter(s => members[s.id]?.activation_state !== 'active' && !isInstallerPending(s.id))
-  const allEligibleSelected = eligibleServers.length > 0 && eligibleServers.every(s => selected[s.id])
+
+  const serverByID = useMemo(() => {
+    const map: Record<number, Server> = {}
+    for (const s of servers) map[s.id] = s
+    return map
+  }, [servers])
+
+  const regionOptions = useMemo(() => {
+    const counts = new Map<string, number>()
+    let unknownCount = 0
+    for (const s of servers) {
+      const code = serverRegionCode(s)
+      if (code) {
+        counts.set(code, (counts.get(code) || 0) + 1)
+      } else {
+        unknownCount++
+      }
+    }
+    const items = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || regionLabel(a[0]).localeCompare(regionLabel(b[0]), 'zh-CN'))
+      .map(([code, count]) => ({ code, label: `${regionFlagEmoji(code)} ${regionLabel(code)}（${count}）` }))
+    if (items.length > 0 && unknownCount > 0) {
+      items.push({ code: '__unknown__', label: `未知地区（${unknownCount}）` })
+    }
+    return items
+  }, [servers])
+
+  const statusCounts = useMemo(() => {
+    let eligible = 0
+    let activeCount = 0
+    let pendingUpgrade = 0
+    let errorCount = 0
+    let offlineCount = 0
+    for (const s of servers) {
+      const m = members[s.id]
+      const isActive = m?.activation_state === 'active'
+      const pending = isInstallerPending(s.id)
+      if (isActive) activeCount++
+      if (pending) pendingUpgrade++
+      if (!isActive && !pending) eligible++
+      if (m?.activation_state === 'error') errorCount++
+      if (s.status !== 'online') offlineCount++
+    }
+    return {
+      all: servers.length,
+      eligible,
+      active: activeCount,
+      pending_upgrade: pendingUpgrade,
+      error: errorCount,
+      offline: offlineCount,
+    }
+  }, [servers, members, installerReadyByServer])
+
+  const filteredServers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return servers.filter(s => {
+      const m = members[s.id]
+      const isActive = m?.activation_state === 'active'
+      const pending = isInstallerPending(s.id)
+
+      if (statusFilter === 'eligible' && (isActive || pending)) return false
+      if (statusFilter === 'active' && !isActive) return false
+      if (statusFilter === 'pending_upgrade' && !pending) return false
+      if (statusFilter === 'error' && m?.activation_state !== 'error') return false
+      if (statusFilter === 'offline' && s.status === 'online') return false
+
+      const code = serverRegionCode(s)
+      if (regionFilter !== 'all') {
+        if (regionFilter === '__unknown__') {
+          if (code !== '') return false
+        } else if (code !== regionFilter) {
+          return false
+        }
+      }
+
+      if (q) {
+        const haystacks = [
+          s.name,
+          code,
+          code ? regionLabel(code) : '',
+          s.entry_address,
+          s.public_ipv4,
+          m?.mesh_ip,
+        ]
+        if (!haystacks.some(v => v && v.toLowerCase().includes(q))) return false
+      }
+      return true
+    })
+  }, [servers, members, installerReadyByServer, statusFilter, regionFilter, searchQuery])
+
+  const activeMeshServers = useMemo(() => {
+    return servers.filter(s => {
+      const m = members[s.id]
+      if (m?.activation_state !== 'active') return false
+      if (networkID > 0 && m.network_id && m.network_id !== networkID) return false
+      return true
+    })
+  }, [servers, members, networkID])
+
+  useEffect(() => {
+    if (activeMeshServers.length === 0) {
+      setLatencySourceID(0)
+      setLatencyTargetID(0)
+      return
+    }
+    const ids = new Set(activeMeshServers.map(s => s.id))
+    let nextSrc = ids.has(latencySourceID) ? latencySourceID : activeMeshServers[0].id
+    let nextDst = ids.has(latencyTargetID) && latencyTargetID !== nextSrc
+      ? latencyTargetID
+      : (activeMeshServers.find(s => s.id !== nextSrc)?.id || 0)
+    if (nextSrc !== latencySourceID) setLatencySourceID(nextSrc)
+    if (nextDst !== latencyTargetID) setLatencyTargetID(nextDst)
+  }, [activeMeshServers, latencySourceID, latencyTargetID])
+
+  const visibleEligibleServers = filteredServers.filter(s => members[s.id]?.activation_state !== 'active' && !isInstallerPending(s.id))
+  const allVisibleEligibleSelected = visibleEligibleServers.length > 0 && visibleEligibleServers.every(s => selected[s.id])
   const selectedIDs = servers.filter(s => selected[s.id]).map(s => s.id)
-  const serverNameByID = Object.fromEntries(servers.map(s => [s.id, s.name]))
-  const close = () => { if (!submitting) onClose() }
+  const isFiltered = searchQuery.trim() !== '' || statusFilter !== 'all' || regionFilter !== 'all'
+  const close = () => { if (!submitting && !testingLatency) onClose() }
 
   const toggleAllEligible = () => {
-    const next: Record<number, boolean> = {}
-    if (!allEligibleSelected) {
-      for (const s of eligibleServers) next[s.id] = true
-    }
-    setSelected(next)
+    setSelected(prev => {
+      const next = { ...prev }
+      if (allVisibleEligibleSelected) {
+        for (const s of visibleEligibleServers) delete next[s.id]
+      } else {
+        for (const s of visibleEligibleServers) next[s.id] = true
+      }
+      return next
+    })
+  }
+
+  const clearFilters = () => {
+    setSearchQuery('')
+    setStatusFilter('all')
+    setRegionFilter('all')
   }
 
   const runBatch = async () => {
@@ -125,7 +275,7 @@ export function BatchMeshActivateDialog({
         body: '{}',
       })
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { server_id: serverID, ok: true, operation_id: res?.operation?.id } : item) : prev)
-      notify(`服务器 ${serverNameByID[serverID] || serverID} 已重新发起激活`, 'success')
+      notify(`服务器 ${serverByID[serverID]?.name || serverID} 已重新发起激活`, 'success')
       onDone?.()
     } catch (err: any) {
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { ...item, ok: false, error: err?.message || '重试失败' } : item) : prev)
@@ -162,6 +312,52 @@ export function BatchMeshActivateDialog({
     }
   }
 
+  const swapLatencyEndpoints = () => {
+    setLatencySourceID(latencyTargetID)
+    setLatencyTargetID(latencySourceID)
+  }
+
+  const runLatencyTest = async () => {
+    if (!latencySourceID || !latencyTargetID || latencySourceID === latencyTargetID || testingLatency) return
+    setTestingLatency(true)
+    setLatencyError('')
+    try {
+      const res = await client.requestV2('/interconnect/links/latency', {
+        method: 'POST',
+        body: JSON.stringify({
+          source_server_id: latencySourceID,
+          target_server_id: latencyTargetID,
+          sample_count: latencySamples,
+          bidirectional: latencyBidirectional,
+        }),
+      })
+      setLatencyResult(res as CFMeshPeerLatencyResult)
+    } catch (err: any) {
+      const msg = err?.message || '测试 CF Mesh 节点延迟失败'
+      setLatencyError(msg)
+      notify(msg, 'error')
+    } finally {
+      setTestingLatency(false)
+    }
+  }
+
+  const statusFilterPills: Array<{ key: StatusFilter; label: string; count: number; alwaysShow?: boolean }> = [
+    { key: 'all', label: '全部', count: statusCounts.all, alwaysShow: true },
+    { key: 'eligible', label: '可激活', count: statusCounts.eligible, alwaysShow: true },
+    { key: 'active', label: '已激活', count: statusCounts.active, alwaysShow: true },
+    { key: 'pending_upgrade', label: '待升级', count: statusCounts.pending_upgrade, alwaysShow: true },
+    { key: 'error', label: '异常', count: statusCounts.error },
+    { key: 'offline', label: '离线', count: statusCounts.offline },
+  ]
+
+  const formatServerOption = (s: Server) => {
+    const code = serverRegionCode(s)
+    const flag = code ? `${regionFlagEmoji(code)} ` : ''
+    const ip = members[s.id]?.mesh_ip ? ` (${members[s.id].mesh_ip})` : ''
+    const offline = s.status !== 'online' ? ' [离线]' : ''
+    return `${flag}${s.name}${ip}${offline}`
+  }
+
   return (
     <MotionDialogPanel
       className="mesh-dialog mesh-batch-dialog"
@@ -173,17 +369,19 @@ export function BatchMeshActivateDialog({
         <div>
           <h2 id="batch-mesh-dialog-title" className="mesh-dialog-head-title">
             <Network size={18} aria-hidden="true" />
-            <span>批量激活 CF Mesh</span>
+            <span>{activeTab === 'latency' ? 'CF Mesh 节点延迟测试' : '批量激活 CF Mesh'}</span>
           </h2>
           <p className="muted">
-            每台服务器独立执行并记录结果。部分失败时已成功服务器保留激活状态，失败项可单独重试。激活不会改变任何现有代理拓扑路径。
+            {activeTab === 'latency'
+              ? '实时探测两台已激活 CF Mesh 节点之间的隧道往返延迟、抖动与丢包率。测试不会改变现有代理拓扑路径。'
+              : '每台服务器独立执行并记录结果。部分失败时已成功服务器保留激活状态，失败项可单独重试。激活不会改变任何现有代理拓扑路径。'}
           </p>
         </div>
         <button
           type="button"
           className="ghost dialog-close icon-button"
           onClick={close}
-          disabled={submitting}
+          disabled={submitting || testingLatency}
           aria-label="关闭"
           title="关闭"
         >
@@ -192,13 +390,45 @@ export function BatchMeshActivateDialog({
       </header>
 
       <div className="dialog-body mesh-dialog-body">
+        <div className="mesh-dialog-tabs" role="tablist" aria-label="CF Mesh 操作模式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'activate'}
+            className={`mesh-dialog-tab${activeTab === 'activate' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('activate')}
+            disabled={submitting}
+          >
+            <Network size={14} aria-hidden="true" />
+            <span>批量激活</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'latency'}
+            className={`mesh-dialog-tab${activeTab === 'latency' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('latency')}
+            disabled={submitting}
+          >
+            <Activity size={14} aria-hidden="true" />
+            <span>节点延迟测试</span>
+            {activeMeshServers.length > 0 && (
+              <span className="mesh-dialog-tab-count">{activeMeshServers.length}</span>
+            )}
+          </button>
+        </div>
+
         <FormField label="目标互联网络" full>
           <Select
             id="batch-mesh-network"
             aria-label="目标互联网络"
             value={networkID}
-            onChange={e => setNetworkID(Number(e.target.value))}
-            disabled={submitting || loading || networks.length === 0}
+            onChange={e => {
+              setNetworkID(Number(e.target.value))
+              setLatencyResult(null)
+              setLatencyError('')
+            }}
+            disabled={submitting || testingLatency || loading || networks.length === 0}
           >
             {loading && networks.length === 0 ? (
               <option value={0}>正在加载互联网络…</option>
@@ -210,91 +440,305 @@ export function BatchMeshActivateDialog({
           </Select>
         </FormField>
 
-        {!results ? (
-          <>
-            <div className="mesh-batch-toolbar">
-              <span className="mesh-batch-count">已选 {selectedIDs.length} / {servers.length} 台服务器</span>
-              <button
-                type="button"
-                className="ghost mesh-batch-select-all"
-                onClick={toggleAllEligible}
-                disabled={submitting || eligibleServers.length === 0}
-              >
-                {allEligibleSelected ? '取消全选' : '全选未激活服务器'}
-              </button>
-            </div>
-            <div className="mesh-server-list">
-              {servers.map(s => {
-                const m = members[s.id]
-                const isActive = m?.activation_state === 'active'
-                const pendingInstaller = isInstallerPending(s.id)
-                const isDisabled = isActive || pendingInstaller
-                const isSelected = Boolean(selected[s.id])
-                const tone = pendingInstaller ? 'warning' : activationTone(m?.activation_state)
-                return (
-                  <label
-                    key={s.id}
-                    className={`mesh-server-row${isSelected ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}`}
-                  >
-                    <span className="mesh-server-main">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        disabled={submitting || isDisabled}
-                        onChange={e => setSelected(prev => ({ ...prev, [s.id]: e.target.checked }))}
-                      />
-                      <span className="mesh-server-name">{s.name}</span>
-                      <span className="mesh-server-presence">
-                        <span className={`mesh-presence-dot${s.status === 'online' ? ' is-online' : ''}`} aria-hidden="true" />
-                        {s.status === 'online' ? '在线' : '离线'}
-                      </span>
-                    </span>
-                    <span className={`status-pill${tone ? ` ${tone}` : ''}`}>
-                      {pendingInstaller ? (installerSkippedStealth[s.id] ? '安全进程未部署组件' : '安装组件待升级') : meshActivationLabel(m?.activation_state)}
-                    </span>
-                  </label>
-                )
-              })}
-            </div>
-          </>
-        ) : (
-          <div className="mesh-result-list">
-            {results.map(item => (
-              <div key={item.server_id} className="mesh-result-row">
-                <div className="mesh-result-main">
-                  {item.ok
-                    ? <CheckCircle2 size={15} className="mesh-result-ok" aria-hidden="true" />
-                    : <XCircle size={15} className="mesh-result-fail" aria-hidden="true" />}
-                  <div>
-                    <strong>{serverNameByID[item.server_id] || `服务器 #${item.server_id}`}</strong>
-                    {!item.ok && meshFailureLabel(item.failure_code) && (
-                      <span className="status-pill danger" style={{ marginLeft: 6 }}>{meshFailureLabel(item.failure_code)}</span>
+        {activeTab === 'activate' ? (
+          !results ? (
+            <>
+              <div className="mesh-filter-controls">
+                <div className="mesh-filter-row">
+                  <div className="mesh-search-box">
+                    <Search size={14} className="mesh-search-icon" aria-hidden="true" />
+                    <input
+                      type="search"
+                      className="mesh-search-input"
+                      aria-label="搜索服务器"
+                      placeholder="搜索服务器名称、地区或 IP…"
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      disabled={submitting}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="mesh-search-clear"
+                        aria-label="清空搜索"
+                        onClick={() => setSearchQuery('')}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
                     )}
-                    <div className="muted mesh-result-detail">
-                      {item.ok ? (item.skipped ? '已激活或激活中，已跳过' : '已进入持久化激活流程') : item.error}
+                  </div>
+                  {regionOptions.length > 0 && (
+                    <div className="mesh-region-filter">
+                      <Select
+                        aria-label="按地区筛选"
+                        value={regionFilter}
+                        onChange={e => setRegionFilter(e.target.value)}
+                        disabled={submitting}
+                      >
+                        <option value="all">全部地区</option>
+                        {regionOptions.map(opt => (
+                          <option key={opt.code} value={opt.code}>{opt.label}</option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mesh-filter-pills" role="group" aria-label="按状态筛选">
+                  {statusFilterPills
+                    .filter(pill => pill.alwaysShow || pill.count > 0)
+                    .map(pill => (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        className={`mesh-filter-pill${statusFilter === pill.key ? ' is-active' : ''}`}
+                        onClick={() => setStatusFilter(pill.key)}
+                        disabled={submitting}
+                      >
+                        <span>{pill.label}</span>
+                        <span>{pill.count}</span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <div className="mesh-batch-toolbar">
+                <span className="mesh-batch-count">
+                  已选 {selectedIDs.length} / {servers.length} 台服务器
+                  {isFiltered ? ` · 匹配 ${filteredServers.length} 台` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="ghost mesh-batch-select-all"
+                  onClick={toggleAllEligible}
+                  disabled={submitting || visibleEligibleServers.length === 0}
+                >
+                  {allVisibleEligibleSelected ? '取消全选' : '全选未激活服务器'}
+                </button>
+              </div>
+
+              <div className="mesh-server-list">
+                {filteredServers.length === 0 ? (
+                  <div className="mesh-server-empty">
+                    <span>没有符合筛选条件的服务器</span>
+                    {isFiltered && (
+                      <button type="button" className="ghost" onClick={clearFilters}>
+                        清除筛选
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredServers.map(s => {
+                    const m = members[s.id]
+                    const isActive = m?.activation_state === 'active'
+                    const pendingInstaller = isInstallerPending(s.id)
+                    const isDisabled = isActive || pendingInstaller
+                    const isSelected = Boolean(selected[s.id])
+                    const tone = pendingInstaller ? 'warning' : activationTone(m?.activation_state)
+                    const regionCode = serverRegionCode(s)
+                    return (
+                      <label
+                        key={s.id}
+                        className={`mesh-server-row${isSelected ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}`}
+                      >
+                        <span className="mesh-server-main">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={submitting || isDisabled}
+                            onChange={e => setSelected(prev => ({ ...prev, [s.id]: e.target.checked }))}
+                          />
+                          <RegionFlag code={regionCode} size={16} className="mesh-server-flag" />
+                          <span className="mesh-server-name">{s.name}</span>
+                          <span className="mesh-server-presence">
+                            <span className={`mesh-presence-dot${s.status === 'online' ? ' is-online' : ''}`} aria-hidden="true" />
+                            {s.status === 'online' ? '在线' : '离线'}
+                          </span>
+                          {m?.mesh_ip && <code className="mesh-server-ip">{m.mesh_ip}</code>}
+                        </span>
+                        <span className={`status-pill${tone ? ` ${tone}` : ''}`}>
+                          {pendingInstaller ? (installerSkippedStealth[s.id] ? '安全进程未部署组件' : '安装组件待升级') : meshActivationLabel(m?.activation_state)}
+                        </span>
+                      </label>
+                    )
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="mesh-result-list">
+              {results.map(item => (
+                <div key={item.server_id} className="mesh-result-row">
+                  <div className="mesh-result-main">
+                    {item.ok
+                      ? <CheckCircle2 size={15} className="mesh-result-ok" aria-hidden="true" />
+                      : <XCircle size={15} className="mesh-result-fail" aria-hidden="true" />}
+                    <div>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <RegionFlag code={serverRegionCode(serverByID[item.server_id])} size={15} className="mesh-server-flag" />
+                        <strong>{serverByID[item.server_id]?.name || `服务器 #${item.server_id}`}</strong>
+                      </span>
+                      {!item.ok && meshFailureLabel(item.failure_code) && (
+                        <span className="status-pill danger" style={{ marginLeft: 6 }}>{meshFailureLabel(item.failure_code)}</span>
+                      )}
+                      <div className="muted mesh-result-detail">
+                        {item.ok ? (item.skipped ? '已激活或激活中，已跳过' : '已进入持久化激活流程') : item.error}
+                      </div>
+                    </div>
+                  </div>
+                  {!item.ok && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={retryingID === item.server_id || retryingFailedBatch || item.retryable === false}
+                      title={item.retryable === false ? '该失败需先人工处理后再试' : undefined}
+                      onClick={() => void retryOne(item.server_id)}
+                    >
+                      {retryingID === item.server_id ? '重试中…' : item.retryable === false ? '需人工处理' : '重试'}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
+        ) : (
+          <div className="mesh-latency-panel">
+            {activeMeshServers.length < 2 ? (
+              <div className="mesh-server-empty" style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)' }}>
+                <span>当前互联网络下至少需要 2 台已激活的 CF Mesh 服务器才能测试节点间延迟（当前已激活 {activeMeshServers.length} 台）。</span>
+              </div>
+            ) : (
+              <>
+                <div className="mesh-latency-endpoints">
+                  <div className="mesh-latency-endpoint-field">
+                    <span className="mesh-latency-endpoint-label">
+                      <RegionFlag code={serverRegionCode(serverByID[latencySourceID])} size={15} className="mesh-server-flag" />
+                      <span>源节点（A）</span>
+                    </span>
+                    <Select
+                      id="mesh-latency-source"
+                      aria-label="源节点"
+                      value={latencySourceID}
+                      onChange={e => {
+                        const next = Number(e.target.value)
+                        setLatencySourceID(next)
+                        if (next === latencyTargetID) {
+                          const alt = activeMeshServers.find(s => s.id !== next)
+                          if (alt) setLatencyTargetID(alt.id)
+                        }
+                      }}
+                      disabled={testingLatency}
+                    >
+                      {activeMeshServers.map(s => (
+                        <option key={s.id} value={s.id}>{formatServerOption(s)}</option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="ghost mesh-latency-swap"
+                    onClick={swapLatencyEndpoints}
+                    disabled={testingLatency || !latencySourceID || !latencyTargetID}
+                    aria-label="交换源与目标服务器"
+                    title="交换源与目标服务器"
+                  >
+                    <ArrowLeftRight size={15} aria-hidden="true" />
+                  </button>
+
+                  <div className="mesh-latency-endpoint-field">
+                    <span className="mesh-latency-endpoint-label">
+                      <RegionFlag code={serverRegionCode(serverByID[latencyTargetID])} size={15} className="mesh-server-flag" />
+                      <span>目标节点（B）</span>
+                    </span>
+                    <Select
+                      id="mesh-latency-target"
+                      aria-label="目标节点"
+                      value={latencyTargetID}
+                      onChange={e => {
+                        const next = Number(e.target.value)
+                        setLatencyTargetID(next)
+                        if (next === latencySourceID) {
+                          const alt = activeMeshServers.find(s => s.id !== next)
+                          if (alt) setLatencySourceID(alt.id)
+                        }
+                      }}
+                      disabled={testingLatency}
+                    >
+                      {activeMeshServers.map(s => (
+                        <option key={s.id} value={s.id}>{formatServerOption(s)}</option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="mesh-latency-options">
+                  <label className="mesh-latency-option-group" style={{ cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={latencyBidirectional}
+                      onChange={e => setLatencyBidirectional(e.target.checked)}
+                      disabled={testingLatency}
+                    />
+                    <span>双向测试（A → B 与 B → A）</span>
+                  </label>
+                  <div className="mesh-latency-option-group">
+                    <span className="muted">采样次数</span>
+                    <div className="mesh-latency-samples-select">
+                      <Select
+                        aria-label="采样次数"
+                        value={latencySamples}
+                        onChange={e => setLatencySamples(Number(e.target.value))}
+                        disabled={testingLatency}
+                      >
+                        <option value={4}>4 次</option>
+                        <option value={6}>6 次</option>
+                        <option value={10}>10 次</option>
+                      </Select>
                     </div>
                   </div>
                 </div>
-                {!item.ok && (
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={retryingID === item.server_id || retryingFailedBatch || item.retryable === false}
-                    title={item.retryable === false ? '该失败需先人工处理后再试' : undefined}
-                    onClick={() => void retryOne(item.server_id)}
-                  >
-                    {retryingID === item.server_id ? '重试中…' : item.retryable === false ? '需人工处理' : '重试'}
-                  </button>
+
+                {latencyError && (
+                  <div className="access-note danger" style={{ margin: 0 }}>
+                    <XCircle size={15} aria-hidden="true" />
+                    <span>{latencyError}</span>
+                  </div>
                 )}
-              </div>
-            ))}
+
+                {latencyResult && (
+                  <div className="mesh-latency-results">
+                    <MeshLatencyLegCard
+                      leg={latencyResult.forward}
+                      sourceRegionCode={serverRegionCode(serverByID[latencyResult.forward.source_server_id])}
+                      targetRegionCode={serverRegionCode(serverByID[latencyResult.forward.target_server_id])}
+                    />
+                    {latencyResult.reverse && (
+                      <MeshLatencyLegCard
+                        leg={latencyResult.reverse}
+                        sourceRegionCode={serverRegionCode(serverByID[latencyResult.reverse.source_server_id])}
+                        targetRegionCode={serverRegionCode(serverByID[latencyResult.reverse.target_server_id])}
+                      />
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>
 
       <footer className="dialog-actions">
-        <button type="button" className="ghost" onClick={close} disabled={submitting || retryingFailedBatch}>关闭</button>
-        {!results ? (
+        <button type="button" className="ghost" onClick={close} disabled={submitting || retryingFailedBatch || testingLatency}>关闭</button>
+        {activeTab === 'latency' ? (
+          <button
+            type="button"
+            disabled={testingLatency || activeMeshServers.length < 2 || !latencySourceID || !latencyTargetID || latencySourceID === latencyTargetID}
+            onClick={() => void runLatencyTest()}
+          >
+            {testingLatency ? '正在测试延迟…' : '开始测试延迟'}
+          </button>
+        ) : !results ? (
           <button
             type="button"
             disabled={submitting || !networkID || selectedIDs.length === 0}

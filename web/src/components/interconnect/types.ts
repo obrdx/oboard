@@ -131,6 +131,34 @@ export type MeshLinkProbe = {
   checked_at: string
 }
 
+export type CFMeshPeerLatencyLeg = {
+  source_server_id: number
+  source_server_name: string
+  source_mesh_ip?: string
+  target_server_id: number
+  target_server_name: string
+  target_mesh_ip?: string
+  mode?: 'icmp' | 'tcp' | string
+  ok: boolean
+  sample_count: number
+  success_count: number
+  loss_rate: number
+  min_latency_ms?: number
+  avg_latency_ms?: number
+  max_latency_ms?: number
+  jitter_ms?: number
+  samples_ms?: number[]
+  checked_at?: string
+  error?: string
+}
+
+export type CFMeshPeerLatencyResult = {
+  network_id: number
+  network_name?: string
+  forward: CFMeshPeerLatencyLeg
+  reverse?: CFMeshPeerLatencyLeg | null
+}
+
 export type MeshStepReference = {
   path_id: number
   path_name: string
