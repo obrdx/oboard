@@ -14,6 +14,16 @@ import (
 // durable convergence check. The report contains only the Agent's local
 // version metadata; task payloads and secrets never travel back to Controller.
 func (s *Server) reconcileAgentAppliedState(ctx context.Context, serverID int64, health model.HealthReport) {
+	s.runtimeUsersSyncMu.Lock()
+	if health.RuntimeUserTopology == nil {
+		delete(s.runtimeUserTopologies, serverID)
+	} else {
+		if s.runtimeUserTopologies == nil {
+			s.runtimeUserTopologies = make(map[int64]*model.RuntimeUserTopology)
+		}
+		s.runtimeUserTopologies[serverID] = health.RuntimeUserTopology
+	}
+	s.runtimeUsersSyncMu.Unlock()
 	state, err := s.store.ConfigurationSyncState(ctx, serverID)
 	if err != nil {
 		if err != sql.ErrNoRows {

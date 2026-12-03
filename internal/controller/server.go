@@ -111,6 +111,8 @@ type Server struct {
 	authorizationSyncInFlight  map[int64]bool
 	accessSyncDatabaseSem      chan struct{}
 	runtimeUsersSyncWake       chan struct{}
+	runtimeUserTopologies      map[int64]*model.RuntimeUserTopology
+	usersFallbackAttempts      map[int64]usersFallbackAttempt
 	runtimeUsersSyncMu         sync.Mutex
 	runtimeUsersSyncInFlight   map[int64]bool
 	store                      *store.Store

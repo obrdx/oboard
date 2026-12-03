@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"math/big"
 	"net/http"
@@ -337,12 +338,7 @@ func (s *Server) syncServerRuntimeUsers(ctx context.Context, serverID int64, for
 	if state.DeliveredRevision == pkg.UsersRevision && state.DeliveredAt != nil && time.Since(*state.DeliveredAt) < runtimeUsersRedeliveryAfter && state.PendingReason != store.RuntimeUsersPendingAgentUpgrade {
 		return
 	}
-	if missing := s.undeployedRuntimeUserRoutes(ctx, serverID, pkg); len(missing) > 0 {
-		message := "等待包含出口 " + strings.Join(missing, ", ") + " 的配置部署成功后再下发"
-		if state.PendingReason != store.RuntimeUsersPendingAwaitingDeployment || state.LastError != message {
-			log.Printf("runtime users held server=%d(%s) revision=%d awaiting deployment of outbounds=%s", serverID, safeLogField(server.Name), pkg.UsersRevision, safeLogField(strings.Join(missing, ",")))
-			_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingAwaitingDeployment, message, true)
-		}
+	if s.holdRuntimeUsersForTopology(ctx, serverID, pkg, state) {
 		return
 	}
 	if !s.agentControlOnline(serverID) {
@@ -424,6 +420,56 @@ func sha256SumHex(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type usersFallbackIdentity struct {
+	target     string
+	kernelBoot string
+	revision   int64
+	applied    model.UsersAppliedSnapshot
+}
+
+type usersFallbackAttempt struct {
+	usersFallbackIdentity
+	delay time.Duration
+	next  time.Time
+}
+
+func (s *Server) allowUsersFallback(ctx context.Context, serverID int64, ack model.UsersAck) bool {
+	state, err := s.store.RuntimeUserState(ctx, serverID)
+	if err != nil || state.DesiredRevision != ack.Revision || state.Confirmed() {
+		return false
+	}
+	config, err := s.store.ConfigurationSyncState(ctx, serverID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	identity := usersFallbackIdentity{target: config.WantedDigest, revision: ack.Revision, applied: model.UsersAppliedSnapshot{Revision: state.ConfirmedRevision, BootID: state.ConfirmedBootID, Digest: state.ConfirmedDigest}}
+	if identity.target == "" {
+		identity.target = strconv.FormatUint(config.WantedRevision, 10)
+	}
+	if ack.Applied != nil {
+		identity.applied = *ack.Applied
+	}
+	s.runtimeUsersSyncMu.Lock()
+	defer s.runtimeUsersSyncMu.Unlock()
+	if s.usersFallbackAttempts == nil {
+		s.usersFallbackAttempts = make(map[int64]usersFallbackAttempt)
+	}
+	if topology := s.runtimeUserTopologies[serverID]; topology != nil {
+		identity.kernelBoot = topology.BootID
+	}
+	previous := s.usersFallbackAttempts[serverID]
+	now := time.Now()
+	delay := 15 * time.Minute
+	if previous.usersFallbackIdentity == identity {
+		if now.Before(previous.next) {
+			return false
+		}
+		delay = min(2*previous.delay, time.Hour)
+	}
+	s.usersFallbackAttempts[serverID] = usersFallbackAttempt{usersFallbackIdentity: identity, delay: delay, next: now.Add(delay)}
+	return true
+}
+
 func (s *Server) handleUsersAck(ctx context.Context, server *model.Server, raw map[string]json.RawMessage) {
 	var ack model.UsersAck
 	if payload, ok := raw["users_ack"]; ok {
@@ -454,6 +500,8 @@ func (s *Server) recordUsersAck(ctx context.Context, server *model.Server, ack m
 		retryable := true
 		refused := false
 		switch {
+		case ack.Runtimes["kernel"] == "missing_inbound" || ack.Runtimes["kernel"] == "missing_outbound":
+			reason = store.RuntimeUsersPendingAwaitingDeployment
 		case strings.Contains(ack.Error, "does not advertise") || strings.Contains(ack.Error, "does not support"):
 			reason = store.RuntimeUsersPendingCoreConfigFallback
 		case usersRevisionConflictError(ack.Error):
@@ -477,7 +525,7 @@ func (s *Server) recordUsersAck(ctx context.Context, server *model.Server, ack m
 			// describes.
 			s.recordUsersApplied(ctx, server, ack.Applied)
 		}
-		if reason == store.RuntimeUsersPendingCoreConfigFallback {
+		if reason == store.RuntimeUsersPendingCoreConfigFallback && s.allowUsersFallback(ctx, server.ID, ack) {
 			_ = s.queueCoreConfigRefreshForServers(ctx, []int64{server.ID}, "runtime_users_fallback")
 		}
 		log.Printf("runtime users not confirmed server=%d(%s) revision=%d error=%s", server.ID, safeLogField(server.Name), ack.Revision, safeLogField(ack.Error))
@@ -684,6 +732,11 @@ func (s *Server) agentUsersSnapshot(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusOK, model.UsersEnvelope{ServerID: server.ID})
 		return
 	}
+	if s.holdRuntimeUsersForTopology(r.Context(), server.ID, pkg, evaluation.State) {
+		w.Header().Set("Cache-Control", "no-store")
+		write(w, http.StatusOK, model.UsersEnvelope{ServerID: server.ID})
+		return
+	}
 	envelope, err := s.usersEnvelopeFor(*server, pkg, "")
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
@@ -834,13 +887,36 @@ func parseAppliedUsersHeaders(r *http.Request) *model.UsersAppliedSnapshot {
 	return &model.UsersAppliedSnapshot{Revision: revision, Digest: digest, BootID: bootID, ContentDigest: content}
 }
 
-// undeployedRuntimeUserRoutes lists the route outbounds the package needs that
-// the server's last successfully applied configuration does not define. The
-// kernel refuses a users install routed to an unknown outbound, so delivering
-// before that deployment converges only produces a reject-and-retry loop. A
-// server without a recorded deployment is not held: there is nothing to
-// compare against, and its first deployment carries the outbounds anyway.
+func (s *Server) holdRuntimeUsersForTopology(ctx context.Context, serverID int64, pkg core.RuntimeUserPackage, state store.RuntimeUserState) bool {
+	missing := s.undeployedRuntimeUserRoutes(ctx, serverID, pkg)
+	if len(missing) == 0 {
+		return false
+	}
+	message := "等待核心配置生效，缺少 " + strings.Join(missing, ", ")
+	if state.PendingReason != store.RuntimeUsersPendingAwaitingDeployment || state.LastError != message {
+		log.Printf("runtime users held server=%d revision=%d missing=%s", serverID, pkg.UsersRevision, safeLogField(strings.Join(missing, ",")))
+		_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingAwaitingDeployment, message, true)
+	}
+	return true
+}
+
+// Prefer the running kernel's inventory. Older nodes use the last successful
+// configuration until they can report their live topology.
 func (s *Server) undeployedRuntimeUserRoutes(ctx context.Context, serverID int64, pkg core.RuntimeUserPackage) []string {
+	s.runtimeUsersSyncMu.Lock()
+	topology := s.runtimeUserTopologies[serverID]
+	s.runtimeUsersSyncMu.Unlock()
+	if topology != nil {
+		inbounds := map[string]bool{}
+		outbounds := map[string]bool{}
+		for _, tag := range topology.Inbounds {
+			inbounds[tag] = true
+		}
+		for _, tag := range topology.Outbounds {
+			outbounds[tag] = true
+		}
+		return missingRuntimeUserTags(inbounds, outbounds, pkg)
+	}
 	applied, err := s.lastControllerDesiredConfig(ctx, serverID)
 	if err != nil {
 		return nil
@@ -856,8 +932,25 @@ func missingRuntimeUserRoutes(applied string, pkg core.RuntimeUserPackage) []str
 	if defined == nil {
 		return nil
 	}
+	var cfg struct{ Inbounds []struct{ Tag string } }
+	if json.Unmarshal([]byte(applied), &cfg) != nil {
+		return nil
+	}
+	inbounds := make(map[string]bool, len(cfg.Inbounds))
+	for _, item := range cfg.Inbounds {
+		inbounds[item.Tag] = true
+	}
+	return missingRuntimeUserTags(inbounds, defined, pkg)
+}
+
+func missingRuntimeUserTags(inbounds, defined map[string]bool, pkg core.RuntimeUserPackage) []string {
 	seen := map[string]bool{}
 	var missing []string
+	for _, tag := range pkg.Scope {
+		if !inbounds[tag] {
+			missing = append(missing, "入站 "+tag)
+		}
+	}
 	for _, entry := range pkg.Entries {
 		tag := strings.TrimSpace(entry.RouteOutbound)
 		if tag == "" || defined[tag] || seen[tag] {

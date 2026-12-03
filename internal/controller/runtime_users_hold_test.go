@@ -30,3 +30,11 @@ func TestMissingRuntimeUserRoutesComparesAgainstAppliedConfig(t *testing.T) {
 		t.Fatalf("server without a deployment was held: %v", got)
 	}
 }
+
+func TestMissingRuntimeUserScopeIncludesEmptyInbound(t *testing.T) {
+	pkg := core.RuntimeUserPackage{Scope: []string{"in-48", "in-89"}}
+	got := missingRuntimeUserRoutes(`{"inbounds":[{"tag":"in-89"}],"outbounds":[{"tag":"in-48"}]}`, pkg)
+	if !reflect.DeepEqual(got, []string{"入站 in-48"}) {
+		t.Fatalf("missing=%v", got)
+	}
+}

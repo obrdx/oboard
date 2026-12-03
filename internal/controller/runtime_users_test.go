@@ -46,6 +46,34 @@ func TestRuntimeUsersFastLaneEnvelopeAndAck(t *testing.T) {
 	controlCh := make(chan any, 4)
 	srv.registerAgentLive(server.ID, controlCh)
 	defer srv.unregisterAgentLive(server.ID, controlCh)
+	srv.runtimeUserTopologies = map[int64]*model.RuntimeUserTopology{server.ID: {BootID: "old-boot", Outbounds: []string{"direct"}}}
+	srv.reconcileRuntimeUsersSync(ctx, false)
+	select {
+	case <-controlCh:
+		t.Fatal("pushed snapshot with missing inbound")
+	default:
+	}
+	pull := httptest.NewRequest(http.MethodGet, "/api/v1/agent/users-snapshot", nil)
+	pull.Header.Set("X-Agent-ID", server.AgentID)
+	pull.Header.Set("Authorization", "Bearer users-token")
+	response := httptest.NewRecorder()
+	srv.agentUsersSnapshot(response, pull)
+	var held model.UsersEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &held); err != nil || response.Code != http.StatusOK || held.UsersJSON != "" {
+		t.Fatalf("missing topology pull: %d %v", response.Code, err)
+	}
+	stateHeld, err := db.RuntimeUserState(ctx, server.ID)
+	if err != nil || stateHeld.PendingReason != store.RuntimeUsersPendingAwaitingDeployment || stateHeld.DeliveredRevision != 0 {
+		t.Fatalf("missing topology state=%+v err=%v", stateHeld, err)
+	}
+	rejected := model.UsersAck{Revision: stateHeld.DesiredRevision}
+	if !srv.allowUsersFallback(ctx, server.ID, rejected) || srv.allowUsersFallback(ctx, server.ID, rejected) {
+		t.Fatal("identical fallback was not coalesced")
+	}
+	srv.runtimeUserTopologies[server.ID] = &model.RuntimeUserTopology{BootID: "new-boot", Inbounds: []string{"in-" + strconv.FormatInt(inbound.ID, 10)}, Outbounds: []string{"direct"}}
+	if !srv.allowUsersFallback(ctx, server.ID, rejected) {
+		t.Fatal("new kernel was throttled")
+	}
 	srv.reconcileRuntimeUsersSync(ctx, false)
 	var envelope model.UsersEnvelope
 	select {
