@@ -6,6 +6,7 @@ const (
 	AgentTaskTypeCFMeshManage         = "cf_mesh_manage"
 	AgentTaskTypeProbeMeshLink        = "probe_mesh_link"
 	AgentCapabilityCFMesh             = "cf_mesh_v1"
+	AgentCapabilityCFMeshInstaller    = "cf_mesh_installer_v1"
 	KernelCapabilityMeshOutboundProbe = "mesh_outbound_probe_v1"
 
 	InterconnectProviderCloudflareMesh = "cloudflare_mesh"
@@ -24,15 +25,20 @@ const (
 )
 
 const (
-	CFMeshFailureMissingDependency = "missing_dependency"
-	CFMeshFailureInstallFailed     = "install_failed"
-	CFMeshFailureCreateNodeFailed  = "create_node_failed"
-	CFMeshFailureFetchTokenFailed  = "fetch_token_failed"
-	CFMeshFailureRegisterFailed    = "register_failed"
-	CFMeshFailureRouteVerification = "route_verification_failed"
-	CFMeshFailureConflict          = "conflict"
-	CFMeshFailureUnsupportedSystem = "unsupported_system"
-	CFMeshFailurePermissionDenied  = "permission_denied"
+	CFMeshFailureMissingDependency    = "missing_dependency"
+	CFMeshFailureInstallFailed        = "install_failed"
+	CFMeshFailureInstallerUnavailable = "installer_unavailable"
+	CFMeshFailureAptBusy              = "apt_busy"
+	CFMeshFailureAptSignatureFailed   = "apt_signature_failed"
+	CFMeshFailureCreateNodeFailed     = "create_node_failed"
+	CFMeshFailureCreateNodeUncertain  = "create_node_reconcile_required"
+	CFMeshFailureCreateNodeAmbiguous  = "create_node_ambiguous"
+	CFMeshFailureFetchTokenFailed     = "fetch_token_failed"
+	CFMeshFailureRegisterFailed       = "register_failed"
+	CFMeshFailureRouteVerification    = "route_verification_failed"
+	CFMeshFailureConflict             = "conflict"
+	CFMeshFailureUnsupportedSystem    = "unsupported_system"
+	CFMeshFailurePermissionDenied     = "permission_denied"
 )
 
 const (
@@ -167,6 +173,7 @@ type ServerMeshMember struct {
 	FailureCode          string     `json:"failure_code,omitempty"`
 	FailedStage          string     `json:"failed_stage,omitempty"`
 	Retryable            bool       `json:"retryable"`
+	InstallerReady       bool       `json:"installer_ready"`
 	ActiveOperationID    string     `json:"active_operation_id,omitempty"`
 	ActiveOperationStage string     `json:"active_operation_stage,omitempty"`
 	CreatedAt            time.Time  `json:"created_at"`
@@ -306,6 +313,7 @@ type CFMeshManageTaskResult struct {
 	Retryable             bool     `json:"retryable"`
 	MissingDependencies   []string `json:"missing_dependencies,omitempty"`
 	PackageName           string   `json:"package_name,omitempty"`
+	InstallerReady        bool     `json:"installer_ready,omitempty"`
 	DistroSupported       bool     `json:"distro_supported"`
 	UnsupportedReason     string   `json:"unsupported_reason,omitempty"`
 	ConflictReason        string   `json:"conflict_reason,omitempty"`

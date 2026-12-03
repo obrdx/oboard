@@ -37,6 +37,7 @@ export function BatchMeshActivateDialog({
   const [loading, setLoading] = useState(true)
   const [networks, setNetworks] = useState<InterconnectNetwork[]>([])
   const [members, setMembers] = useState<Record<number, ServerMeshMember>>({})
+  const [installerReadyByServer, setInstallerReadyByServer] = useState<Record<number, boolean> | null>(null)
   const [networkID, setNetworkID] = useState<number>(0)
   const [selected, setSelected] = useState<Record<number, boolean>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -56,6 +57,15 @@ export function BatchMeshActivateDialog({
         for (const m of memList) map[m.server_id] = m
         setNetworks(nets)
         setMembers(map)
+        if (res?.server_installer_ready && typeof res.server_installer_ready === 'object') {
+          const readyMap: Record<number, boolean> = {}
+          for (const [k, v] of Object.entries(res.server_installer_ready)) {
+            readyMap[Number(k)] = Boolean(v)
+          }
+          setInstallerReadyByServer(readyMap)
+        } else {
+          setInstallerReadyByServer(null)
+        }
         setNetworkID(nets[0]?.id || 0)
       } catch (err: any) {
         if (active) notify(err?.message || '读取互联网络信息失败', 'error')
@@ -66,7 +76,9 @@ export function BatchMeshActivateDialog({
     return () => { active = false }
   }, [client, notify])
 
-  const eligibleServers = servers.filter(s => members[s.id]?.activation_state !== 'active')
+  const isInstallerPending = (serverID: number) =>
+    installerReadyByServer !== null && installerReadyByServer[serverID] === false && members[serverID]?.activation_state !== 'active'
+  const eligibleServers = servers.filter(s => members[s.id]?.activation_state !== 'active' && !isInstallerPending(s.id))
   const allEligibleSelected = eligibleServers.length > 0 && eligibleServers.every(s => selected[s.id])
   const selectedIDs = servers.filter(s => selected[s.id]).map(s => s.id)
   const serverNameByID = Object.fromEntries(servers.map(s => [s.id, s.name]))
@@ -181,18 +193,20 @@ export function BatchMeshActivateDialog({
               {servers.map(s => {
                 const m = members[s.id]
                 const isActive = m?.activation_state === 'active'
+                const pendingInstaller = isInstallerPending(s.id)
+                const isDisabled = isActive || pendingInstaller
                 const isSelected = Boolean(selected[s.id])
-                const tone = activationTone(m?.activation_state)
+                const tone = pendingInstaller ? 'warning' : activationTone(m?.activation_state)
                 return (
                   <label
                     key={s.id}
-                    className={`mesh-server-row${isSelected ? ' is-selected' : ''}${isActive ? ' is-disabled' : ''}`}
+                    className={`mesh-server-row${isSelected ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}`}
                   >
                     <span className="mesh-server-main">
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        disabled={submitting || isActive}
+                        disabled={submitting || isDisabled}
                         onChange={e => setSelected(prev => ({ ...prev, [s.id]: e.target.checked }))}
                       />
                       <span className="mesh-server-name">{s.name}</span>
@@ -201,7 +215,9 @@ export function BatchMeshActivateDialog({
                         {s.status === 'online' ? '在线' : '离线'}
                       </span>
                     </span>
-                    <span className={`status-pill${tone ? ` ${tone}` : ''}`}>{meshActivationLabel(m?.activation_state)}</span>
+                    <span className={`status-pill${tone ? ` ${tone}` : ''}`}>
+                      {pendingInstaller ? '安装组件待升级' : meshActivationLabel(m?.activation_state)}
+                    </span>
                   </label>
                 )
               })}

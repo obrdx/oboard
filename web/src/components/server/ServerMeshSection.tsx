@@ -33,6 +33,8 @@ export function ServerMeshSection({
   const [operations, setOperations] = useState<MeshOperation[]>([])
   const [selectedNetworkID, setSelectedNetworkID] = useState<number>(0)
   const [impactAction, setImpactAction] = useState<'deactivate' | 'remove' | null>(null)
+  const [installerReady, setInstallerReady] = useState<boolean>(true)
+  const [agentCFMeshReady, setAgentCFMeshReady] = useState<boolean>(true)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -46,6 +48,12 @@ export function ServerMeshSection({
       setMember(detail?.member || null)
       setReferences(Array.isArray(detail?.references) ? detail.references : [])
       setOperations(Array.isArray(detail?.operations) ? detail.operations : [])
+      if (typeof detail?.installer_ready === 'boolean') {
+        setInstallerReady(detail.installer_ready)
+      }
+      if (typeof detail?.agent_cf_mesh_ready === 'boolean') {
+        setAgentCFMeshReady(detail.agent_cf_mesh_ready)
+      }
       setSelectedNetworkID(prev => {
         if (detail?.member?.network_id) return Number(detail.member.network_id)
         if (prev && nets.some(n => n.id === prev)) return prev
@@ -148,6 +156,9 @@ export function ServerMeshSection({
           <span className={`status-pill ${member?.activation_state === 'active' ? 'ok' : member?.activation_state === 'error' ? 'danger' : member?.activation_state === 'activating' || member?.activation_state === 'disable_pending' ? 'warning' : ''}`}>
             {meshActivationLabel(member?.activation_state)}
           </span>
+          {!installerReady && member?.activation_state !== 'active' && (
+            <span className="status-pill warning">{agentCFMeshReady ? '安装组件待升级' : 'Agent 待升级'}</span>
+          )}
           {active && (
             <span className={`status-pill ${member?.online ? 'ok' : 'warning'}`}>
               {member?.online ? '在线' : member?.report_stale ? '状态过期' : '离线'}
@@ -179,11 +190,17 @@ export function ServerMeshSection({
               </Select>
             </div>
             {editable && (
-              <button type="button" disabled={busy === 'activate' || !selectedNetworkID} onClick={() => void activate()}>
+              <button type="button" disabled={busy === 'activate' || !selectedNetworkID || !installerReady} onClick={() => void activate()}>
                 {busy === 'activate' ? '激活中…' : '激活 CF Mesh'}
               </button>
             )}
           </div>
+          {!installerReady && (
+            <div className="access-note warning">
+              <AlertTriangle size={15} />
+              <span>{agentCFMeshReady ? '安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 服务，升级期间不会自动安装 Cloudflare 客户端或连接 Mesh。' : '请先升级该服务器的 Agent 至支持 CF Mesh 与安装服务的版本。'}</span>
+            </div>
+          )}
           <p className="muted" style={{ margin: 0, fontSize: 12 }}>
             激活服务器不会改变任何现有代理路径；两端均激活并在线后，才可在代理拓扑连接线右键菜单中勾选“通过 CF Mesh 连接”。
           </p>

@@ -276,6 +276,9 @@ func (s *Server) StartServerMeshActivation(ctx context.Context, serverID, networ
 	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) {
 		return model.MeshOperation{}, errors.New("请先更新对应服务器的 Agent")
 	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller) {
+		return model.MeshOperation{}, errors.New("安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 安装服务")
+	}
 
 	existing, err := s.store.GetServerMeshMember(ctx, serverID)
 	if err != nil {

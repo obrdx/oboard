@@ -200,8 +200,8 @@ func TestCFMeshEndToEndActivationRedactionPreflightAndLifecycle(t *testing.T) {
 	}
 
 	// 4. Create 3 servers: A (capable), B (capable), C (no CF Mesh capability -> old Agent)
-	srvA := &model.Server{Name: "srv-A", AgentID: "agent-a", AgentTokenHash: "hash-a", EntryAddress: "198.51.100.1", PublicIPv4: "198.51.100.1", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.KernelCapabilityMeshOutboundProbe}}
-	srvB := &model.Server{Name: "srv-B", AgentID: "agent-b", AgentTokenHash: "hash-b", EntryAddress: "198.51.100.2", PublicIPv4: "198.51.100.2", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.KernelCapabilityMeshOutboundProbe}}
+	srvA := &model.Server{Name: "srv-A", AgentID: "agent-a", AgentTokenHash: "hash-a", EntryAddress: "198.51.100.1", PublicIPv4: "198.51.100.1", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.KernelCapabilityMeshOutboundProbe}}
+	srvB := &model.Server{Name: "srv-B", AgentID: "agent-b", AgentTokenHash: "hash-b", EntryAddress: "198.51.100.2", PublicIPv4: "198.51.100.2", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.KernelCapabilityMeshOutboundProbe}}
 	srvC := &model.Server{Name: "srv-C", AgentID: "agent-c", AgentTokenHash: "hash-c", EntryAddress: "198.51.100.3", PublicIPv4: "198.51.100.3", Status: model.ServerOnline, KernelCapabilities: []string{}}
 	for _, sv := range []*model.Server{srvA, srvB, srvC} {
 		if err := db.CreateServer(ctx, sv); err != nil {
@@ -391,7 +391,7 @@ func TestCFMeshDebian13MissingDependencyAndSplitTokenRetry(t *testing.T) {
 	nets, _ := db.ListInterconnectNetworks(ctx)
 	netID := nets[0].ID
 
-	srvKT := &model.Server{Name: "KT-15", AgentID: "agent-kt15", AgentTokenHash: "hash-kt15", EntryAddress: "198.51.100.15", PublicIPv4: "198.51.100.15", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.KernelCapabilityMeshOutboundProbe}}
+	srvKT := &model.Server{Name: "KT-15", AgentID: "agent-kt15", AgentTokenHash: "hash-kt15", EntryAddress: "198.51.100.15", PublicIPv4: "198.51.100.15", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.KernelCapabilityMeshOutboundProbe}}
 	if err := db.CreateServer(ctx, srvKT); err != nil {
 		t.Fatal(err)
 	}
@@ -486,5 +486,66 @@ func TestCFMeshDebian13MissingDependencyAndSplitTokenRetry(t *testing.T) {
 	}
 	if mockCF.createCalls != 1 {
 		t.Fatalf("expected total cloud node creates == 1 across full flow, got %d", mockCF.createCalls)
+	}
+}
+
+func TestCFMeshBlocksActivationUntilInstallerCapabilityReported(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "mesh-master-secret", "")
+	mockCF, cfSrv := newMockCloudflareMeshAPI(t)
+	app.cfMeshAPIBase = cfSrv.URL
+
+	admin := &model.User{Username: "mesh-admin-pr2", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "77777777-7777-4777-8777-777777777777", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	applyAutomationChangeset(t, app, p, "mesh-net-pr2", automation.OperationRequest{
+		Capability: "interconnect.networks.create",
+		Input: json.RawMessage(`{
+			"name":"主网络",
+			"account_id":"acc-pr2",
+			"organization":"obrdx",
+			"api_token":"cf-secret-token",
+			"mesh_cidr":"100.96.0.0/12",
+			"managed_scope":{"manage_device_profile":true,"manage_connectivity":true,"manage_gateway_proxy":true,"manage_gateway_policy":true,"tos_accepted":true}
+		}`),
+	})
+	nets, _ := db.ListInterconnectNetworks(ctx)
+	netID := nets[0].ID
+
+	// Legacy Debian host upgraded by old binary-only updater: has cf_mesh_v1 but NOT cf_mesh_installer_v1.
+	srvLegacy := &model.Server{
+		Name:               "legacy-debian",
+		AgentID:            "agent-legacy",
+		AgentTokenHash:     "hash-legacy",
+		EntryAddress:       "198.51.100.50",
+		PublicIPv4:         "198.51.100.50",
+		Status:             model.ServerOnline,
+		KernelCapabilities: []string{model.AgentCapabilityCFMesh},
+	}
+	if err := db.CreateServer(ctx, srvLegacy); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := app.interconnectServerDetail(ctx, srvLegacy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail["installer_ready"] != false || detail["agent_cf_mesh_ready"] != true {
+		t.Fatalf("expected installer_ready=false and agent_cf_mesh_ready=true, got %+v", detail)
+	}
+
+	_, err = app.StartServerMeshActivation(ctx, srvLegacy.ID, netID, "mesh-admin-pr2")
+	if err == nil || !strings.Contains(err.Error(), "安装组件待升级") {
+		t.Fatalf("expected activation blocked with 安装组件待升级, got err=%v", err)
+	}
+	if mockCF.createCalls != 0 {
+		t.Fatalf("expected 0 cloud node creates when installer capability missing, got %d", mockCF.createCalls)
+	}
+	ops, _ := db.ListMeshOperations(ctx, srvLegacy.ID, 10)
+	if len(ops) != 0 {
+		t.Fatalf("expected 0 mesh operations dispatched when installer capability missing, got %+v", ops)
 	}
 }

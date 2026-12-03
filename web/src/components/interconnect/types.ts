@@ -62,6 +62,7 @@ export type ServerMeshMember = {
   failure_code?: string
   failed_stage?: string
   retryable?: boolean
+  installer_ready?: boolean
   active_operation_id?: string
   active_operation_stage?: string
   created_at?: string
@@ -228,7 +229,12 @@ export function meshFailureLabel(code?: string): string {
   switch (code) {
     case 'missing_dependency': return '缺依赖'
     case 'install_failed': return '安装失败'
+    case 'installer_unavailable': return '安装组件待升级'
+    case 'apt_busy': return 'APT 锁忙'
+    case 'apt_signature_failed': return '签名校验失败'
     case 'create_node_failed': return '创建节点失败'
+    case 'create_node_reconcile_required': return '创建超时待对账'
+    case 'create_node_ambiguous': return '云端节点不唯一'
     case 'fetch_token_failed': return '获取凭据失败'
     case 'register_failed': return '注册失败'
     case 'route_verification_failed': return '路由核验失败'

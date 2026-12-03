@@ -65,3 +65,33 @@ it('renders standard dialog chrome and uses a secondary select-all toggle', asyn
   expect(document.body.textContent).toContain('已选 0 / 3 台服务器')
   expect(selectAllButton?.textContent).toBe('全选未激活服务器')
 })
+
+it('marks servers lacking cf_mesh_installer_v1 as pending upgrade and disables selection', async () => {
+  const client = {
+    requestV2: vi.fn(async () => ({
+      networks: [{ id: 1, name: '主网络', organization: 'my-org' }],
+      members: [],
+      server_installer_ready: { 1: true, 2: false },
+    })),
+  }
+  const servers = [
+    { id: 1, name: 'KT-ready', status: 'online' },
+    { id: 2, name: 'Debian-legacy', status: 'online' },
+  ] as Server[]
+
+  await act(async () => {
+    root.render(
+      <BatchMeshActivateDialog
+        servers={servers}
+        client={client}
+        notify={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+  })
+
+  expect(document.body.textContent).toContain('安装组件待升级')
+  const checkboxes = [...document.body.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[]
+  expect(checkboxes[0].disabled).toBe(false)
+  expect(checkboxes[1].disabled).toBe(true)
+})

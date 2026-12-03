@@ -17824,9 +17824,9 @@ if [ "$ACTION" = uninstall ]; then
     exit 0
   fi
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl stop oboard-agent oboard-sb 2>/dev/null || true
-    systemctl disable oboard-agent oboard-sb 2>/dev/null || true
-    rm -f /etc/systemd/system/oboard-agent.service /etc/systemd/system/oboard-sb.service
+    systemctl stop oboard-agent oboard-sb oboard-cf-mesh-installer.socket oboard-cf-mesh-installer.service 2>/dev/null || true
+    systemctl disable oboard-agent oboard-sb oboard-cf-mesh-installer.socket 2>/dev/null || true
+    rm -f /etc/systemd/system/oboard-agent.service /etc/systemd/system/oboard-sb.service /etc/systemd/system/oboard-cf-mesh-installer.socket /etc/systemd/system/oboard-cf-mesh-installer.service
     systemctl daemon-reload || true
   elif command -v rc-service >/dev/null 2>&1; then
     rc-service oboard-agent stop 2>/dev/null || true
@@ -19115,6 +19115,17 @@ UNIT
   systemctl enable oboard-agent >> "$INSTALL_LOG" 2>&1
 }
 
+setup_cf_mesh_installer_service() {
+  agent_bin=$1
+  [ "$SERVICE_MANAGER" = systemd ] || return 0
+  [ -x "$agent_bin" ] || return 1
+  if ! "$agent_bin" -cf-mesh-installer-setup -binary "$agent_bin" >> "$INSTALL_LOG" 2>&1; then
+    echo "CF Mesh 安装服务（oboard-cf-mesh-installer）部署或接口校验失败，详细信息见 $INSTALL_LOG。" >&2
+    return 1
+  fi
+  return 0
+}
+
 write_openrc_units() {
   cat > /etc/init.d/oboard-sb <<OPENRC
 #!/sbin/openrc-run
@@ -19401,6 +19412,7 @@ case "$ACTION" in
       download_binaries
       persist_agent_install_dir
       write_units
+      setup_cf_mesh_installer_service "$INSTALL_DIR/oboard-agent"
       echo "[4/4] 注册并启动 Agent 服务"
       resolve_update_policy
       try_enable_bbr_qdisc
@@ -19485,6 +19497,7 @@ case "$ACTION" in
     download_binaries
     persist_agent_install_dir
     write_units
+    setup_cf_mesh_installer_service "$INSTALL_DIR/oboard-agent"
     echo "[4/4] 刷新 Agent 服务"
     restart_core_after_update
     verify_core_runtime

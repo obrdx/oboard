@@ -177,12 +177,22 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 			refCounts[ref.TargetServerID]++
 		}
 	}
+	installerReadyByServer := map[int64]bool{}
+	cfMeshReadyByServer := map[int64]bool{}
+	for _, srv := range data.Servers {
+		if !p.AllowsInt64("server_ids", srv.ID) {
+			continue
+		}
+		installerReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshInstaller)
+		cfMeshReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMesh)
+	}
 	members := make([]model.ServerMeshMember, 0, len(data.ServerMeshMembers))
 	for _, m := range data.ServerMeshMembers {
 		if !p.AllowsInt64("server_ids", m.ServerID) {
 			continue
 		}
 		m.ReferenceCount = refCounts[m.ServerID]
+		m.InstallerReady = installerReadyByServer[m.ServerID]
 		if op, ok := activeOpByServer[m.ServerID]; ok {
 			m.ActiveOperationID = op.ID
 			m.ActiveOperationStage = op.Stage
@@ -195,13 +205,18 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		networks[i] = n
 	}
 	return map[string]any{
-		"networks": networks,
-		"members":  members,
-		"probes":   probes,
+		"networks":               networks,
+		"members":                members,
+		"probes":                 probes,
+		"server_installer_ready": installerReadyByServer,
+		"server_cf_mesh_ready":   cfMeshReadyByServer,
 	}, nil
 }
 
 func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (map[string]any, error) {
+	srv, _ := s.store.GetServer(ctx, serverID)
+	cfMeshReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMesh)
+	installerReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller)
 	member, err := s.store.GetServerMeshMember(ctx, serverID)
 	if err != nil {
 		return nil, err
@@ -216,6 +231,7 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 	}
 	if member != nil {
 		member.ReferenceCount = len(refs)
+		member.InstallerReady = installerReady
 		for _, op := range ops {
 			if op.Status == model.MeshOperationStatusRunning || op.Status == model.MeshOperationStatusWaiting || op.Status == model.MeshOperationStatusPending {
 				member.ActiveOperationID = op.ID
@@ -225,9 +241,11 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 		}
 	}
 	return map[string]any{
-		"member":     member,
-		"references": refs,
-		"operations": ops,
+		"member":              member,
+		"references":          refs,
+		"operations":          ops,
+		"installer_ready":     installerReady,
+		"agent_cf_mesh_ready": cfMeshReady,
 	}, nil
 }
 
