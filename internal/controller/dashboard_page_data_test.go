@@ -33,7 +33,10 @@ func TestDashboardPageDataUsesLightTaskProjection(t *testing.T) {
 	login := request(t, h, http.MethodPost, "/api/v1/ui/auth/login", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusOK)
 	token := login["token"].(string)
 
-	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard", token, nil, http.StatusOK)
+	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard&defer_traffic=1", token, nil, http.StatusOK)
+	if _, ok := page["traffic"]; ok {
+		t.Fatal("light dashboard loaded traffic inline")
+	}
 	if _, ok := page["offline_isolation"]; ok {
 		t.Fatal("dashboard loaded isolation inline")
 	}
@@ -64,7 +67,13 @@ func TestDashboardPageDataUsesLightTaskProjection(t *testing.T) {
 	if _, exists := audit["elevated_risk_count"]; !exists {
 		t.Fatalf("dashboard connection_audit missing elevated_risk_count: %#v", audit)
 	}
-	traffic, ok := page["traffic"].(map[string]any)
+	trafficPage := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard-traffic", token, nil, http.StatusOK)
+	for _, key := range []string{"summary", "configuration_sync", "deployment_status", "servers"} {
+		if _, ok := trafficPage[key]; ok {
+			t.Fatalf("traffic page loaded unrelated %s", key)
+		}
+	}
+	traffic, ok := trafficPage["traffic"].(map[string]any)
 	if !ok {
 		t.Fatalf("dashboard traffic missing: %#v", page["traffic"])
 	}
@@ -73,6 +82,10 @@ func TestDashboardPageDataUsesLightTaskProjection(t *testing.T) {
 	}
 	if _, ok := traffic["users"].([]any); !ok {
 		t.Fatalf("dashboard traffic users = %#v", traffic["users"])
+	}
+	legacy := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard", token, nil, http.StatusOK)
+	if legacy["traffic"] == nil {
+		t.Fatal("legacy dashboard lost inline traffic")
 	}
 	if _, exists := page["route_map"]; exists {
 		t.Fatal("dashboard still returns the retired route_map")

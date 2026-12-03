@@ -1794,7 +1794,8 @@ export function App() {
   useMobileNavigation(sidebarRef, isMobile && isSidebarOpen, () => setIsSidebarOpen(false))
 
   const requestPageData = (page: string, forceFresh = false, priority: 'foreground' | 'prefetch' | 'background' = 'background') => {
-    return pageRequestsRef.current.request(page, signal => client.request(`/page-data?page=${encodeURIComponent(page)}`, signal ? { signal } : {}), { forceFresh, priority })
+    const query = `/page-data?page=${encodeURIComponent(page)}${page === 'dashboard' ? '&defer_traffic=1' : ''}`
+    return pageRequestsRef.current.request(page, signal => client.request(query, signal ? { signal } : {}), { forceFresh, priority })
   }
 
   const cachePageData = (page: string, data: any) => {
@@ -6221,7 +6222,36 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
   const proxyTraffic = formatBytes(dashboardServerProxyBytes(servers))
   const hostTraffic = formatBytes(dashboardServerTrafficBytes(servers))
   const live = dashboardLiveTotals(servers)
-  const trafficOverview: DashboardTrafficData = data.traffic || {}
+  const [traffic, setTraffic] = useState<DashboardTrafficData>()
+  const [trafficError, setTrafficError] = useState(false)
+  const [trafficRetry, setTrafficRetry] = useState(0)
+  const hasSummary = Boolean(data.summary)
+  const hasInlineTraffic = Boolean(data.traffic)
+  useEffect(() => {
+    if (!hasSummary || hasInlineTraffic) return
+    const controller = new AbortController()
+    let next: number | undefined
+    async function refresh() {
+      try {
+        const result = await client.request('/page-data?page=dashboard-traffic', { signal: controller.signal })
+        if (!controller.signal.aborted) {
+          setTraffic(result.traffic)
+          setTrafficError(false)
+        }
+      } catch {
+        if (!controller.signal.aborted) setTrafficError(true)
+      } finally {
+        if (!controller.signal.aborted) next = window.setTimeout(refresh, 60_000)
+      }
+    }
+    void refresh()
+    return () => {
+      controller.abort()
+      window.clearTimeout(next)
+    }
+  }, [client, hasSummary, hasInlineTraffic, trafficRetry])
+  const trafficOverview: DashboardTrafficData = data.traffic || traffic || {}
+  const trafficLoading = !trafficError && !data.traffic && !traffic
   const liveUnknown = loading && !servers.length
 
   const pct = (used: unknown, total: unknown) => {
@@ -6297,8 +6327,12 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
         </div>
       </section>
 
+      {trafficError && <p role="status">流量统计加载失败。<button type="button" onClick={() => {
+        setTrafficError(false)
+        setTrafficRetry(value => value + 1)
+      }}>重试</button></p>}
       <section className="dash-traffic-row">
-        <DailyTrafficChart days={trafficOverview.days || []} loading={loading && !data.traffic} />
+        <DailyTrafficChart days={trafficOverview.days || []} loading={trafficLoading} unavailable={trafficError && !traffic} />
         <LiveRateChart live={live} unknown={liveUnknown} />
       </section>
 
@@ -6349,7 +6383,8 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
           users={trafficOverview.users || []}
           userCount={Number(trafficOverview.user_count) || 0}
           totalBytes={(Number(summary.traffic_upload_bytes) || 0) + (Number(summary.traffic_download_bytes) || 0)}
-          loading={loading && !data.traffic}
+          loading={trafficLoading}
+          unavailable={trafficError && !traffic}
           onOpen={() => goTab('users')}
         />
       </section>

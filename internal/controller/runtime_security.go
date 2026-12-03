@@ -358,6 +358,5 @@ func (s *Server) reconcileRuntimeSecurityDesired(ctx context.Context, server *mo
 }
 
 func (s *Server) runtimeSecurityServerCurrent(ctx context.Context, server *model.Server) bool {
-	current, err := s.store.GetServer(ctx, server.ID)
-	return err == nil && current.CreatedAt.Equal(server.CreatedAt) && current.AgentID == server.AgentID
+	return s.store.ServerInstanceMatches(ctx, server.ID, server.AgentID, server.CreatedAt)
 }

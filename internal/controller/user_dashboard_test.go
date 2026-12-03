@@ -124,6 +124,7 @@ func TestUserDashboardPageDataIsSelfScopedForViewerAndNone(t *testing.T) {
 			t.Fatal(err)
 		}
 		request(t, handler, "GET", "/api/v1/ui/page-data?page=offline-isolation", token, nil, 403)
+		request(t, handler, "GET", "/api/v1/ui/page-data?page=dashboard-traffic", token, nil, 403)
 		page := request(t, handler, "GET", "/api/v1/ui/page-data?page=dashboard", token, nil, 200)
 		overview, ok := page["user_overview"].(map[string]any)
 		if !ok || overview["assigned_node_count"] != float64(0) || overview["account_status"] != userDashboardStatusAttention {

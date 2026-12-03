@@ -43,7 +43,7 @@ function axisTicks(max: number, steps = 4) {
   return Array.from({ length: steps + 1 }, (_, i) => max * (steps - i) / steps)
 }
 
-export function DailyTrafficChart({ days, loading }: { days: DashboardTrafficDay[]; loading: boolean }) {
+export function DailyTrafficChart({ days, loading, unavailable = false }: { days: DashboardTrafficDay[]; loading: boolean; unavailable?: boolean }) {
   const [hover, setHover] = useState<number | null>(null)
   const totals = days.map(day => Math.max(0, Number(day.upload_bytes) || 0) + Math.max(0, Number(day.download_bytes) || 0))
   const average = trailingAverage(totals)
@@ -63,7 +63,7 @@ export function DailyTrafficChart({ days, loading }: { days: DashboardTrafficDay
         <span className="dash-total">{hasData ? `合计 ${formatBytes(sum)}` : ''}</span>
       </div>
       {!hasData ? (
-        <div className="dash-empty dash-chart-empty">{loading ? '正在加载…' : '近 30 天暂无流量记录'}</div>
+        <div className="dash-empty dash-chart-empty">{loading ? '正在加载…' : unavailable ? '流量统计暂不可用' : '近 30 天暂无流量记录'}</div>
       ) : (
         <>
           <div className="dash-chart" onMouseLeave={() => setHover(null)}>
@@ -204,7 +204,7 @@ export function LiveRateChart({ live, unknown }: { live: DashboardLiveTotals; un
 
 const RANK_SHADES = 6
 
-export function UserTrafficRank({ users, userCount, totalBytes, loading, onOpen }: { users: DashboardUserTraffic[]; userCount: number; totalBytes: number; loading: boolean; onOpen: () => void }) {
+export function UserTrafficRank({ users, userCount, totalBytes, loading, unavailable = false, onOpen }: { users: DashboardUserTraffic[]; userCount: number; totalBytes: number; loading: boolean; unavailable?: boolean; onOpen: () => void }) {
   const rows = users.map(user => ({ ...user, total: Math.max(0, Number(user.upload_bytes) || 0) + Math.max(0, Number(user.download_bytes) || 0) }))
   const max = rows[0]?.total || 1
   const shown = rows.reduce((sum, row) => sum + row.total, 0)
@@ -220,7 +220,7 @@ export function UserTrafficRank({ users, userCount, totalBytes, loading, onOpen 
         {userCount > 0 && <span className="dash-count">{userCount}</span>}
       </div>
       {rows.length === 0 ? (
-        <div className="dash-empty">{loading ? '正在加载…' : '当前账期暂无用户流量'}</div>
+        <div className="dash-empty">{loading ? '正在加载…' : unavailable ? '流量统计暂不可用' : '当前账期暂无用户流量'}</div>
       ) : (
         <>
           <ul className="dash-list dash-user-rank">

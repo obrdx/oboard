@@ -2706,7 +2706,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 				return err
 			})
 		}
-		if err == nil {
+		if err == nil && r.URL.Query().Get("defer_traffic") != "1" {
 			err = timing.run("traffic", func() error {
 				out["traffic"], err = s.dashboardTraffic(ctx)
 				return err
@@ -2736,6 +2736,13 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			err = timing.run("settings", addSettings)
+		}
+	case "dashboard-traffic":
+		if err = require(model.RoleOperator); err == nil {
+			err = timing.run("traffic", func() error {
+				out["traffic"], err = s.dashboardTraffic(ctx)
+				return err
+			})
 		}
 	case "offline-isolation":
 		if err = require(model.RoleOperator); err == nil {
@@ -3201,7 +3208,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, status)
 		return
 	}
-	if page != "offline-isolation" && roleAllows(role, model.RoleOperator) {
+	if page != "offline-isolation" && page != "dashboard-traffic" && roleAllows(role, model.RoleOperator) {
 		if err = timing.run("deployment", func() error {
 			latestDeployment, depErr := s.store.LatestDeploymentTasks(ctx)
 			if depErr != nil {

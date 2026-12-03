@@ -196,3 +196,51 @@ func TestRuntimeSecurityApprovalRejectsReplacedServer(t *testing.T) {
 		t.Fatal("old Agent report reached replacement", value, err)
 	}
 }
+
+func TestRuntimeSecurityServerCurrentUsesOneQueryAndPreservesIdentity(t *testing.T) {
+	db := openControllerAutomationTestStore(t)
+	srv := newTestServer(db, "test-secret", "")
+	ctx := context.Background()
+	for _, tc := range []struct{ name, agent string }{
+		{"registered", "agent-test"}, {"unenrolled", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := &model.Server{Name: tc.name, AgentID: tc.agent, Status: model.ServerOffline}
+			if err := db.CreateServer(ctx, record); err != nil {
+				t.Fatal(err)
+			}
+			beforeFull := db.SQLStatementCount()
+			server, err := db.GetServer(ctx, record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullQueries := db.SQLStatementCount() - beforeFull
+			t.Logf("full lookup: %d statements; projection: 1", fullQueries)
+			if fullQueries <= 1 {
+				t.Fatal("fixture did not exercise the enriched server lookup")
+			}
+			before := db.SQLStatementCount()
+			if !srv.runtimeSecurityServerCurrent(ctx, server) {
+				t.Fatal("matching instance rejected")
+			}
+			if got := db.SQLStatementCount() - before; got != 1 {
+				t.Fatalf("identity check ran %d queries, want 1", got)
+			}
+			wrong := *server
+			wrong.AgentID = "another-agent"
+			if srv.runtimeSecurityServerCurrent(ctx, &wrong) {
+				t.Fatal("different agent matched")
+			}
+			wrong = *server
+			wrong.CreatedAt = wrong.CreatedAt.Add(-time.Second)
+			if srv.runtimeSecurityServerCurrent(ctx, &wrong) {
+				t.Fatal("stale instance matched")
+			}
+			wrong = *server
+			wrong.ID = -1
+			if srv.runtimeSecurityServerCurrent(ctx, &wrong) {
+				t.Fatal("missing instance matched")
+			}
+		})
+	}
+}

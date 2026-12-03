@@ -3490,6 +3490,14 @@ func (s *Store) AgentSessionMatches(ctx context.Context, id int64, agentID strin
 	return err == nil && parseTime(created).Equal(createdAt)
 }
 
+// ServerInstanceMatches checks the same identity as GetServer without loading
+// the server's presentation fields. An unenrolled record has an empty Agent ID.
+func (s *Store) ServerInstanceMatches(ctx context.Context, id int64, agentID string, createdAt time.Time) bool {
+	var currentAgentID, created string
+	err := s.db.QueryRowContext(ctx, `select coalesce(agent_id,''),created_at from servers where id=?`, id).Scan(&currentAgentID, &created)
+	return err == nil && currentAgentID == agentID && parseTime(created).Equal(createdAt)
+}
+
 const accessDeliverySelect = `select id,name,coalesce(agent_id,''),coalesce(agent_token_hash,''),status,created_at,coalesce(kernel_capabilities_json,'[]') from servers`
 
 func (s *Store) GetAccessDeliveryServer(ctx context.Context, id int64) (*model.Server, error) {
