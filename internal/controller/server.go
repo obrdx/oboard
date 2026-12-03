@@ -2735,7 +2735,8 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = timing.run("settings", addSettings)
 		}
-		if err == nil {
+	case "offline-isolation":
+		if err = require(model.RoleOperator); err == nil {
 			err = timing.run("offline_isolation", func() error {
 				out["offline_isolation"], err = s.offlineIsolationPanel(ctx)
 				return err
@@ -2755,12 +2756,6 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 	case "servers":
 		if err = require(model.RoleOperator); err == nil {
 			err = addServers()
-		}
-		if err == nil {
-			err = timing.run("offline_isolation", func() error {
-				out["offline_isolation"], err = s.offlineIsolationPanel(ctx)
-				return err
-			})
 		}
 		if err == nil {
 			err = s.store.AttachServerMonitoringDisplays(ctx, serverSnapshot)
@@ -3204,7 +3199,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, status)
 		return
 	}
-	if roleAllows(role, model.RoleOperator) {
+	if page != "offline-isolation" && roleAllows(role, model.RoleOperator) {
 		if err = timing.run("deployment", func() error {
 			latestDeployment, depErr := s.store.LatestDeploymentTasks(ctx)
 			if depErr != nil {
@@ -15919,8 +15914,7 @@ func (s *Server) agentSessionLoop(ctx context.Context, server *model.Server, con
 			if received.err != nil {
 				return
 			}
-			latest, err := s.store.GetServer(ctx, server.ID)
-			if err != nil || latest.AgentID != connectedAgentID || !latest.CreatedAt.Equal(server.CreatedAt) {
+			if !s.store.AgentSessionMatches(ctx, server.ID, connectedAgentID, server.CreatedAt) {
 				return
 			}
 			var envelope struct {
@@ -15972,8 +15966,7 @@ func (s *Server) agentSessionLoop(ctx context.Context, server *model.Server, con
 		case <-notifyCh:
 			claimTask()
 		case payload := <-controlCh:
-			latest, err := s.store.GetServer(ctx, server.ID)
-			if err != nil || latest.AgentID != connectedAgentID || !latest.CreatedAt.Equal(server.CreatedAt) {
+			if !s.store.AgentSessionMatches(ctx, server.ID, connectedAgentID, server.CreatedAt) {
 				return
 			}
 			if err := writeAgentJSON(payload); err != nil {
@@ -16963,6 +16956,15 @@ func withAuthenticatedAgent(r *http.Request, server *model.Server) *http.Request
 	return r.WithContext(context.WithValue(r.Context(), preAuthoredAgentServerKey{}, server))
 }
 
+func (s *Server) agentCallbackServer(ctx context.Context, agentID, path string) (*model.Server, error) {
+	switch path {
+	case "/api/v1/agent/authorization", "/api/v1/agent/users-snapshot":
+		return s.store.GetAccessDeliveryAgent(ctx, agentID)
+	default:
+		return s.store.GetServerByAgent(ctx, agentID)
+	}
+}
+
 func (s *Server) authAgent(w http.ResponseWriter, r *http.Request) (*model.Server, bool) {
 	if server, ok := r.Context().Value(preAuthoredAgentServerKey{}).(*model.Server); ok && server != nil {
 		return server, true
@@ -16986,7 +16988,7 @@ func (s *Server) authAgent(w http.ResponseWriter, r *http.Request) (*model.Serve
 	s.agentAuthLookups.Add(1)
 	lookupCtx, cancel := context.WithTimeout(r.Context(), agentAuthLookupTimeout)
 	defer cancel()
-	server, err := s.store.GetServerByAgent(lookupCtx, agentID)
+	server, err := s.agentCallbackServer(lookupCtx, agentID, r.URL.Path)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			s.rememberUnknownAgent(agentID)

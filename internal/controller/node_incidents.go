@@ -10,10 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 type nodeIncidentSnapshotInbound struct {
@@ -562,21 +564,40 @@ func (s *Server) offlineIsolationPanel(ctx context.Context) (map[string]any, err
 	}
 	prompts := []map[string]any{}
 	active := []map[string]any{}
+	if len(events) == 0 {
+		return map[string]any{"incidents": prompts, "active": active}, nil
+	}
+	var eventIDs, serverIDs []int64
 	for _, event := range events {
-		server, err := s.store.GetServer(ctx, event.ServerID)
-		if nodeIncidentNotFound(err) {
+		eventIDs = append(eventIDs, event.ID)
+		serverIDs = append(serverIDs, event.ServerID)
+	}
+	servers, entries, err := s.store.PanelIncidentNodes(ctx, serverIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.store.PanelHiddenIsolations(ctx, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	byEvent := map[int64][]model.NodePublicationIsolation{}
+	for _, row := range rows {
+		byEvent[row.IncidentID] = append(byEvent[row.IncidentID], row)
+	}
+	topology := sync.OnceValues(func() (store.ProxyTopologyData, error) {
+		data, err := s.store.ProxyTopologyData(ctx)
+		if err == nil {
+			data.ProxyPaths = core.ResolveProxyPathNames(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, data.ExternalOutbounds)
+		}
+		return data, err
+	})
+	planPaths := sync.OnceValues(func() (map[int64]bool, error) { return s.store.CurrentPlanProxyPathIDs(ctx) })
+	for _, event := range events {
+		server, ok := servers[event.ServerID]
+		if !ok || server.CreatedAt.After(event.DetectedAt) {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		if server.CreatedAt.After(event.DetectedAt) {
-			continue
-		}
-		isolations, err := s.store.ListNodePublicationIsolations(ctx, event.ID)
-		if err != nil {
-			return nil, err
-		}
+		isolations := byEvent[event.ID]
 		hidden := map[int64]bool{}
 		hiddenPaths := map[int64]bool{}
 		for _, isolation := range isolations {
@@ -602,31 +623,48 @@ func (s *Server) offlineIsolationPanel(ctx context.Context) (map[string]any, err
 		if event.Status != model.NodeIncidentActive || server.Status != model.ServerOffline {
 			continue
 		}
+		var snapshot struct {
+			Inbounds []nodeIncidentSnapshotInbound `json:"inbounds"`
+			Paths    json.RawMessage               `json:"paths"`
+		}
+		if err := json.Unmarshal([]byte(event.SnapshotJSON), &snapshot); err != nil {
+			return nil, fmt.Errorf("node incident %d snapshot: %w", event.ID, err)
+		}
 		inbounds := []map[string]any{}
-		for _, inbound := range s.nodeIncidentPublishedInbounds(event) {
-			if hidden[inbound.ID] {
-				continue
+		for _, inbound := range snapshot.Inbounds {
+			current, ok := entries[inbound.ID]
+			if inbound.Published && !hidden[inbound.ID] && ok && current.ServerID == server.ID {
+				inbounds = append(inbounds, map[string]any{"id": current.ID, "name": current.Name})
 			}
-			current, err := s.store.GetInbound(ctx, inbound.ID)
-			if nodeIncidentNotFound(err) {
-				continue
-			}
+		}
+		var eligible map[int64]bool
+		if snapshot.Paths == nil {
+			eligible, err = planPaths()
 			if err != nil {
 				return nil, err
 			}
-			if !current.Enabled || current.ServerID != server.ID {
-				continue
+		} else {
+			var candidates []nodeIncidentSnapshotPath
+			if err := json.Unmarshal(snapshot.Paths, &candidates); err != nil {
+				return nil, fmt.Errorf("node incident %d paths: %w", event.ID, err)
 			}
-			inbounds = append(inbounds, map[string]any{"id": current.ID, "name": current.Name})
-		}
-		currentPaths, err := s.nodeIncidentCurrentPaths(ctx, event)
-		if err != nil {
-			return nil, err
+			eligible = make(map[int64]bool, len(candidates))
+			for _, candidate := range candidates {
+				if candidate.Published {
+					eligible[candidate.ID] = true
+				}
+			}
 		}
 		paths := []map[string]any{}
-		for _, path := range currentPaths {
-			if !hiddenPaths[path.ID] {
-				paths = append(paths, map[string]any{"id": path.ID, "name": path.Name})
+		if len(eligible) > 0 {
+			data, err := topology()
+			if err != nil {
+				return nil, err
+			}
+			for _, path := range proxyPathsThroughServer(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, server.ID) {
+				if eligible[path.ID] && !hiddenPaths[path.ID] {
+					paths = append(paths, map[string]any{"id": path.ID, "name": path.Name})
+				}
 			}
 		}
 		if len(inbounds) == 0 && len(paths) == 0 {

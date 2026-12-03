@@ -34,6 +34,13 @@ func TestDashboardPageDataUsesLightTaskProjection(t *testing.T) {
 	token := login["token"].(string)
 
 	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard", token, nil, http.StatusOK)
+	if _, ok := page["offline_isolation"]; ok {
+		t.Fatal("dashboard loaded isolation inline")
+	}
+	panel := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=offline-isolation", token, nil, http.StatusOK)
+	if panel["offline_isolation"] == nil || panel["configuration_sync"] != nil {
+		t.Fatal("expected an independent isolation response")
+	}
 	tasks, ok := page["agent_tasks"].([]any)
 	if !ok || len(tasks) != 1 {
 		t.Fatalf("dashboard agent_tasks = %#v", page["agent_tasks"])
@@ -119,6 +126,9 @@ func TestServersPageDataReusesLoadedSnapshots(t *testing.T) {
 	before := db.SQLStatementCount()
 	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=servers", token, nil, http.StatusOK)
 	used := db.SQLStatementCount() - before
+	if _, ok := page["offline_isolation"]; ok {
+		t.Fatal("servers loaded isolation inline")
+	}
 	// Authentication, servers + telemetry, settings/defaults, DNS data,
 	// deployment status and configuration sync all fit in this budget. Loading
 	// servers again just to decorate configuration-sync rows adds three more

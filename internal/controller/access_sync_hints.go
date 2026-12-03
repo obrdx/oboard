@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"maps"
 	"sort"
 	"sync"
 )
@@ -58,8 +59,29 @@ type accessSyncHint struct {
 // change. A hint noted while a round is running lands in the set the next round
 // drains, so an update that arrives mid-processing is never lost.
 type accessSyncHintSet struct {
-	mu      sync.Mutex
-	pending map[int64]accessSyncHint
+	mu       sync.Mutex
+	triggers map[string]int64
+	pending  map[int64]accessSyncHint
+}
+
+func (h *accessSyncHintSet) countTrigger(reason string) {
+	switch reason {
+	case "startup", "unspecified", accessSyncReasonRecovery, accessSyncReasonDeadline, accessSyncReasonReconnect, accessSyncReasonChange, accessSyncReasonRevoke, "runtime_refresh", "deployment_applied", "config_health_resync", "unconfirmed", "delivery_failed", "diverged", "credentials":
+	default:
+		reason = "other"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.triggers == nil {
+		h.triggers = make(map[string]int64)
+	}
+	h.triggers[reason]++
+}
+
+func (h *accessSyncHintSet) triggerCounts() map[string]int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return maps.Clone(h.triggers)
 }
 
 // note records that one server may owe work. Passing no servers is a

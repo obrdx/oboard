@@ -84,7 +84,7 @@ func main() {
 		log.Fatal(err)
 	}
 	sqliteOptions := store.DefaultSQLiteOptions()
-	// Default is 8 open / 2 idle readers. Burst readers retire automatically
+	// Default is 8 open / 4 idle readers. Burst readers retire automatically
 	// after ConnMaxIdleTime so their SQLite page caches return to the OS.
 	sqliteOptions.MaxOpenConns = envIntRange("OBOARD_SQLITE_MAX_OPEN_CONNS", sqliteOptions.MaxOpenConns, 1, 16)
 	if sqliteOptions.MaxIdleConns > sqliteOptions.MaxOpenConns {

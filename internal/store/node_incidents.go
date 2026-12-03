@@ -458,13 +458,22 @@ func (s *Store) CreateNodePublicationIsolations(ctx context.Context, incidentID,
 }
 
 func (s *Store) ListNodePublicationIsolations(ctx context.Context, incidentID int64) ([]model.NodePublicationIsolation, error) {
-	query := `select id,incident_id,inbound_id,proxy_path_id,inbound_name,server_id,recovery_policy,restore_at,status,actor_user_id,restored_by,restored_at,created_at,updated_at from node_publication_isolations`
-	args := []any{}
 	if incidentID > 0 {
-		query += ` where incident_id=?`
-		args = append(args, incidentID)
+		return s.listPublicationIsolations(ctx, ` where incident_id=?`, incidentID)
 	}
-	query += ` order by id`
+	return s.listPublicationIsolations(ctx, "")
+}
+
+func (s *Store) PanelHiddenIsolations(ctx context.Context, ids []int64) ([]model.NodePublicationIsolation, error) {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return s.listPublicationIsolations(ctx, ` where status='hidden' and incident_id in (select value from json_each(?))`, string(raw))
+}
+
+func (s *Store) listPublicationIsolations(ctx context.Context, filter string, args ...any) ([]model.NodePublicationIsolation, error) {
+	query := `select id,incident_id,inbound_id,proxy_path_id,inbound_name,server_id,recovery_policy,restore_at,status,actor_user_id,restored_by,restored_at,created_at,updated_at from node_publication_isolations` + filter + ` order by id`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -817,4 +826,52 @@ func (s *Store) SaveTelegramBotOffset(ctx context.Context, tokenHash, owner stri
 		return errors.New("telegram bot poll lease was lost")
 	}
 	return nil
+}
+
+func (s *Store) PanelIncidentNodes(ctx context.Context, serverIDs []int64) (map[int64]model.Server, map[int64]model.Inbound, error) {
+	raw, err := json.Marshal(serverIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `select s.id,s.name,s.status,s.created_at,i.id,i.name
+	from servers s left join inbounds i on i.server_id=s.id and i.enabled=1
+	where s.id in (select value from json_each(?))`, string(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	servers := map[int64]model.Server{}
+	inbounds := map[int64]model.Inbound{}
+	for rows.Next() {
+		var server model.Server
+		var created string
+		var id sql.NullInt64
+		var name sql.NullString
+		if err := rows.Scan(&server.ID, &server.Name, &server.Status, &created, &id, &name); err != nil {
+			return nil, nil, err
+		}
+		server.CreatedAt = parseTime(created)
+		servers[server.ID] = server
+		if id.Valid {
+			inbounds[id.Int64] = model.Inbound{ID: id.Int64, ServerID: server.ID, Name: name.String}
+		}
+	}
+	return servers, inbounds, rows.Err()
+}
+
+func (s *Store) CurrentPlanProxyPathIDs(ctx context.Context) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `select distinct pn.node_id from subscription_plans p join subscription_plan_revision_nodes pn on pn.revision_id=p.current_revision_id where pn.node_type=?`, model.AssignableNodeProxyPath)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
 }

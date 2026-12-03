@@ -69,13 +69,7 @@ func newAuthorizationMessageID() string {
 // to the ledger's own stale query for the scope. It keeps a database-backed
 // recovery scan, so a lost hint only delays delivery.
 func (s *Server) wakeAuthorizationSync() {
-	if s.authorizationSyncWake == nil {
-		return
-	}
-	select {
-	case s.authorizationSyncWake <- struct{}{}:
-	default:
-	}
+	s.wakeAuthorizationSyncFor("unspecified")
 }
 
 // wakeAuthorizationSyncFor is the directed form: it names the servers that may
@@ -84,8 +78,15 @@ func (s *Server) wakeAuthorizationSync() {
 // invalidates the ledger's "confirmed" answer - a reconnect, a revoke - is
 // preserved through the merge.
 func (s *Server) wakeAuthorizationSyncFor(reason string, serverIDs ...int64) {
+	s.authorizationHints.countTrigger(reason)
 	s.authorizationHints.note(reason, serverIDs)
-	s.wakeAuthorizationSync()
+	if s.authorizationSyncWake == nil {
+		return
+	}
+	select {
+	case s.authorizationSyncWake <- struct{}{}:
+	default:
+	}
 }
 
 // StartAuthorizationSyncWorker delivers signed authorization snapshots to
@@ -113,6 +114,7 @@ func (s *Server) StartAuthorizationSyncWorker(ctx context.Context) {
 		}
 		return recoveryMin + time.Duration(n.Int64())
 	}
+	s.authorizationHints.countTrigger("startup")
 	s.reconcileAuthorizationSync(ctx, true)
 	timer := time.NewTimer(next())
 	defer timer.Stop()
@@ -126,9 +128,11 @@ func (s *Server) StartAuthorizationSyncWorker(ctx context.Context) {
 			s.reconcileAuthorizationSync(ctx, false)
 			timer.Reset(next())
 		case <-timer.C:
+			s.authorizationHints.countTrigger(accessSyncReasonRecovery)
 			s.reconcileAuthorizationSync(ctx, true)
 			timer.Reset(next())
 		case <-boundary:
+			s.authorizationHints.countTrigger(accessSyncReasonDeadline)
 			timer.Stop()
 			s.reconcileAuthorizationSync(ctx, true)
 			timer.Reset(next())
@@ -246,7 +250,7 @@ func (s *Server) syncServerAuthorization(ctx context.Context, serverID int64, fo
 		s.hotPath.authorizationSyncOfflineSkipped.Add(1)
 		return
 	}
-	server, err := s.store.GetServer(ctx, serverID)
+	server, err := s.store.GetAccessDeliveryServer(ctx, serverID)
 	if err != nil {
 		return
 	}
@@ -401,7 +405,7 @@ func (s *Server) recordAuthorizationAck(ctx context.Context, server *model.Serve
 		return
 	}
 	if !state.Confirmed() {
-		s.wakeAuthorizationSync()
+		s.wakeAuthorizationSyncFor("unconfirmed")
 	}
 	if advanced {
 		s.publishRealtime("authorization")
@@ -417,7 +421,7 @@ func (s *Server) recordAuthorizationTaskResult(ctx context.Context, server *mode
 	}
 	if status != "succeeded" {
 		_ = s.store.MarkAuthorizationPending(ctx, server.ID, store.AuthorizationPendingDeliveryFailed, "apply_traffic_policy "+status, true)
-		s.wakeAuthorizationSync()
+		s.wakeAuthorizationSyncFor("delivery_failed")
 		return
 	}
 	s.recordAuthorizationAck(ctx, server, model.AuthorizationAck{Revision: payload.Authorization.Revision, Sequence: payload.Authorization.Sequence, Digest: payload.Authorization.Digest, Confirmed: true})
@@ -442,7 +446,7 @@ func (s *Server) recordAuthorizationApplied(ctx context.Context, server *model.S
 		return
 	}
 	if !state.Confirmed() {
-		s.wakeAuthorizationSync()
+		s.wakeAuthorizationSyncFor("unconfirmed")
 	}
 	if advanced {
 		s.publishRealtime("authorization")

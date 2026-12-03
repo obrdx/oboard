@@ -182,8 +182,8 @@ func (s *Server) retryServerDelivery(ctx context.Context, serverID int64) error 
 	}
 	_ = s.store.MarkAuthorizationPending(ctx, serverID, "delivering", "", true)
 	_ = s.store.MarkRuntimeUsersPending(ctx, serverID, "delivering", "", true)
-	s.wakeAuthorizationSync()
-	s.wakeRuntimeUsersSync()
+	s.wakeAuthorizationSyncFor(accessSyncReasonChange)
+	s.wakeRuntimeUsersSyncFor(accessSyncReasonChange)
 	return nil
 }
 

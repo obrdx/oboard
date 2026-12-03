@@ -2,6 +2,7 @@ import type { RealtimeEvent } from './realtime'
 
 export const realtimeResourcePages: Record<string, string[]> = {
   user_overview: ['dashboard'],
+  node_incidents: ['dashboard'],
   account: ['account'],
   notifications: ['notifications'],
   subscriptions: ['nodes', 'account'],

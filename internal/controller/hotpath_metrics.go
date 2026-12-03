@@ -2,6 +2,7 @@ package controller
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/OboardProject/oboard/internal/store"
 )
@@ -51,9 +52,16 @@ type hotPathCounters struct {
 
 // hotPathSnapshot is the machine-readable form used by diagnostics and tests.
 type hotPathSnapshot struct {
-	RemoteAccessWritten int64 `json:"remote_access_status_written"`
-	RemoteAccessSkipped int64 `json:"remote_access_status_skipped"`
-	RemoteAccessFailed  int64 `json:"remote_access_status_failed"`
+	AuthorizationTriggers   map[string]int64 `json:"authorization_sync_triggers"`
+	RuntimeUsersTriggers    map[string]int64 `json:"runtime_users_sync_triggers"`
+	ReaderWaitCount         int64            `json:"sqlite_reader_wait_count"`
+	ReaderWaitMS            float64          `json:"sqlite_reader_wait_ms"`
+	ReaderMaxIdleClosed     int64            `json:"sqlite_reader_max_idle_closed"`
+	ReaderMaxIdleTimeClosed int64            `json:"sqlite_reader_max_idle_time_closed"`
+	ReaderMaxLifetimeClosed int64            `json:"sqlite_reader_max_lifetime_closed"`
+	RemoteAccessWritten     int64            `json:"remote_access_status_written"`
+	RemoteAccessSkipped     int64            `json:"remote_access_status_skipped"`
+	RemoteAccessFailed      int64            `json:"remote_access_status_failed"`
 
 	PresenceClearPerformed int64 `json:"presence_clear_performed"`
 	PresenceClearSkipped   int64 `json:"presence_clear_skipped"`
@@ -118,6 +126,12 @@ func (c *hotPathCounters) snapshot(db *store.Store) hotPathSnapshot {
 		RuntimeUsersSyncOfflineSkipped:  c.runtimeUsersSyncOfflineSkipped.Load(),
 	}
 	if db != nil {
+		reader := db.ReadPoolStats()
+		snapshot.ReaderWaitCount = reader.WaitCount
+		snapshot.ReaderWaitMS = float64(reader.WaitDuration) / float64(time.Millisecond)
+		snapshot.ReaderMaxIdleClosed = reader.MaxIdleClosed
+		snapshot.ReaderMaxIdleTimeClosed = reader.MaxIdleTimeClosed
+		snapshot.ReaderMaxLifetimeClosed = reader.MaxLifetimeClosed
 		snapshot.SQLStatements = db.SQLStatementCount()
 		snapshot.SQLWriteTransactons = db.SQLWriteTransactionCount()
 	}
@@ -128,5 +142,8 @@ func (c *hotPathCounters) snapshot(db *store.Store) hotPathSnapshot {
 // counters so one sample can separate "did less computation" from "issued
 // fewer statements" and "started fewer write transactions".
 func (s *Server) hotPathMetrics() hotPathSnapshot {
-	return s.hotPath.snapshot(s.store)
+	out := s.hotPath.snapshot(s.store)
+	out.AuthorizationTriggers = s.authorizationHints.triggerCounts()
+	out.RuntimeUsersTriggers = s.runtimeUsersHints.triggerCounts()
+	return out
 }

@@ -100,7 +100,7 @@ type SQLiteOptions struct {
 func DefaultSQLiteOptions() SQLiteOptions {
 	return SQLiteOptions{
 		MaxOpenConns:            8,
-		MaxIdleConns:            2,
+		MaxIdleConns:            4,
 		ConnMaxIdleTime:         2 * time.Minute,
 		BusyTimeout:             5 * time.Second,
 		MetricSampleMinInterval: defaultMetricSampleMinInterval,
@@ -580,6 +580,13 @@ func (s *Store) Close() error {
 		historyErr = s.history.Close()
 	}
 	return errors.Join(historyErr, s.db.Close())
+}
+
+func (s *Store) ReadPoolStats() sql.DBStats {
+	if s.db.reader == nil {
+		return sql.DBStats{}
+	}
+	return s.db.reader.Stats()
 }
 
 func (s *Store) DBStats() sql.DBStats { return s.db.Stats() }
@@ -3475,6 +3482,33 @@ func (s *Store) ListServerAgentReachability(ctx context.Context) ([]model.Server
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) AgentSessionMatches(ctx context.Context, id int64, agentID string, createdAt time.Time) bool {
+	var created string
+	err := s.db.QueryRowContext(ctx, `select created_at from servers where id=? and agent_id=?`, id, agentID).Scan(&created)
+	return err == nil && parseTime(created).Equal(createdAt)
+}
+
+const accessDeliverySelect = `select id,name,coalesce(agent_id,''),coalesce(agent_token_hash,''),status,created_at,coalesce(kernel_capabilities_json,'[]') from servers`
+
+func (s *Store) GetAccessDeliveryServer(ctx context.Context, id int64) (*model.Server, error) {
+	return scanAccessDeliveryServer(s.db.QueryRowContext(ctx, accessDeliverySelect+` where id=?`, id))
+}
+
+func (s *Store) GetAccessDeliveryAgent(ctx context.Context, agentID string) (*model.Server, error) {
+	return scanAccessDeliveryServer(s.db.QueryRowContext(ctx, accessDeliverySelect+` where agent_id=?`, agentID))
+}
+
+func scanAccessDeliveryServer(row *sql.Row) (*model.Server, error) {
+	var item model.Server
+	var caps, created string
+	if err := row.Scan(&item.ID, &item.Name, &item.AgentID, &item.AgentTokenHash, &item.Status, &created, &caps); err != nil {
+		return nil, err
+	}
+	item.CreatedAt = parseTime(created)
+	_ = json.Unmarshal([]byte(caps), &item.KernelCapabilities)
+	return &item, nil
 }
 
 func (s *Store) GetServer(ctx context.Context, id int64) (*model.Server, error) {

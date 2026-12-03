@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -244,4 +245,39 @@ func benchmarkAuditPolicy() model.AuditPolicy {
 	policy.ActiveConnections = high
 	policy.LegacyDeviceExcess = high
 	return policy
+}
+
+func BenchmarkSQLiteReaderBurst(b *testing.B) {
+	for _, idle := range []int{2, 4} {
+		b.Run(fmt.Sprintf("idle%d", idle), func(b *testing.B) {
+			opts := DefaultSQLiteOptions()
+			opts.MaxIdleConns = idle
+			db, err := OpenWithOptions(filepath.Join(b.TempDir(), "controller.sqlite"), opts)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer db.Close()
+			ctx := context.Background()
+			before := db.ReadPoolStats()
+			for b.Loop() {
+				var readers [4]*sql.Conn
+				for i := range readers {
+					readers[i], err = db.db.ReadConn(ctx)
+					if err != nil {
+						b.Fatal(err)
+					}
+					var count int
+					if err := readers[i].QueryRowContext(ctx, "select count(*) from servers").Scan(&count); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for _, reader := range readers {
+					if err := reader.Close(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			b.ReportMetric(float64(db.ReadPoolStats().MaxIdleClosed-before.MaxIdleClosed)/float64(b.N), "idle-closes/burst")
+		})
+	}
 }

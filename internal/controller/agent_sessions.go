@@ -10,8 +10,7 @@ import (
 
 func (s *Server) trackAgentDisconnection(server *model.Server) {
 	ctx := context.Background()
-	current, err := s.store.GetServer(ctx, server.ID)
-	if err == nil && current.CreatedAt.Equal(server.CreatedAt) && current.AgentID == server.AgentID {
+	if s.store.AgentSessionMatches(ctx, server.ID, server.AgentID, server.CreatedAt) {
 		s.trackAgentConnection(ctx, server.ID, false, time.Now().UTC())
 	}
 }

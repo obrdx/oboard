@@ -6,7 +6,7 @@ import './offline-isolation.css'
 type Inbound = { id: number; name: string }
 type Incident = { id: number; version: number; server_id: number; server_name: string; inbounds: Inbound[]; paths?: Inbound[] }
 type ActiveIsolation = { id: number; incident_id: number; server_id: number; server_name: string; inbound_name: string; target_kind?: 'inbound' | 'proxy_path'; recovery_policy: string; restore_at?: string }
-type IsolationData = { incidents?: Incident[]; active?: ActiveIsolation[] }
+export type IsolationData = { incidents?: Incident[]; active?: ActiveIsolation[] }
 type Client = { requestV2: (path: string, init?: RequestInit) => Promise<any> }
 
 const hourChoices = [1, 6, 12, 24]

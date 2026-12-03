@@ -200,3 +200,14 @@ func TestRunAccessSyncPlanStopsOnCancel(t *testing.T) {
 		t.Fatalf("cancelled round still handled %d of %d servers", handled.Load(), len(plan.work))
 	}
 }
+
+func TestAccessSyncTriggerCountsBeforeCoalescing(t *testing.T) {
+	server := &Server{authorizationSyncWake: make(chan struct{}, 1)}
+	server.wakeAuthorizationSyncFor(accessSyncReasonReconnect, 1)
+	server.wakeAuthorizationSyncFor(accessSyncReasonReconnect, 1)
+	server.wakeRuntimeUsersSyncFor("unconfirmed")
+	snapshot := server.hotPathMetrics()
+	if snapshot.AuthorizationTriggers["reconnect"] != 2 || snapshot.RuntimeUsersTriggers["unconfirmed"] != 1 || len(server.authorizationSyncWake) != 1 {
+		t.Fatalf("unexpected wake counts: %+v", snapshot)
+	}
+}

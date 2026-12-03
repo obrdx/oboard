@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"log"
@@ -58,6 +59,14 @@ func newUsersMessageID() string {
 }
 
 func (s *Server) wakeRuntimeUsersSync() {
+	s.wakeRuntimeUsersSyncFor("unspecified")
+}
+
+// wakeRuntimeUsersSyncFor is the directed form of the wake above: it names the
+// servers that may owe a user set and why. See wakeAuthorizationSyncFor.
+func (s *Server) wakeRuntimeUsersSyncFor(reason string, serverIDs ...int64) {
+	s.runtimeUsersHints.countTrigger(reason)
+	s.runtimeUsersHints.note(reason, serverIDs)
 	if s.runtimeUsersSyncWake == nil {
 		return
 	}
@@ -65,13 +74,6 @@ func (s *Server) wakeRuntimeUsersSync() {
 	case s.runtimeUsersSyncWake <- struct{}{}:
 	default:
 	}
-}
-
-// wakeRuntimeUsersSyncFor is the directed form of the wake above: it names the
-// servers that may owe a user set and why. See wakeAuthorizationSyncFor.
-func (s *Server) wakeRuntimeUsersSyncFor(reason string, serverIDs ...int64) {
-	s.runtimeUsersHints.note(reason, serverIDs)
-	s.wakeRuntimeUsersSync()
 }
 
 func (s *Server) StartRuntimeUsersSyncWorker(ctx context.Context) {
@@ -93,6 +95,7 @@ func (s *Server) StartRuntimeUsersSyncWorker(ctx context.Context) {
 		}
 		return recoveryMin + time.Duration(n.Int64())
 	}
+	s.runtimeUsersHints.countTrigger("startup")
 	s.reconcileRuntimeUsersSync(ctx, true)
 	timer := time.NewTimer(next())
 	defer timer.Stop()
@@ -105,6 +108,7 @@ func (s *Server) StartRuntimeUsersSyncWorker(ctx context.Context) {
 			s.reconcileRuntimeUsersSync(ctx, false)
 			timer.Reset(next())
 		case <-timer.C:
+			s.runtimeUsersHints.countTrigger(accessSyncReasonRecovery)
 			s.reconcileRuntimeUsersSync(ctx, true)
 			timer.Reset(next())
 		}
@@ -145,9 +149,8 @@ func (s *Server) reconcileRuntimeUsersSync(ctx context.Context, full bool) {
 	runAccessSyncPlan(ctx, plan, s.accessSyncDatabaseSem, s.syncServerRuntimeUsers)
 }
 
-func (s *Server) buildRuntimeUserPackage(ctx context.Context, server model.Server, revision int64) (core.RuntimeUserPackage, error) {
+func (s *Server) buildRuntimeUserPackage(ctx context.Context, server model.Server, revision int64) (pkg core.RuntimeUserPackage, err error) {
 	span := startHotPath("runtime_user_package_build")
-	var err error
 	defer func() { span.end(err) }()
 
 	// Prefer the shared routing snapshot so concurrent package builds across
@@ -157,11 +160,12 @@ func (s *Server) buildRuntimeUserPackage(ctx context.Context, server model.Serve
 	if err != nil {
 		return core.RuntimeUserPackage{}, err
 	}
-	pkg, err := s.projectRuntimeUserPackage(ctx, server, snap, revision)
-	if err != nil {
-		return core.RuntimeUserPackage{}, err
+	for _, configured := range snap.data.Servers {
+		if configured.ID == server.ID {
+			return s.projectRuntimeUserPackage(ctx, configured, snap, revision)
+		}
 	}
-	return pkg, nil
+	return core.RuntimeUserPackage{}, sql.ErrNoRows
 }
 
 // projectRuntimeUserPackage builds the installable user package without the
@@ -264,7 +268,7 @@ func (s *Server) syncServerRuntimeUsers(ctx context.Context, serverID int64, for
 		s.hotPath.runtimeUsersSyncOfflineSkipped.Add(1)
 		return
 	}
-	server, err := s.store.GetServer(ctx, serverID)
+	server, err := s.store.GetAccessDeliveryServer(ctx, serverID)
 	if err != nil {
 		return
 	}
@@ -489,7 +493,7 @@ func (s *Server) recordUsersAck(ctx context.Context, server *model.Server, ack m
 		return
 	}
 	if !state.Confirmed() {
-		s.wakeRuntimeUsersSync()
+		s.wakeRuntimeUsersSyncFor("unconfirmed")
 	}
 	if advanced {
 		s.publishRealtime("authorization")
@@ -537,7 +541,7 @@ func (s *Server) recordUsersApplied(ctx context.Context, server *model.Server, a
 		return
 	}
 	if !state.Confirmed() {
-		s.wakeRuntimeUsersSync()
+		s.wakeRuntimeUsersSyncFor("unconfirmed")
 	}
 	if advanced {
 		s.publishRealtime("authorization")
@@ -600,7 +604,7 @@ func (s *Server) repairDivergedUsersRevision(ctx context.Context, server *model.
 	}
 	log.Printf("runtime users revision %d diverged on server=%d(%s); allocating a new revision", state.DesiredRevision, server.ID, safeLogField(server.Name))
 	s.bumpRuntimeUserPackageGeneration()
-	s.wakeRuntimeUsersSync()
+	s.wakeRuntimeUsersSyncFor("diverged")
 	s.publishRealtime("authorization")
 	return true
 }

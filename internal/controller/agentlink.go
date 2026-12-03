@@ -411,7 +411,7 @@ func (s *Server) handleStealthDownloadRequest(req *agentlink.RequestFrame) *agen
 // through the standard HTTP handler with the session's agent identity
 // pre-authenticated.
 func (s *Server) handleStealthRequest(server *model.Server, req *agentlink.RequestFrame, remoteIP string) *agentlink.ResponseFrame {
-	current, err := s.store.GetServerByAgent(context.Background(), server.AgentID)
+	current, err := s.agentCallbackServer(context.Background(), server.AgentID, strings.TrimSpace(req.Path))
 	if err != nil || current == nil || current.ID != server.ID {
 		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityUnknown)
 		return agentIdentityFrame(req.ID, agentpresence.AuthIdentityUnknown, "invalid agent credentials")

@@ -619,3 +619,37 @@ func TestWorkspaceSubscriptionPreviewHonorsPathIsolation(t *testing.T) {
 		t.Fatalf("preview after isolation=%d before=%d err=%v", len(after), len(before), err)
 	}
 }
+
+func TestOfflineIsolationPanelBatchesActiveIncidents(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "panel.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "secret", "")
+	ctx := context.Background()
+	var first int64
+	for i := 1; i <= 8; i++ {
+		server := &model.Server{Name: fmt.Sprintf("offline-%d", i), Status: model.ServerOffline}
+		if err := db.CreateServer(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC()
+		if _, _, err := db.OpenOrReopenNodeIncident(ctx, *server, at.Add(-time.Minute), at, time.Minute, time.Minute, `{"paths":[{"id":1,"published":true}]}`); err != nil {
+			t.Fatal(err)
+		}
+		if i != 1 && i != 8 {
+			continue
+		}
+		before := db.SQLStatementCount()
+		if _, err := srv.offlineIsolationPanel(ctx); err != nil {
+			t.Fatal(err)
+		}
+		used := db.SQLStatementCount() - before
+		if i == 1 {
+			first = used
+		} else if used != first {
+			t.Fatalf("8 incidents used %d statements, 1 used %d", used, first)
+		}
+	}
+}

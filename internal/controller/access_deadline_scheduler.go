@@ -89,8 +89,8 @@ func (s *Server) fireAccessDeadlines(ctx context.Context, at time.Time) {
 		serverIDs, err = s.store.EnrolledServerIDs(ctx)
 		if err != nil {
 			log.Printf("access deadline scheduler: enrolled servers: %v", err)
-			s.wakeAuthorizationSync()
-			s.wakeRuntimeUsersSync()
+			s.wakeAuthorizationSyncFor(accessSyncReasonDeadline)
+			s.wakeRuntimeUsersSyncFor(accessSyncReasonDeadline)
 			return
 		}
 	}
@@ -107,8 +107,8 @@ func (s *Server) fireAccessDeadlines(ctx context.Context, at time.Time) {
 			log.Printf("access deadline scheduler: bump traffic policy: %v", err)
 		}
 	}
-	s.wakeAuthorizationSync()
-	s.wakeRuntimeUsersSync()
+	s.wakeAuthorizationSyncFor(accessSyncReasonDeadline)
+	s.wakeRuntimeUsersSyncFor(accessSyncReasonDeadline)
 }
 
 func (s *Server) accessDeadlineAffectedServerIDs(ctx context.Context, at time.Time) ([]int64, error) {
@@ -194,8 +194,8 @@ func crossesDeadline(boundary *time.Time, at time.Time) bool {
 func (s *Server) invalidateAccessServers(ctx context.Context, serverIDs []int64) {
 	ids := core.UnionInt64IDs(serverIDs)
 	if len(ids) == 0 {
-		s.wakeAuthorizationSync()
-		s.wakeRuntimeUsersSync()
+		s.wakeAuthorizationSyncFor(accessSyncReasonChange)
+		s.wakeRuntimeUsersSyncFor(accessSyncReasonChange)
 		s.wakeAccessDeadlineScheduler()
 		return
 	}
@@ -207,8 +207,8 @@ func (s *Server) invalidateAccessServers(ctx context.Context, serverIDs []int64)
 	if err := s.store.MarkRuntimeUsersEvaluatedStale(ctx, ids); err != nil {
 		log.Printf("invalidate access servers: runtime users: %v", err)
 	}
-	s.wakeAuthorizationSync()
-	s.wakeRuntimeUsersSync()
+	s.wakeAuthorizationSyncFor(accessSyncReasonChange)
+	s.wakeRuntimeUsersSyncFor(accessSyncReasonChange)
 	s.wakeAccessDeadlineScheduler()
 }
 

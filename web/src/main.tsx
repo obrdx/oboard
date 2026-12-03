@@ -195,7 +195,7 @@ const AboutSettingsPanel = lazySurface(() => import('./components/AboutSettingsP
 import type { NodePreset } from './components/NodePresetsPanel'
 const NodePresetsPanel = lazySurface(() => import('./components/NodePresetsPanel').then(module => ({ default: module.NodePresetsPanel })))
 const SubscriptionTemplatesPanel = lazySurface(() => import('./components/SubscriptionTemplatesPanel').then(module => ({ default: module.SubscriptionTemplatesPanel })))
-import { OfflineIsolationCard, OfflineIsolationPrompt } from './offline-isolation'
+import { OfflineIsolationCard, OfflineIsolationPrompt, type IsolationData } from './offline-isolation'
 const StealthTransportSettings = lazySurface(() => import('./components/settings/StealthTransportSettings').then(module => ({ default: module.StealthTransportSettings })))
 const AppearanceSettingsPanel = lazySurface(() => import('./components/settings/AppearanceSettingsPanel').then(module => ({ default: module.AppearanceSettingsPanel })))
 import { SettingsDisclosure, SettingsGroup, SettingsRow, SettingsSwitchRow } from './components/settings/SettingsLayout'
@@ -6189,6 +6189,22 @@ function AuditLogs({ data, loading, embedded = false }: any) {
 
 function Dashboard({ data, loading, displayName: preferredDisplayName, client, canCleanup, onCleaned }: any) {
   const [configHealthOpen, setConfigHealthOpen] = useState(false)
+  const [isolation, setIsolation] = useState<IsolationData>()
+  const [isolationError, setIsolationError] = useState(false)
+  const [isolationRefresh, setIsolationRefresh] = useState(0)
+  useEffect(() => {
+    if (!data.summary) return
+    const controller = new AbortController()
+    client.request('/page-data?page=offline-isolation', { signal: controller.signal })
+      .then((result: any) => {
+        if (!controller.signal.aborted) {
+          setIsolation(result.offline_isolation)
+          setIsolationError(false)
+        }
+      })
+      .catch(() => { if (!controller.signal.aborted) setIsolationError(true) })
+    return () => controller.abort()
+  }, [client, data.summary, isolationRefresh])
   const configHealth = configHealthSummaryOf(data)
   const summary = data.summary || {}
   const servers = data.servers || []
@@ -6286,7 +6302,8 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
         <LiveRateChart live={live} unknown={liveUnknown} />
       </section>
 
-      <OfflineIsolationPrompt isolation={data.offline_isolation} client={client} onChanged={() => onCleaned?.()} />
+      {isolationError && <p role="status">离线隔离状态加载失败。<button type="button" onClick={() => setIsolationRefresh(value => value + 1)}>重试</button></p>}
+      <OfflineIsolationPrompt isolation={isolation} client={client} onChanged={() => setIsolationRefresh(value => value + 1)} />
       <ConfigHealthCard summary={configHealth} onOpen={() => setConfigHealthOpen(true)} />
       {configHealthOpen && (
         <ConfigHealthDialog
@@ -6325,7 +6342,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
           )}
           {attention.length > 8 && <button type="button" className="dash-more" onClick={() => goTab('servers')}>还有 {attention.length - 8} 台，查看全部 →</button>}
         </div>
-        <OfflineIsolationCard isolation={data.offline_isolation} client={client} onChanged={() => onCleaned?.()} />
+        <OfflineIsolationCard isolation={isolation} client={client} onChanged={() => setIsolationRefresh(value => value + 1)} />
         </div>
 
         <UserTrafficRank

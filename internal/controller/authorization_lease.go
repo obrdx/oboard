@@ -126,8 +126,8 @@ func (s *Server) reconcileProxyCredentials(ctx context.Context) error {
 	s.proxyCredentialRevision.Store(revision)
 	s.invalidateRoutingSnapshot()
 	s.invalidateAuthorizationProjection()
-	s.wakeAuthorizationSync()
-	s.wakeRuntimeUsersSync()
+	s.wakeAuthorizationSyncFor("credentials")
+	s.wakeRuntimeUsersSyncFor("credentials")
 	return nil
 }
 
