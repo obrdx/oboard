@@ -1,0 +1,289 @@
+.dialog.mesh-dialog {
+  width: min(580px, calc(100vw - 32px));
+}
+
+.dialog.mesh-dialog .dialog-body.mesh-dialog-body {
+  padding: 20px 24px;
+}
+
+.dialog.mesh-dialog .dialog-head > div {
+  min-width: 0;
+}
+
+.dialog.mesh-dialog .dialog-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mesh-dialog-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mesh-dialog-head-title > svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.mesh-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mesh-batch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mesh-batch-count {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mesh-batch-select-all {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mesh-server-list,
+.mesh-result-list,
+.mesh-ref-list,
+.mesh-change-list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-solid);
+}
+
+.mesh-server-list {
+  max-height: min(300px, 42vh);
+}
+
+.mesh-result-list {
+  max-height: min(320px, 44vh);
+}
+
+.mesh-ref-list {
+  max-height: 180px;
+}
+
+.mesh-change-list {
+  max-height: min(300px, 42vh);
+}
+
+.mesh-server-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color var(--duration-control) ease;
+}
+
+.mesh-server-row + .mesh-server-row,
+.mesh-result-row + .mesh-result-row,
+.mesh-ref-item + .mesh-ref-item,
+.mesh-change-item + .mesh-change-item {
+  border-top: 1px solid var(--border);
+}
+
+.mesh-server-row:hover:not(.is-disabled) {
+  background: var(--surface-2);
+}
+
+.mesh-server-row.is-selected {
+  background: var(--primary-softer);
+}
+
+.mesh-server-row.is-disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.mesh-server-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mesh-server-main input[type="checkbox"] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  cursor: inherit;
+}
+
+.mesh-server-name {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mesh-server-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.mesh-presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: 0 0 auto;
+}
+
+.mesh-presence-dot.is-online {
+  background: var(--success);
+}
+
+.mesh-server-row > .status-pill {
+  flex: 0 0 auto;
+}
+
+.mesh-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.mesh-result-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mesh-result-main > div {
+  min-width: 0;
+}
+
+.mesh-result-ok {
+  color: var(--success);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.mesh-result-fail {
+  color: var(--danger);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.mesh-result-detail {
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.mesh-ref-item {
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.mesh-ref-item strong {
+  color: var(--text-strong);
+}
+
+.mesh-change-item {
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.mesh-change-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mesh-change-detail {
+  font-size: 12px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.mesh-scope-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.mesh-scope-box > strong {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+
+.mesh-scope-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.mesh-scope-option.is-emphasis {
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.mesh-scope-option input[type="checkbox"] {
+  margin: 2px 0 0;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+.mesh-inline-activate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mesh-inline-activate-label {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.mesh-inline-activate-select {
+  flex: 1 1 200px;
+  min-width: 180px;
+}

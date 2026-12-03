@@ -5403,12 +5403,24 @@ body:has(.dialog-layer) .main {
 .access-note span {
   color: var(--muted);
 }
+.access-note > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
 .access-note.compact {
   padding: 8px 10px;
 }
 .access-note.warning {
   border-color: color-mix(in srgb, var(--warning) 30%, var(--border));
   background: var(--warning-soft);
+}
+.access-note.danger {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+  background: var(--danger-soft);
+}
+.access-note.ok {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--border));
+  background: var(--success-soft);
 }
 .access-note .server-related-jumps {
   margin-top: 6px;

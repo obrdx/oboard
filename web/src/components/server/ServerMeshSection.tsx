@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
+import { AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
+import { Select } from '../ui/select'
 import {
   meshActivationLabel,
   meshStageLabel,
@@ -9,6 +11,7 @@ import {
   type MeshStepReference,
   type ServerMeshMember,
 } from '../interconnect/types'
+import '../interconnect/interconnect.css'
 
 export function ServerMeshSection({
   serverId,
@@ -151,19 +154,20 @@ export function ServerMeshSection({
         <p className="muted" style={{ fontSize: 13 }}>正在读取 CF Mesh 状态…</p>
       ) : !active ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span className="muted" style={{ fontSize: 13 }}>互联网络</span>
-            <select
-              value={selectedNetworkID}
-              onChange={e => setSelectedNetworkID(Number(e.target.value))}
-              disabled={!editable || networks.length === 0}
-              style={{ minWidth: 180 }}
-              aria-label="CF Mesh 互联网络"
-            >
-              {networks.length === 0 ? <option value={0}>尚未配置互联网络</option> : networks.map(n => <option key={n.id} value={n.id}>{n.name}（{n.organization}）</option>)}
-            </select>
+          <div className="mesh-inline-activate">
+            <span className="mesh-inline-activate-label">互联网络</span>
+            <div className="mesh-inline-activate-select">
+              <Select
+                value={selectedNetworkID}
+                onChange={e => setSelectedNetworkID(Number(e.target.value))}
+                disabled={!editable || networks.length === 0}
+                aria-label="CF Mesh 互联网络"
+              >
+                {networks.length === 0 ? <option value={0}>尚未配置互联网络</option> : networks.map(n => <option key={n.id} value={n.id}>{n.name}（{n.organization}）</option>)}
+              </Select>
+            </div>
             {editable && (
-              <button type="button" className="btn primary" disabled={busy === 'activate' || !selectedNetworkID} onClick={() => void activate()}>
+              <button type="button" disabled={busy === 'activate' || !selectedNetworkID} onClick={() => void activate()}>
                 {busy === 'activate' ? '激活中…' : '激活 CF Mesh'}
               </button>
             )}
@@ -211,7 +215,7 @@ export function ServerMeshSection({
                 {busy === 'check' ? '检测中…' : '检测连接'}
               </button>
               {(member.activation_state === 'error' || member.activation_state === 'disabled' || latestOp?.status === 'failed') && (
-                <button type="button" className="btn primary" disabled={busy === 'retry'} onClick={() => void retry()}>
+                <button type="button" disabled={busy === 'retry'} onClick={() => void retry()}>
                   {busy === 'retry' ? '重试中…' : member.activation_state === 'disabled' ? '重新激活' : '重试激活'}
                 </button>
               )}
@@ -241,24 +245,46 @@ export function ServerMeshSection({
         </div>
       )}
 
-      {impactAction && (
-        <MotionDialogPanel className="modal-panel" onCancel={() => { if (!busy) setImpactAction(null) }} ariaLabel="CF Mesh 影响确认">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 480, width: '100%' }}>
-              <h3 style={{ margin: 0 }}>{impactAction === 'deactivate' ? '停用 CF Mesh 影响确认' : '移除 CF Mesh 注册确认'}</h3>
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                {impactAction === 'deactivate'
-                  ? '停用将断开本机 CF Mesh 客户端并保留节点身份。'
-                  : '移除注册将删除本机注册并撤销 Cloudflare 云端节点，重新激活需重新核验身份。'}
-              </p>
+      <AnimatePresence>
+        {impactAction && (
+          <MotionDialogPanel
+            className="mesh-dialog"
+            onCancel={() => { if (!busy) setImpactAction(null) }}
+            aria-labelledby="server-mesh-impact-title"
+            ariaLabel="CF Mesh 影响确认"
+          >
+            <header className="dialog-head">
+              <div>
+                <h2 id="server-mesh-impact-title">
+                  {impactAction === 'deactivate' ? '停用 CF Mesh 影响确认' : '移除 CF Mesh 注册确认'}
+                </h2>
+                <p className="muted">
+                  {impactAction === 'deactivate'
+                    ? '停用将断开本机 CF Mesh 客户端并保留节点身份。'
+                    : '移除注册将删除本机注册并撤销 Cloudflare 云端节点，重新激活需重新核验身份。'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="ghost dialog-close icon-button"
+                onClick={() => setImpactAction(null)}
+                disabled={Boolean(busy)}
+                aria-label="关闭"
+                title="关闭"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+            <div className="dialog-body mesh-dialog-body">
               {references.length > 0 ? (
                 <>
                   <div className="access-note warning">
-                    <AlertTriangle size={15} />
+                    <AlertTriangle size={15} aria-hidden="true" />
                     <span>检测到 {references.length} 条代理路径正在引用该服务器的 CF Mesh（含禁用或待部署路径）。系统不会自动改回公网直连：你可以先在拓扑中解除引用，或显式停用受影响路径后再继续。</span>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 160, overflowY: 'auto', fontSize: 12 }}>
+                  <div className="mesh-ref-list">
                     {references.map(ref => (
-                      <div key={ref.step_id} style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border)' }}>
+                      <div key={ref.step_id} className="mesh-ref-item">
                         <strong>{ref.path_name}</strong> · 第 {ref.position} 跳 · {ref.path_enabled ? '已启用' : '已禁用'}
                       </div>
                     ))}
@@ -266,25 +292,31 @@ export function ServerMeshSection({
                 </>
               ) : (
                 <div className="access-note ok">
-                  <CheckCircle2 size={15} />
+                  <CheckCircle2 size={15} aria-hidden="true" />
                   <span>当前没有任何代理路径引用该服务器的 CF Mesh。</span>
                 </div>
               )}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="ghost" onClick={() => setImpactAction(null)} disabled={Boolean(busy)}>取消</button>
-                {references.length > 0 ? (
-                  <button type="button" className="btn danger" disabled={Boolean(busy)} onClick={() => void runDeactivateOrRemove(impactAction, true)}>
-                    {busy ? '处理中…' : '停用受影响路径并继续'}
-                  </button>
-                ) : (
-                  <button type="button" className={`btn ${impactAction === 'remove' ? 'danger' : 'primary'}`} disabled={Boolean(busy)} onClick={() => void runDeactivateOrRemove(impactAction, false)}>
-                    {busy ? '处理中…' : impactAction === 'remove' ? '确认移除注册' : '确认停用'}
-                  </button>
-                )}
-              </div>
             </div>
+            <footer className="dialog-actions">
+              <button type="button" className="ghost" onClick={() => setImpactAction(null)} disabled={Boolean(busy)}>取消</button>
+              {references.length > 0 ? (
+                <button type="button" className="danger-button" disabled={Boolean(busy)} onClick={() => void runDeactivateOrRemove(impactAction, true)}>
+                  {busy ? '处理中…' : '停用受影响路径并继续'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={impactAction === 'remove' ? 'danger-button' : undefined}
+                  disabled={Boolean(busy)}
+                  onClick={() => void runDeactivateOrRemove(impactAction, false)}
+                >
+                  {busy ? '处理中…' : impactAction === 'remove' ? '确认移除注册' : '确认停用'}
+                </button>
+              )}
+            </footer>
           </MotionDialogPanel>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   )
 }

@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { CheckCircle2, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wrench } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
+import { CheckCircle2, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wrench, X } from 'lucide-react'
+import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
-import { SettingsGroup, SettingsRow } from './SettingsLayout'
+import { SettingsGroup } from './SettingsLayout'
 import type {
   CFMeshAccountCheckResult,
   InterconnectManagedScope,
   InterconnectNetwork,
   MeshCloudCleanup,
 } from '../interconnect/types'
+import '../interconnect/interconnect.css'
 
 const defaultScope: InterconnectManagedScope = {
   manage_device_profile: true,
@@ -220,7 +223,7 @@ export function InterconnectSettingsPanel({
             <button type="button" className="ghost" onClick={() => void refresh()} disabled={loading}>
               <RefreshCw size={14} aria-hidden="true" />刷新
             </button>
-            <button type="button" className="btn primary" onClick={openCreate}>
+            <button type="button" onClick={openCreate}>
               <Plus size={14} aria-hidden="true" />新建互联网络
             </button>
           </div>
@@ -299,76 +302,127 @@ export function InterconnectSettingsPanel({
         </SettingsGroup>
       )}
 
-      {editorOpen && (
-        <MotionDialogPanel className="modal-panel" onCancel={() => { if (!saving) setEditorOpen(false) }} ariaLabel="互联网络配置">
-          <form onSubmit={saveDraft} style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 560, width: '100%' }}>
+      <AnimatePresence>
+        {editorOpen && (
+          <MotionDialogPanel
+            className="mesh-dialog"
+            onCancel={() => { if (!saving) setEditorOpen(false) }}
+            aria-labelledby="interconnect-network-editor-title"
+            ariaLabel="互联网络配置"
+          >
+            <header className="dialog-head">
               <div>
-                <h3 style={{ margin: 0 }}>{draft.id ? '编辑 Cloudflare Mesh 互联网络' : '新建 Cloudflare Mesh 互联网络'}</h3>
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>请使用具备 Cloudflare One Connectors 与 Zero Trust 设备/策略权限的专用 API Token，不要复用普通 DNS Token。</p>
+                <h2 id="interconnect-network-editor-title">
+                  {draft.id ? '编辑 Cloudflare Mesh 互联网络' : '新建 Cloudflare Mesh 互联网络'}
+                </h2>
+                <p className="muted">
+                  请使用具备 Cloudflare One Connectors 与 Zero Trust 设备/策略权限的专用 API Token，不要复用普通 DNS Token。
+                </p>
               </div>
-              <SettingsRow label="名称">
-                <input required value={draft.name} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} placeholder="例如 主网络" />
-              </SettingsRow>
-              <SettingsRow label="Cloudflare Account ID">
-                <input required value={draft.account_id} onChange={e => setDraft(d => ({ ...d, account_id: e.target.value }))} placeholder="32 位账户 ID" />
-              </SettingsRow>
-              <SettingsRow label="Zero Trust 组织名">
-                <input required value={draft.organization} onChange={e => setDraft(d => ({ ...d, organization: e.target.value }))} placeholder="例如 my-team（不含 .cloudflareaccess.com）" />
-              </SettingsRow>
-              <SettingsRow label="专用 API Token" description={draft.id ? '留空表示保留当前已加密保存的 Token。' : '仅加密保存在 Controller，永不返回前端或下发给 Agent。'}>
-                <input
-                  type="password"
+              <button
+                type="button"
+                className="ghost dialog-close icon-button"
+                onClick={() => setEditorOpen(false)}
+                disabled={saving}
+                aria-label="关闭"
+                title="关闭"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+            <div className="dialog-body mesh-dialog-body">
+              <form id="interconnect-network-form" className="form labeled-form" onSubmit={saveDraft}>
+                <FormField label="名称" required full>
+                  <input required value={draft.name} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} placeholder="例如 主网络" />
+                </FormField>
+                <FormField label="Cloudflare Account ID" required full>
+                  <input required value={draft.account_id} onChange={e => setDraft(d => ({ ...d, account_id: e.target.value }))} placeholder="32 位账户 ID" />
+                </FormField>
+                <FormField label="Zero Trust 组织名" required full>
+                  <input required value={draft.organization} onChange={e => setDraft(d => ({ ...d, organization: e.target.value }))} placeholder="例如 my-team（不含 .cloudflareaccess.com）" />
+                </FormField>
+                <FormField
+                  label="专用 API Token"
                   required={!draft.id}
-                  value={draft.api_token}
-                  onChange={e => setDraft(d => ({ ...d, api_token: e.target.value }))}
-                  placeholder={draft.id ? '留空保持不变' : '粘贴专用 Cloudflare API Token'}
-                  autoComplete="new-password"
-                />
-              </SettingsRow>
-              <SettingsRow label="Mesh 私有网段" description="仅该网段经 CF Mesh 传输（Include Split Tunnel），默认 100.96.0.0/12。">
-                <input value={draft.mesh_cidr} onChange={e => setDraft(d => ({ ...d, mesh_cidr: e.target.value }))} placeholder="100.96.0.0/12" />
-              </SettingsRow>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)' }}>
-                <strong style={{ fontSize: 13 }}>OBoard 托管范围与确认</strong>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-                  <input type="checkbox" checked={draft.managed_scope.manage_device_profile} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_device_profile: e.target.checked } }))} />
-                  管理 OBoard 专用设备配置（MASQUE + 仅包含 Mesh 网段的 Include Split Tunnel）
-                </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-                  <input type="checkbox" checked={draft.managed_scope.manage_connectivity} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_connectivity: e.target.checked } }))} />
-                  管理账户设备可达设置（offramp_warp_enabled）
-                </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-                  <input type="checkbox" checked={draft.managed_scope.manage_gateway_policy} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_gateway_policy: e.target.checked } }))} />
-                  管理 OBoard 专用 Gateway Mesh 成员放行规则
-                </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, fontWeight: 500 }}>
-                  <input type="checkbox" checked={draft.managed_scope.tos_accepted} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, tos_accepted: e.target.checked } }))} />
-                  我已阅读并确认 Cloudflare 官方客户端服务条款（允许后续服务器无交互注册）
-                </label>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="ghost" onClick={() => setEditorOpen(false)} disabled={saving}>取消</button>
-                <button type="submit" className="btn primary" disabled={saving}>{saving ? '保存中…' : '保存'}</button>
-              </div>
-            </form>
+                  full
+                  hint={draft.id ? '留空表示保留当前已加密保存的 Token。' : '仅加密保存在 Controller，永不返回前端或下发给 Agent。'}
+                >
+                  <input
+                    type="password"
+                    required={!draft.id}
+                    value={draft.api_token}
+                    onChange={e => setDraft(d => ({ ...d, api_token: e.target.value }))}
+                    placeholder={draft.id ? '留空保持不变' : '粘贴专用 Cloudflare API Token'}
+                    autoComplete="new-password"
+                  />
+                </FormField>
+                <FormField label="Mesh 私有网段" full hint="仅该网段经 CF Mesh 传输（Include Split Tunnel），默认 100.96.0.0/12。">
+                  <input value={draft.mesh_cidr} onChange={e => setDraft(d => ({ ...d, mesh_cidr: e.target.value }))} placeholder="100.96.0.0/12" />
+                </FormField>
+                <div className="mesh-scope-box" style={{ gridColumn: '1 / -1' }}>
+                  <strong>OBoard 托管范围与确认</strong>
+                  <label className="mesh-scope-option">
+                    <input type="checkbox" checked={draft.managed_scope.manage_device_profile} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_device_profile: e.target.checked } }))} />
+                    <span>管理 OBoard 专用设备配置（MASQUE + 仅包含 Mesh 网段的 Include Split Tunnel）</span>
+                  </label>
+                  <label className="mesh-scope-option">
+                    <input type="checkbox" checked={draft.managed_scope.manage_connectivity} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_connectivity: e.target.checked } }))} />
+                    <span>管理账户设备可达设置（offramp_warp_enabled）</span>
+                  </label>
+                  <label className="mesh-scope-option">
+                    <input type="checkbox" checked={draft.managed_scope.manage_gateway_policy} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_gateway_policy: e.target.checked } }))} />
+                    <span>管理 OBoard 专用 Gateway Mesh 成员放行规则</span>
+                  </label>
+                  <label className="mesh-scope-option is-emphasis">
+                    <input type="checkbox" checked={draft.managed_scope.tos_accepted} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, tos_accepted: e.target.checked } }))} />
+                    <span>我已阅读并确认 Cloudflare 官方客户端服务条款（允许后续服务器无交互注册）</span>
+                  </label>
+                </div>
+              </form>
+            </div>
+            <footer className="dialog-actions">
+              <button type="button" className="ghost" onClick={() => setEditorOpen(false)} disabled={saving}>取消</button>
+              <button type="submit" form="interconnect-network-form" disabled={saving}>{saving ? '保存中…' : '保存'}</button>
+            </footer>
           </MotionDialogPanel>
-      )}
+        )}
+      </AnimatePresence>
 
-      {checkModal && (
-        <MotionDialogPanel className="modal-panel" onCancel={() => { if (!checkModal.applying) setCheckModal(null) }} ariaLabel="账户初始化检查">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 560, width: '100%' }}>
-              <h3 style={{ margin: 0 }}>账户初始化检查：{checkModal.network.name}</h3>
+      <AnimatePresence>
+        {checkModal && (
+          <MotionDialogPanel
+            className="mesh-dialog"
+            onCancel={() => { if (!checkModal.applying) setCheckModal(null) }}
+            aria-labelledby="interconnect-account-check-title"
+            ariaLabel="账户初始化检查"
+          >
+            <header className="dialog-head">
+              <div>
+                <h2 id="interconnect-account-check-title">账户初始化检查：{checkModal.network.name}</h2>
+                <p className="muted">校验 Cloudflare 账户权限、设备配置与潜在策略冲突。</p>
+              </div>
+              <button
+                type="button"
+                className="ghost dialog-close icon-button"
+                onClick={() => setCheckModal(null)}
+                disabled={checkModal.applying}
+                aria-label="关闭"
+                title="关闭"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+            <div className="dialog-body mesh-dialog-body">
               {checkModal.loading ? (
                 <p className="muted">正在检查 Cloudflare 账户权限、设备配置与潜在策略冲突…</p>
               ) : (
                 <>
                   {checkModal.error && (
-                    <div className="access-note danger"><ShieldAlert size={15} /><span>{checkModal.error}</span></div>
+                    <div className="access-note danger"><ShieldAlert size={15} aria-hidden="true" /><span>{checkModal.error}</span></div>
                   )}
                   {checkModal.result?.conflicts && checkModal.result.conflicts.length > 0 && (
                     <div className="access-note danger">
-                      <ShieldAlert size={15} />
+                      <ShieldAlert size={15} aria-hidden="true" />
                       <div>
                         <strong>检测到账户级策略冲突，已阻止自动修改</strong>
                         {checkModal.result.conflicts.map((c, i) => <div key={i}>{c}</div>)}
@@ -377,37 +431,40 @@ export function InterconnectSettingsPanel({
                   )}
                   {checkModal.result && checkModal.result.changes.length === 0 && !checkModal.error && (
                     <div className="access-note ok">
-                      <CheckCircle2 size={15} />
+                      <CheckCircle2 size={15} aria-hidden="true" />
                       <span>Cloudflare 账户配置已满足 OBoard CF Mesh 要求，无需额外修改。</span>
                     </div>
                   )}
                   {checkModal.result && checkModal.result.changes.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <>
                       <strong style={{ fontSize: 13 }}>将创建或更新的托管配置（不会覆盖无关业务规则）：</strong>
-                      {checkModal.result.changes.map((ch, idx) => (
-                        <div key={idx} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', fontSize: 13 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                            <strong>{ch.resource}</strong>
-                            <span className={`status-pill ${ch.applied ? 'ok' : 'warning'}`}>{ch.applied ? '已应用' : '待应用'}</span>
+                      <div className="mesh-change-list">
+                        {checkModal.result.changes.map((ch, idx) => (
+                          <div key={idx} className="mesh-change-item">
+                            <div className="mesh-change-head">
+                              <strong>{ch.resource}</strong>
+                              <span className={`status-pill ${ch.applied ? 'ok' : 'warning'}`}>{ch.applied ? '已应用' : '待应用'}</span>
+                            </div>
+                            <div className="muted mesh-change-detail">{ch.detail}</div>
                           </div>
-                          <div className="muted" style={{ marginTop: 4 }}>{ch.detail}</div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </>
               )}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="ghost" onClick={() => setCheckModal(null)} disabled={checkModal.applying}>关闭</button>
-                {!checkModal.loading && checkModal.result && !checkModal.result.ready && (!checkModal.result.conflicts || checkModal.result.conflicts.length === 0) && (
-                  <button type="button" className="btn primary" disabled={checkModal.applying} onClick={() => void runCheck(checkModal.network, true)}>
-                    {checkModal.applying ? '应用中…' : '确认并初始化'}
-                  </button>
-                )}
-              </div>
             </div>
+            <footer className="dialog-actions">
+              <button type="button" className="ghost" onClick={() => setCheckModal(null)} disabled={checkModal.applying}>关闭</button>
+              {!checkModal.loading && checkModal.result && !checkModal.result.ready && (!checkModal.result.conflicts || checkModal.result.conflicts.length === 0) && (
+                <button type="button" disabled={checkModal.applying} onClick={() => void runCheck(checkModal.network, true)}>
+                  {checkModal.applying ? '应用中…' : '确认并初始化'}
+                </button>
+              )}
+            </footer>
           </MotionDialogPanel>
-      )}
+        )}
+      </AnimatePresence>
     </section>
   )
 }
