@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -251,14 +249,28 @@ func oprotoTestListen(t *testing.T, address string) net.Listener {
 
 func oprotoTestKernel(t *testing.T, kernel, config, address string) func() {
 	t.Helper()
-	dir := t.TempDir()
+	_, stop := startOProtoTestKernel(t, kernel, config, address)
+	return stop
+}
+
+func startOProtoTestKernel(t *testing.T, kernel, config, address string) (int, func()) {
+	t.Helper()
+	dir, err := os.MkdirTemp(os.Getenv("OBOARD_TEST_OPROTO_TMP"), "op-k-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	configPath := filepath.Join(dir, "kernel.json")
+	socket := filepath.Join(dir, "k.sock")
+	if len(socket) >= 104 {
+		t.Fatal("set OBOARD_TEST_OPROTO_TMP to a short task-owned directory")
+	}
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	var once sync.Once
-	cmd := exec.CommandContext(ctx, kernel, "-config", configPath)
+	cmd := exec.CommandContext(ctx, kernel, "-config", configPath, "-api", "unix:"+socket)
 	cmd.Dir = dir
 	log, err := os.Create(filepath.Join(dir, "kernel.log"))
 	if err != nil {
@@ -286,19 +298,23 @@ func oprotoTestKernel(t *testing.T, kernel, config, address string) func() {
 			}
 		}
 	})
-	timeLimit := time.Now().Add(4 * time.Second)
-	for time.Now().Before(timeLimit) {
-		probe, err := net.Listen("tcp", address)
-		if errors.Is(err, syscall.EADDRINUSE) {
-			return stop
+	client := &http.Client{Timeout: 150 * time.Millisecond, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+	}}
+	defer client.CloseIdleConnections()
+	for limit := time.Now().Add(5 * time.Second); time.Now().Before(limit); time.Sleep(15 * time.Millisecond) {
+		response, err := client.Get("http://unix/runtime/status")
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return cmd.Process.Pid, stop
+			}
 		}
-		if probe != nil {
-			_ = probe.Close()
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("kernel listener %s failed to start", address)
-	return nil
+	return 0, nil
 }
 
 func TestOProtoControllerSignedDelivery(t *testing.T) {

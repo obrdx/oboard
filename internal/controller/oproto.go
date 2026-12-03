@@ -49,15 +49,17 @@ type oprotoLinkSet struct {
 }
 
 type oprotoAuthority struct {
-	mu        sync.Mutex
-	set       oprotoLinkSet
-	enabled   bool
-	epoch     [16]byte
-	fencePath string
-	floor     string
-	lastWall  time.Time
-	lastSweep time.Time
-	accepted  map[[24]byte]int64
+	mu         sync.Mutex
+	policyJSON string
+	generation string
+	handles    map[[8]byte]struct{}
+	enabled    bool
+	epoch      [16]byte
+	fencePath  string
+	floor      string
+	lastWall   time.Time
+	lastSweep  time.Time
+	accepted   map[[24]byte]int64
 }
 
 var oprotoLinkName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
@@ -389,39 +391,47 @@ func (s *Server) agentOProto(w http.ResponseWriter, r *http.Request) {
 	a := &s.oproto
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	raw, err := s.store.GetSetting(r.Context(), oprotoStoredLinks)
-	set, decodeErr := readOProtoLinkSet(raw)
-	enabled, switchErr := s.store.GetSetting(r.Context(), settingOProtoCold)
-	if err != nil || decodeErr != nil || switchErr != nil {
+	raw, enabled, err := s.store.GetSettingPair(r.Context(), oprotoStoredLinks, settingOProtoCold)
+	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	if set.Generation == "" || set.Generation != a.floor {
+	if raw != a.policyJSON {
+		set, err := readOProtoLinkSet(raw)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if set.Generation == "" || set.Generation != a.floor {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		handles := make(map[[8]byte]struct{}, len(set.Links))
+		for _, link := range set.Links {
+			_, candidate := s.oprotoCredential(set, link)
+			handles[candidate] = struct{}{}
+		}
+		a.policyJSON, a.generation, a.handles = raw, set.Generation, handles
+		a.epoch = [16]byte{}
+	}
+	if a.generation == "" || a.generation != a.floor {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	now := time.Now()
 	wall := now.Round(0)
-	if a.epoch == [16]byte{} || a.set.Generation != set.Generation || a.enabled != (enabled == "true") || wall.Before(a.lastWall) {
+	if a.epoch == [16]byte{} || a.enabled != (enabled == "true") || wall.Before(a.lastWall) {
 		if _, err := rand.Read(a.epoch[:]); err != nil {
 			a.epoch = [16]byte{}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		a.set, a.enabled = set, enabled == "true"
+		a.enabled = enabled == "true"
 		a.accepted = make(map[[24]byte]int64)
 		a.lastSweep = time.Time{}
 	}
 	a.lastWall = wall
-	valid := false
-	for _, link := range set.Links {
-		_, candidate := s.oprotoCredential(set, link)
-		if hmac.Equal(handle[:], candidate[:]) {
-			valid = true
-			break
-		}
-	}
-	if !valid {
+	if _, valid := a.handles[handle]; !valid {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

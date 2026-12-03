@@ -2329,6 +2329,15 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	return value, err
 }
 
+// GetSettingPair reads both values from the same database snapshot.
+func (s *Store) GetSettingPair(ctx context.Context, first, second string) (string, string, error) {
+	var a, b string
+	err := s.db.QueryRowContext(ctx, `select
+		coalesce((select value from app_settings where key=?), ''),
+		coalesce((select value from app_settings where key=?), '')`, first, second).Scan(&a, &b)
+	return a, b, err
+}
+
 func (s *Store) SetSettingIfAbsent(ctx context.Context, key, value string) (string, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := s.db.ExecContext(ctx, `insert into app_settings(key,value,updated_at) values(?,?,?) on conflict(key) do nothing`, key, value, now); err != nil {

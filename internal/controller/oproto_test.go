@@ -142,10 +142,20 @@ func TestOProtoAuthorityRejectsReplayAndReceiveGenerationRollback(t *testing.T) 
 	if got := call(ctx, restart, "accept", liveEpoch, 'r').Code; got != http.StatusConflict {
 		t.Fatalf("pre-restart epoch claim status = %d", got)
 	}
-	_ = putOProtoTestLink(t, s, link)
+	replacement := putOProtoTestLink(t, s, link)
+	_, currentHandle := s.oprotoCredential(replacement, link)
+	oldHandle := handle
+	handle = currentHandle
+	if got := call(ctx, s, "verify", "", 'r').Code; got != http.StatusNoContent {
+		t.Fatalf("replacement generation did not enter cache: %d", got)
+	}
+	handle = oldHandle
 	raw, _ := json.Marshal(original)
 	if err := s.store.SetSetting(ctx, oprotoStoredLinks, string(raw)); err != nil {
 		t.Fatal(err)
+	}
+	if got := call(ctx, s, "verify", "", 'r').Code; got != http.StatusForbidden {
+		t.Fatalf("warm cached policy survived database rollback: %d", got)
 	}
 	rollback := newTestServer(s.store, s.sessionSecret, "")
 	t.Cleanup(rollback.Close)
