@@ -162,20 +162,39 @@ export function InterconnectSettingsPanel({
         method: 'POST',
         body: JSON.stringify({ apply }),
       })
-      const checkResult = (res?.check || res) as CFMeshAccountCheckResult
+      const operation = Array.isArray(res?.operations) ? res.operations[0] : undefined
+      const check: Partial<CFMeshAccountCheckResult> | undefined = operation?.check
+      if (
+        typeof check?.ready !== 'boolean' ||
+        !Array.isArray(check.changes) ||
+        !check.changes.every(change => typeof change?.resource === 'string' &&
+          typeof change.detail === 'string' && typeof change.applied === 'boolean') ||
+        !Array.isArray(check.conflicts) ||
+        !check.conflicts.every(conflict => typeof conflict === 'string') ||
+        (check.error !== undefined && typeof check.error !== 'string')
+      ) {
+        throw new Error('检查结果格式异常，无法确认初始化状态。请重新检查。')
+      }
+      const checkResult = check as CFMeshAccountCheckResult
       setCheckModal({
-        network: res?.network || net,
+        network: operation.network?.id === net.id ? operation.network : net,
         loading: false,
         applying: false,
         result: checkResult,
-        error: checkResult?.error || '',
+        error: checkResult.error || '',
       })
-      if (apply && checkResult?.ready) {
+      if (apply && checkResult.ready) {
         notify(`互联网络「${net.name}」初始化已完成`, 'success')
       }
       await refresh()
     } catch (err: any) {
-      setCheckModal(prev => prev ? { ...prev, loading: false, applying: false, error: err?.message || '检查失败' } : null)
+      setCheckModal(prev => prev ? {
+        ...prev,
+        loading: false,
+        applying: false,
+        result: null,
+        error: err?.message || '检查失败',
+      } : null)
       await refresh()
     }
   }
@@ -487,7 +506,7 @@ export function InterconnectSettingsPanel({
             </div>
             <footer className="dialog-actions">
               <button type="button" className="ghost" onClick={() => setCheckModal(null)} disabled={checkModal.applying}>关闭</button>
-              {!checkModal.loading && checkModal.result && !checkModal.result.ready && (!checkModal.result.conflicts || checkModal.result.conflicts.length === 0) && (
+              {!checkModal.loading && !checkModal.error && checkModal.result && !checkModal.result.ready && checkModal.result.conflicts.length === 0 && (
                 <button type="button" disabled={checkModal.applying} onClick={() => void runCheck(checkModal.network, true)}>
                   {checkModal.applying ? '应用中…' : '确认并初始化'}
                 </button>
