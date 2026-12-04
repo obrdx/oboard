@@ -120,9 +120,10 @@ type oprotoPerfRig struct {
 	nodeIDs                [3]int64
 	kernel, target         string
 	ca                     []byte
-	checkDelay             atomic.Int64
-	verify, accept, epochs atomic.Uint64
-	arrivals               chan time.Time
+	checkDelay                   atomic.Int64
+	syncs, epochs, onlineChecks  atomic.Uint64
+	rxReady, txReady             atomic.Uint64
+	arrivals                     chan time.Time
 	received               atomic.Uint64
 	checksMu               sync.Mutex
 	checks                 []time.Duration
@@ -206,12 +207,12 @@ func newOProtoPerfRig(t *testing.T) *oprotoPerfRig {
 func (r *oprotoPerfRig) serveAuthority(w http.ResponseWriter, req *http.Request) {
 	data, _ := io.ReadAll(req.Body)
 	req.Body = io.NopCloser(bytes.NewReader(data))
-	var command struct{ Operation string }
+	var command struct {
+		Operation string `json:"operation"`
+		KnownSeq  uint64 `json:"known_seq"`
+	}
 	_ = json.Unmarshal(data, &command)
 	delay := time.Duration(r.checkDelay.Load()) / 2
-	if command.Operation == "epoch" {
-		delay = 0
-	}
 	if delay != 0 {
 		time.Sleep(delay)
 	}
@@ -222,19 +223,25 @@ func (r *oprotoPerfRig) serveAuthority(w http.ResponseWriter, req *http.Request)
 	if delay != 0 {
 		time.Sleep(delay)
 	}
-	if rec.Code == http.StatusNoContent || rec.Code == http.StatusOK {
-		if command.Operation == "verify" || command.Operation == "accept" {
+	if rec.Code == http.StatusOK {
+		var reply oprotoAuthorityReply
+		_ = json.Unmarshal(rec.Body.Bytes(), &reply)
+		switch command.Operation {
+		case "sync":
+			r.syncs.Add(1)
+			if command.KnownSeq == 0 {
+				r.rxReady.Add(1)
+			}
+		case "epoch":
+			r.epochs.Add(1)
+			if reply.LinkEpoch != "" || !reply.Cold0RTTEnabled {
+				r.txReady.Add(1)
+			}
+		default:
+			r.onlineChecks.Add(1)
 			r.checksMu.Lock()
 			r.checks = append(r.checks, elapsed)
 			r.checksMu.Unlock()
-		}
-		switch command.Operation {
-		case "epoch":
-			r.epochs.Add(1)
-		case "verify":
-			r.verify.Add(1)
-		case "accept":
-			r.accept.Add(1)
 		}
 	}
 	for name, values := range rec.Header() {
@@ -440,15 +447,15 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 		for _, mode := range []string{"ss", "off", "on"} {
 			for _, rtt := range []int{0, 10} {
 				setOProtoTestCold(t, r.server, mode == "on")
-				epochs := r.epochs.Load()
+				rxBase, txBase := r.rxReady.Load(), r.txReady.Load()
 				b := r.start(mode == "ss", false, true, time.Duration(rtt)*time.Millisecond)
 				if mode != "ss" {
 					deadline := time.Now().Add(6 * time.Second)
-					for r.epochs.Load() < epochs+2 && time.Now().Before(deadline) {
+					for (r.rxReady.Load() < rxBase+2 || r.txReady.Load() < txBase+2) && time.Now().Before(deadline) {
 						time.Sleep(10 * time.Millisecond)
 					}
-					if r.epochs.Load() < epochs+2 {
-						t.Fatal("missing sender policy poll")
+					if r.rxReady.Load() < rxBase+2 || r.txReady.Load() < txBase+2 {
+						t.Fatal("missing receiver/sender lease sync")
 					}
 					time.Sleep(30 * time.Millisecond)
 				}
@@ -461,7 +468,7 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 				}
 				for _, control := range checks {
 					r.checkDelay.Store(int64(time.Duration(control) * time.Millisecond))
-					verify, accept := r.verify.Load(), r.accept.Load()
+					online := r.onlineChecks.Load()
 					r.checkSamples()
 					var samples, target []time.Duration
 					for range 40 {
@@ -478,18 +485,14 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 						samples = append(samples, finish.Sub(start))
 						target = append(target, (<-r.arrivals).Sub(start))
 					}
-					v, a := r.verify.Load()-verify, r.accept.Load()-accept
-					if mode == "off" && (v != 80 || a != 0) || mode == "on" && (a != 80 || v != 0) {
-						t.Fatalf("policy %s: verify=%d accept=%d", mode, v, a)
+					onlineDelta := r.onlineChecks.Load() - online
+					if onlineDelta != 0 {
+						t.Fatalf("policy %s performed %d online checks during cold links", mode, onlineDelta)
 					}
-					duration := "-"
-					if checks := r.checkSamples(); len(checks) != 0 {
-						duration = oprotoPerfLatency(checks)
-					}
-					t.Logf("%s cold data RTT %d Controller RTT %d p50/p95 %s target %s handler %s (%d verify, %d accept)", mode, rtt, control, oprotoPerfLatency(samples), oprotoPerfLatency(target), duration, v, a)
+					t.Logf("%s cold data RTT %d Controller RTT %d p50/p95 %s target %s (online checks=%d)", mode, rtt, control, oprotoPerfLatency(samples), oprotoPerfLatency(target), onlineDelta)
 				}
 				r.checkDelay.Store(0)
-				before := r.verify.Load() + r.accept.Load()
+				before := r.onlineChecks.Load()
 				var hot []time.Duration
 				for range 100 {
 					start := time.Now()
@@ -499,8 +502,8 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 					}
 					hot = append(hot, finish.Sub(start))
 				}
-				if r.verify.Load()+r.accept.Load() != before {
-					t.Fatal("hot Mux reauthenticated")
+				if r.onlineChecks.Load() != before {
+					t.Fatal("hot Mux triggered online authority checks")
 				}
 				t.Logf("%s warm data RTT %d p50/p95 %s", mode, rtt, oprotoPerfLatency(hot))
 				b.close()
@@ -532,7 +535,7 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 			if _, err := oprotoPerfEcho(b.entry, "tcp", 'E'); err != nil {
 				t.Fatal(err)
 			}
-			verify, accept := r.verify.Load(), r.accept.Load()
+			before := r.onlineChecks.Load()
 			for range 4 {
 				for j := 0; j < 1200; j++ {
 					if _, err := oprotoPerfEcho(b.entry, "tcp", 'C'); err != nil {
@@ -540,7 +543,7 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 					}
 				}
 			}
-			if r.verify.Load() != verify || r.accept.Load() != accept {
+			if r.onlineChecks.Load() != before {
 				t.Fatal("rapid short-flow closures rebuilt a hot link")
 			}
 			t.Logf("ss=%t rapid close 4800/4800 and zero reauth", ss)

@@ -38,10 +38,26 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		"public_address": map[string]any{"type": "string", "minLength": 1, "description": "必填：所有模式 Agent 共用的 AgentLink 专用 IP 或域名:端口；不能使用通配 IP；IPv6 使用 [地址]:端口"},
 	}, "enabled", "listen_address", "public_address")
 	port := map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}
+	oprotoShaping := closedObject(map[string]any{
+		"dynamic_record":       boolValue,
+		"min_record_size":      map[string]any{"type": "integer", "minimum": 512, "maximum": 65400},
+		"max_record_size":      map[string]any{"type": "integer", "minimum": 1024, "maximum": 65400},
+		"padding_mode":         map[string]any{"type": "string", "enum": []string{"off", "random", "bucket"}},
+		"max_pad_bytes":        map[string]any{"type": "integer", "minimum": 0, "maximum": 2048},
+		"max_overhead_percent": map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+		"pacing_max_delay_ms":  map[string]any{"type": "integer", "minimum": 0, "maximum": 25},
+		"target_rate_kbps":     map[string]any{"type": "integer", "minimum": 0, "maximum": 10000000},
+	})
 	oprotoLinks := map[string]any{"type": "array", "maxItems": 64, "items": closedObject(map[string]any{
 		"name": stringValue, "sender_server_id": positiveID, "receiver_server_id": positiveID,
-		"source_port": port, "receiver": stringValue, "receive_listen": stringValue, "target": stringValue,
-	}, "name", "sender_server_id", "receiver_server_id", "source_port", "receiver", "receive_listen", "target")}
+		"source_port": port, "source_inbounds": arrayOf(stringValue),
+		"receiver": stringValue, "receive_listen": stringValue,
+		"target": stringValue, "targets": arrayOf(stringValue), "deny_targets": arrayOf(stringValue),
+		"allow_private": boolValue, "next_link": stringValue,
+		"mux": map[string]any{"type": "string", "enum": []string{"auto", "on", "off"}}, "max_links": map[string]any{"type": "integer", "minimum": 1, "maximum": 16},
+		"udp":     map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}},
+		"shaping": oprotoShaping,
+	}, "name", "sender_server_id", "receiver_server_id", "receiver", "receive_listen")}
 	stealthStatus := closedObject(map[string]any{
 		"enabled": boolValue, "listen_address": stringValue, "public_address": stringValue,
 		"active": boolValue, "error": stringValue, "source": stringValue,

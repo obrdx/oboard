@@ -235,7 +235,7 @@ export function AgentSettingsPanel({ data, client, load, notify, confirm }: Agen
       <SettingsGroup title="OProto 链路">
         <SettingsSwitchRow
           label="冷链路 0-RTT"
-          description="默认关闭。开启后，主控托管的 OProto TCP 链路可以在首包开流。接收端须由主控核验凭据代际并排除重放。"
+          description="默认关闭。开启后，主控托管的 OProto TCP 链路可以在首包开流。接收端通过后台租约与本地重放表就地核验代际并拦截重放。"
           checked={String(data.settings?.oproto_cold_0rtt_enabled ?? 'false') === 'true'}
           onChange={checked => void autoSaveSetting({ oproto_cold_0rtt_enabled: checked }, 'OProto 冷链路设置已保存')}
           disabled={Boolean(savingKey)}

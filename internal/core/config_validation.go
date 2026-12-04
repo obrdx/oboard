@@ -521,8 +521,11 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 			}
 		case "oproto":
 			v.validateManagedOProto(path, inbound)
-			if len(mapList(inbound["tcp_peers"])) != 1 {
+			peers := mapList(inbound["tcp_peers"])
+			if len(peers) != 1 {
 				v.addf("%s requires one OProto peer", path)
+			} else if stringFromAny(peers[0]["target"]) == "" && len(stringList(peers[0]["targets"])) == 0 {
+				v.addf("%s OProto peer requires target or targets", path)
 			}
 		case "vless":
 			v.validateVLESSInbound(path, inbound)
@@ -1156,5 +1159,11 @@ func (v *configValidator) validateManagedOProto(path string, item map[string]any
 	if stringFromAny(item["transport"]) != "tcp" ||
 		!strings.HasPrefix(stringFromAny(authority["url"]), "https://") || stringFromAny(authority["token"]) == "" {
 		v.addf("%s requires native TCP and a managed OProto authority", path)
+	}
+	if sh, ok := item["shaping"].(map[string]any); ok {
+		mode := stringFromAny(sh["padding_mode"])
+		if mode != "" && mode != "off" && mode != "random" && mode != "bucket" {
+			v.addf("%s invalid OProto shaping padding_mode %q", path, mode)
+		}
 	}
 }

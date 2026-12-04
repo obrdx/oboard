@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,15 +32,31 @@ func TestOProtoControllerToKernelColdTCP(t *testing.T) {
 	}
 	s, link, _ := newOProtoTest(t)
 	ctx := t.Context()
-	epochPolls := make(chan bool, 32)
+
+	type pollEvent struct {
+		op    string
+		reply oprotoAuthorityReply
+		code  int
+	}
+	polls := make(chan pollEvent, 64)
+	var authorityCalls atomic.Uint64
 	authority := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var req struct {
+			Operation string `json:"operation"`
+		}
+		_ = json.Unmarshal(body, &req)
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, r)
-		if rec.Code == http.StatusOK || rec.Code == http.StatusNoContent {
-			select {
-			case epochPolls <- rec.Code == http.StatusOK:
-			default:
-			}
+		authorityCalls.Add(1)
+		var reply oprotoAuthorityReply
+		if rec.Code == http.StatusOK {
+			_ = json.Unmarshal(rec.Body.Bytes(), &reply)
+		}
+		select {
+		case polls <- pollEvent{op: req.Operation, reply: reply, code: rec.Code}:
+		default:
 		}
 		for key, value := range rec.Header() {
 			w.Header()[key] = value
@@ -100,23 +118,33 @@ func TestOProtoControllerToKernelColdTCP(t *testing.T) {
 	}
 	run := func(early bool) []byte {
 		t.Helper()
-		setOProtoTestCold(t, s, early)
-		for len(epochPolls) > 0 {
-			<-epochPolls
+		for len(polls) > 0 {
+			<-polls
 		}
+		setOProtoTestCold(t, s, early)
 		stop := oprotoTestKernel(t, kernel, senderConfig, sourceAddress)
 		defer stop()
-		for {
+		var rxSynced, txSynced bool
+		deadline := time.After(5 * time.Second)
+		for !(rxSynced && txSynced) {
 			select {
-			case enabled := <-epochPolls:
-				if enabled == early {
-					goto ready
+			case ev := <-polls:
+				if ev.code != http.StatusOK {
+					continue
 				}
-			case <-time.After(4 * time.Second):
-				t.Fatal("sender did not receive the cold setting")
+				if ev.op == "sync" && ev.reply.Cold0RTTEnabled == early && (!early || ev.reply.LinkEpoch != "") {
+					rxSynced = true
+				}
+				if ev.op == "epoch" && ev.reply.Cold0RTTEnabled == early && (!early || ev.reply.LinkEpoch != "") {
+					txSynced = true
+				}
+			case <-deadline:
+				t.Fatalf("did not synchronize cold=%t state (rx=%t tx=%t)", early, rxSynced, txSynced)
 			}
 		}
-	ready:
+		time.Sleep(25 * time.Millisecond)
+		callsBefore := authorityCalls.Load()
+
 		flight := make(chan []byte, 1)
 		release := make(chan struct{})
 		var once sync.Once
@@ -203,6 +231,9 @@ func TestOProtoControllerToKernelColdTCP(t *testing.T) {
 		if !early {
 			expectTarget()
 		}
+		if callsAfter := authorityCalls.Load(); callsAfter != callsBefore {
+			t.Fatalf("cold link (early=%t) performed %d online Controller calls during handshake", early, callsAfter-callsBefore)
+		}
 		return packet
 	}
 	_ = run(false)
@@ -229,12 +260,270 @@ func TestOProtoControllerToKernelColdTCP(t *testing.T) {
 		noTarget()
 	}
 	replay(true)
+	// Roll back DB to older generation; wait briefly for receiver long-poll rollback fence to revoke lease.
 	_ = putOProtoTestLink(t, s, link)
 	raw, _ := json.Marshal(initial)
 	if err := s.store.SetSetting(ctx, oprotoStoredLinks, string(raw)); err != nil {
 		t.Fatal(err)
 	}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-polls:
+			if ev.op == "sync" && ev.code == http.StatusForbidden {
+				goto revoked
+			}
+		case <-deadline:
+			t.Fatal("receiver did not observe DB rollback fence")
+		}
+	}
+revoked:
 	replay(true)
+}
+
+func TestOProtoDynamicMultiHopAndShapingProcesses(t *testing.T) {
+	kernel := os.Getenv("OBOARD_TEST_OPROTO_KERNEL")
+	if kernel == "" {
+		t.Skip("set OBOARD_TEST_OPROTO_KERNEL to the built oboard-sb binary")
+	}
+	s, first, _ := newOProtoTest(t)
+	ctx := t.Context()
+	third := &model.Server{Name: "OProto dynamic egress", ListenIP: "127.0.0.1",
+		PortRangeStart: 19000, PortRangeEnd: 19100, TrafficResetDay: 1}
+	if err := s.store.CreateServer(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	authority := httptest.NewTLSServer(s.Handler())
+	defer authority.Close()
+	if err := s.store.SetSetting(ctx, "controller_url", authority.URL); err != nil {
+		t.Fatal(err)
+	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authority.Certificate().Raw})
+
+	// Three distinct target services: two allowed (TCP+UDP) and one explicitly denied.
+	startEchoTarget := func(tag string) (string, int) {
+		tcpLn := oprotoTestListen(t, "127.0.0.1:0")
+		udpSock, err := net.ListenPacket("udp", tcpLn.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = udpSock.Close() })
+		go func() {
+			for {
+				c, err := tcpLn.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					b := make([]byte, 256)
+					n, err := c.Read(b)
+					if err != nil {
+						return
+					}
+					_, _ = c.Write(append([]byte(tag+":"), b[:n]...))
+				}()
+			}
+		}()
+		go func() {
+			b := make([]byte, 2048)
+			for {
+				n, addr, err := udpSock.ReadFrom(b)
+				if err != nil {
+					return
+				}
+				_, _ = udpSock.WriteTo(append([]byte(tag+":"), b[:n]...), addr)
+			}
+		}()
+		return tcpLn.Addr().String(), tcpLn.Addr().(*net.TCPAddr).Port
+	}
+	targetA, portA := startEchoTarget("A")
+	targetB, portB := startEchoTarget("B")
+	blockedTarget, portBlocked := startEchoTarget("BLOCKED")
+
+	reservePort := func() int {
+		ln := oprotoTestListen(t, "127.0.0.1:0")
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return p
+	}
+	socksPort := reservePort()
+	hop1Port := reservePort()
+	hop2Port := reservePort()
+
+	shaping := &oprotoShaping{
+		PaddingMode:        "random",
+		MaxPadBytes:        128,
+		MaxOverheadPercent: 15,
+		PacingMaxDelayMs:   2,
+	}
+	hop1 := oprotoLink{
+		Name:           "dyn-one",
+		SenderID:       first.SenderID,
+		ReceiverID:     first.ReceiverID,
+		SourceInbounds: []string{"socks-entry"},
+		Receiver:       fmt.Sprintf("127.0.0.1:%d", hop1Port),
+		ReceiveListen:  "127.0.0.1",
+		Targets:        []string{"*:*"},
+		AllowPrivate:   true,
+		NextLink:       "dyn-two",
+		UDP:            "native",
+		Shaping:        shaping,
+	}
+	hop2 := oprotoLink{
+		Name:          "dyn-two",
+		SenderID:      first.ReceiverID,
+		ReceiverID:    third.ID,
+		Receiver:      fmt.Sprintf("127.0.0.1:%d", hop2Port),
+		ReceiveListen: "127.0.0.1",
+		Targets:       []string{"*:*"},
+		DenyTargets:   []string{blockedTarget},
+		AllowPrivate:  true,
+		UDP:           "native",
+		Shaping:       shaping,
+	}
+	_ = putOProtoTestLink(t, s, hop1, hop2)
+
+	entryBase := fmt.Sprintf(`{"log":{"level":"error"},"inbounds":[{"type":"socks","tag":"socks-entry","listen":"127.0.0.1","listen_port":%d,"users":[{"username":"u","password":"p"}]}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},"dns":{"servers":[{"type":"local","tag":"resolver"}],"final":"resolver"}}`, socksPort)
+	relayBase := `{"log":{"level":"error"},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"},"dns":{"servers":[{"type":"local","tag":"resolver"}],"final":"resolver"}}`
+
+	cfgEgress, err := s.managedOProtoConfig(ctx, third.ID, relayBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgRelay, err := s.managedOProtoConfig(ctx, first.ReceiverID, relayBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgEntry, err := s.managedOProtoConfig(ctx, first.SenderID, entryBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oprotoTestKernel(t, kernel, oprotoTestInjectCA(t, cfgEgress, ca, true), fmt.Sprintf("127.0.0.1:%d", hop2Port))
+	oprotoTestKernel(t, kernel, oprotoTestInjectCA(t, cfgRelay, ca, true), fmt.Sprintf("127.0.0.1:%d", hop1Port))
+	oprotoTestKernel(t, kernel, oprotoTestInjectCA(t, cfgEntry, ca, true), fmt.Sprintf("127.0.0.1:%d", socksPort))
+
+	socksDialTCP := func(dstPort int) (net.Conn, error) {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), 2*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+		// Greeting: version 5, 1 method = username/password (0x02)
+		if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		var resp [2]byte
+		if _, err := io.ReadFull(c, resp[:]); err != nil || resp[0] != 5 || resp[1] != 2 {
+			_ = c.Close()
+			return nil, fmt.Errorf("socks method fail: %v %v", resp, err)
+		}
+		// User/pass auth: "u" / "p"
+		if _, err := c.Write([]byte{1, 1, 'u', 1, 'p'}); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		if _, err := io.ReadFull(c, resp[:]); err != nil || resp[1] != 0 {
+			_ = c.Close()
+			return nil, fmt.Errorf("socks auth fail: %v %v", resp, err)
+		}
+		// CONNECT 127.0.0.1:dstPort
+		req := []byte{5, 1, 0, 1, 127, 0, 0, 1, byte(dstPort >> 8), byte(dstPort)}
+		if _, err := c.Write(req); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		var reply [10]byte
+		if _, err := io.ReadFull(c, reply[:]); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		if reply[1] != 0 {
+			_ = c.Close()
+			return nil, fmt.Errorf("socks connect rejected: code=%d", reply[1])
+		}
+		return c, nil
+	}
+
+	// Dynamic TCP to Target A and Target B across 2 shaped OProto hops.
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{portA, "A:hello"},
+		{portB, "B:hello"},
+	} {
+		c, err := socksDialTCP(tc.port)
+		if err != nil {
+			t.Fatalf("dynamic TCP to %d failed: %v", tc.port, err)
+		}
+		_, _ = io.WriteString(c, "hello")
+		got := make([]byte, len(tc.want))
+		if _, err := io.ReadFull(c, got); err != nil || string(got) != tc.want {
+			_ = c.Close()
+			t.Fatalf("dynamic TCP echo port=%d got=%q err=%v want=%q", tc.port, got, err, tc.want)
+		}
+		_ = c.Close()
+	}
+
+	// Blocked target must be rejected by deny_targets on hop2!
+	if c, err := socksDialTCP(portBlocked); err == nil {
+		_, _ = io.WriteString(c, "probe")
+		buf := make([]byte, 16)
+		n, rerr := c.Read(buf)
+		_ = c.Close()
+		if n > 0 || rerr == nil {
+			t.Fatalf("blocked target %s succeeded with %q", blockedTarget, buf[:n])
+		}
+	}
+
+	// SOCKS5 UDP Associate forwarding to BOTH Target A and Target B on one association (multi-target UDP)!
+	ctrl, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	_ = ctrl.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = ctrl.Write([]byte{5, 1, 2})
+	var tmp [2]byte
+	_, _ = io.ReadFull(ctrl, tmp[:])
+	_, _ = ctrl.Write([]byte{1, 1, 'u', 1, 'p'})
+	_, _ = io.ReadFull(ctrl, tmp[:])
+	// UDP ASSOCIATE 0.0.0.0:0
+	_, _ = ctrl.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0})
+	var udpRep [10]byte
+	if _, err := io.ReadFull(ctrl, udpRep[:]); err != nil || udpRep[1] != 0 {
+		t.Fatalf("socks udp associate failed: %v %v", udpRep, err)
+	}
+	relayPort := int(binary.BigEndian.Uint16(udpRep[8:10]))
+	udpConn, err := net.DialTimeout("udp", fmt.Sprintf("127.0.0.1:%d", relayPort), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+	_ = udpConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	for _, tc := range []struct {
+		target string
+		port   int
+		want   string
+	}{
+		{targetA, portA, "A:udp-ok"},
+		{targetB, portB, "B:udp-ok"},
+	} {
+		pkt := []byte{0, 0, 0, 1, 127, 0, 0, 1, byte(tc.port >> 8), byte(tc.port)}
+		pkt = append(pkt, []byte("udp-ok")...)
+		if _, err := udpConn.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+		reply := make([]byte, 256)
+		n, err := udpConn.Read(reply)
+		if err != nil || n < 10 || string(reply[10:n]) != tc.want {
+			t.Fatalf("dynamic multi-target UDP %s failed: n=%d got=%q err=%v", tc.target, n, string(reply[min(10, n):n]), err)
+		}
+	}
 }
 
 func oprotoTestListen(t *testing.T, address string) net.Listener {
@@ -518,7 +807,6 @@ func TestOProtoControllerSignedDelivery(t *testing.T) {
 	if err != nil || !bytes.Equal(reply[:n], payload) {
 		t.Fatalf("two-hop native UDP did not forward: received %d bytes, %v", n, err)
 	}
-
 }
 
 func oprotoTestInjectCA(t *testing.T, raw string, ca []byte, nativeRequired bool) string {
