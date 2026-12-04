@@ -38,7 +38,7 @@ export function WelcomeScreen({ onStart, onDemo, onLater }: { onStart: () => voi
         <button type="button" className="ghost" onClick={onDemo}>观看代理链路演示</button>
         <button type="button" className="ghost onboarding-welcome-later" onClick={onLater}>稍后配置</button>
       </footer>
-      <p className="onboarding-welcome-note">之后可通过顶栏的「初始化与教程」或总览页重新打开。</p>
+      <p className="onboarding-welcome-note">之后可在总览页通过顶栏的「初始化与教程」重新打开。</p>
     </div>
   </MotionDialogPanel>
 }

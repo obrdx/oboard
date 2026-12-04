@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { LazyMotion, domAnimation } from 'motion/react'
@@ -120,4 +122,11 @@ it('describes every checklist item in the guide copy', () => {
     expect(content.title, key).toBeTruthy()
     expect(content.description, key).toBeTruthy()
   }
+})
+
+it('renders the top-bar onboarding entry only on the dashboard page', () => {
+  const mainSource = readFileSync(resolve(__dirname, '../../main.tsx'), 'utf8')
+  const matches = mainSource.match(/<OnboardingTopbarButton\b[^>]*\/>/g) || []
+  expect(matches).toHaveLength(1)
+  expect(mainSource).toContain("{tab === 'dashboard' && <OnboardingTopbarButton />}")
 })

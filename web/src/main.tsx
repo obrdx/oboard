@@ -2463,7 +2463,7 @@ export function App() {
                 </m.div>
               </div>
               <div className="topbar-actions">
-                <OnboardingTopbarButton />
+                {tab === 'dashboard' && <OnboardingTopbarButton />}
                 <ConfigurationSyncStatus
                   rows={configurationSync}
                   saving={mutationSaving}

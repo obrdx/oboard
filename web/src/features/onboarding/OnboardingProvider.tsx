@@ -178,7 +178,7 @@ export function OnboardingProvider({ client, isAdmin, navigate, notify, realtime
   </OnboardingContext.Provider>
 }
 
-// OnboardingTopbarButton is the permanent entry to the guide and tutorials.
+// OnboardingTopbarButton is the dashboard top-bar entry to the guide and tutorials.
 export function OnboardingTopbarButton() {
   const { available, view, openGuide } = useOnboarding()
   if (!available) return null
