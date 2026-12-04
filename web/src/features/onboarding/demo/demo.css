@@ -622,7 +622,7 @@
   position: absolute;
   left: calc(100% + 24px);
   top: 50%;
-  transform: translateY(-50%);
+  margin-top: -12px;
   height: 24px;
   display: inline-flex;
   align-items: center;
@@ -733,10 +733,13 @@
 .sc-frame.is-paused .sc-link-flow { animation-play-state: paused; }
 
 .sc-link-labels { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
-.sc-link-label {
-  --sc-tone: var(--text-secondary);
+.sc-link-label-anchor {
   position: absolute;
   transform: translate(-50%, -50%);
+}
+.sc-link-label {
+  --sc-tone: var(--text-secondary);
+  position: relative;
   height: 24px;
   display: inline-flex;
   align-items: center;

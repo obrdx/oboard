@@ -122,7 +122,7 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
       zones: [],
       nodes: [
         {
-          id: 'rev-v1', x: 56, y: 126, width: 260, height: 170,
+          id: 'rev-v1', x: 44, y: 126, width: 236, height: 170,
           icon: 'plan', title: '套餐修订 v1', subtitle: '当前生效版本', tone: 'neutral',
           badge: { text: '生效中', tone: 'success' },
           rows: [
@@ -131,7 +131,7 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
           ],
         },
         {
-          id: 'rev-v2', x: 390, y: 126, width: 260, height: 170,
+          id: 'rev-v2', x: 398, y: 126, width: 236, height: 170,
           icon: 'plan', title: '套餐修订 v2', subtitle: '新增新加坡节点', tone: 'entry',
           badge: { text: '已保存排队', tone: 'entry' },
           rows: [
@@ -140,12 +140,12 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
           ],
         },
         {
-          id: 'agents', x: 724, y: 126, width: 260, height: 170,
+          id: 'agents', x: 760, y: 126, width: 236, height: 170,
           icon: 'server', title: '节点授权快照', subtitle: 'Agent 签名验证', tone: 'neutral',
           badge: { text: '等待同步', tone: 'neutral' },
           rows: [
             { label: '阶段', value: 'Prepare → Activate' },
-            { label: '有效期', value: '签名快照 ≤ 5 分钟' },
+            { label: '有效期', value: '快照 ≤ 5 分钟' },
           ],
         },
       ],
@@ -159,14 +159,14 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
 
       upsertLink(runtime, {
         id: 'v2-ag', from: 'rev-v2', to: 'agents', fromSide: 'right', toSide: 'left',
-        tone: 'entry', flow: 'forward', label: '1. Prepare 预备新凭据',
+        tone: 'entry', flow: 'forward', label: 'Prepare 预备',
       })
       patchNode(runtime, 'agents', { tone: 'warning', badge: { text: '准备中', tone: 'warning' }, emphasis: true })
       patchScene(runtime, { headerStatus: { text: '正在预备新授权…', tone: 'warning', spinning: true } })
       runtime.caption('后台协调器自动合并连续编辑，先向受影响节点预备新版本授权（Prepare），此时旧版本连接仍可正常使用。', '阶段一')
       await runtime.timeline.wait(1900)
 
-      patchLink(runtime, 'v2-ag', { tone: 'direct', label: '2. Activate → Finalize 切换' })
+      patchLink(runtime, 'v2-ag', { tone: 'direct', label: 'Activate 切换' })
       patchNode(runtime, 'rev-v1', { dimmed: true, badge: { text: '历史版本', tone: 'neutral' } })
       patchNode(runtime, 'rev-v2', { tone: 'success', badge: { text: 'v2 已生效', tone: 'success' }, emphasis: true })
       patchNode(runtime, 'agents', { tone: 'success', badge: { text: '已激活 v2', tone: 'success' }, emphasis: false })
@@ -282,18 +282,18 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
           rows: [{ label: '适用格式', value: 'Mihomo 客户端' }],
         },
         {
-          id: 'r-client', x: 64, y: 346, width: 224, height: 122,
+          id: 'r-client', x: 52, y: 346, width: 204, height: 122,
           icon: 'client', title: '订阅客户端', subtitle: '访问中继域名', tone: 'neutral',
           rows: [{ label: '地址', value: 'sub.example.com', mono: true }],
         },
         {
-          id: 'r-relay', x: 392, y: 346, width: 256, height: 122,
+          id: 'r-relay', x: 382, y: 346, width: 244, height: 122,
           icon: 'relay', title: '订阅中继 Relay', subtitle: '无状态转发 · 零本地库', tone: 'entry',
           badge: { text: 'HMAC 鉴权', tone: 'entry' },
-          rows: [{ label: '存储边界', value: '不存密码/节点/订阅缓存' }],
+          rows: [{ label: '存储边界', value: '不存密码/节点/缓存' }],
         },
         {
-          id: 'r-ctrl', x: 752, y: 346, width: 224, height: 122,
+          id: 'r-ctrl', x: 774, y: 346, width: 214, height: 122,
           icon: 'controller', title: 'OBoard 主控', subtitle: '唯一鉴权与渲染源', tone: 'direct',
           rows: [{ label: '权限', value: '鉴权 + 审计 + 渲染' }],
         },
@@ -313,7 +313,7 @@ export const accessSubscriptionChapters: SchematicChapter[] = [
       })
       upsertLink(runtime, {
         id: 'l-r2', from: 'r-relay', to: 'r-ctrl', fromSide: 'right', toSide: 'left',
-        tone: 'direct', flow: 'bidirectional', label: 'HTTPS + HMAC + Nonce',
+        tone: 'direct', flow: 'bidirectional', label: 'HTTPS + HMAC',
       })
       focusNodes(runtime, ['r-client', 'r-relay', 'r-ctrl'])
       runtime.caption('若不想向订阅用户暴露主控管理域名，可部署独立的「订阅中继」，仅暴露订阅 GET 路由并通过签名回源主控。', '隐藏源站')

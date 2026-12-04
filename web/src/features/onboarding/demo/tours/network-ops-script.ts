@@ -94,22 +94,22 @@ export const networkOpsChapters: SchematicChapter[] = [
       ],
       nodes: [
         {
-          id: 'dns-api', x: 64, y: 122, width: 248, height: 138,
-          icon: 'dns', title: 'DNS 服务商凭据', subtitle: 'Cloudflare / 阿里 / DNSPod 等', tone: 'entry',
+          id: 'dns-api', x: 48, y: 122, width: 228, height: 138,
+          icon: 'dns', title: 'DNS 服务商凭据', subtitle: 'CF / 阿里 / DNSPod 等', tone: 'entry',
           badge: { text: '加密存主控', tone: 'success' },
           rows: [{ label: '安全边界', value: '凭据永不下发到节点' }],
         },
         {
-          id: 'ctrl-acme', x: 396, y: 122, width: 248, height: 138,
+          id: 'ctrl-acme', x: 406, y: 122, width: 228, height: 138,
           icon: 'cert', title: '主控 DNS-01 签发', subtitle: '自动申请与续期', tone: 'chain',
           badge: { text: '自动续期', tone: 'entry' },
           rows: [{ label: '私钥存储', value: 'SESSION_SECRET 加密' }],
         },
         {
-          id: 'srv-tls', x: 728, y: 122, width: 248, height: 138,
-          icon: 'server', title: '绑定入口的服务器', subtitle: '校验哈希后拉取', tone: 'direct', region: 'JP',
+          id: 'srv-tls', x: 764, y: 122, width: 228, height: 138,
+          icon: 'server', title: '绑定入口服务器', subtitle: '校验哈希后拉取', tone: 'direct', region: 'JP',
           badge: { text: '按需分发', tone: 'success' },
-          rows: [{ label: 'TLS SNI', value: '始终使用证书域名', mono: true }],
+          rows: [{ label: 'TLS SNI', value: '始终用证书域名', mono: true }],
         },
       ],
       links: [],
@@ -124,7 +124,7 @@ export const networkOpsChapters: SchematicChapter[] = [
       })
       upsertLink(runtime, {
         id: 'a-s', from: 'ctrl-acme', to: 'srv-tls', fromSide: 'right', toSide: 'left',
-        tone: 'direct', flow: 'forward', label: '仅下发绑定修订',
+        tone: 'direct', flow: 'forward', label: '下发绑定修订',
       })
       runtime.caption('在「域名解析」添加 DNS 服务商凭据后，主控直接通过 DNS-01 自动签发并续期证书，凭据与未绑定私钥绝不暴露给节点。', '安全签发')
       await runtime.timeline.wait(2300)

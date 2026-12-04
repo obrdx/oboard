@@ -137,18 +137,18 @@ export function SchematicStage({
                 if (!from || !to || (!link.label && !link.crossed)) return null
                 const { mid } = schematicLinkGeometry(from, to, link)
                 return (
-                  <m.div
-                    key={link.id}
-                    className={`sc-link-label is-${link.tone || 'neutral'}${link.crossed ? ' is-crossed' : ''}${link.dimmed ? ' is-dimmed' : ''}`}
-                    style={{ left: mid.x, top: mid.y }}
-                    initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
-                    animate={{ opacity: link.dimmed ? 0.35 : 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.92 }}
-                    transition={popSpring}
-                  >
-                    {link.crossed && <X size={12} />}
-                    {link.label && <span>{link.label}</span>}
-                  </m.div>
+                  <div key={link.id} className="sc-link-label-anchor" style={{ left: mid.x, top: mid.y }}>
+                    <m.div
+                      className={`sc-link-label is-${link.tone || 'neutral'}${link.crossed ? ' is-crossed' : ''}${link.dimmed ? ' is-dimmed' : ''}`}
+                      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
+                      animate={{ opacity: link.dimmed ? 0.35 : 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.92 }}
+                      transition={popSpring}
+                    >
+                      {link.crossed && <X size={12} />}
+                      {link.label && <span>{link.label}</span>}
+                    </m.div>
+                  </div>
                 )
               })}
             </AnimatePresence>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DemoTimeline } from './engine'
 import {
-  STAGE_HEIGHT, STAGE_WIDTH, schematicChapterDuration,
+  STAGE_HEIGHT, STAGE_WIDTH, schematicChapterDuration, schematicLinkGeometry,
   type SchematicChapter, type SchematicNode, type SchematicRuntime, type SchematicScene,
 } from './schematic-scene'
 import { architectureChapters } from './tours/architecture-script'
@@ -18,11 +18,20 @@ function rectsOverlap(a: { x: number; y: number; width: number; height: number }
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
 
+// Conservative pixel-width estimate for an 11px bold link pill (CJK ~12px, ASCII ~7px, +20px horizontal padding).
+function estimateLabelWidth(text: string, crossed?: boolean) {
+  let width = 20 + (crossed ? 16 : 0)
+  for (const ch of text) {
+    width += /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 12 : 7
+  }
+  return width
+}
+
 function assertSceneValid(scene: SchematicScene, label: string) {
-  const ids = new Set<string>()
+  const byID = new Map<string, SchematicNode>()
   for (const node of scene.nodes) {
-    expect(ids.has(node.id), `${label}: duplicate node ${node.id}`).toBe(false)
-    ids.add(node.id)
+    expect(byID.has(node.id), `${label}: duplicate node ${node.id}`).toBe(false)
+    byID.set(node.id, node)
     expect(node.x, `${label}:${node.id}.x`).toBeGreaterThanOrEqual(0)
     expect(node.y, `${label}:${node.id}.y`).toBeGreaterThanOrEqual(52)
     expect(node.x + node.width, `${label}:${node.id}.right`).toBeLessThanOrEqual(STAGE_WIDTH)
@@ -36,8 +45,23 @@ function assertSceneValid(scene: SchematicScene, label: string) {
     }
   }
   for (const link of scene.links) {
-    expect(ids.has(link.from), `${label}:${link.id}.from`).toBe(true)
-    expect(ids.has(link.to), `${label}:${link.id}.to`).toBe(true)
+    const from = byID.get(link.from)
+    const to = byID.get(link.to)
+    expect(from, `${label}:${link.id}.from`).toBeDefined()
+    expect(to, `${label}:${link.id}.to`).toBeDefined()
+    if (from && to && (link.label || link.crossed)) {
+      const { mid } = schematicLinkGeometry(from, to, link)
+      const width = estimateLabelWidth(link.label || '', link.crossed)
+      const height = 24
+      const pillRect = { x: mid.x - width / 2, y: mid.y - height / 2, width, height }
+      expect(pillRect.x, `${label}:${link.id}.pill.x`).toBeGreaterThanOrEqual(0)
+      expect(pillRect.y, `${label}:${link.id}.pill.y`).toBeGreaterThanOrEqual(52)
+      expect(pillRect.x + pillRect.width, `${label}:${link.id}.pill.right`).toBeLessThanOrEqual(STAGE_WIDTH)
+      expect(pillRect.y + pillRect.height, `${label}:${link.id}.pill.bottom`).toBeLessThanOrEqual(STAGE_HEIGHT)
+      for (const node of scene.nodes) {
+        expect(rectsOverlap(pillRect, node), `${label}: link pill "${link.label}" overlaps node ${node.id}`).toBe(false)
+      }
+    }
   }
   if (scene.callout) {
     const width = scene.callout.width || 420

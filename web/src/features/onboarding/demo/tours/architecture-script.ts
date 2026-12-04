@@ -102,14 +102,14 @@ export const architectureChapters: SchematicChapter[] = [
       ],
       nodes: [
         {
-          id: 'step-add', x: 56, y: 112, width: 280, height: 158,
+          id: 'step-add', x: 48, y: 112, width: 246, height: 158,
           icon: 'controller', title: '1. 添加服务器记录', subtitle: '服务器管理 → 添加服务器', tone: 'entry',
           badge: { text: '一次性令牌', tone: 'entry' },
           rows: [
-            { label: '锁定 BBR', value: 'BBR + FQ（全局默认）' },
+            { label: '锁定 BBR', value: 'BBR + FQ（默认）' },
             { label: 'TCP 调优', value: '开启', tone: 'success' },
           ],
-          code: 'curl -fsSL https://panel/... | sh',
+          code: 'curl -fsSL .../install.sh | sh',
         },
       ],
       links: [],
@@ -119,12 +119,12 @@ export const architectureChapters: SchematicChapter[] = [
       await runtime.timeline.wait(1500)
 
       upsertNode(runtime, {
-        id: 'step-run', x: 380, y: 112, width: 280, height: 158,
-        icon: 'terminal', title: '2. 目标主机 root 执行', subtitle: '支持 Debian/Ubuntu/Alpine/RHEL/Arch', tone: 'forward',
+        id: 'step-run', x: 397, y: 112, width: 246, height: 158,
+        icon: 'terminal', title: '2. 目标主机执行', subtitle: 'Linux 主流发行版通用', tone: 'forward',
         badge: { text: '执行中', tone: 'warning' },
         rows: [
-          { label: '宿主机校时', value: '自动配置 chrony/timesyncd' },
-          { label: '内核调优', value: '写入 0600 sysctl 并即时生效' },
+          { label: '宿主机校时', value: 'chrony / timesyncd' },
+          { label: '内核调优', value: '0600 sysctl 即时生效' },
         ],
         chips: [{ text: '不换内核', tone: 'neutral' }, { text: '无需重启', tone: 'success' }],
       })
@@ -138,17 +138,17 @@ export const architectureChapters: SchematicChapter[] = [
 
       patchNode(runtime, 'step-run', { badge: { text: '安装完成', tone: 'success' } })
       upsertNode(runtime, {
-        id: 'step-online', x: 704, y: 112, width: 280, height: 158,
-        icon: 'server', title: '3. 自动注册上线', subtitle: '东京-01 · Agent 已就绪', tone: 'success', region: 'JP',
+        id: 'step-online', x: 746, y: 112, width: 246, height: 158,
+        icon: 'server', title: '3. 自动注册上线', subtitle: '东京-01 · Agent 就绪', tone: 'success', region: 'JP',
         badge: { text: '在线', tone: 'success' },
         rows: [
-          { label: '通信通道', value: 'AgentLink 指纹校验通过', tone: 'success' },
-          { label: '实时指标', value: 'CPU / 内存 / 流量已上报' },
+          { label: '通信通道', value: 'AgentLink 指纹通过', tone: 'success' },
+          { label: '实时上报', value: 'CPU / 内存 / 流量' },
         ],
       })
       upsertLink(runtime, {
         id: 'l-2-3', from: 'step-run', to: 'step-online', fromSide: 'right', toSide: 'left',
-        tone: 'direct', flow: 'forward', label: '注册并回连',
+        tone: 'direct', flow: 'forward', label: '注册回连',
       })
       patchScene(runtime, { headerStatus: { text: '服务器已在线', tone: 'success' } })
       runtime.caption('Agent 启动后通过证书指纹直连 AgentLink 完成注册，无需手工配置文件，面板中的服务器状态随即变为「在线」。', '步骤 3')
@@ -193,7 +193,7 @@ export const architectureChapters: SchematicChapter[] = [
       zones: [],
       nodes: [
         {
-          id: 'ui-save', x: 48, y: 156, width: 256, height: 186,
+          id: 'ui-save', x: 44, y: 156, width: 244, height: 186,
           icon: 'controller', title: '1. 页面保存变更', subtitle: '代理拓扑 / 套餐 / 证书', tone: 'entry',
           badge: { text: '已保存', tone: 'entry' },
           rows: [
@@ -202,7 +202,7 @@ export const architectureChapters: SchematicChapter[] = [
           ],
         },
         {
-          id: 'compiler', x: 384, y: 156, width: 264, height: 186,
+          id: 'compiler', x: 384, y: 156, width: 248, height: 186,
           icon: 'sync', title: '2. 计算受影响节点', subtitle: '增量编译 + 任务签名', tone: 'neutral',
           badge: { text: '待编译', tone: 'neutral' },
           rows: [
@@ -211,13 +211,13 @@ export const architectureChapters: SchematicChapter[] = [
           ],
         },
         {
-          id: 'node-jp', x: 740, y: 92, width: 252, height: 140,
+          id: 'node-jp', x: 744, y: 92, width: 252, height: 140,
           icon: 'server', title: '东京-01', subtitle: '入口服务器', tone: 'neutral', region: 'JP',
           badge: { text: 'rev #14', tone: 'neutral' },
           rows: [{ label: 'sing-box', value: '运行中' }],
         },
         {
-          id: 'node-hk', x: 740, y: 266, width: 252, height: 140,
+          id: 'node-hk', x: 744, y: 266, width: 252, height: 140,
           icon: 'server', title: '香港-02', subtitle: '中转服务器', tone: 'neutral', region: 'HK',
           badge: { text: 'rev #14', tone: 'neutral' },
           rows: [{ label: 'sing-box', value: '运行中' }],
