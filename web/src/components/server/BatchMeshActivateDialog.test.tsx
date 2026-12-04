@@ -220,7 +220,7 @@ it('renders region flags and supports search, region filter, and status filter w
   expect(document.body.textContent).toContain('匹配 2 台')
 
   // Select-all only selects currently filtered eligible servers (both JP nodes)
-  const selectAll = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('全选未激活服务器'))
+  const selectAll = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('全选当前可激活'))
   await act(async () => { selectAll?.click() })
   expect(document.body.textContent).toContain('已选 2 / 4 台服务器')
 

@@ -566,7 +566,7 @@ func (s *Server) queueAccessChangePhase(ctx context.Context, change *model.Acces
 	// Resolving derived forwards seeds the ledger with the ports the generated
 	// listeners already own, so the config below reuses them instead of picking
 	// new ones.
-	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger)
+	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger, data.ServerMeshMembers)
 	if err != nil {
 		return 0, err
 	}

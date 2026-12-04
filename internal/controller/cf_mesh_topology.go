@@ -206,6 +206,12 @@ func (s *Server) EvaluateCFMeshStepEligibility(ctx context.Context, principal *a
 		out.Reason = "两端服务器不属于同一个 CF Mesh 网络"
 		return out, nil
 	}
+	if srcMember.Organization != "" && dstMember.Organization != "" && !strings.EqualFold(srcMember.Organization, dstMember.Organization) {
+		out.ReasonCode = "organization_mismatch"
+		out.Reason = "两端服务器所属 Zero Trust 组织不一致，请重新核验节点身份"
+		out.ActionServerIDs = []int64{sourceServerID, targetServerID}
+		return out, nil
+	}
 	out.NetworkID = netObj.ID
 	out.NetworkName = netObj.Name
 
@@ -442,8 +448,14 @@ func (s *Server) TestCFMeshPeerLatency(
 	if !serverSupportsCapability(srcServer, model.AgentCapabilityCFMesh) {
 		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("请先更新服务器 %s 的 Agent", srcServer.Name)
 	}
+	if !serverSupportsCapability(srcServer, model.AgentCapabilityCFMeshLatency) {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("服务器 %s 的 Agent 版本过旧，暂不支持 CF Mesh 节点延迟测试，请先升级 Agent", srcServer.Name)
+	}
 	if bidirectional && !serverSupportsCapability(dstServer, model.AgentCapabilityCFMesh) {
 		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("请先更新服务器 %s 的 Agent", dstServer.Name)
+	}
+	if bidirectional && !serverSupportsCapability(dstServer, model.AgentCapabilityCFMeshLatency) {
+		return model.CFMeshPeerLatencyResult{}, fmt.Errorf("服务器 %s 的 Agent 版本过旧，暂不支持双向 CF Mesh 延迟测试，请先升级 Agent 或关闭双向测试", dstServer.Name)
 	}
 
 	members := map[int64]model.ServerMeshMember{}
@@ -512,18 +524,27 @@ func (s *Server) TestCFMeshPeerLatency(
 		}
 	}
 
-	waitLeg := func(taskID int64, leg model.CFMeshPeerLatencyLeg) model.CFMeshPeerLatencyLeg {
-		waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	waitLeg := func(taskID int64, serverID int64, leg model.CFMeshPeerLatencyLeg) model.CFMeshPeerLatencyLeg {
+		waitCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		ticker := time.NewTicker(100 * time.Millisecond)
+		doneCh, unsub := s.tasks.subscribeTaskDone(taskID)
+		defer unsub()
+		ticker := time.NewTicker(400 * time.Millisecond)
 		defer ticker.Stop()
-		for {
+		pokeTimer := time.NewTimer(2 * time.Second)
+		defer pokeTimer.Stop()
+
+		checkOnce := func() (model.CFMeshPeerLatencyLeg, bool) {
 			task, getErr := s.store.GetTask(waitCtx, taskID)
 			if getErr == nil && task != nil && (task.Status == "succeeded" || task.Status == "failed" || task.Status == "rollback_failed") {
 				var res model.ProbeMeshLinkTaskResult
 				_ = json.Unmarshal([]byte(task.ResultJSON), &res)
-				leg.Mode = firstNonEmptyString(res.Mode, "icmp")
 				leg.OK = task.Status == "succeeded" && res.OK
+				if res.Mode != "" {
+					leg.Mode = res.Mode
+				} else if leg.OK {
+					leg.Mode = "icmp"
+				}
 				if res.SampleCount > 0 {
 					leg.SampleCount = res.SampleCount
 				}
@@ -539,19 +560,42 @@ func (s *Server) TestCFMeshPeerLatency(
 				leg.SamplesMS = res.SamplesMS
 				leg.CheckedAt = firstNonEmptyString(res.CheckedAt, time.Now().UTC().Format(time.RFC3339))
 				leg.Error = res.Error
+				if strings.Contains(leg.Error, "无效的目标链式端口") {
+					leg.Error = fmt.Sprintf("服务器 %s 的 Agent 版本过旧，暂不支持 CF Mesh 延迟探测，请先升级 Agent", leg.SourceServerName)
+				}
 				if !leg.OK && leg.Error == "" {
 					leg.Error = "延迟测试失败或目标未响应"
 				}
-				return leg
+				return leg, true
 			}
+			return leg, false
+		}
+
+		if resolved, done := checkOnce(); done {
+			return resolved
+		}
+		for {
 			select {
+			case <-doneCh:
+				if resolved, done := checkOnce(); done {
+					return resolved
+				}
+			case <-pokeTimer.C:
+				s.tasks.wake(serverID)
+			case <-ticker.C:
+				if resolved, done := checkOnce(); done {
+					return resolved
+				}
 			case <-waitCtx.Done():
+				// Cancel still-pending task so it does not clog the server's single-task lane.
+				if task, err := s.store.GetTask(context.Background(), taskID); err == nil && task != nil && task.Status == "pending" {
+					_ = s.store.CompleteTask(context.Background(), taskID, "failed", `{"ok":false,"error":"延迟测试等待超时已取消"}`)
+				}
 				leg.OK = false
 				leg.LossRate = 100
 				leg.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-				leg.Error = "等待 Agent 返回延迟测试结果超时（请确认 Agent 已更新至支持延迟测试的版本）"
+				leg.Error = "等待 Agent 返回延迟测试结果超时（可能该节点正忙于其他任务、ICMP 全部丢包或 Agent 版本过旧）"
 				return leg
-			case <-ticker.C:
 			}
 		}
 	}
@@ -561,13 +605,13 @@ func (s *Server) TestCFMeshPeerLatency(
 		NetworkName: networkName,
 	}
 	if !bidirectional {
-		out.Forward = waitLeg(fwdTaskID, fwdLeg)
+		out.Forward = waitLeg(fwdTaskID, srcServer.ID, fwdLeg)
 		return out, nil
 	}
 	doneFwd := make(chan model.CFMeshPeerLatencyLeg, 1)
 	doneRev := make(chan model.CFMeshPeerLatencyLeg, 1)
-	go func() { doneFwd <- waitLeg(fwdTaskID, fwdLeg) }()
-	go func() { doneRev <- waitLeg(revTaskID, revLeg) }()
+	go func() { doneFwd <- waitLeg(fwdTaskID, srcServer.ID, fwdLeg) }()
+	go func() { doneRev <- waitLeg(revTaskID, dstServer.ID, revLeg) }()
 	out.Forward = <-doneFwd
 	rev := <-doneRev
 	out.Reverse = &rev
@@ -636,11 +680,38 @@ func (s *Server) UpdateStepCFMeshInterconnect(ctx context.Context, principal *ap
 		"preflight":       preflight,
 	}
 	if enabled && verifyBeforeSwitch && preflight.SourceServerID > 0 && preflight.TargetServerID > 0 {
-		// Prepare target server's Mesh-bound listener first when online, then
-		// trigger a real protocol verification probe from source -> target Mesh IP.
-		if _, _, deployErr := s.deployConfigurationScoped(ctx, preflight.TargetServerID, false, nil, nil, false); deployErr == nil {
+		// Prepare target server's Mesh-bound listener first, wait briefly for
+		// its deployment task to land, then trigger a real protocol verification
+		// probe from source -> target Mesh IP.
+		deployTasks, _, deployErr := s.deployConfigurationScoped(ctx, preflight.TargetServerID, false, nil, nil, false)
+		if deployErr != nil {
+			result["probe_error"] = "目标端下发 Mesh 监听配置失败: " + deployErr.Error()
+		} else {
+			if len(deployTasks) > 0 && deployTasks[0].ID > 0 {
+				waitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				doneCh, unsub := s.tasks.subscribeTaskDone(deployTasks[0].ID)
+				tick := time.NewTicker(300 * time.Millisecond)
+				for {
+					tRow, tErr := s.store.GetTask(waitCtx, deployTasks[0].ID)
+					if tErr == nil && tRow != nil && (tRow.Status == "succeeded" || tRow.Status == "failed" || tRow.Status == "rollback_failed") {
+						break
+					}
+					select {
+					case <-doneCh:
+					case <-tick.C:
+					case <-waitCtx.Done():
+						goto doneWaitTargetDeploy
+					}
+				}
+			doneWaitTargetDeploy:
+				tick.Stop()
+				unsub()
+				cancel()
+			}
 			if probeOp, probeErr := s.ProbeCFMeshLink(ctx, principal, preflight.SourceServerID, preflight.TargetServerID, step.ID, actor); probeErr == nil {
 				result["probe_operation"] = probeOp
+			} else {
+				result["probe_error"] = probeErr.Error()
 			}
 		}
 	}

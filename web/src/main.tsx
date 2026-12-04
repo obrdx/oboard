@@ -6595,13 +6595,15 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     })
   }, [data.server_metrics])
   // sync URL when workspace panels open/close
-  useEffect(()=>{ if(aboutServer) syncURLPanel(aboutServer.id,'about',null) }, [aboutServer?.id])
-  useEffect(()=>{ if(basicServer) syncURLPanel(basicServer.id,'basic',null) }, [basicServer?.id])
-  useEffect(()=>{ if(networkServer) syncURLPanel(networkServer.server.id,'network', networkServer.tab) }, [networkServer?.server.id, networkServer?.tab])
-  useEffect(()=>{ if(systemServer) syncURLPanel(systemServer.server.id,'system', systemServer.tab) }, [systemServer?.server.id, systemServer?.tab])
-  useEffect(()=>{ if(tasksServer) syncURLPanel(tasksServer.id,'tasks',null) }, [tasksServer?.id])
-  useEffect(()=>{ if(terminalWorkspace?.serverId) syncURLPanel(terminalWorkspace.serverId,'terminal',null) }, [terminalWorkspace?.serverId])
-  useEffect(()=>{ if(!aboutServer && !basicServer && !networkServer && !systemServer && !tasksServer && !terminalWorkspace) syncURLPanel(null,null,null) }, [aboutServer, basicServer, networkServer, systemServer, tasksServer, terminalWorkspace])
+  const hadOpenPanelRef = useRef(false)
+  useEffect(()=>{ if(aboutServer) { hadOpenPanelRef.current = true; syncURLPanel(aboutServer.id,'about',null) } }, [aboutServer?.id])
+  useEffect(()=>{ if(basicServer) { hadOpenPanelRef.current = true; syncURLPanel(basicServer.id,'basic',null) } }, [basicServer?.id])
+  useEffect(()=>{ if(editServer) { hadOpenPanelRef.current = true; syncURLPanel(editServer.id,'settings', editServerInitialTab || 'network') } }, [editServer?.id, editServerInitialTab])
+  useEffect(()=>{ if(networkServer) { hadOpenPanelRef.current = true; syncURLPanel(networkServer.server.id,'network', networkServer.tab) } }, [networkServer?.server.id, networkServer?.tab])
+  useEffect(()=>{ if(systemServer) { hadOpenPanelRef.current = true; syncURLPanel(systemServer.server.id,'system', systemServer.tab) } }, [systemServer?.server.id, systemServer?.tab])
+  useEffect(()=>{ if(tasksServer) { hadOpenPanelRef.current = true; syncURLPanel(tasksServer.id,'tasks',null) } }, [tasksServer?.id])
+  useEffect(()=>{ if(terminalWorkspace?.serverId) { hadOpenPanelRef.current = true; syncURLPanel(terminalWorkspace.serverId,'terminal',null) } }, [terminalWorkspace?.serverId])
+  useEffect(()=>{ if(hadOpenPanelRef.current && !aboutServer && !basicServer && !editServer && !networkServer && !systemServer && !tasksServer && !terminalWorkspace) syncURLPanel(null,null,null) }, [aboutServer, basicServer, editServer, networkServer, systemServer, tasksServer, terminalWorkspace])
   useEffect(() => { saveServerListPreferences(listPreferences) }, [listPreferences])
   useEffect(() => {
     setListPreferences(current => {
@@ -7280,7 +7282,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         </div>}
     <AnimatePresence>{createOpen && <ServerCreateDialog draft={draft} setDraft={setDraft} onCancel={() => setCreateOpen(false)} onSubmit={createServer} servers={data.servers || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
     <AnimatePresence>{editServer && <ServerEditDialog server={editServer} initialTab={editServerInitialTab} client={client} notify={notify} role={role} onCancel={() => { setEditServer(null); setEditServerInitialTab(undefined) }} onSubmit={updateServer} servers={data.servers || []} credentials={data.dns_credentials || []} inbounds={data.inbounds || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
-    <AnimatePresence>{batchMeshOpen && <BatchMeshActivateDialog servers={servers} client={client} notify={notify} onClose={() => setBatchMeshOpen(false)} onDone={() => void refreshServers()} />}</AnimatePresence>
+    <AnimatePresence>{batchMeshOpen && <BatchMeshActivateDialog servers={servers} client={client} notify={notify} canManage={role === 'admin'} onClose={() => setBatchMeshOpen(false)} onDone={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{extendServer && <ServerExtendExpiryDialog server={extendServer} onCancel={() => setExtendServer(null)} onSubmit={extendServerExpiry} />}</AnimatePresence>
     <AnimatePresence>{detailServer && <ServerDetailDialog server={detailServer} role={role} onResetTraffic={() => void resetServerTraffic(detailServer)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
     <AnimatePresence>{aboutServer && <ServerAboutDialog server={aboutServer} onClose={() => setAboutServer(null)} />}</AnimatePresence>
@@ -8045,7 +8047,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
               </SettingRow>
             </SettingGroup>
             {!creating && server && client ? (
-              <ServerMeshSection serverId={server.id} client={client} notify={notify} editable={hasManagementAccess(role)} />
+              <ServerMeshSection serverId={server.id} serverRegionCode={serverRegionCode(server)} servers={servers} client={client} notify={notify} editable={role === 'admin'} canDiagnose={hasManagementAccess(role)} />
             ) : null}
           </>}
 
@@ -9815,11 +9817,18 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     if (!graphMenu || graphMenu.sheet) return
     const menu = graphMenuRef.current
     if (!menu) return
-    const width = menu.offsetWidth
-    const height = menu.offsetHeight
-    const x = Math.max(8, Math.min(graphMenu.x, window.innerWidth - width - 8))
-    const y = Math.max(8, Math.min(graphMenu.y, window.innerHeight - height - 8))
-    if (x !== graphMenu.x || y !== graphMenu.y) setGraphMenu({ ...graphMenu, x, y })
+    const clamp = () => {
+      const width = menu.offsetWidth
+      const height = menu.offsetHeight
+      const x = Math.max(8, Math.min(graphMenu.x, window.innerWidth - width - 8))
+      const y = Math.max(8, Math.min(graphMenu.y, window.innerHeight - height - 8))
+      if (x !== graphMenu.x || y !== graphMenu.y) setGraphMenu(prev => prev ? { ...prev, x, y } : prev)
+    }
+    clamp()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => clamp())
+    observer.observe(menu)
+    return () => observer.disconnect()
   }, [graphMenu])
   useLayoutEffect(() => {
     if (!canvasMenu || canvasMenu.sheet) return
@@ -15606,15 +15615,15 @@ function ProxyGraphEdge({
           style={{
             position: 'absolute',
             transform: `translate(-50%, -50%) translate(${midPoint.x}px, ${midPoint.y}px)`,
-            pointerEvents: 'all',
+            pointerEvents: 'none',
             fontSize: 10,
             fontWeight: 600,
             lineHeight: 1.2,
             padding: '2px 6px',
             borderRadius: 999,
-            border: `1px solid ${data.cfMesh.healthy ? 'var(--ok, #16a34a)' : 'var(--danger, #dc2626)'}`,
+            border: `1px solid ${data.cfMesh.healthy ? 'var(--success, #16a34a)' : 'var(--danger, #dc2626)'}`,
             background: 'var(--surface, #ffffff)',
-            color: data.cfMesh.healthy ? 'var(--ok, #16a34a)' : 'var(--danger, #dc2626)',
+            color: data.cfMesh.healthy ? 'var(--success, #16a34a)' : 'var(--danger, #dc2626)',
             boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
             whiteSpace: 'nowrap',
             zIndex: 5,
@@ -16319,15 +16328,18 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
           const meshMembers = (data.server_mesh_members || []) as ServerMeshMember[]
           const meshNetworks = (data.interconnect_networks || []) as InterconnectNetwork[]
           const meshProbes = (data.mesh_link_probes || []) as MeshLinkProbe[]
-          const prevStep = index > 0 ? renderedSteps[index - 1] : null
+          const prevStep = index > 0 ? renderedSteps[index - 1] : (sourceRuleStep || null)
           const allInbounds = (data.inbounds || []) as Inbound[]
           const srcSrvID = prevStep ? (prevStep.server_id || allInbounds.find(i => i.id === prevStep.inbound_id)?.server_id || 0) : (root?.server_id || 0)
           const dstSrvID = step.server_id || allInbounds.find(i => i.id === step.inbound_id)?.server_id || 0
           const srcM = meshMembers.find(m => m.server_id === srcSrvID)
           const dstM = meshMembers.find(m => m.server_id === dstSrvID)
           const netObj = meshNetworks.find(n => n.id === stepMesh.network_id)
-          const probe = meshProbes.find(p => (p.step_id === step.id) || (p.source_server_id === srcSrvID && p.target_server_id === dstSrvID))
-          const bothOnline = Boolean(srcM?.online && dstM?.online && srcM.activation_state === 'active' && dstM.activation_state === 'active')
+          const probe = meshProbes.find(p => p.step_id === step.id) || meshProbes.find(p => p.source_server_id === srcSrvID && p.target_server_id === dstSrvID)
+          const bothOnline = Boolean(
+            srcM?.online && !srcM.report_stale && srcM.mesh_ip && srcM.activation_state === 'active' &&
+            dstM?.online && !dstM.report_stale && dstM.mesh_ip && dstM.activation_state === 'active',
+          )
           const probeFailed = Boolean(probe && probe.status !== 'ok')
           const healthy = bothOnline && !probeFailed
           const parts = [

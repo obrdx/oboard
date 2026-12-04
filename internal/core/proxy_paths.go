@@ -1119,8 +1119,8 @@ func BuildProxyPathPlans(paths []model.ProxyPath, steps []model.ProxyPathStep, s
 // BuildProxyPathPlansWithLedger projects the paths while preferring persisted
 // generated-listener ports. Newly allocated ports are recorded on the ledger for
 // the caller to persist once the deployment is accepted.
-func BuildProxyPathPlansWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) ([]model.ProxyPathPlan, error) {
-	plans, _, err := buildProxyPathPlansWithInbounds(paths, steps, servers, inbounds, ledger)
+func BuildProxyPathPlansWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) ([]model.ProxyPathPlan, error) {
+	plans, _, err := buildProxyPathPlansWithInbounds(paths, steps, servers, inbounds, ledger, meshMembersOpt...)
 	return plans, err
 }
 
@@ -1141,8 +1141,8 @@ type proxyPathTopology struct {
 	transparentGroups map[int64]*transparentProxyPathGroup
 }
 
-func buildProxyPathPlansWithInbounds(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) ([]model.ProxyPathPlan, map[int64]model.Inbound, error) {
-	topology, err := buildProxyPathTopology(paths, steps, servers, inbounds, ledger)
+func buildProxyPathPlansWithInbounds(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) ([]model.ProxyPathPlan, map[int64]model.Inbound, error) {
+	topology, err := buildProxyPathTopology(paths, steps, servers, inbounds, ledger, meshMembersOpt...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1247,8 +1247,10 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 					if !sourceOK || !targetServerOK {
 						return nil, fmt.Errorf("代理路径 %s 第 %d 跳无法确定源/目标服务器", path.Name, step.Position)
 					}
-					if _, err := resolveProxyPathStepAddress(sourceServer, targetServer, &plannedInbound, ProxyPathStepAddressFamily(step)); err != nil {
-						return nil, fmt.Errorf("代理路径 %s 第 %d 跳: %w", path.Name, step.Position, err)
+					if InterconnectScopeKey(step) == "" {
+						if _, err := resolveProxyPathStepAddress(sourceServer, targetServer, &plannedInbound, ProxyPathStepAddressFamily(step)); err != nil {
+							return nil, fmt.Errorf("代理路径 %s 第 %d 跳: %w", path.Name, step.Position, err)
+						}
 					}
 				}
 			}
@@ -2207,8 +2209,8 @@ func DerivedPortForwardsFromProxyPaths(paths []model.ProxyPath, steps []model.Pr
 	return DerivedPortForwardsFromProxyPathsWithLedger(paths, steps, servers, inbounds, nil)
 }
 
-func DerivedPortForwardsFromProxyPathsWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) ([]model.PortForward, error) {
-	plans, err := BuildProxyPathPlansWithLedger(paths, steps, servers, inbounds, ledger)
+func DerivedPortForwardsFromProxyPathsWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) ([]model.PortForward, error) {
+	plans, err := BuildProxyPathPlansWithLedger(paths, steps, servers, inbounds, ledger, meshMembersOpt...)
 	if err != nil {
 		return nil, err
 	}
@@ -2236,8 +2238,8 @@ func DerivedTunnelsFromProxyPaths(paths []model.ProxyPath, steps []model.ProxyPa
 	return DerivedTunnelsFromProxyPathsWithLedger(paths, steps, servers, inbounds, nil)
 }
 
-func DerivedTunnelsFromProxyPathsWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger) ([]model.Tunnel, error) {
-	plans, err := BuildProxyPathPlansWithLedger(paths, steps, servers, inbounds, ledger)
+func DerivedTunnelsFromProxyPathsWithLedger(paths []model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, ledger *ProxyPathPortLedger, meshMembersOpt ...[]model.ServerMeshMember) ([]model.Tunnel, error) {
+	plans, err := BuildProxyPathPlansWithLedger(paths, steps, servers, inbounds, ledger, meshMembersOpt...)
 	if err != nil {
 		return nil, err
 	}

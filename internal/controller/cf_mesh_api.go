@@ -11,6 +11,7 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/automation"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -212,13 +213,21 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 	installerReadyByServer := map[int64]bool{}
 	installerStealthByServer := map[int64]bool{}
 	cfMeshReadyByServer := map[int64]bool{}
+	cfMeshLatencyReadyByServer := map[int64]bool{}
 	for _, srv := range data.Servers {
 		if !p.AllowsInt64("server_ids", srv.ID) {
 			continue
 		}
 		installerReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshInstaller)
 		cfMeshReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMesh)
+		cfMeshLatencyReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshLatency)
 		installerStealthByServer[srv.ID] = !installerReadyByServer[srv.ID] && serverSupportsCapability(srv, model.AgentCapabilityStealthActive)
+	}
+	filteredProbes := make([]model.MeshLinkProbe, 0, len(probes))
+	for _, pr := range probes {
+		if p.AllowsInt64("server_ids", pr.SourceServerID) && p.AllowsInt64("server_ids", pr.TargetServerID) {
+			filteredProbes = append(filteredProbes, pr)
+		}
 	}
 	members := make([]model.ServerMeshMember, 0, len(data.ServerMeshMembers))
 	for _, m := range data.ServerMeshMembers {
@@ -227,7 +236,7 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		}
 		m.ReferenceCount = refCounts[m.ServerID]
 		m.InstallerReady = installerReadyByServer[m.ServerID]
-		m.PeerVerificationState = computeServerPeerVerificationState(m.ServerID, m.ActivationState, probes)
+		m.PeerVerificationState = computeServerPeerVerificationState(m.ServerID, m.ActivationState, filteredProbes)
 		if op, ok := activeOpByServer[m.ServerID]; ok {
 			m.ActiveOperationID = op.ID
 			m.ActiveOperationStage = op.Stage
@@ -242,10 +251,11 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 	return map[string]any{
 		"networks":                         networks,
 		"members":                          members,
-		"probes":                           probes,
+		"probes":                           filteredProbes,
 		"server_installer_ready":           installerReadyByServer,
 		"server_installer_skipped_stealth": installerStealthByServer,
 		"server_cf_mesh_ready":             cfMeshReadyByServer,
+		"server_cf_mesh_latency_ready":     cfMeshLatencyReadyByServer,
 	}, nil
 }
 
@@ -381,6 +391,9 @@ func (s *Server) registerInterconnectOperations() {
 		if err != nil || existing == nil {
 			return nil, errors.New("互联网络不存在")
 		}
+		prevAccountID := existing.AccountID
+		prevOrg := existing.Organization
+		prevCIDR := existing.MeshCIDR
 		if strings.TrimSpace(in.Name) != "" {
 			existing.Name = strings.TrimSpace(in.Name)
 		}
@@ -397,18 +410,33 @@ func (s *Server) registerInterconnectOperations() {
 			}
 			existing.MeshCIDR = cidr
 		}
+		accountChanged := existing.AccountID != prevAccountID
 		if in.ManagedScope != nil {
 			prev := existing.ManagedScope
 			next := *in.ManagedScope
-			if next.DeviceProfileID == "" {
-				next.DeviceProfileID = prev.DeviceProfileID
-				next.DeviceProfileName = prev.DeviceProfileName
-			}
-			if next.GatewayRuleID == "" {
-				next.GatewayRuleID = prev.GatewayRuleID
-				next.GatewayRuleName = prev.GatewayRuleName
+			if !accountChanged {
+				if next.DeviceProfileID == "" {
+					next.DeviceProfileID = prev.DeviceProfileID
+					next.DeviceProfileName = prev.DeviceProfileName
+				}
+				if next.GatewayRuleID == "" {
+					next.GatewayRuleID = prev.GatewayRuleID
+					next.GatewayRuleName = prev.GatewayRuleName
+				}
+				next.AdoptedConnectivity = prev.AdoptedConnectivity
+				next.AdoptedGatewayProxy = prev.AdoptedGatewayProxy
 			}
 			existing.ManagedScope = next
+		} else if accountChanged {
+			existing.ManagedScope.DeviceProfileID = ""
+			existing.ManagedScope.DeviceProfileName = ""
+			existing.ManagedScope.GatewayRuleID = ""
+			existing.ManagedScope.GatewayRuleName = ""
+			existing.ManagedScope.AdoptedConnectivity = false
+			existing.ManagedScope.AdoptedGatewayProxy = false
+		}
+		if accountChanged || existing.Organization != prevOrg || existing.MeshCIDR != prevCIDR {
+			existing.Status = model.InterconnectNetworkStatusPending
 		}
 		if strings.TrimSpace(in.APIToken) != "" && strings.TrimSpace(in.APIToken) != "<redacted>" {
 			enc, err := s.encryptInterconnectToken(in.APIToken)
@@ -474,12 +502,33 @@ func (s *Server) registerInterconnectOperations() {
 				return nil, errors.New("仍有服务器属于该互联网络，请先移除服务器 CF Mesh 注册后再删除网络")
 			}
 		}
+		if data, dataErr := s.store.FullRoutingConfigData(ctx); dataErr == nil {
+			for _, step := range data.ProxyPathSteps {
+				if ic, ok := core.ParseStepInterconnect(step.ConfigJSON); ok && ic.NetworkID == in.ID {
+					return nil, errors.New("仍有代理路径连接段引用该互联网络，请先在拓扑中解除引用后再删除")
+				}
+			}
+		}
+		if cleanups, cleanErr := s.store.ListMeshCloudCleanups(ctx, false); cleanErr == nil {
+			for _, c := range cleanups {
+				if c.NetworkID == in.ID && c.Status != "done" {
+					return nil, errors.New("该互联网络仍有待清理的云端 CF Mesh 节点，请先完成清理后再删除网络")
+				}
+			}
+		}
 		return map[string]any{"id": in.ID}, nil
 	})
 	s.automation.Register("interconnect.networks.delete", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
 		var in interconnectIDInput
 		if err := strictAutomationInput(raw, &in); err != nil {
 			return nil, err
+		}
+		if members, err := s.store.ListServerMeshMembers(ctx); err == nil {
+			for _, m := range members {
+				if m.NetworkID == in.ID && m.ActivationState == model.MeshActivationInactive {
+					_ = s.store.DeleteServerMeshMember(ctx, m.ServerID)
+				}
+			}
 		}
 		if err := s.store.DeleteInterconnectNetwork(ctx, in.ID); err != nil {
 			return nil, err
@@ -937,6 +986,10 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 
 	case "servers":
 		if len(parts) == 1 && r.Method == http.MethodGet {
+			if _, ok := s.capabilities.Authorize(p, "servers.mesh.list"); !ok {
+				v2Error(w, r, 403, "capability_denied", "没有读取权限")
+				return
+			}
 			val, err := s.interconnectServersOverview(r.Context(), p)
 			if err != nil {
 				v2HandleError(w, r, err)
@@ -960,6 +1013,10 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(parts) == 2 && r.Method == http.MethodGet {
+				if _, ok := s.capabilities.Authorize(p, "servers.mesh.get"); !ok {
+					v2Error(w, r, 403, "capability_denied", "没有读取权限")
+					return
+				}
 				if !p.AllowsInt64("server_ids", serverID) {
 					v2Error(w, r, 403, "forbidden", "无权查看该服务器")
 					return
@@ -1009,6 +1066,10 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 
 	case "operations":
 		if len(parts) == 1 && r.Method == http.MethodGet {
+			if _, ok := s.capabilities.Authorize(p, "interconnect.operations.list"); !ok {
+				v2Error(w, r, 403, "capability_denied", "没有读取权限")
+				return
+			}
 			serverID, _ := strconv.ParseInt(r.URL.Query().Get("server_id"), 10, 64)
 			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 			raw, _ := json.Marshal(meshOperationsListInput{ServerID: serverID, Limit: limit})
@@ -1021,6 +1082,10 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 2 && r.Method == http.MethodGet {
+			if _, ok := s.capabilities.Authorize(p, "interconnect.operations.list"); !ok {
+				v2Error(w, r, 403, "capability_denied", "没有读取权限")
+				return
+			}
 			op, err := s.store.GetMeshOperation(r.Context(), parts[1])
 			if err != nil {
 				v2HandleError(w, r, err)
@@ -1040,12 +1105,23 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 
 	case "cleanups":
 		if len(parts) == 1 && r.Method == http.MethodGet {
+			if _, ok := s.capabilities.Authorize(p, "interconnect.networks.list"); !ok {
+				v2Error(w, r, 403, "capability_denied", "没有读取权限")
+				return
+			}
 			items, err := s.store.ListMeshCloudCleanups(r.Context(), false)
 			if err != nil {
 				v2HandleError(w, r, err)
 				return
 			}
-			v2Write(w, r, 200, map[string]any{"cleanups": items}, nil)
+			filtered := make([]model.MeshCloudCleanup, 0, len(items))
+			for _, item := range items {
+				if item.ServerID != nil && *item.ServerID > 0 && !p.AllowsInt64("server_ids", *item.ServerID) {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			v2Write(w, r, 200, map[string]any{"cleanups": filtered}, nil)
 			return
 		}
 		if len(parts) == 3 && parts[2] == "retry" && r.Method == http.MethodPost {
@@ -1084,6 +1160,10 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(parts) == 3 && parts[2] == "preflight" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+				if _, ok := s.capabilities.Authorize(p, "proxy_paths.steps.interconnect.preflight"); !ok {
+					v2Error(w, r, 403, "capability_denied", "没有读取权限")
+					return
+				}
 				netID, _ := strconv.ParseInt(r.URL.Query().Get("network_id"), 10, 64)
 				if r.Method == http.MethodPost {
 					var body struct {

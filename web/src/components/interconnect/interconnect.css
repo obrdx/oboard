@@ -391,6 +391,11 @@
   border-color: var(--primary);
 }
 
+.mesh-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .mesh-search-clear {
   position: absolute;
   right: 6px;

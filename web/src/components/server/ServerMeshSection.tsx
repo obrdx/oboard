@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { Activity, AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
+import { serverRegionCode as resolveServerRegionCode } from '../ui/RegionFlag'
 import { Select } from '../ui/select'
+import type { Server } from '../proxy-path/types'
 import {
   meshActivationLabel,
   meshFailureLabel,
@@ -20,16 +22,24 @@ import '../interconnect/interconnect.css'
 
 export function ServerMeshSection({
   serverId,
+  serverRegionCode,
+  servers,
   client,
   notify,
   editable = true,
+  canDiagnose,
 }: {
   serverId: number
+  serverRegionCode?: string
+  servers?: Server[]
   client: any
   notify?: (message: string, tone?: any) => void
   editable?: boolean
+  canDiagnose?: boolean
 }) {
+  const allowDiagnose = canDiagnose ?? editable
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState('')
   const [networks, setNetworks] = useState<InterconnectNetwork[]>([])
   const [member, setMember] = useState<ServerMeshMember | null>(null)
@@ -39,10 +49,11 @@ export function ServerMeshSection({
   const [impactAction, setImpactAction] = useState<'deactivate' | 'remove' | null>(null)
   const [installerReady, setInstallerReady] = useState<boolean>(true)
   const [agentCFMeshReady, setAgentCFMeshReady] = useState<boolean>(true)
-
   const [installerSkippedStealth, setInstallerSkippedStealth] = useState(false)
+
   const [latencyOpen, setLatencyOpen] = useState(false)
   const [peerMembers, setPeerMembers] = useState<ServerMeshMember[]>([])
+  const [peerLatencyReady, setPeerLatencyReady] = useState<Record<number, boolean> | null>(null)
   const [loadingPeers, setLoadingPeers] = useState(false)
   const [latencyPeerID, setLatencyPeerID] = useState<number>(0)
   const [latencyBidirectional, setLatencyBidirectional] = useState(true)
@@ -50,13 +61,49 @@ export function ServerMeshSection({
   const [latencyResult, setLatencyResult] = useState<CFMeshPeerLatencyResult | null>(null)
   const [latencyError, setLatencyError] = useState('')
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
+  const refreshSeqRef = useRef(0)
+  const latencyReqSeqRef = useRef(0)
+
+  const serverRegionByID = useMemo(() => {
+    const map: Record<number, string> = {}
+    if (serverRegionCode) map[serverId] = serverRegionCode
+    if (Array.isArray(servers)) {
+      for (const s of servers) {
+        map[s.id] = resolveServerRegionCode(s)
+      }
+    }
+    return map
+  }, [serverId, serverRegionCode, servers])
+
+  useEffect(() => {
+    refreshSeqRef.current += 1
+    latencyReqSeqRef.current += 1
+    setMember(null)
+    setReferences([])
+    setOperations([])
+    setLoadError('')
+    setImpactAction(null)
+    setInstallerReady(true)
+    setAgentCFMeshReady(true)
+    setInstallerSkippedStealth(false)
+    setLatencyOpen(false)
+    setPeerMembers([])
+    setPeerLatencyReady(null)
+    setLatencyPeerID(0)
+    setLatencyResult(null)
+    setLatencyError('')
+    setTestingLatency(false)
+  }, [serverId])
+
+  const refresh = useCallback(async (silent = false) => {
+    const seq = ++refreshSeqRef.current
+    if (!silent) setLoading(true)
     try {
       const [detail, netRes] = await Promise.all([
         client.requestV2(`/interconnect/servers/${serverId}`),
         client.requestV2('/interconnect/networks'),
       ])
+      if (seq !== refreshSeqRef.current) return
       const nets: InterconnectNetwork[] = Array.isArray(netRes?.networks) ? netRes.networks : []
       setNetworks(nets)
       setMember(detail?.member || null)
@@ -69,21 +116,44 @@ export function ServerMeshSection({
       if (typeof detail?.agent_cf_mesh_ready === 'boolean') {
         setAgentCFMeshReady(detail.agent_cf_mesh_ready)
       }
+      setLoadError('')
       setSelectedNetworkID(prev => {
         if (detail?.member?.network_id) return Number(detail.member.network_id)
         if (prev && nets.some(n => n.id === prev)) return prev
         return nets[0]?.id || 0
       })
-    } catch {
-      // Silently tolerate viewer/restricted calls where interconnect isn't readable
+    } catch (err: any) {
+      if (seq !== refreshSeqRef.current) return
+      const status = Number(err?.status || err?.statusCode || 0)
+      if (status !== 403 && status !== 404 && !silent) {
+        setLoadError(err?.message || '读取 CF Mesh 状态失败')
+      }
     } finally {
-      setLoading(false)
+      if (seq === refreshSeqRef.current && !silent) setLoading(false)
     }
   }, [client, serverId])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  const latestOp = operations[0] || null
+  const isTransitioning = Boolean(
+    member && (
+      member.activation_state === 'activating' ||
+      member.activation_state === 'removing' ||
+      member.activation_state === 'disable_pending'
+    ) ||
+    (latestOp && (latestOp.status === 'running' || latestOp.status === 'waiting')),
+  )
+
+  useEffect(() => {
+    if (!isTransitioning) return
+    const timer = window.setInterval(() => {
+      void refresh(true)
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [isTransitioning, refresh])
 
   const activate = async () => {
     if (!selectedNetworkID) {
@@ -142,11 +212,25 @@ export function ServerMeshSection({
     try {
       const res = await client.requestV2('/interconnect/servers')
       const allMembers: ServerMeshMember[] = Array.isArray(res?.members) ? res.members : []
-      const peers = allMembers.filter(m =>
-        m.server_id !== serverId &&
-        m.activation_state === 'active' &&
-        (!member?.network_id || m.network_id === member.network_id),
-      )
+      let latencyMap: Record<number, boolean> | null = null
+      if (res?.server_cf_mesh_latency_ready && typeof res.server_cf_mesh_latency_ready === 'object') {
+        latencyMap = {}
+        for (const [k, v] of Object.entries(res.server_cf_mesh_latency_ready)) {
+          latencyMap[Number(k)] = Boolean(v)
+        }
+      }
+      setPeerLatencyReady(latencyMap)
+      const peers = allMembers
+        .filter(m =>
+          m.server_id !== serverId &&
+          m.activation_state === 'active' &&
+          (!member?.network_id || m.network_id === member.network_id),
+        )
+        .sort((a, b) => {
+          const aHealthy = Number(Boolean(a.online && !a.report_stale && a.mesh_ip))
+          const bHealthy = Number(Boolean(b.online && !b.report_stale && b.mesh_ip))
+          return bHealthy - aHealthy
+        })
       setPeerMembers(peers)
       setLatencyPeerID(prev => (prev && peers.some(p => p.server_id === prev) ? prev : (peers[0]?.server_id || 0)))
     } catch (err: any) {
@@ -158,11 +242,13 @@ export function ServerMeshSection({
 
   const runPeerLatency = async () => {
     if (!latencyPeerID || testingLatency) return
+    const seq = ++latencyReqSeqRef.current
     setTestingLatency(true)
     setLatencyError('')
     try {
       const raw = await client.requestV2('/interconnect/links/latency', {
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           source_server_id: serverId,
           target_server_id: latencyPeerID,
@@ -170,13 +256,15 @@ export function ServerMeshSection({
           bidirectional: latencyBidirectional,
         }),
       })
+      if (seq !== latencyReqSeqRef.current) return
       setLatencyResult(parseCFMeshPeerLatencyResult(raw))
     } catch (err: any) {
+      if (seq !== latencyReqSeqRef.current) return
       const msg = err?.message || '测试 CF Mesh 对端延迟失败'
       setLatencyError(msg)
       notify?.(msg, 'error')
     } finally {
-      setTestingLatency(false)
+      if (seq === latencyReqSeqRef.current) setTestingLatency(false)
     }
   }
 
@@ -197,12 +285,12 @@ export function ServerMeshSection({
     }
   }
 
-  const latestOp = operations[0] || null
   const active = member && member.activation_state !== 'inactive'
   const failureCode = member?.failure_code || (latestOp?.status === 'failed' ? latestOp.failure_code || '' : '')
   const failedStage = member?.failed_stage || (latestOp?.status === 'failed' ? latestOp.failed_stage || '' : '')
   const failureLabel = meshFailureLabel(failureCode)
   const hasFailure = Boolean(member?.last_error || failureCode || latestOp?.status === 'failed')
+  const peerLabel = meshPeerVerificationLabel(member?.peer_verification_state)
   const isRetryable = member?.activation_state === 'disabled'
     ? true
     : typeof member?.retryable === 'boolean' && (member.failure_code || member.failed_stage)
@@ -214,7 +302,7 @@ export function ServerMeshSection({
   return (
     <div className="setting-group" style={{ marginTop: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Network size={15} aria-hidden="true" />
           <strong>CF Mesh</strong>
           <span className={`status-pill ${member?.activation_state === 'active' ? 'ok' : member?.activation_state === 'error' ? 'danger' : member?.activation_state === 'activating' || member?.activation_state === 'disable_pending' ? 'warning' : ''}`}>
@@ -231,9 +319,9 @@ export function ServerMeshSection({
           {active && member?.route_verified && (
             <span className="status-pill ok">限定路由正常</span>
           )}
-          {active && member?.peer_verification_state && (
-            <span className={`status-pill ${member.peer_verification_state === 'verified' ? 'ok' : member.peer_verification_state === 'failed' ? 'danger' : 'warning'}`}>
-              {meshPeerVerificationLabel(member.peer_verification_state)}
+          {active && peerLabel && (
+            <span className={`status-pill ${member?.peer_verification_state === 'verified' ? 'ok' : member?.peer_verification_state === 'failed' ? 'danger' : 'warning'}`}>
+              {peerLabel}
             </span>
           )}
         </div>
@@ -241,6 +329,13 @@ export function ServerMeshSection({
           <RefreshCw size={12} aria-hidden="true" />刷新
         </button>
       </div>
+
+      {loadError && (
+        <div className="access-note danger" style={{ marginBottom: 8 }}>
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{loadError}</span>
+        </div>
+      )}
 
       {loading && !member ? (
         <p className="muted" style={{ fontSize: 13 }}>正在读取 CF Mesh 状态…</p>
@@ -315,7 +410,7 @@ export function ServerMeshSection({
           )}
 
           {latestOp && (latestOp.status === 'running' || latestOp.status === 'waiting' || latestOp.status === 'failed') && (
-            <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 8, background: 'var(--surface-muted, rgba(127,127,127,0.08))' }}>
+            <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
               <div>
                 <strong>最近操作：</strong>
                 {meshStageLabel(latestOp.status === 'failed' && latestOp.failed_stage ? latestOp.failed_stage : latestOp.stage)}
@@ -333,28 +428,30 @@ export function ServerMeshSection({
             </div>
           )}
 
-          {editable && (
+          {(allowDiagnose || editable) && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="ghost" disabled={busy === 'check'} onClick={() => void checkStatus()}>
-                {busy === 'check' ? '检测中…' : '检测连接'}
-              </button>
-              {member.activation_state === 'active' && member.online && (
+              {allowDiagnose && (
+                <button type="button" className="ghost" disabled={busy === 'check'} onClick={() => void checkStatus()}>
+                  {busy === 'check' ? '检测中…' : '检测连接'}
+                </button>
+              )}
+              {allowDiagnose && ((member.activation_state === 'active' && member.online) || latencyOpen) && (
                 <button type="button" className="ghost" onClick={() => void togglePeerLatency()}>
                   <Activity size={13} aria-hidden="true" style={{ marginRight: 4 }} />
                   {latencyOpen ? '收起延迟测试' : '测试对端延迟'}
                 </button>
               )}
-              {(member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
+              {editable && (member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
                 <button
                   type="button"
-                  disabled={busy === 'retry' || !isRetryable}
-                  title={!isRetryable ? '当前失败原因需先在主机上处理冲突或系统限制后再重试' : undefined}
+                  disabled={busy === 'retry' || !isRetryable || !installerReady}
+                  title={!installerReady ? '安装组件待升级或安全进程未部署组件' : !isRetryable ? '当前失败原因需先在主机上处理冲突或系统限制后再重试' : undefined}
                   onClick={() => void retry()}
                 >
                   {busy === 'retry' ? '重试中…' : member.activation_state === 'disabled' ? '重新激活' : '重试激活'}
                 </button>
               )}
-              {member.activation_state !== 'disabled' && member.activation_state !== 'removing' && (
+              {editable && member.activation_state !== 'disabled' && member.activation_state !== 'removing' && (
                 <button
                   type="button"
                   className="ghost"
@@ -367,14 +464,16 @@ export function ServerMeshSection({
                   停用
                 </button>
               )}
-              <button
-                type="button"
-                className="ghost danger-text"
-                disabled={Boolean(busy)}
-                onClick={() => setImpactAction('remove')}
-              >
-                移除注册
-              </button>
+              {editable && (
+                <button
+                  type="button"
+                  className="ghost danger-text"
+                  disabled={Boolean(busy)}
+                  onClick={() => setImpactAction('remove')}
+                >
+                  移除注册
+                </button>
+              )}
             </div>
           )}
 
@@ -386,7 +485,11 @@ export function ServerMeshSection({
                   <Select
                     aria-label="选择 CF Mesh 对端节点"
                     value={latencyPeerID}
-                    onChange={e => setLatencyPeerID(Number(e.target.value))}
+                    onChange={e => {
+                      setLatencyPeerID(Number(e.target.value))
+                      setLatencyResult(null)
+                      setLatencyError('')
+                    }}
                     disabled={loadingPeers || testingLatency || peerMembers.length === 0}
                   >
                     {loadingPeers ? (
@@ -396,7 +499,10 @@ export function ServerMeshSection({
                     ) : (
                       peerMembers.map(p => (
                         <option key={p.server_id} value={p.server_id}>
-                          {(p.server_name || `服务器 #${p.server_id}`)}{p.mesh_ip ? ` (${p.mesh_ip})` : ''}{p.online ? '' : ' [离线]'}
+                          {(p.server_name || `服务器 #${p.server_id}`)}
+                          {p.mesh_ip ? ` (${p.mesh_ip})` : ''}
+                          {!p.online || p.report_stale ? ' [离线]' : ''}
+                          {peerLatencyReady && peerLatencyReady[p.server_id] === false ? ' [Agent 需升级]' : ''}
                         </option>
                       ))
                     )}
@@ -427,8 +533,18 @@ export function ServerMeshSection({
               )}
               {latencyResult && (
                 <div className="mesh-latency-results">
-                  <MeshLatencyLegCard leg={latencyResult.forward} />
-                  {latencyResult.reverse && <MeshLatencyLegCard leg={latencyResult.reverse} />}
+                  <MeshLatencyLegCard
+                    leg={latencyResult.forward}
+                    sourceRegionCode={serverRegionByID[latencyResult.forward.source_server_id]}
+                    targetRegionCode={serverRegionByID[latencyResult.forward.target_server_id]}
+                  />
+                  {latencyResult.reverse && (
+                    <MeshLatencyLegCard
+                      leg={latencyResult.reverse}
+                      sourceRegionCode={serverRegionByID[latencyResult.reverse.source_server_id]}
+                      targetRegionCode={serverRegionByID[latencyResult.reverse.target_server_id]}
+                    />
+                  )}
                 </div>
               )}
             </div>

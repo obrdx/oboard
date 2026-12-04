@@ -7379,6 +7379,8 @@ func agentTaskClaimPrioritySQL() string {
 		when '` + model.AgentTaskTypeIssueCertificateHTTP + `' then 5
 		when '` + model.AgentTaskTypeUpdateAgent + `' then 6
 		when '` + model.AgentTaskTypeUninstallAgent + `' then 7
+		when '` + model.AgentTaskTypeProbeMeshLink + `' then 7
+		when '` + model.AgentTaskTypeCFMeshManage + `' then 7
 		when '` + model.AgentTaskTypeDetectMTU + `' then 8
 		when '` + model.AgentTaskTypeBenchmarkDNS + `' then 9
 		when '` + model.AgentTaskTypeProbeExternalEgress + `' then 10

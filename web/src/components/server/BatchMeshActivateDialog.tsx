@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ArrowLeftRight, CheckCircle2, Network, Search, X, XCircle } from 'lucide-react'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
@@ -33,34 +33,47 @@ type StatusFilter = 'all' | 'eligible' | 'active' | 'pending_upgrade' | 'error' 
 function activationTone(state?: string): string {
   if (state === 'active') return 'ok'
   if (state === 'error') return 'danger'
-  if (state === 'activating' || state === 'disable_pending') return 'warning'
+  if (state === 'activating' || state === 'disable_pending' || state === 'removing') return 'warning'
   return ''
+}
+
+function normalizeBoolMap(raw: any): Record<number, boolean> | null {
+  if (!raw || typeof raw !== 'object') return null
+  const out: Record<number, boolean> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    out[Number(k)] = Boolean(v)
+  }
+  return out
 }
 
 export function BatchMeshActivateDialog({
   servers,
   client,
   notify,
+  canManage = true,
   onClose,
   onDone,
 }: {
   servers: Server[]
   client: any
   notify: (message: string, tone?: any) => void
+  canManage?: boolean
   onClose: () => void
   onDone?: () => void
 }) {
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState<DialogTab>('activate')
+  const [activeTab, setActiveTab] = useState<DialogTab>(canManage ? 'activate' : 'latency')
   const [networks, setNetworks] = useState<InterconnectNetwork[]>([])
   const [members, setMembers] = useState<Record<number, ServerMeshMember>>({})
   const [installerReadyByServer, setInstallerReadyByServer] = useState<Record<number, boolean> | null>(null)
+  const [cfMeshReadyByServer, setCFMeshReadyByServer] = useState<Record<number, boolean> | null>(null)
+  const [latencyReadyByServer, setLatencyReadyByServer] = useState<Record<number, boolean> | null>(null)
   const [installerSkippedStealth, setInstallerSkippedStealth] = useState<Record<number, boolean>>({})
   const [networkID, setNetworkID] = useState<number>(0)
   const [selected, setSelected] = useState<Record<number, boolean>>({})
   const [submitting, setSubmitting] = useState(false)
   const [results, setResults] = useState<BatchItemResult[] | null>(null)
-  const [retryingID, setRetryingID] = useState<number>(0)
+  const [retryingIDs, setRetryingIDs] = useState<Record<number, boolean>>({})
   const [retryingFailedBatch, setRetryingFailedBatch] = useState(false)
 
   // Search & filter state for server selection
@@ -77,41 +90,76 @@ export function BatchMeshActivateDialog({
   const [latencyResult, setLatencyResult] = useState<CFMeshPeerLatencyResult | null>(null)
   const [latencyError, setLatencyError] = useState<string>('')
 
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    void (async () => {
-      try {
-        const res = await client.requestV2('/interconnect/servers')
-        if (!active) return
-        const nets: InterconnectNetwork[] = Array.isArray(res?.networks) ? res.networks : []
-        const memList: ServerMeshMember[] = Array.isArray(res?.members) ? res.members : []
-        const map: Record<number, ServerMeshMember> = {}
-        for (const m of memList) map[m.server_id] = m
-        setNetworks(nets)
-        setMembers(map)
-        if (res?.server_installer_ready && typeof res.server_installer_ready === 'object') {
-          const readyMap: Record<number, boolean> = {}
-          for (const [k, v] of Object.entries(res.server_installer_ready)) {
-            readyMap[Number(k)] = Boolean(v)
-          }
-          setInstallerReadyByServer(readyMap)
-        } else {
-          setInstallerReadyByServer(null)
-        }
-        setInstallerSkippedStealth(res?.server_installer_skipped_stealth || {})
-        setNetworkID(nets[0]?.id || 0)
-      } catch (err: any) {
-        if (active) notify(err?.message || '读取互联网络信息失败', 'error')
-      } finally {
-        if (active) setLoading(false)
+  const overviewSeqRef = useRef(0)
+  const latencyReqSeqRef = useRef(0)
+
+  const refreshOverview = useCallback(async (initial = false) => {
+    const seq = ++overviewSeqRef.current
+    if (initial) setLoading(true)
+    try {
+      const res = await client.requestV2('/interconnect/servers')
+      if (seq !== overviewSeqRef.current) return
+      const nets: InterconnectNetwork[] = Array.isArray(res?.networks) ? res.networks : []
+      const memList: ServerMeshMember[] = Array.isArray(res?.members) ? res.members : []
+      const map: Record<number, ServerMeshMember> = {}
+      for (const m of memList) map[m.server_id] = m
+      setNetworks(nets)
+      setMembers(map)
+      setInstallerReadyByServer(normalizeBoolMap(res?.server_installer_ready))
+      setCFMeshReadyByServer(normalizeBoolMap(res?.server_cf_mesh_ready))
+      setLatencyReadyByServer(normalizeBoolMap(res?.server_cf_mesh_latency_ready))
+      setInstallerSkippedStealth(normalizeBoolMap(res?.server_installer_skipped_stealth) || {})
+      setNetworkID(prev => (prev && nets.some(n => n.id === prev) ? prev : (nets[0]?.id || 0)))
+    } catch (err: any) {
+      if (seq === overviewSeqRef.current && initial) {
+        notify(err?.message || '读取互联网络信息失败', 'error')
       }
-    })()
-    return () => { active = false }
+    } finally {
+      if (seq === overviewSeqRef.current && initial) setLoading(false)
+    }
   }, [client, notify])
 
+  useEffect(() => {
+    void refreshOverview(true)
+    return () => {
+      overviewSeqRef.current += 1
+      latencyReqSeqRef.current += 1
+    }
+  }, [refreshOverview])
+
+  const isMemberInOtherNetwork = (serverID: number) => {
+    const m = members[serverID]
+    return Boolean(
+      m &&
+      networkID > 0 &&
+      m.network_id > 0 &&
+      m.network_id !== networkID &&
+      m.activation_state !== 'inactive',
+    )
+  }
+
+  const isActiveInCurrentNetwork = (serverID: number) => {
+    const m = members[serverID]
+    if (m?.activation_state !== 'active') return false
+    if (networkID > 0 && m.network_id && m.network_id !== networkID) return false
+    return true
+  }
+
+  const isInProgressState = (serverID: number) => {
+    const st = members[serverID]?.activation_state
+    return st === 'activating' || st === 'removing' || st === 'disable_pending'
+  }
+
   const isInstallerPending = (serverID: number) =>
-    installerReadyByServer !== null && installerReadyByServer[serverID] === false && members[serverID]?.activation_state !== 'active'
+    installerReadyByServer !== null &&
+    installerReadyByServer[serverID] !== true &&
+    members[serverID]?.activation_state !== 'active'
+
+  const isServerEligible = (serverID: number) =>
+    !isActiveInCurrentNetwork(serverID) &&
+    !isMemberInOtherNetwork(serverID) &&
+    !isInProgressState(serverID) &&
+    !isInstallerPending(serverID)
 
   const serverByID = useMemo(() => {
     const map: Record<number, Server> = {}
@@ -139,6 +187,12 @@ export function BatchMeshActivateDialog({
     return items
   }, [servers])
 
+  useEffect(() => {
+    if (regionFilter !== 'all' && !regionOptions.some(opt => opt.code === regionFilter)) {
+      setRegionFilter('all')
+    }
+  }, [regionFilter, regionOptions])
+
   const statusCounts = useMemo(() => {
     let eligible = 0
     let activeCount = 0
@@ -147,11 +201,9 @@ export function BatchMeshActivateDialog({
     let offlineCount = 0
     for (const s of servers) {
       const m = members[s.id]
-      const isActive = m?.activation_state === 'active'
-      const pending = isInstallerPending(s.id)
-      if (isActive) activeCount++
-      if (pending) pendingUpgrade++
-      if (!isActive && !pending) eligible++
+      if (isActiveInCurrentNetwork(s.id)) activeCount++
+      if (isInstallerPending(s.id)) pendingUpgrade++
+      if (isServerEligible(s.id)) eligible++
       if (m?.activation_state === 'error') errorCount++
       if (s.status !== 'online') offlineCount++
     }
@@ -163,18 +215,16 @@ export function BatchMeshActivateDialog({
       error: errorCount,
       offline: offlineCount,
     }
-  }, [servers, members, installerReadyByServer])
+  }, [servers, members, installerReadyByServer, networkID])
 
   const filteredServers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return servers.filter(s => {
       const m = members[s.id]
-      const isActive = m?.activation_state === 'active'
-      const pending = isInstallerPending(s.id)
 
-      if (statusFilter === 'eligible' && (isActive || pending)) return false
-      if (statusFilter === 'active' && !isActive) return false
-      if (statusFilter === 'pending_upgrade' && !pending) return false
+      if (statusFilter === 'eligible' && !isServerEligible(s.id)) return false
+      if (statusFilter === 'active' && !isActiveInCurrentNetwork(s.id)) return false
+      if (statusFilter === 'pending_upgrade' && !isInstallerPending(s.id)) return false
       if (statusFilter === 'error' && m?.activation_state !== 'error') return false
       if (statusFilter === 'offline' && s.status === 'online') return false
 
@@ -194,22 +244,32 @@ export function BatchMeshActivateDialog({
           code ? regionLabel(code) : '',
           s.entry_address,
           s.public_ipv4,
+          s.public_ipv6,
           m?.mesh_ip,
+          m?.mesh_ipv6,
+          m?.cf_node_name,
         ]
         if (!haystacks.some(v => v && v.toLowerCase().includes(q))) return false
       }
       return true
     })
-  }, [servers, members, installerReadyByServer, statusFilter, regionFilter, searchQuery])
+  }, [servers, members, installerReadyByServer, networkID, statusFilter, regionFilter, searchQuery])
 
   const activeMeshServers = useMemo(() => {
-    return servers.filter(s => {
-      const m = members[s.id]
-      if (m?.activation_state !== 'active') return false
-      if (networkID > 0 && m.network_id && m.network_id !== networkID) return false
-      return true
-    })
-  }, [servers, members, networkID])
+    return servers
+      .filter(s => isActiveInCurrentNetwork(s.id))
+      .sort((a, b) => {
+        const score = (s: Server) => {
+          const m = members[s.id]
+          let v = 0
+          if (s.status === 'online') v += 4
+          if (m?.online && !m.report_stale && m.mesh_ip) v += 4
+          if (latencyReadyByServer === null || latencyReadyByServer[s.id] === true) v += 2
+          return v
+        }
+        return score(b) - score(a)
+      })
+  }, [servers, members, networkID, latencyReadyByServer])
 
   useEffect(() => {
     if (activeMeshServers.length === 0) {
@@ -218,19 +278,21 @@ export function BatchMeshActivateDialog({
       return
     }
     const ids = new Set(activeMeshServers.map(s => s.id))
-    let nextSrc = ids.has(latencySourceID) ? latencySourceID : activeMeshServers[0].id
-    let nextDst = ids.has(latencyTargetID) && latencyTargetID !== nextSrc
+    const nextSrc = ids.has(latencySourceID) ? latencySourceID : activeMeshServers[0].id
+    const nextDst = ids.has(latencyTargetID) && latencyTargetID !== nextSrc
       ? latencyTargetID
       : (activeMeshServers.find(s => s.id !== nextSrc)?.id || 0)
     if (nextSrc !== latencySourceID) setLatencySourceID(nextSrc)
     if (nextDst !== latencyTargetID) setLatencyTargetID(nextDst)
   }, [activeMeshServers, latencySourceID, latencyTargetID])
 
-  const visibleEligibleServers = filteredServers.filter(s => members[s.id]?.activation_state !== 'active' && !isInstallerPending(s.id))
+  const visibleEligibleServers = filteredServers.filter(s => isServerEligible(s.id))
   const allVisibleEligibleSelected = visibleEligibleServers.length > 0 && visibleEligibleServers.every(s => selected[s.id])
-  const selectedIDs = servers.filter(s => selected[s.id]).map(s => s.id)
+  const selectedIDs = servers.filter(s => selected[s.id] && isServerEligible(s.id)).map(s => s.id)
   const isFiltered = searchQuery.trim() !== '' || statusFilter !== 'all' || regionFilter !== 'all'
-  const close = () => { if (!submitting && !testingLatency) onClose() }
+  const anyRetrying = Object.values(retryingIDs).some(Boolean)
+  const isBusy = submitting || retryingFailedBatch || anyRetrying || testingLatency
+  const close = () => { if (!isBusy) onClose() }
 
   const toggleAllEligible = () => {
     setSelected(prev => {
@@ -259,9 +321,14 @@ export function BatchMeshActivateDialog({
         body: JSON.stringify({ network_id: networkID, server_ids: selectedIDs }),
       })
       const res = unwrapInterconnectOperation(raw)
-      const items: BatchItemResult[] = Array.isArray(res?.results) ? res.results : []
+      if (!res || !Array.isArray(res.results)) {
+        throw new Error('批量激活返回结果格式异常，请刷新后核对服务器状态')
+      }
+      const items: BatchItemResult[] = res.results
       setResults(items)
-      notify(`已提交 ${res?.succeeded || 0} 台激活，失败 ${res?.failed || 0} 台`, res?.failed ? 'warning' : 'success')
+      const skippedPart = res.skipped ? `，跳过 ${res.skipped} 台` : ''
+      notify(`已提交 ${res.succeeded || 0} 台激活，失败 ${res.failed || 0} 台${skippedPart}`, res.failed ? 'warning' : 'success')
+      void refreshOverview(false)
       onDone?.()
     } catch (err: any) {
       notify(err?.message || '批量激活失败', 'error')
@@ -271,20 +338,41 @@ export function BatchMeshActivateDialog({
   }
 
   const retryOne = async (serverID: number) => {
-    setRetryingID(serverID)
+    if (!networkID || retryingIDs[serverID] || retryingFailedBatch) return
+    setRetryingIDs(prev => ({ ...prev, [serverID]: true }))
     try {
-      const raw = await client.requestV2(`/interconnect/servers/${serverID}/retry`, {
+      const raw = await client.requestV2('/interconnect/servers/batch-activate', {
         method: 'POST',
-        body: '{}',
+        body: JSON.stringify({
+          network_id: networkID,
+          server_ids: [serverID],
+          retry_failed_only: true,
+        }),
       })
       const res = unwrapInterconnectOperation(raw)
-      setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { server_id: serverID, ok: true, operation_id: res?.operation?.id } : item) : prev)
-      notify(`服务器 ${serverByID[serverID]?.name || serverID} 已重新发起激活`, 'success')
+      const updatedItem: BatchItemResult | undefined = Array.isArray(res?.results)
+        ? res.results.find((it: BatchItemResult) => it.server_id === serverID) || res.results[0]
+        : undefined
+      if (updatedItem) {
+        setResults(prev => prev ? prev.map(item => item.server_id === serverID ? updatedItem : item) : prev)
+        if (updatedItem.ok) {
+          notify(`服务器 ${serverByID[serverID]?.name || serverID} 已重新发起激活`, 'success')
+        } else {
+          notify(updatedItem.error || '重试失败', 'error')
+        }
+      } else {
+        throw new Error('重试返回结果格式异常')
+      }
+      void refreshOverview(false)
       onDone?.()
     } catch (err: any) {
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { ...item, ok: false, error: err?.message || '重试失败' } : item) : prev)
     } finally {
-      setRetryingID(0)
+      setRetryingIDs(prev => {
+        const next = { ...prev }
+        delete next[serverID]
+        return next
+      })
     }
   }
 
@@ -305,10 +393,14 @@ export function BatchMeshActivateDialog({
         }),
       })
       const res = unwrapInterconnectOperation(raw)
-      const updatedItems: BatchItemResult[] = Array.isArray(res?.results) ? res.results : []
+      if (!res || !Array.isArray(res.results)) {
+        throw new Error('重试失败节点返回格式异常')
+      }
+      const updatedItems: BatchItemResult[] = res.results
       const byID = new Map(updatedItems.map(item => [item.server_id, item]))
       setResults(prev => prev ? prev.map(item => byID.get(item.server_id) || item) : updatedItems)
-      notify(`已仅重试 ${retryableFailedIDs.length} 台失败节点：成功 ${res?.succeeded || 0} 台，失败 ${res?.failed || 0} 台`, res?.failed ? 'warning' : 'success')
+      notify(`已仅重试 ${retryableFailedIDs.length} 台失败节点：成功 ${res.succeeded || 0} 台，失败 ${res.failed || 0} 台`, res.failed ? 'warning' : 'success')
+      void refreshOverview(false)
       onDone?.()
     } catch (err: any) {
       notify(err?.message || '重试失败节点失败', 'error')
@@ -320,15 +412,19 @@ export function BatchMeshActivateDialog({
   const swapLatencyEndpoints = () => {
     setLatencySourceID(latencyTargetID)
     setLatencyTargetID(latencySourceID)
+    setLatencyResult(null)
+    setLatencyError('')
   }
 
   const runLatencyTest = async () => {
     if (!latencySourceID || !latencyTargetID || latencySourceID === latencyTargetID || testingLatency) return
+    const seq = ++latencyReqSeqRef.current
     setTestingLatency(true)
     setLatencyError('')
     try {
       const raw = await client.requestV2('/interconnect/links/latency', {
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           source_server_id: latencySourceID,
           target_server_id: latencyTargetID,
@@ -336,13 +432,15 @@ export function BatchMeshActivateDialog({
           bidirectional: latencyBidirectional,
         }),
       })
+      if (seq !== latencyReqSeqRef.current) return
       setLatencyResult(parseCFMeshPeerLatencyResult(raw))
     } catch (err: any) {
+      if (seq !== latencyReqSeqRef.current) return
       const msg = err?.message || '测试 CF Mesh 节点延迟失败'
       setLatencyError(msg)
       notify(msg, 'error')
     } finally {
-      setTestingLatency(false)
+      if (seq === latencyReqSeqRef.current) setTestingLatency(false)
     }
   }
 
@@ -358,9 +456,57 @@ export function BatchMeshActivateDialog({
   const formatServerOption = (s: Server) => {
     const code = serverRegionCode(s)
     const flag = code ? `${regionFlagEmoji(code)} ` : ''
-    const ip = members[s.id]?.mesh_ip ? ` (${members[s.id].mesh_ip})` : ''
-    const offline = s.status !== 'online' ? ' [离线]' : ''
-    return `${flag}${s.name}${ip}${offline}`
+    const m = members[s.id]
+    const ip = m?.mesh_ip ? ` (${m.mesh_ip})` : ''
+    const hints: string[] = []
+    if (s.status !== 'online') hints.push('离线')
+    else if (!m?.online || m.report_stale || !m.mesh_ip) hints.push('Mesh 未连接')
+    if (latencyReadyByServer && latencyReadyByServer[s.id] === false) hints.push('Agent 需升级')
+    const suffix = hints.length > 0 ? ` [${hints.join(' · ')}]` : ''
+    return `${flag}${s.name}${ip}${suffix}`
+  }
+
+  const rowStatusMeta = (s: Server): { label: string; tone: string; tooltip?: string } => {
+    const m = members[s.id]
+    if (isMemberInOtherNetwork(s.id)) {
+      return {
+        label: '已加入其他网络',
+        tone: 'warning',
+        tooltip: `当前已归属互联网络 ${m?.network_name || `#${m?.network_id}`}，第一版不支持同机多网络注册`,
+      }
+    }
+    if (isInstallerPending(s.id)) {
+      if (installerSkippedStealth[s.id]) {
+        return {
+          label: '安全进程未部署组件',
+          tone: 'warning',
+          tooltip: '安全进程模式不会自动部署 CF Mesh 安装服务',
+        }
+      }
+      if (cfMeshReadyByServer !== null && cfMeshReadyByServer[s.id] === false) {
+        return {
+          label: 'Agent 待升级',
+          tone: 'warning',
+          tooltip: '当前 Agent 版本过旧，请先升级 Agent',
+        }
+      }
+      return {
+        label: '安装组件待升级',
+        tone: 'warning',
+        tooltip: '请先升级 Agent 以部署 oboard-cf-mesh-installer 安装服务',
+      }
+    }
+    if (isInProgressState(s.id)) {
+      return {
+        label: meshActivationLabel(m?.activation_state),
+        tone: 'warning',
+        tooltip: '该服务器已有进行中的 CF Mesh 操作，请等待完成',
+      }
+    }
+    return {
+      label: meshActivationLabel(m?.activation_state),
+      tone: activationTone(m?.activation_state),
+    }
   }
 
   return (
@@ -386,7 +532,7 @@ export function BatchMeshActivateDialog({
           type="button"
           className="ghost dialog-close icon-button"
           onClick={close}
-          disabled={submitting || testingLatency}
+          disabled={isBusy}
           aria-label="关闭"
           title="关闭"
         >
@@ -395,33 +541,38 @@ export function BatchMeshActivateDialog({
       </header>
 
       <div className="dialog-body mesh-dialog-body">
-        <div className="mesh-dialog-tabs" role="tablist" aria-label="CF Mesh 操作模式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'activate'}
-            className={`mesh-dialog-tab${activeTab === 'activate' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('activate')}
-            disabled={submitting}
-          >
-            <Network size={14} aria-hidden="true" />
-            <span>批量激活</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'latency'}
-            className={`mesh-dialog-tab${activeTab === 'latency' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('latency')}
-            disabled={submitting}
-          >
-            <Activity size={14} aria-hidden="true" />
-            <span>节点延迟测试</span>
-            {activeMeshServers.length > 0 && (
-              <span className="mesh-dialog-tab-count">{activeMeshServers.length}</span>
-            )}
-          </button>
-        </div>
+        {canManage && (
+          <div className="mesh-dialog-tabs" role="tablist" aria-label="CF Mesh 操作模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'activate'}
+              className={`mesh-dialog-tab${activeTab === 'activate' ? ' is-active' : ''}`}
+              onClick={() => setActiveTab('activate')}
+              disabled={isBusy}
+            >
+              <Network size={14} aria-hidden="true" />
+              <span>批量激活</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'latency'}
+              className={`mesh-dialog-tab${activeTab === 'latency' ? ' is-active' : ''}`}
+              onClick={() => {
+                setActiveTab('latency')
+                void refreshOverview(false)
+              }}
+              disabled={isBusy}
+            >
+              <Activity size={14} aria-hidden="true" />
+              <span>节点延迟测试</span>
+              {activeMeshServers.length > 0 && (
+                <span className="mesh-dialog-tab-count">{activeMeshServers.length}</span>
+              )}
+            </button>
+          </div>
+        )}
 
         <FormField label="目标互联网络" full>
           <Select
@@ -430,10 +581,11 @@ export function BatchMeshActivateDialog({
             value={networkID}
             onChange={e => {
               setNetworkID(Number(e.target.value))
+              setSelected({})
               setLatencyResult(null)
               setLatencyError('')
             }}
-            disabled={submitting || testingLatency || loading || networks.length === 0}
+            disabled={isBusy || loading || networks.length === 0 || (activeTab === 'activate' && results !== null)}
           >
             {loading && networks.length === 0 ? (
               <option value={0}>正在加载互联网络…</option>
@@ -518,7 +670,9 @@ export function BatchMeshActivateDialog({
                   onClick={toggleAllEligible}
                   disabled={submitting || visibleEligibleServers.length === 0}
                 >
-                  {allVisibleEligibleSelected ? '取消全选' : '全选未激活服务器'}
+                  {isFiltered
+                    ? (allVisibleEligibleSelected ? '取消当前全选' : '全选当前可激活')
+                    : (allVisibleEligibleSelected ? '取消全选' : '全选未激活服务器')}
                 </button>
               </div>
 
@@ -535,15 +689,15 @@ export function BatchMeshActivateDialog({
                 ) : (
                   filteredServers.map(s => {
                     const m = members[s.id]
-                    const isActive = m?.activation_state === 'active'
-                    const pendingInstaller = isInstallerPending(s.id)
-                    const isDisabled = isActive || pendingInstaller
-                    const isSelected = Boolean(selected[s.id])
-                    const tone = pendingInstaller ? 'warning' : activationTone(m?.activation_state)
+                    const eligible = isServerEligible(s.id)
+                    const isDisabled = !eligible
+                    const isSelected = Boolean(selected[s.id]) && eligible
+                    const statusMeta = rowStatusMeta(s)
                     const regionCode = serverRegionCode(s)
                     return (
                       <label
                         key={s.id}
+                        title={statusMeta.tooltip}
                         className={`mesh-server-row${isSelected ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}`}
                       >
                         <span className="mesh-server-main">
@@ -561,8 +715,8 @@ export function BatchMeshActivateDialog({
                           </span>
                           {m?.mesh_ip && <code className="mesh-server-ip">{m.mesh_ip}</code>}
                         </span>
-                        <span className={`status-pill${tone ? ` ${tone}` : ''}`}>
-                          {pendingInstaller ? (installerSkippedStealth[s.id] ? '安全进程未部署组件' : '安装组件待升级') : meshActivationLabel(m?.activation_state)}
+                        <span className={`status-pill${statusMeta.tone ? ` ${statusMeta.tone}` : ''}`}>
+                          {statusMeta.label}
                         </span>
                       </label>
                     )
@@ -595,11 +749,11 @@ export function BatchMeshActivateDialog({
                     <button
                       type="button"
                       className="ghost"
-                      disabled={retryingID === item.server_id || retryingFailedBatch || item.retryable === false}
+                      disabled={Boolean(retryingIDs[item.server_id]) || retryingFailedBatch || item.retryable === false}
                       title={item.retryable === false ? '该失败需先人工处理后再试' : undefined}
                       onClick={() => void retryOne(item.server_id)}
                     >
-                      {retryingID === item.server_id ? '重试中…' : item.retryable === false ? '需人工处理' : '重试'}
+                      {retryingIDs[item.server_id] ? '重试中…' : item.retryable === false ? '需人工处理' : '重试'}
                     </button>
                   )}
                 </div>
@@ -627,6 +781,8 @@ export function BatchMeshActivateDialog({
                       onChange={e => {
                         const next = Number(e.target.value)
                         setLatencySourceID(next)
+                        setLatencyResult(null)
+                        setLatencyError('')
                         if (next === latencyTargetID) {
                           const alt = activeMeshServers.find(s => s.id !== next)
                           if (alt) setLatencyTargetID(alt.id)
@@ -663,6 +819,8 @@ export function BatchMeshActivateDialog({
                       onChange={e => {
                         const next = Number(e.target.value)
                         setLatencyTargetID(next)
+                        setLatencyResult(null)
+                        setLatencyError('')
                         if (next === latencySourceID) {
                           const alt = activeMeshServers.find(s => s.id !== next)
                           if (alt) setLatencySourceID(alt.id)
@@ -734,7 +892,7 @@ export function BatchMeshActivateDialog({
       </div>
 
       <footer className="dialog-actions">
-        <button type="button" className="ghost" onClick={close} disabled={submitting || retryingFailedBatch || testingLatency}>关闭</button>
+        <button type="button" className="ghost" onClick={close} disabled={isBusy}>关闭</button>
         {activeTab === 'latency' ? (
           <button
             type="button"
@@ -751,15 +909,31 @@ export function BatchMeshActivateDialog({
           >
             {submitting ? '提交中…' : `开始激活（${selectedIDs.length} 台）`}
           </button>
-        ) : retryableFailedIDs.length > 0 ? (
-          <button
-            type="button"
-            disabled={retryingFailedBatch || retryingID !== 0}
-            onClick={() => void retryFailedOnly()}
-          >
-            {retryingFailedBatch ? '正在重试失败节点…' : `仅重试失败节点（${retryableFailedIDs.length} 台）`}
-          </button>
-        ) : null}
+        ) : (
+          <>
+            <button
+              type="button"
+              className="ghost"
+              disabled={isBusy}
+              onClick={() => {
+                setResults(null)
+                setSelected({})
+                void refreshOverview(false)
+              }}
+            >
+              返回列表
+            </button>
+            {retryableFailedIDs.length > 0 && (
+              <button
+                type="button"
+                disabled={retryingFailedBatch || anyRetrying}
+                onClick={() => void retryFailedOnly()}
+              >
+                {retryingFailedBatch ? '正在重试失败节点…' : `仅重试失败节点（${retryableFailedIDs.length} 台）`}
+              </button>
+            )}
+          </>
+        )}
       </footer>
     </MotionDialogPanel>
   )

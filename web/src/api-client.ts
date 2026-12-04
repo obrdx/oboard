@@ -104,21 +104,22 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
       if (mutation) observe(path, { ...data, mutation_pending: false }, method)
       return data
     }
-    async function requestV2<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+    async function requestV2<T = any>(path: string, init: RequestInit & { readOnly?: boolean } = {}): Promise<T> {
       assertCurrentSession()
-      const method = String(init.method || 'GET').toUpperCase()
-      const mutation = method !== 'GET' && method !== 'HEAD'
+      const { readOnly, ...fetchInit } = init
+      const method = String(fetchInit.method || 'GET').toUpperCase()
+      const mutation = !readOnly && method !== 'GET' && method !== 'HEAD'
       if (mutation) observe(path, { mutation_pending: true }, method)
       let res: Response
       try {
         res = await send(appPath('/api/v1' + path), mutation, () => ({
-          ...init,
+          ...fetchInit,
           credentials: 'same-origin',
           headers: {
             'content-type': 'application/json',
             ...authHeaders,
             ...csrfHeaders(),
-            ...(init.headers || {})
+            ...(fetchInit.headers || {})
           }
         }))
       } catch (error) {

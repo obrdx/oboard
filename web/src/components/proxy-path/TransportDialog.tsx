@@ -301,6 +301,11 @@ export function TransportDialog({
             </button>
           })}
         </div>
+        {existing.interconnect && mode !== 'singbox' && (
+          <div className="access-note warning" style={{ marginTop: 4, fontSize: 12 }}>
+            当前连接段已启用 CF Mesh，切换为非 sing-box 出站链并保存后将自动取消该连接段的 CF Mesh 互联。
+          </div>
+        )}
 
         {!target.importedOnly && targetOptions.length > 0 && <div className="transport-target-groups">
           <TargetGroup title="系统生成入口" options={generatedOptions} selected={selectedTarget} onChoose={chooseTarget} />

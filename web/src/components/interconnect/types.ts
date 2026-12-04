@@ -166,19 +166,36 @@ export function unwrapInterconnectOperation<T = any>(res: any): T | undefined {
   return res as T | undefined
 }
 
+function isValidPeerLatencyLeg(leg: any): leg is CFMeshPeerLatencyLeg {
+  return Boolean(
+    leg &&
+    typeof leg === 'object' &&
+    typeof leg.source_server_id === 'number' &&
+    typeof leg.target_server_id === 'number' &&
+    typeof leg.ok === 'boolean',
+  )
+}
+
 export function parseCFMeshPeerLatencyResult(res: any): CFMeshPeerLatencyResult {
   const payload = unwrapInterconnectOperation<Partial<CFMeshPeerLatencyResult>>(res)
-  if (
-    !payload ||
-    typeof payload !== 'object' ||
-    !payload.forward ||
-    typeof payload.forward !== 'object' ||
-    typeof payload.forward.source_server_id !== 'number' ||
-    typeof payload.forward.target_server_id !== 'number'
-  ) {
+  if (!payload || typeof payload !== 'object' || !isValidPeerLatencyLeg(payload.forward)) {
     throw new Error('延迟测试结果格式异常，请稍后重试')
   }
-  return payload as CFMeshPeerLatencyResult
+  if (payload.reverse != null && !isValidPeerLatencyLeg(payload.reverse)) {
+    throw new Error('延迟测试反向结果格式异常，请稍后重试')
+  }
+  const normalizeLeg = (leg: CFMeshPeerLatencyLeg): CFMeshPeerLatencyLeg => ({
+    ...leg,
+    loss_rate: typeof leg.loss_rate === 'number' && Number.isFinite(leg.loss_rate) ? leg.loss_rate : (leg.ok ? 0 : 100),
+    sample_count: typeof leg.sample_count === 'number' ? leg.sample_count : 0,
+    success_count: typeof leg.success_count === 'number' ? leg.success_count : 0,
+  })
+  return {
+    network_id: Number(payload.network_id || 0),
+    network_name: payload.network_name,
+    forward: normalizeLeg(payload.forward),
+    reverse: payload.reverse ? normalizeLeg(payload.reverse) : null,
+  }
 }
 
 export type MeshStepReference = {

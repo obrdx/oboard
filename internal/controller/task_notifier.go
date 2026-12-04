@@ -17,12 +17,62 @@ import (
 // merged wake is harmless because the agent re-claims after every task_ack and
 // the periodic recovery scan re-wakes lost hints.
 type taskNotifier struct {
-	mu    sync.Mutex
-	chans map[int64]chan struct{}
+	mu          sync.Mutex
+	chans       map[int64]chan struct{}
+	doneWaiters map[int64][]chan struct{}
 }
 
 func newTaskNotifier() *taskNotifier {
-	return &taskNotifier{chans: map[int64]chan struct{}{}}
+	return &taskNotifier{
+		chans:       map[int64]chan struct{}{},
+		doneWaiters: map[int64][]chan struct{}{},
+	}
+}
+
+func (n *taskNotifier) subscribeTaskDone(taskID int64) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	if n == nil || taskID <= 0 {
+		return ch, func() {}
+	}
+	n.mu.Lock()
+	if n.doneWaiters == nil {
+		n.doneWaiters = map[int64][]chan struct{}{}
+	}
+	n.doneWaiters[taskID] = append(n.doneWaiters[taskID], ch)
+	n.mu.Unlock()
+	unsub := func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		list := n.doneWaiters[taskID]
+		for i, item := range list {
+			if item == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(n.doneWaiters, taskID)
+		} else {
+			n.doneWaiters[taskID] = list
+		}
+	}
+	return ch, unsub
+}
+
+func (n *taskNotifier) notifyTaskDone(taskID int64) {
+	if n == nil || taskID <= 0 {
+		return
+	}
+	n.mu.Lock()
+	list := n.doneWaiters[taskID]
+	delete(n.doneWaiters, taskID)
+	n.mu.Unlock()
+	for _, ch := range list {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // channel returns the buffered wake channel for one server, creating it on

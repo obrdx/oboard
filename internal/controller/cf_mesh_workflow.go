@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,6 +178,11 @@ func (s *Server) resumeMeshOperationIfReady(ctx context.Context, op model.MeshOp
 			// Still running or queued.
 			return
 		}
+		if errors.Is(err, sql.ErrNoRows) {
+			s.failMeshOperation(ctx, op, "关联的 Agent 任务已丢失或被清理，请重试", "", op.Stage, true)
+			return
+		}
+		return
 	}
 	// If waiting for Agent to come online, check online status and advance.
 	if op.Status == model.MeshOperationStatusWaiting || op.Status == model.MeshOperationStatusPending {
@@ -299,7 +305,14 @@ func (s *Server) RetryServerMeshActivation(ctx context.Context, serverID int64, 
 
 func (s *Server) startServerMeshActivation(ctx context.Context, serverID, networkID int64, actor string, retryMode bool) (model.MeshOperation, error) {
 	s.cfMeshMu.Lock()
-	defer s.cfMeshMu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.cfMeshMu.Unlock()
+		}
+	}
+	defer unlock()
 
 	if deleting, err := s.store.HasServerDeletion(ctx, serverID); err != nil {
 		return model.MeshOperation{}, err
@@ -447,6 +460,9 @@ func (s *Server) startServerMeshActivation(ctx context.Context, serverID, networ
 	if err != nil {
 		return model.MeshOperation{}, err
 	}
+	// Release cfMeshMu before advanceActivateOperation so slow Cloudflare HTTP
+	// calls never stall unrelated servers' CF Mesh operations.
+	unlock()
 	s.advanceActivateOperation(ctx, saved)
 	latest, _ := s.store.GetMeshOperation(ctx, saved.ID)
 	if latest != nil {
@@ -711,6 +727,7 @@ func (s *Server) ensureCFMeshCloudNode(ctx context.Context, client *cloudflareMe
 }
 
 func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTask, status, resultJSON string) {
+	defer s.tasks.notifyTaskDone(task.ID)
 	// Always scrub connector_token from stored agent_tasks.payload_json once
 	// the task finishes so sensitive registration material never sits in DB history.
 	if task.Type == model.AgentTaskTypeCFMeshManage && strings.Contains(task.PayloadJSON, "connector_token") {
@@ -742,7 +759,23 @@ func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTas
 		return
 	}
 
+	// Atomically claim this task result for the operation under cfMeshMu so a
+	// concurrent reconcileCFMeshOnWake tick cannot double-advance the same task.
+	s.cfMeshMu.Lock()
 	op, err := s.store.GetMeshOperation(ctx, res.OperationID)
+	if err != nil || op == nil ||
+		op.Status == model.MeshOperationStatusSucceeded ||
+		op.Status == model.MeshOperationStatusFailed ||
+		op.Status == model.MeshOperationStatusCancelled ||
+		(op.AgentTaskID > 0 && op.AgentTaskID != task.ID) {
+		s.cfMeshMu.Unlock()
+		return
+	}
+	op.AgentTaskID = 0
+	if saved, saveErr := s.store.UpsertMeshOperation(ctx, *op); saveErr == nil {
+		op = &saved
+	}
+	s.cfMeshMu.Unlock()
 	if err != nil || op == nil {
 		return
 	}
@@ -987,8 +1020,14 @@ func (s *Server) applyCFMeshResultToMember(ctx context.Context, serverID int64, 
 		return
 	}
 	nowTime := time.Now().UTC()
-	member.DistroSupported = res.DistroSupported
-	member.UnsupportedReason = res.UnsupportedReason
+	if res.DistroSupported || res.UnsupportedReason != "" ||
+		res.Action == model.CFMeshActionEnvCheck ||
+		res.Action == model.CFMeshActionInstall ||
+		res.Action == model.CFMeshActionStatus ||
+		res.Action == model.CFMeshActionReconcile {
+		member.DistroSupported = res.DistroSupported
+		member.UnsupportedReason = res.UnsupportedReason
+	}
 	member.ConflictReason = res.ConflictReason
 	if res.ClientVersion != "" {
 		member.ClientVersion = res.ClientVersion
@@ -1191,7 +1230,14 @@ func (s *Server) dispatchDeactivateTask(ctx context.Context, op model.MeshOperat
 
 func (s *Server) RemoveServerMesh(ctx context.Context, serverID int64, forceDisablePaths bool, actor string) (model.MeshOperation, []model.MeshStepReference, error) {
 	s.cfMeshMu.Lock()
-	defer s.cfMeshMu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.cfMeshMu.Unlock()
+		}
+	}
+	defer unlock()
 
 	member, err := s.store.GetServerMeshMember(ctx, serverID)
 	if err != nil {
@@ -1230,33 +1276,48 @@ func (s *Server) RemoveServerMesh(ctx context.Context, serverID int64, forceDisa
 	}
 
 	if srv.Status != model.ServerOnline {
-		// Offline server: revoke cloud identity immediately so it cannot reconnect,
-		// and track pending local cleanup until Agent returns online.
-		if member.CFNodeID != "" {
-			if err := s.revokeCloudNodeOrEnqueue(ctx, member.NetworkID, serverID, member.CFNodeID, "offline_remove_registration"); err != nil {
-				op.CleanupState = "failed"
-			} else {
-				op.CleanupState = "done"
-				member.CFNodeID = ""
-			}
-		}
+		// Offline server: persist removing state under lock, then release
+		// cfMeshMu before performing Cloudflare HTTP revocation so other
+		// servers are never blocked.
+		cfNodeToRevoke := member.CFNodeID
+		netID := member.NetworkID
 		member.DesiredState = model.MeshDesiredRemoving
 		member.ActivationState = model.MeshActivationRemoving
-		member.LastError = "云端身份已触发撤销，服务器离线，等待上线后完成本机清理"
+		member.LastError = "正在撤销云端节点身份，服务器离线，等待上线后完成本机清理"
 		_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 		op.Stage = model.MeshStageWaitingAgent
 		op.Status = model.MeshOperationStatusWaiting
+		op.CFNodeID = ""
 		op.LastError = member.LastError
 		appendOpStep(&op, model.MeshStageWaitingAgent, "waiting", op.LastError, "")
 		saved, saveErr := s.store.UpsertMeshOperation(ctx, op)
+		unlock()
+		if saveErr != nil {
+			return saved, refs, saveErr
+		}
+		if cfNodeToRevoke != "" {
+			if revokeErr := s.revokeCloudNodeOrEnqueue(ctx, netID, serverID, cfNodeToRevoke, "offline_remove_registration"); revokeErr != nil {
+				saved.CleanupState = "failed"
+			} else {
+				saved.CleanupState = "done"
+				if freshMem, _ := s.store.GetServerMeshMember(ctx, serverID); freshMem != nil {
+					freshMem.CFNodeID = ""
+					freshMem.LastError = "云端身份已撤销，服务器离线，等待上线后完成本机清理"
+					_, _ = s.store.UpsertServerMeshMember(ctx, *freshMem)
+				}
+			}
+			saved.LastError = "云端身份已触发撤销，服务器离线，等待上线后完成本机清理"
+			saved, _ = s.store.UpsertMeshOperation(ctx, saved)
+		}
 		s.publishRealtime("servers", "topology")
-		return saved, refs, saveErr
+		return saved, refs, nil
 	}
 
 	member.DesiredState = model.MeshDesiredRemoving
 	member.ActivationState = model.MeshActivationRemoving
 	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	unlock()
 	if err != nil {
 		return model.MeshOperation{}, refs, err
 	}

@@ -8,6 +8,18 @@ import (
 	"github.com/OboardProject/oboard/internal/mcpauth"
 )
 
+func interconnectStepRefs(_ context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	object, err := canonicalMap(input)
+	if err != nil {
+		return nil, err
+	}
+	stepID, ok := int64Value(object["step_id"])
+	if !ok || stepID <= 0 {
+		return nil, errors.New("step_id must be a positive integer")
+	}
+	return []mcpauth.ResourceRef{{Type: "proxy_path_step", ID: strconv.FormatInt(stepID, 10)}}, nil
+}
+
 func interconnectServerPairRefs(_ context.Context, input any) ([]mcpauth.ResourceRef, error) {
 	object, err := canonicalMap(input)
 	if err != nil {
@@ -142,7 +154,7 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 		adminWrite(Descriptor{
 			Name:                "servers.mesh.batch_activate",
 			Description:         "批量激活多台服务器的 CF Mesh，每台服务器独立记录结果，部分失败不影响已成功服务器；支持 retry_failed_only 仅重试失败节点",
-			InputSchema:         schemaObject(map[string]any{"network_id": id, "server_ids": map[string]any{"type": "array", "items": id, "minItems": 1, "maxLength": 100}, "retry_failed_only": boolean}, "network_id", "server_ids"),
+			InputSchema:         schemaObject(map[string]any{"network_id": id, "server_ids": map[string]any{"type": "array", "items": id, "minItems": 1, "maxItems": 100}, "retry_failed_only": boolean}, "network_id", "server_ids"),
 			OutputSchema:        object,
 			ResolveResourceRefs: serverRefsFromIDs,
 		}),
@@ -202,16 +214,18 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			ResolveResourceRefs: interconnectServerPairRefs,
 		}),
 		read(Descriptor{
-			Name:        "proxy_paths.steps.interconnect.preflight",
-			Description: "预检代理拓扑中单个连接段是否满足通过 CF Mesh 连接的全部条件及具体阻塞原因",
-			InputSchema: schemaObject(map[string]any{"step_id": id, "network_id": id}, "step_id"),
-			OutputSchema: object,
+			Name:                "proxy_paths.steps.interconnect.preflight",
+			Description:         "预检代理拓扑中单个连接段是否满足通过 CF Mesh 连接的全部条件及具体阻塞原因",
+			InputSchema:         schemaObject(map[string]any{"step_id": id, "network_id": id}, "step_id"),
+			OutputSchema:        object,
+			ResolveResourceRefs: interconnectStepRefs,
 		}),
 		opWrite(Descriptor{
-			Name:        "proxy_paths.steps.interconnect.update",
-			Description: "勾选或取消代理拓扑中单个连接段的 CF Mesh 互联（仅作用于当前连接段，不自动激活服务器）",
-			InputSchema: schemaObject(map[string]any{"step_id": id, "enabled": boolean, "network_id": id, "verify_before_switch": boolean}, "step_id", "enabled"),
-			OutputSchema: object,
+			Name:                "proxy_paths.steps.interconnect.update",
+			Description:         "勾选或取消代理拓扑中单个连接段的 CF Mesh 互联（仅作用于当前连接段，不自动激活服务器）",
+			InputSchema:         schemaObject(map[string]any{"step_id": id, "enabled": boolean, "network_id": id, "verify_before_switch": boolean}, "step_id", "enabled"),
+			OutputSchema:        object,
+			ResolveResourceRefs: interconnectStepRefs,
 		}),
 	}
 }

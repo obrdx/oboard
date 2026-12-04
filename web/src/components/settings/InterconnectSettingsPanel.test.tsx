@@ -78,7 +78,7 @@ it('previews Mesh changes before applying them through the changeset route', asy
 
   await act(async () => findButton('初始化检查')?.click())
   expect(document.body.querySelector('.mesh-change-detail')?.textContent).toBe(meshChange.detail)
-  expect(client.requestV2).toHaveBeenCalledWith('/interconnect/networks/1/check', { method: 'POST', body: '{"apply":false}' })
+  expect(client.requestV2).toHaveBeenCalledWith('/interconnect/networks/1/check', { method: 'POST', body: '{"apply":false}', readOnly: true })
   expect(notify).not.toHaveBeenCalled()
 
   await act(async () => findButton('确认并初始化')?.click())

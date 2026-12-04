@@ -505,7 +505,7 @@ func (s *Server) validateDirectProxyPathAutomationCandidate(ctx context.Context,
 		return err
 	}
 	resolveRoutingProxyPathNames(&data)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers)
 	return err
 }
 
@@ -738,7 +738,7 @@ func (s *Server) validateProxyPathStepAutomationCandidate(ctx context.Context, p
 		return err
 	}
 	resolveRoutingProxyPathNames(&data)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers)
 	return err
 }
 

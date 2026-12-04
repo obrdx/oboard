@@ -10416,7 +10416,7 @@ func (s *Server) createProxyPathComposition(w http.ResponseWriter, r *http.Reque
 	}
 	copy(steps, data.ProxyPathSteps[len(data.ProxyPathSteps)-len(steps):])
 	resolveRoutingProxyPathNames(&data)
-	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)); err != nil {
+	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers); err != nil {
 		fail(w, err, http.StatusBadRequest)
 		return
 	}
@@ -10614,7 +10614,7 @@ func (s *Server) createDirectProxyPathBranch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	resolveRoutingProxyPathNames(&data)
-	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)); err != nil {
+	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers); err != nil {
 		cleanup()
 		fail(w, err, http.StatusBadRequest)
 		return
@@ -10805,7 +10805,7 @@ func (s *Server) validateProxyPathTruncation(ctx context.Context, pathID int64, 
 	}
 	data.ProxyPathSteps = steps
 	resolveRoutingProxyPathNames(&data)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, steps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, steps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers)
 	return err
 }
 
@@ -10880,7 +10880,8 @@ func (s *Server) validateProxyPathCandidateData(ctx context.Context, candidate m
 		return err
 	}
 	resolveRoutingProxyPathNames(&data)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	meshMembers, _ := s.store.ListServerMeshMembers(ctx)
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), meshMembers)
 	return err
 }
 
@@ -10893,7 +10894,8 @@ func (s *Server) validateEnabledProxyPathPlan(ctx context.Context, pathID int64)
 		return err
 	}
 	resolveRoutingProxyPathNames(&data)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	meshMembers, _ := s.store.ListServerMeshMembers(ctx)
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), meshMembers)
 	return err
 }
 
@@ -10997,7 +10999,7 @@ func (s *Server) createProxyPathStepBatch(w http.ResponseWriter, r *http.Request
 	}
 	data.ProxyPathSteps = append(filtered, candidate...)
 	resolveRoutingProxyPathNames(&data)
-	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)); err != nil {
+	if _, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers); err != nil {
 		fail(w, err, http.StatusBadRequest)
 		return
 	}
@@ -11780,7 +11782,8 @@ func (s *Server) normalizeAndValidateProxyPathData(ctx context.Context, pathID i
 		return store.ProxyTopologyData{}, err
 	}
 	data.ProxyPaths = core.ResolveProxyPathNames(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, data.ExternalOutbounds)
-	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	meshMembers, _ := s.store.ListServerMeshMembers(ctx)
+	_, err = core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), meshMembers)
 	return data, err
 }
 
@@ -13828,11 +13831,11 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		return nil, 0, deploymentFail(500, err)
 	}
 	ledger := core.NewProxyPathPortLedger(allocations)
-	derivedForwards, err := core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, servers, in, ledger)
+	derivedForwards, err := core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, servers, in, ledger, data.ServerMeshMembers)
 	if err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
-	derivedTunnels, err := core.DerivedTunnelsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, servers, in, ledger)
+	derivedTunnels, err := core.DerivedTunnelsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, servers, in, ledger, data.ServerMeshMembers)
 	if err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
@@ -15097,7 +15100,7 @@ func (s *Server) queueCoreConfigRefresh(ctx context.Context, userID int64, reaso
 	// Resolving derived forwards seeds the ledger with the ports the generated
 	// listeners already own, so the config below reuses them instead of picking
 	// new ones.
-	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger)
+	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger, data.ServerMeshMembers)
 	if err != nil {
 		return err
 	}
@@ -16545,6 +16548,7 @@ func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
 	// authorization window; wake the access workers instead of polling.
 	s.wakeAccessWorkers()
 	log.Printf("task result server=%d(%s) id=%d type=%s status=%s duration_ms=%d", task.ServerID, safeLogField(server.Name), task.ID, task.Type, req.Status, time.Since(task.CreatedAt.UTC()).Milliseconds())
+	s.tasks.notifyTaskDone(task.ID)
 	defer s.publishRealtime(realtimeResourcesForTask(task.Type)...)
 	if task.Type == model.AgentTaskTypeCFMeshManage || task.Type == model.AgentTaskTypeProbeMeshLink {
 		s.handleCFMeshTaskResult(r.Context(), *task, req.Status, req.ResultJSON)
@@ -16817,7 +16821,7 @@ func (s *Server) queueDNSBenchmarkCoreApply(ctx context.Context, server model.Se
 	// Resolving derived forwards seeds the ledger with the ports the generated
 	// listeners already own, so the config below reuses them instead of picking
 	// new ones.
-	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger)
+	_, err = core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger, data.ServerMeshMembers)
 	if err != nil {
 		return err
 	}

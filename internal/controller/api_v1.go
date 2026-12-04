@@ -1577,7 +1577,7 @@ func (s *Server) validateTopologyWriteCandidate(ctx context.Context, request top
 		return nil, err
 	}
 	resolveRoutingProxyPathNames(&data)
-	plans, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	plans, err := core.BuildProxyPathPlansWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers)
 	if err != nil {
 		return nil, err
 	}

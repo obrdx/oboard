@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { CheckCircle2, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wrench, X } from 'lucide-react'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
 import { SettingsGroup } from './SettingsLayout'
-import type {
-  CFMeshAccountCheckResult,
-  InterconnectManagedScope,
-  InterconnectNetwork,
-  MeshCloudCleanup,
+import {
+  unwrapInterconnectOperation,
+  type CFMeshAccountCheckResult,
+  type InterconnectManagedScope,
+  type InterconnectNetwork,
+  type MeshCloudCleanup,
 } from '../interconnect/types'
 import '../interconnect/interconnect.css'
 
@@ -73,6 +74,13 @@ export function InterconnectSettingsPanel({
     error: string
   } | null>(null)
   const [retryingCleanupID, setRetryingCleanupID] = useState<number>(0)
+  const [deletingID, setDeletingID] = useState<number>(0)
+  const checkReqSeqRef = useRef<number>(0)
+
+  const closeCheckModal = () => {
+    checkReqSeqRef.current += 1
+    setCheckModal(null)
+  }
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -115,17 +123,25 @@ export function InterconnectSettingsPanel({
   const saveDraft = async (e: React.FormEvent) => {
     e.preventDefault()
     if (saving) return
+    const name = draft.name.trim()
+    const accountID = draft.account_id.trim()
+    const organization = draft.organization.trim().replace(/^https?:\/\//i, '').replace(/\.cloudflareaccess\.com\/?$/i, '').trim()
+    const apiToken = draft.api_token.trim()
+    if (!name || !accountID || !organization || (!draft.id && !apiToken)) {
+      notify('请填写完整的互联网络名称、Account ID、组织名与 API Token', 'warning')
+      return
+    }
     setSaving(true)
     try {
       const payload: Record<string, any> = {
-        name: draft.name.trim(),
-        account_id: draft.account_id.trim(),
-        organization: draft.organization.trim(),
+        name,
+        account_id: accountID,
+        organization,
         mesh_cidr: draft.mesh_cidr.trim() || '100.96.0.0/12',
         managed_scope: draft.managed_scope,
       }
-      if (draft.api_token.trim()) {
-        payload.api_token = draft.api_token.trim()
+      if (apiToken) {
+        payload.api_token = apiToken
       }
       if (draft.id) {
         await client.requestV2(`/interconnect/networks/${draft.id}`, {
@@ -150,6 +166,7 @@ export function InterconnectSettingsPanel({
   }
 
   const runCheck = async (net: InterconnectNetwork, apply: boolean) => {
+    const seq = ++checkReqSeqRef.current
     setCheckModal(prev => ({
       network: net,
       loading: !apply,
@@ -161,8 +178,10 @@ export function InterconnectSettingsPanel({
       const res = await client.requestV2(`/interconnect/networks/${net.id}/check`, {
         method: 'POST',
         body: JSON.stringify({ apply }),
+        ...(apply ? {} : { readOnly: true }),
       })
-      const operation = Array.isArray(res?.operations) ? res.operations[0] : undefined
+      if (seq !== checkReqSeqRef.current) return
+      const operation = unwrapInterconnectOperation(res)
       const check: Partial<CFMeshAccountCheckResult> | undefined = operation?.check
       if (
         typeof check?.ready !== 'boolean' ||
@@ -176,30 +195,32 @@ export function InterconnectSettingsPanel({
         throw new Error('检查结果格式异常，无法确认初始化状态。请重新检查。')
       }
       const checkResult = check as CFMeshAccountCheckResult
-      setCheckModal({
+      setCheckModal(prev => prev && prev.network.id === net.id ? {
         network: operation.network?.id === net.id ? operation.network : net,
         loading: false,
         applying: false,
         result: checkResult,
-        error: checkResult.error || '',
-      })
+        error: checkResult.conflicts.length > 0 ? '' : (checkResult.error || ''),
+      } : prev)
       if (apply && checkResult.ready) {
         notify(`互联网络「${net.name}」初始化已完成`, 'success')
       }
       await refresh()
     } catch (err: any) {
-      setCheckModal(prev => prev ? {
+      if (seq !== checkReqSeqRef.current) return
+      setCheckModal(prev => prev && prev.network.id === net.id ? {
         ...prev,
         loading: false,
         applying: false,
         result: null,
         error: err?.message || '检查失败',
-      } : null)
+      } : prev)
       await refresh()
     }
   }
 
   const removeNetwork = async (net: InterconnectNetwork) => {
+    if (deletingID === net.id) return
     const ok = confirm
       ? await confirm({
           title: `删除互联网络「${net.name}」？`,
@@ -209,12 +230,15 @@ export function InterconnectSettingsPanel({
         })
       : window.confirm(`确定删除互联网络「${net.name}」？`)
     if (!ok) return
+    setDeletingID(net.id)
     try {
       await client.requestV2(`/interconnect/networks/${net.id}`, { method: 'DELETE' })
       notify('互联网络已删除', 'success')
       await refresh()
     } catch (err: any) {
       notify(err?.message || '删除互联网络失败', 'error')
+    } finally {
+      setDeletingID(0)
     }
   }
 
@@ -276,8 +300,8 @@ export function InterconnectSettingsPanel({
                         <Wrench size={14} aria-hidden="true" />初始化检查
                       </button>
                       <button type="button" className="ghost" onClick={() => openEdit(net)}>编辑</button>
-                      <button type="button" className="ghost danger-text" onClick={() => void removeNetwork(net)}>
-                        <Trash2 size={14} aria-hidden="true" />删除
+                      <button type="button" className="ghost danger-text" disabled={deletingID === net.id} onClick={() => void removeNetwork(net)}>
+                        <Trash2 size={14} aria-hidden="true" />{deletingID === net.id ? '删除中…' : '删除'}
                       </button>
                     </div>
                   </div>
@@ -417,7 +441,11 @@ export function InterconnectSettingsPanel({
                   </label>
                   <label className="mesh-scope-option">
                     <input type="checkbox" checked={draft.managed_scope.manage_connectivity} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_connectivity: e.target.checked } }))} />
-                    <span>管理账户设备可达设置（offramp_warp_enabled）</span>
+                    <span>管理账户设备可达与 ICMP 代理设置（offramp_warp_enabled / icmp_proxy_enabled）</span>
+                  </label>
+                  <label className="mesh-scope-option">
+                    <input type="checkbox" checked={draft.managed_scope.manage_gateway_proxy} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_gateway_proxy: e.target.checked } }))} />
+                    <span>管理账户 Gateway TCP/UDP 代理开关（gateway_proxy_enabled / gateway_udp_proxy_enabled）</span>
                   </label>
                   <label className="mesh-scope-option">
                     <input type="checkbox" checked={draft.managed_scope.manage_gateway_policy} onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, manage_gateway_policy: e.target.checked } }))} />
@@ -442,7 +470,7 @@ export function InterconnectSettingsPanel({
         {checkModal && (
           <MotionDialogPanel
             className="mesh-dialog"
-            onCancel={() => { if (!checkModal.applying) setCheckModal(null) }}
+            onCancel={() => { if (!checkModal.applying) closeCheckModal() }}
             aria-labelledby="interconnect-account-check-title"
             ariaLabel="账户初始化检查"
           >
@@ -454,7 +482,7 @@ export function InterconnectSettingsPanel({
               <button
                 type="button"
                 className="ghost dialog-close icon-button"
-                onClick={() => setCheckModal(null)}
+                onClick={closeCheckModal}
                 disabled={checkModal.applying}
                 aria-label="关闭"
                 title="关闭"
@@ -479,7 +507,7 @@ export function InterconnectSettingsPanel({
                       </div>
                     </div>
                   )}
-                  {checkModal.result && checkModal.result.changes.length === 0 && !checkModal.error && (
+                  {checkModal.result && checkModal.result.ready && checkModal.result.changes.length === 0 && checkModal.result.conflicts.length === 0 && !checkModal.error && (
                     <div className="access-note ok">
                       <CheckCircle2 size={15} aria-hidden="true" />
                       <span>Cloudflare 账户配置已满足 OBoard CF Mesh 要求，无需额外修改。</span>
@@ -487,7 +515,11 @@ export function InterconnectSettingsPanel({
                   )}
                   {checkModal.result && checkModal.result.changes.length > 0 && (
                     <>
-                      <strong style={{ fontSize: 13 }}>将创建或更新的托管配置（不会覆盖无关业务规则）：</strong>
+                      <strong style={{ fontSize: 13 }}>
+                        {checkModal.result.applied && checkModal.result.ready
+                          ? '已完成以下托管配置变更：'
+                          : '将创建或更新的托管配置（不会覆盖无关业务规则）：'}
+                      </strong>
                       <div className="mesh-change-list">
                         {checkModal.result.changes.map((ch, idx) => (
                           <div key={idx} className="mesh-change-item">
@@ -505,7 +537,7 @@ export function InterconnectSettingsPanel({
               )}
             </div>
             <footer className="dialog-actions">
-              <button type="button" className="ghost" onClick={() => setCheckModal(null)} disabled={checkModal.applying}>关闭</button>
+              <button type="button" className="ghost" onClick={closeCheckModal} disabled={checkModal.applying}>关闭</button>
               {!checkModal.loading && !checkModal.error && checkModal.result && !checkModal.result.ready && checkModal.result.conflicts.length === 0 && (
                 <button type="button" disabled={checkModal.applying} onClick={() => void runCheck(checkModal.network, true)}>
                   {checkModal.applying ? '应用中…' : '确认并初始化'}

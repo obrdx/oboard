@@ -7,6 +7,7 @@ const (
 	AgentTaskTypeProbeMeshLink        = "probe_mesh_link"
 	AgentCapabilityCFMesh             = "cf_mesh_v1"
 	AgentCapabilityCFMeshInstaller    = "cf_mesh_installer_v1"
+	AgentCapabilityCFMeshLatency      = "cf_mesh_latency_v1"
 	KernelCapabilityMeshOutboundProbe = "mesh_outbound_probe_v1"
 
 	InterconnectProviderCloudflareMesh = "cloudflare_mesh"

@@ -372,6 +372,20 @@ func (s *Store) EnqueueMeshCloudCleanup(ctx context.Context, item model.MeshClou
 	if item.Status == "" {
 		item.Status = "pending"
 	}
+	// Deduplicate active cleanup rows for the same (network_id, cf_node_id) so
+	// repeated server deletion or offline-remove retries don't pile up duplicates.
+	var existingID int64
+	err := s.db.QueryRowContext(ctx, `select id from mesh_cloud_cleanups where network_id=? and cf_node_id=? and status!='done' order by id asc limit 1`, item.NetworkID, item.CFNodeID).Scan(&existingID)
+	if err == nil && existingID > 0 {
+		_, updErr := s.db.ExecContext(ctx, `update mesh_cloud_cleanups set status=?, attempts=attempts+1, last_error=?, updated_at=? where id=?`,
+			item.Status, item.LastError, ts, existingID)
+		if updErr != nil {
+			return model.MeshCloudCleanup{}, updErr
+		}
+		item.ID = existingID
+		item.UpdatedAt = parseTime(ts)
+		return item, nil
+	}
 	res, err := s.db.ExecContext(ctx, `insert into mesh_cloud_cleanups(network_id,server_id,cf_node_id,reason,status,attempts,last_error,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)`,
 		item.NetworkID, item.ServerID, strings.TrimSpace(item.CFNodeID), item.Reason, item.Status, item.Attempts, item.LastError, ts, ts,
 	)

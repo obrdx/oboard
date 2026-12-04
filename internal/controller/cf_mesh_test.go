@@ -17,6 +17,9 @@ import (
 type mockCloudflareMeshAPI struct {
 	mu                     sync.Mutex
 	offrampEnabled         bool
+	icmpProxyEnabled       bool
+	gatewayProxyEnabled    bool
+	gatewayUDPProxyEnabled bool
 	conflictProfile        bool
 	failDeleteNode         bool
 	failFetchToken         bool
@@ -53,10 +56,29 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 		case strings.HasSuffix(path, "/tokens/verify") && r.Method == http.MethodGet:
 			ok(map[string]any{"id": "tok-mesh-acc-1", "status": "active"})
 		case strings.HasSuffix(path, "/zerotrust/connectivity_settings") && r.Method == http.MethodGet:
-			ok(map[string]any{"offramp_warp_enabled": m.offrampEnabled})
+			ok(map[string]any{"offramp_warp_enabled": m.offrampEnabled, "icmp_proxy_enabled": m.icmpProxyEnabled})
 		case strings.HasSuffix(path, "/zerotrust/connectivity_settings") && r.Method == http.MethodPatch:
-			m.offrampEnabled = true
-			ok(map[string]any{"offramp_warp_enabled": true})
+			var req map[string]bool
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["offramp_warp_enabled"] {
+				m.offrampEnabled = true
+			}
+			if req["icmp_proxy_enabled"] {
+				m.icmpProxyEnabled = true
+			}
+			ok(map[string]any{"offramp_warp_enabled": m.offrampEnabled, "icmp_proxy_enabled": m.icmpProxyEnabled})
+		case strings.HasSuffix(path, "/devices/settings") && r.Method == http.MethodGet:
+			ok(map[string]any{"gateway_proxy_enabled": m.gatewayProxyEnabled, "gateway_udp_proxy_enabled": m.gatewayUDPProxyEnabled})
+		case strings.HasSuffix(path, "/devices/settings") && r.Method == http.MethodPatch:
+			var req map[string]bool
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["gateway_proxy_enabled"] {
+				m.gatewayProxyEnabled = true
+			}
+			if req["gateway_udp_proxy_enabled"] {
+				m.gatewayUDPProxyEnabled = true
+			}
+			ok(map[string]any{"gateway_proxy_enabled": m.gatewayProxyEnabled, "gateway_udp_proxy_enabled": m.gatewayUDPProxyEnabled})
 		case strings.HasSuffix(path, "/devices/policy") && r.Method == http.MethodGet:
 			// Cloudflare's singular /devices/policy returns a single default policy object, not an array.
 			ok(cfDevicePolicy{PolicyID: "default", Name: "Default", Default: true, Enabled: true})
@@ -81,6 +103,7 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 				Enabled:        true,
 				Match:          fmt.Sprint(req["match"]),
 				TunnelProtocol: fmt.Sprint(req["tunnel_protocol"]),
+				ServiceModeV2:  &cfServiceModeV2{Mode: "warp"},
 				Include:        []cfSplitTunnelEntry{{Address: "100.96.0.0/12"}},
 			}
 			m.devicePolicies = append(m.devicePolicies, pol)
@@ -94,7 +117,15 @@ func newMockCloudflareMeshAPI(t *testing.T) (*mockCloudflareMeshAPI, *httptest.S
 		case strings.HasSuffix(path, "/gateway/rules") && r.Method == http.MethodPost:
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			rule := cfGatewayRule{ID: "ob-gw-1", Name: fmt.Sprint(req["name"]), Enabled: true, Action: "allow"}
+			rule := cfGatewayRule{
+				ID:       "ob-gw-1",
+				Name:     fmt.Sprint(req["name"]),
+				Enabled:  true,
+				Action:   "allow",
+				Filters:  []string{"l4"},
+				Traffic:  fmt.Sprint(req["traffic"]),
+				Identity: fmt.Sprint(req["identity"]),
+			}
 			m.gatewayRules = append(m.gatewayRules, rule)
 			ok(rule)
 		case strings.HasSuffix(path, "/warp_connector") && r.Method == http.MethodGet:
@@ -756,10 +787,11 @@ func TestCFMeshPeerLatencyBidirectional(t *testing.T) {
 	}
 	netID := nets[0].ID
 
-	caps := []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller}
+	caps := []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.AgentCapabilityCFMeshLatency}
 	srvA := &model.Server{Name: "Tokyo-A", AgentID: "agent-a", AgentTokenHash: "ha", EntryAddress: "198.51.100.10", PublicIPv4: "198.51.100.10", Status: model.ServerOnline, KernelCapabilities: caps}
 	srvB := &model.Server{Name: "Singapore-B", AgentID: "agent-b", AgentTokenHash: "hb", EntryAddress: "198.51.100.20", PublicIPv4: "198.51.100.20", Status: model.ServerOnline, KernelCapabilities: caps}
-	for _, sv := range []*model.Server{srvA, srvB} {
+	srvOld := &model.Server{Name: "Legacy-YT", AgentID: "agent-old", AgentTokenHash: "ho", EntryAddress: "198.51.100.30", PublicIPv4: "198.51.100.30", Status: model.ServerOnline, KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller}}
+	for _, sv := range []*model.Server{srvA, srvB, srvOld} {
 		if err := db.CreateServer(ctx, sv); err != nil {
 			t.Fatal(err)
 		}
@@ -777,10 +809,20 @@ func TestCFMeshPeerLatencyBidirectional(t *testing.T) {
 			CFNodeID: "cf-node-b", MeshIP: "100.96.0.20", ConnectionState: model.MeshConnectionConnected, RouteVerified: true,
 			PeerVerificationState: "unverified", LastReportedAt: &nowTime,
 		},
+		{
+			ServerID: srvOld.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationActive,
+			CFNodeID: "cf-node-old", MeshIP: "100.96.0.30", ConnectionState: model.MeshConnectionConnected, RouteVerified: true,
+			PeerVerificationState: "unverified", LastReportedAt: &nowTime,
+		},
 	} {
 		if _, err := db.UpsertServerMeshMember(ctx, m); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// Older Agent lacking cf_mesh_latency_v1 must be rejected upfront with an upgrade hint.
+	if _, oldErr := app.TestCFMeshPeerLatency(ctx, &p, srvOld.ID, srvB.ID, 4, true); oldErr == nil || !strings.Contains(oldErr.Error(), "升级 Agent") {
+		t.Fatalf("expected upgrade hint for legacy agent without cf_mesh_latency_v1, got %v", oldErr)
 	}
 
 	// Simulate Agent completing queued latency probe tasks asynchronously.

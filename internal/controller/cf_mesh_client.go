@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/OboardProject/oboard/internal/model"
@@ -36,6 +37,12 @@ type cfWarpConnector struct {
 
 type cfConnectivitySettings struct {
 	OfframpWarpEnabled bool `json:"offramp_warp_enabled"`
+	ICMPProxyEnabled   bool `json:"icmp_proxy_enabled"`
+}
+
+type cfDeviceSettings struct {
+	GatewayProxyEnabled    bool `json:"gateway_proxy_enabled"`
+	GatewayUDPProxyEnabled bool `json:"gateway_udp_proxy_enabled"`
 }
 
 type cfSplitTunnelEntry struct {
@@ -45,37 +52,23 @@ type cfSplitTunnelEntry struct {
 }
 
 type cfDevicePolicy struct {
-	PolicyID          string               `json:"policy_id,omitempty"`
-	ID                string               `json:"id,omitempty"`
-	Name              string               `json:"name"`
-	Description       string               `json:"description,omitempty"`
-	Precedence        int                  `json:"precedence,omitempty"`
-	Match             string               `json:"match,omitempty"`
-	Enabled           bool                 `json:"enabled"`
-	TunnelProtocol    string               `json:"tunnel_protocol,omitempty"`
-	Default           bool                 `json:"default,omitempty"`
-	Include           []cfSplitTunnelEntry `json:"include,omitempty"`
-	Exclude           []cfSplitTunnelEntry `json:"exclude,omitempty"`
-	ServiceModeV2     *cfServiceModeV2     `json:"service_mode_v2,omitempty"`
-	SwitchLocked      bool                 `json:"switch_locked,omitempty"`
+	PolicyID       string               `json:"policy_id,omitempty"`
+	ID             string               `json:"id,omitempty"`
+	Name           string               `json:"name"`
+	Description    string               `json:"description,omitempty"`
+	Precedence     int                  `json:"precedence,omitempty"`
+	Match          string               `json:"match,omitempty"`
+	Enabled        bool                 `json:"enabled"`
+	TunnelProtocol string               `json:"tunnel_protocol,omitempty"`
+	Default        bool                 `json:"default,omitempty"`
+	Include        []cfSplitTunnelEntry `json:"include,omitempty"`
+	Exclude        []cfSplitTunnelEntry `json:"exclude,omitempty"`
+	ServiceModeV2  *cfServiceModeV2     `json:"service_mode_v2,omitempty"`
+	SwitchLocked   bool                 `json:"switch_locked,omitempty"`
 }
 
 type cfServiceModeV2 struct {
 	Mode string `json:"mode"`
-}
-
-type cfGatewayConfiguration struct {
-	Settings struct {
-		ProtocolDetection *struct {
-			Enabled bool `json:"enabled"`
-		} `json:"protocol_detection,omitempty"`
-		ActivityLog *struct {
-			Enabled bool `json:"enabled"`
-		} `json:"activity_log,omitempty"`
-		TLS *struct {
-			Enabled bool `json:"enabled"`
-		} `json:"tls_decrypt,omitempty"`
-	} `json:"settings"`
 }
 
 type cfGatewayRule struct {
@@ -90,20 +83,6 @@ type cfGatewayRule struct {
 	Precedence  int      `json:"precedence,omitempty"`
 }
 
-type cfDeviceRegistration struct {
-	ID       string `json:"id"`
-	Key      string `json:"key,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Device   *struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"device,omitempty"`
-	User *struct {
-		Email string `json:"email"`
-	} `json:"user,omitempty"`
-	TunnelIPv4 string `json:"ip,omitempty"`
-}
-
 type CFMeshAccountChange struct {
 	Resource string `json:"resource"`
 	Action   string `json:"action"`
@@ -112,14 +91,14 @@ type CFMeshAccountChange struct {
 }
 
 type CFMeshAccountCheckResult struct {
-	OK           bool                         `json:"ok"`
-	Applied      bool                         `json:"applied"`
-	Ready        bool                         `json:"ready"`
-	TokenID      string                       `json:"token_id,omitempty"`
-	Changes      []CFMeshAccountChange        `json:"changes"`
-	Conflicts    []string                     `json:"conflicts"`
+	OK           bool                           `json:"ok"`
+	Applied      bool                           `json:"applied"`
+	Ready        bool                           `json:"ready"`
+	TokenID      string                         `json:"token_id,omitempty"`
+	Changes      []CFMeshAccountChange          `json:"changes"`
+	Conflicts    []string                       `json:"conflicts"`
 	ManagedScope model.InterconnectManagedScope `json:"managed_scope"`
-	Error        string                       `json:"error,omitempty"`
+	Error        string                         `json:"error,omitempty"`
 }
 
 func cfMeshProfileName(networkID int64) string {
@@ -140,9 +119,30 @@ func (c *cloudflareMeshClient) getConnectivitySettings(ctx context.Context, acco
 	return out, err
 }
 
-func (c *cloudflareMeshClient) enableOfframpWarp(ctx context.Context, accountID string) error {
-	return c.do(ctx, http.MethodPatch, "/accounts/"+url.PathEscape(accountID)+"/zerotrust/connectivity_settings", nil, map[string]any{
-		"offramp_warp_enabled": true,
+func (c *cloudflareMeshClient) enableConnectivitySettings(ctx context.Context, accountID string, enableOfframp, enableICMP bool) error {
+	payload := map[string]any{}
+	if enableOfframp {
+		payload["offramp_warp_enabled"] = true
+	}
+	if enableICMP {
+		payload["icmp_proxy_enabled"] = true
+	}
+	if len(payload) == 0 {
+		return nil
+	}
+	return c.do(ctx, http.MethodPatch, "/accounts/"+url.PathEscape(accountID)+"/zerotrust/connectivity_settings", nil, payload, nil)
+}
+
+func (c *cloudflareMeshClient) getDeviceSettings(ctx context.Context, accountID string) (cfDeviceSettings, error) {
+	var out cfDeviceSettings
+	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/settings", nil, nil, &out)
+	return out, err
+}
+
+func (c *cloudflareMeshClient) enableGatewayProxySettings(ctx context.Context, accountID string) error {
+	return c.do(ctx, http.MethodPatch, "/accounts/"+url.PathEscape(accountID)+"/devices/settings", nil, map[string]any{
+		"gateway_proxy_enabled":     true,
+		"gateway_udp_proxy_enabled": true,
 	}, nil)
 }
 
@@ -157,17 +157,32 @@ func (c *cloudflareMeshClient) verifyMeshToken(ctx context.Context, accountID st
 				return accStatus, nil
 			}
 			return cloudflareTokenStatus{}, fmt.Errorf("cloudflare account token status is %s", accStatus.Status)
+		} else {
+			return cloudflareTokenStatus{}, accErr
 		}
-		return cloudflareTokenStatus{}, err
 	} else {
 		return cloudflareTokenStatus{}, err
 	}
 }
 
 func (c *cloudflareMeshClient) listDevicePolicies(ctx context.Context, accountID string) ([]cfDevicePolicy, error) {
-	var out []cfDevicePolicy
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/policies", nil, nil, &out)
-	return out, err
+	const perPage = 100
+	var all []cfDevicePolicy
+	for page := 1; page <= 20; page++ {
+		var batch []cfDevicePolicy
+		q := url.Values{
+			"page":     {strconv.Itoa(page)},
+			"per_page": {strconv.Itoa(perPage)},
+		}
+		if err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/policies", q, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (c *cloudflareMeshClient) upsertDevicePolicy(ctx context.Context, accountID, policyID string, req map[string]any) (cfDevicePolicy, error) {
@@ -187,16 +202,24 @@ func (c *cloudflareMeshClient) setDevicePolicyInclude(ctx context.Context, accou
 	return c.do(ctx, http.MethodPut, path, nil, entries, nil)
 }
 
-func (c *cloudflareMeshClient) getGatewayConfiguration(ctx context.Context, accountID string) (cfGatewayConfiguration, error) {
-	var out cfGatewayConfiguration
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/gateway/configuration", nil, nil, &out)
-	return out, err
-}
-
 func (c *cloudflareMeshClient) listGatewayRules(ctx context.Context, accountID string) ([]cfGatewayRule, error) {
-	var out []cfGatewayRule
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/gateway/rules", nil, nil, &out)
-	return out, err
+	const perPage = 100
+	var all []cfGatewayRule
+	for page := 1; page <= 20; page++ {
+		var batch []cfGatewayRule
+		q := url.Values{
+			"page":     {strconv.Itoa(page)},
+			"per_page": {strconv.Itoa(perPage)},
+		}
+		if err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/gateway/rules", q, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (c *cloudflareMeshClient) upsertGatewayRule(ctx context.Context, accountID, ruleID string, req map[string]any) (cfGatewayRule, error) {
@@ -212,10 +235,24 @@ func (c *cloudflareMeshClient) upsertGatewayRule(ctx context.Context, accountID,
 }
 
 func (c *cloudflareMeshClient) listWarpConnectors(ctx context.Context, accountID string) ([]cfWarpConnector, error) {
-	var out []cfWarpConnector
-	query := url.Values{"is_deleted": {"false"}}
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/warp_connector", query, nil, &out)
-	return out, err
+	const perPage = 100
+	var all []cfWarpConnector
+	for page := 1; page <= 20; page++ {
+		var batch []cfWarpConnector
+		query := url.Values{
+			"is_deleted": {"false"},
+			"page":       {strconv.Itoa(page)},
+			"per_page":   {strconv.Itoa(perPage)},
+		}
+		if err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/warp_connector", query, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (c *cloudflareMeshClient) getWarpConnector(ctx context.Context, accountID, nodeID string) (*cfWarpConnector, error) {
@@ -250,12 +287,6 @@ func (c *cloudflareMeshClient) deleteWarpConnector(ctx context.Context, accountI
 	return c.do(ctx, http.MethodDelete, "/accounts/"+url.PathEscape(accountID)+"/warp_connector/"+url.PathEscape(nodeID), nil, nil, nil)
 }
 
-func (c *cloudflareMeshClient) listDeviceRegistrations(ctx context.Context, accountID string) ([]cfDeviceRegistration, error) {
-	var out []cfDeviceRegistration
-	err := c.do(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/devices/registrations", nil, nil, &out)
-	return out, err
-}
-
 // inspectAndApplyAccountSetup checks token permissions, detects conflicting
 // non-OBoard account policies before touching anything, and when apply=true
 // configures only OBoard-managed Mesh profile/connectivity/gateway settings.
@@ -278,32 +309,75 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 		return result, errors.New(result.Error)
 	}
 
-	// 1. Check Zero Trust connectivity settings (offramp_warp_enabled / device reachability).
+	// 1. Check Zero Trust connectivity settings (offramp_warp_enabled + icmp_proxy_enabled).
 	connSettings, err := c.getConnectivitySettings(ctx, net.AccountID)
 	if err != nil {
 		result.Error = "读取 Zero Trust 设备可达设置失败: " + err.Error()
 		return result, errors.New(result.Error)
 	}
-	if !connSettings.OfframpWarpEnabled {
+	needOfframp := !connSettings.OfframpWarpEnabled
+	needICMP := !connSettings.ICMPProxyEnabled
+	if needOfframp || needICMP {
+		var parts []string
+		if needOfframp {
+			parts = append(parts, "设备互通（offramp_warp_enabled=true）")
+		}
+		if needICMP {
+			parts = append(parts, "ICMP 代理（icmp_proxy_enabled=true，用于节点间延迟探测）")
+		}
 		change := CFMeshAccountChange{
 			Resource: "zerotrust/connectivity_settings",
 			Action:   "enable_device_reachability",
-			Detail:   "开启 Zero Trust 设备互通（offramp_warp_enabled=true），允许 Mesh 节点经 CF 私有地址互通",
+			Detail:   "开启 Zero Trust " + strings.Join(parts, " 与 "),
 		}
 		if apply && net.ManagedScope.ManageConnectivity {
-			if err := c.enableOfframpWarp(ctx, net.AccountID); err != nil {
-				result.Error = "开启 Zero Trust 设备可达设置失败: " + err.Error()
+			if err := c.enableConnectivitySettings(ctx, net.AccountID, needOfframp, needICMP); err != nil {
+				result.Error = "开启 Zero Trust 连接设置失败: " + err.Error()
 				return result, errors.New(result.Error)
 			}
 			change.Applied = true
 			result.ManagedScope.AdoptedConnectivity = true
 		} else if !net.ManagedScope.ManageConnectivity {
-			result.Conflicts = append(result.Conflicts, "账户尚未开启设备可达（offramp_warp_enabled），但当前未授权 OBoard 管理该账户级开关")
+			result.Conflicts = append(result.Conflicts, "账户尚未开启 "+strings.Join(parts, " 与 ")+"，但当前未授权 OBoard 管理该账户级开关")
 		}
 		result.Changes = append(result.Changes, change)
 	}
 
-	// 2. Check device profiles for conflicts and OBoard-owned MASQUE + Include Split Tunnel profile.
+	// 2. Check Gateway L4 TCP/UDP Proxy settings (/devices/settings).
+	devSettings, devSettingsErr := c.getDeviceSettings(ctx, net.AccountID)
+	if devSettingsErr != nil {
+		result.Changes = append(result.Changes, CFMeshAccountChange{
+			Resource: "devices/settings",
+			Action:   "verify_gateway_proxy",
+			Detail:   "未能自动读取 Gateway TCP/UDP 代理设置（请在 Cloudflare Zero Trust → Settings → Network → Proxy 确认已开启 TCP 与 UDP 代理）",
+		})
+	} else if !devSettings.GatewayProxyEnabled || !devSettings.GatewayUDPProxyEnabled {
+		var missing []string
+		if !devSettings.GatewayProxyEnabled {
+			missing = append(missing, "TCP（gateway_proxy_enabled=true）")
+		}
+		if !devSettings.GatewayUDPProxyEnabled {
+			missing = append(missing, "UDP（gateway_udp_proxy_enabled=true）")
+		}
+		change := CFMeshAccountChange{
+			Resource: "devices/settings",
+			Action:   "enable_gateway_proxy",
+			Detail:   "开启 Zero Trust Gateway 代理：" + strings.Join(missing, "、") + "，确保 Mesh 节点间 TCP/UDP 链式流量可转发",
+		}
+		if apply && net.ManagedScope.ManageGatewayProxy {
+			if err := c.enableGatewayProxySettings(ctx, net.AccountID); err != nil {
+				result.Error = "开启 Zero Trust Gateway TCP/UDP 代理失败: " + err.Error()
+				return result, errors.New(result.Error)
+			}
+			change.Applied = true
+			result.ManagedScope.AdoptedGatewayProxy = true
+		} else if !net.ManagedScope.ManageGatewayProxy {
+			result.Conflicts = append(result.Conflicts, "账户尚未开启 Gateway 代理（"+strings.Join(missing, "、")+"），但当前未授权 OBoard 管理 Gateway 代理开关")
+		}
+		result.Changes = append(result.Changes, change)
+	}
+
+	// 3. Check device profiles for conflicts and OBoard-owned MASQUE + Include Split Tunnel profile.
 	policies, err := c.listDevicePolicies(ctx, net.AccountID)
 	if err != nil {
 		result.Error = "读取 Zero Trust 设备配置失败: " + err.Error()
@@ -328,7 +402,14 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 		return result, errors.New(result.Error)
 	}
 
-	needsProfile := ownedPolicy == nil || !ownedPolicy.Enabled || !strings.EqualFold(ownedPolicy.TunnelProtocol, "masque") || !splitTunnelMatchesCIDR(ownedPolicy.Include, net.MeshCIDR)
+	needsProfile := ownedPolicy == nil ||
+		!ownedPolicy.Enabled ||
+		!strings.EqualFold(ownedPolicy.TunnelProtocol, "masque") ||
+		ownedPolicy.ServiceModeV2 == nil ||
+		!strings.EqualFold(ownedPolicy.ServiceModeV2.Mode, "warp") ||
+		!strings.EqualFold(strings.TrimSpace(ownedPolicy.Match), desiredMatch) ||
+		len(ownedPolicy.Exclude) > 0 ||
+		!splitTunnelExactCIDR(ownedPolicy.Include, net.MeshCIDR)
 	if needsProfile {
 		action := "create_device_profile"
 		if ownedPolicy != nil {
@@ -344,17 +425,15 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 			if ownedPolicy != nil {
 				existingID = firstNonEmptyString(ownedPolicy.PolicyID, ownedPolicy.ID)
 			}
+			precedence := selectUnusedDevicePolicyPrecedence(policies, ownedPolicy)
 			saved, err := c.upsertDevicePolicy(ctx, net.AccountID, existingID, map[string]any{
 				"name":            desiredProfileName,
 				"description":     "Managed by OBoard for optional CF Mesh server interconnection",
 				"enabled":         true,
-				"precedence":      100,
+				"precedence":      precedence,
 				"match":           desiredMatch,
 				"tunnel_protocol": "masque",
 				"service_mode_v2": map[string]any{"mode": "warp"},
-				"include": []cfSplitTunnelEntry{
-					{Address: net.MeshCIDR, Description: "OBoard CF Mesh CIDR"},
-				},
 			})
 			if err != nil {
 				result.Error = "配置 OBoard Mesh 设备配置失败: " + err.Error()
@@ -381,16 +460,21 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 		result.ManagedScope.DeviceProfileName = ownedPolicy.Name
 	}
 
-	// 3. Check Gateway configuration & OBoard-owned network access rule.
-	if _, err := c.getGatewayConfiguration(ctx, net.AccountID); err != nil {
+	// 4. Check Gateway L4 network access rule.
+	rules, rulesErr := c.listGatewayRules(ctx, net.AccountID)
+	if rulesErr != nil {
+		if net.ManagedScope.ManageGatewayPolicy {
+			result.Error = "读取 Zero Trust Gateway 访问策略失败（请确认 API Token 具有 Zero Trust:Edit 权限）: " + rulesErr.Error()
+			return result, errors.New(result.Error)
+		}
 		result.Changes = append(result.Changes, CFMeshAccountChange{
-			Resource: "gateway/configuration",
+			Resource: "gateway/rules",
 			Action:   "verify_gateway_proxy",
-			Detail:   "未能自动读取 Gateway TCP/UDP 设置（请在 Cloudflare Zero Trust 确认已启用 Gateway TCP/UDP 代理）",
+			Detail:   "未能自动读取 Gateway L4 放行策略（请确认已放行 " + net.MeshCIDR + " 网段内的 Mesh 互通流量）",
 		})
-	}
-	if rules, err := c.listGatewayRules(ctx, net.AccountID); err == nil {
+	} else {
 		desiredRuleName := cfMeshGatewayRuleName(net.ID)
+		desiredTraffic := fmt.Sprintf(`net.dst.ip in {%s} and net.src.ip in {%s}`, net.MeshCIDR, net.MeshCIDR)
 		var ownedRule *cfGatewayRule
 		for i := range rules {
 			r := &rules[i]
@@ -399,24 +483,32 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 				break
 			}
 		}
-		if ownedRule == nil || !ownedRule.Enabled {
+		needsRule := ownedRule == nil ||
+			!ownedRule.Enabled ||
+			!strings.EqualFold(strings.TrimSpace(ownedRule.Action), "allow") ||
+			!gatewayFiltersContain(ownedRule.Filters, "l4") ||
+			!strings.EqualFold(strings.TrimSpace(ownedRule.Traffic), desiredTraffic) ||
+			!strings.EqualFold(strings.TrimSpace(ownedRule.Identity), desiredMatch)
+		if needsRule {
 			change := CFMeshAccountChange{
 				Resource: "gateway/rules",
 				Action:   "upsert_gateway_allow_rule",
-				Detail:   fmt.Sprintf("创建/启用 OBoard 专用 Gateway 网络放行策略「%s」（限定 %s 网段与 Mesh 成员）", desiredRuleName, net.MeshCIDR),
+				Detail:   fmt.Sprintf("创建/更新 OBoard 专用 Gateway L4 放行策略「%s」（限定 %s 网段与 Mesh 成员）", desiredRuleName, net.MeshCIDR),
 			}
 			if apply && net.ManagedScope.ManageGatewayPolicy {
 				ruleID := ""
 				if ownedRule != nil {
 					ruleID = ownedRule.ID
 				}
+				precedence := selectUnusedGatewayRulePrecedence(rules, ownedRule)
 				savedRule, err := c.upsertGatewayRule(ctx, net.AccountID, ruleID, map[string]any{
 					"name":        desiredRuleName,
 					"description": "Managed by OBoard: allow inter-server chain traffic inside CF Mesh CIDR",
 					"enabled":     true,
+					"precedence":  precedence,
 					"action":      "allow",
 					"filters":     []string{"l4"},
-					"traffic":     fmt.Sprintf(`net.dst.ip in {%s} and net.src.ip in {%s}`, net.MeshCIDR, net.MeshCIDR),
+					"traffic":     desiredTraffic,
 					"identity":    desiredMatch,
 				})
 				if err != nil {
@@ -426,6 +518,8 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 				result.ManagedScope.GatewayRuleID = firstNonEmptyString(savedRule.ID, ruleID)
 				result.ManagedScope.GatewayRuleName = desiredRuleName
 				change.Applied = true
+			} else if !net.ManagedScope.ManageGatewayPolicy {
+				result.Conflicts = append(result.Conflicts, "缺少 OBoard 专用 Gateway L4 放行策略，且当前未授权 OBoard 管理 Gateway 策略")
 			}
 			result.Changes = append(result.Changes, change)
 		} else {
@@ -452,14 +546,67 @@ func (c *cloudflareMeshClient) inspectAndApplyAccountSetup(ctx context.Context, 
 	return result, nil
 }
 
-func splitTunnelMatchesCIDR(entries []cfSplitTunnelEntry, cidr string) bool {
-	if len(entries) == 0 {
+func splitTunnelExactCIDR(entries []cfSplitTunnelEntry, cidr string) bool {
+	if len(entries) != 1 {
 		return false
 	}
-	for _, entry := range entries {
-		if strings.EqualFold(strings.TrimSpace(entry.Address), strings.TrimSpace(cidr)) {
+	return strings.EqualFold(strings.TrimSpace(entries[0].Address), strings.TrimSpace(cidr)) && strings.TrimSpace(entries[0].Host) == ""
+}
+
+func gatewayFiltersContain(filters []string, want string) bool {
+	for _, f := range filters {
+		if strings.EqualFold(strings.TrimSpace(f), want) {
 			return true
 		}
 	}
 	return false
+}
+
+func selectUnusedDevicePolicyPrecedence(policies []cfDevicePolicy, owned *cfDevicePolicy) int {
+	used := map[int]bool{}
+	ownedID := ""
+	if owned != nil {
+		ownedID = firstNonEmptyString(owned.PolicyID, owned.ID)
+	}
+	for _, p := range policies {
+		if p.Default || p.Precedence <= 0 {
+			continue
+		}
+		if ownedID != "" && firstNonEmptyString(p.PolicyID, p.ID) == ownedID {
+			continue
+		}
+		used[p.Precedence] = true
+	}
+	if owned != nil && owned.Precedence > 0 && !used[owned.Precedence] {
+		return owned.Precedence
+	}
+	for candidate := 10; candidate < 10000; candidate++ {
+		if !used[candidate] {
+			return candidate
+		}
+	}
+	return 100
+}
+
+func selectUnusedGatewayRulePrecedence(rules []cfGatewayRule, owned *cfGatewayRule) int {
+	used := map[int]bool{}
+	ownedID := ""
+	if owned != nil {
+		ownedID = owned.ID
+	}
+	for _, r := range rules {
+		if r.Precedence <= 0 || (ownedID != "" && r.ID == ownedID) {
+			continue
+		}
+		used[r.Precedence] = true
+	}
+	if owned != nil && owned.Precedence > 0 && !used[owned.Precedence] {
+		return owned.Precedence
+	}
+	for candidate := 10; candidate < 10000; candidate++ {
+		if !used[candidate] {
+			return candidate
+		}
+	}
+	return 100
 }

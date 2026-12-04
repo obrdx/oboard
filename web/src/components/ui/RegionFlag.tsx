@@ -32,7 +32,9 @@ export function regionLabel(code?: string) {
 }
 
 export function regionFlagEmoji(code: string) {
-  return Array.from(code).map(char => String.fromCodePoint(127397 + char.charCodeAt(0))).join('')
+  const normalized = normalizeRegionCode(code)
+  if (!normalized) return ''
+  return Array.from(normalized).map(char => String.fromCodePoint(127397 + char.charCodeAt(0))).join('')
 }
 
 const appBasePath = (() => {

@@ -444,7 +444,7 @@ func (s *Server) planProxyPathReuse(ctx context.Context, request proxyPathReuseR
 			}
 		}
 	}
-	plans, err := core.BuildProxyPathPlansWithLedger(projectedPaths, projectedSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations))
+	plans, err := core.BuildProxyPathPlansWithLedger(projectedPaths, projectedSteps, data.Servers, data.Inbounds, core.NewProxyPathPortLedger(data.ProxyPathPortAllocations), data.ServerMeshMembers)
 	if err != nil {
 		return nil, err
 	}

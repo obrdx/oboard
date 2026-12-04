@@ -163,10 +163,10 @@ func (s *Server) cleanupTrafficStormPendingDeployments(ctx context.Context) {
 		return
 	}
 	ledger := core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)
-	if derived, err := core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger); err == nil {
+	if derived, err := core.DerivedPortForwardsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger, data.ServerMeshMembers); err == nil {
 		forwards = append(forwards, derived...)
 	}
-	if derived, err := core.DerivedTunnelsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger); err == nil {
+	if derived, err := core.DerivedTunnelsFromProxyPathsWithLedger(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, ledger, data.ServerMeshMembers); err == nil {
 		tunnels = append(tunnels, derived...)
 	}
 	for _, task := range tasks {
