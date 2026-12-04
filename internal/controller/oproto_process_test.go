@@ -526,6 +526,122 @@ func TestOProtoDynamicMultiHopAndShapingProcesses(t *testing.T) {
 	}
 }
 
+func TestOProtoMixedUDPChainAndQuicModeProcesses(t *testing.T) {
+	kernel := os.Getenv("OBOARD_TEST_OPROTO_KERNEL")
+	if kernel == "" {
+		t.Skip("set OBOARD_TEST_OPROTO_KERNEL to a built oboard-sb binary with_utls,with_gvisor")
+	}
+	ctx := t.Context()
+	s, first, _ := newOProtoTest(t)
+	exitNode := &model.Server{Name: "OProto mixed exit", ListenIP: "127.0.0.1",
+		PortRangeStart: 19200, PortRangeEnd: 19300, TrafficResetDay: 1}
+	if err := s.store.CreateServer(ctx, exitNode); err != nil {
+		t.Fatal(err)
+	}
+	authority := httptest.NewTLSServer(s.Handler())
+	defer authority.Close()
+	if err := s.store.SetSetting(ctx, "controller_url", authority.URL); err != nil {
+		t.Fatal(err)
+	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authority.Certificate().Raw})
+
+	udpTarget, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpTarget.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, peer, err := udpTarget.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = udpTarget.WriteTo(buf[:n], peer)
+		}
+	}()
+	tcpTarget := oprotoTestListen(t, "127.0.0.1:0")
+	go func() {
+		for {
+			c, err := tcpTarget.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+
+	reserve := func() int {
+		ln := oprotoTestListen(t, "127.0.0.1:0")
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return port
+	}
+	entryPort := reserve()
+	hop1Port := reserve()
+	hop2Port := reserve()
+
+	// Mixed chain: Hop 1 runs Native UDP (auto), Hop 2 runs UoT-only (native_udp=false) with quic_mode=reject_on_uot.
+	hop1 := oprotoLink{
+		Name:          "mix-hop1",
+		SenderID:      first.SenderID,
+		ReceiverID:    first.ReceiverID,
+		SourcePort:    uint16(entryPort),
+		Receiver:      fmt.Sprintf("127.0.0.1:%d", hop1Port),
+		ReceiveListen: "127.0.0.1",
+		Target:        udpTarget.LocalAddr().String(),
+		NextLink:      "mix-hop2",
+		UDP:           "auto",
+	}
+	hop2 := oprotoLink{
+		Name:          "mix-hop2",
+		SenderID:      first.ReceiverID,
+		ReceiverID:    exitNode.ID,
+		Receiver:      fmt.Sprintf("127.0.0.1:%d", hop2Port),
+		ReceiveListen: "127.0.0.1",
+		Target:        udpTarget.LocalAddr().String(),
+		UDP:           "uot",
+		QuicMode:      "reject_on_uot",
+	}
+	_ = putOProtoTestLink(t, s, hop1, hop2)
+
+	for _, nodeID := range []int64{exitNode.ID, first.ReceiverID, first.SenderID} {
+		raw, err := s.managedOProtoConfig(ctx, nodeID, oprotoPerfBase)
+		if err != nil {
+			t.Fatalf("node %d config: %v", nodeID, err)
+		}
+		_ = oprotoTestKernel(t, kernel, oprotoTestInjectCA(t, raw, ca, false), fmt.Sprintf("127.0.0.1:%d", hop1Port))
+	}
+
+	// Send a 1200-byte RFC 9000 QUIC Initial-sized UDP packet through Native UDP (Hop 1) -> UoT (Hop 2) -> UDP target!
+	conn, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", entryPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	payload := bytes.Repeat([]byte{0x6d}, 1200)
+	if _, err := conn.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 2048)
+	n, err := conn.Read(got)
+	if err != nil || !bytes.Equal(got[:n], payload) {
+		t.Fatalf("mixed Native-UDP -> UoT 1200B echo failed: n=%d err=%v", n, err)
+	}
+	// Oversized 2048-byte UDP packet also succeeds seamlessly across auto (Hop 1) -> UoT (Hop 2)!
+	big := bytes.Repeat([]byte{0x7a}, 2048)
+	if _, err := conn.Write(big); err != nil {
+		t.Fatal(err)
+	}
+	gotBig := make([]byte, 4096)
+	n, err = conn.Read(gotBig)
+	if err != nil || !bytes.Equal(gotBig[:n], big) {
+		t.Fatalf("mixed auto -> UoT 2048B oversize echo failed: n=%d err=%v", n, err)
+	}
+	_ = tcpTarget
+}
+
 func oprotoTestListen(t *testing.T, address string) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", address)

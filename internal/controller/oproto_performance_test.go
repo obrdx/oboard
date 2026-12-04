@@ -582,6 +582,96 @@ func TestOProtoTwoHopPerformance(t *testing.T) {
 			b.close()
 		}
 	})
+	t.Run("uot", func(t *testing.T) {
+		r.t = t
+		b := r.startUoT()
+		defer b.close()
+		if _, err := oprotoPerfEcho(b.entry, "udp", 'E'); err != nil {
+			t.Fatal(err)
+		}
+		var warmUoT []time.Duration
+		for range 39 {
+			start := time.Now()
+			finish, err := oprotoPerfEcho(b.entry, "udp", 'E')
+			if err != nil {
+				t.Fatal(err)
+			}
+			warmUoT = append(warmUoT, finish.Sub(start))
+		}
+		t.Logf("uot warm UDP new flow p50/p95 %s", oprotoPerfLatency(warmUoT))
+		for _, rate := range []int{5000, 20000, 50000} {
+			for trial := 1; trial <= 3; trial++ {
+				mbps, cpu, loss := r.bulkUDP(b, rate)
+				t.Logf("uot UDP pps=%d trial=%d %.2f Mb/s CPU %.1f%% loss %.2f%%", rate, trial, mbps, cpu, loss)
+			}
+		}
+		// Measure UoT echo latency while a concurrent bulk TCP download saturates the same two-hop stack.
+		bulkConn, err := net.Dial("tcp", b.entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bulkConn.Write([]byte{'D'}); err != nil {
+			_ = bulkConn.Close()
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(bulkConn, make([]byte, 131072)); err != nil {
+			_ = bulkConn.Close()
+			t.Fatal(err)
+		}
+		bulkDone := make(chan struct{})
+		go func() {
+			defer close(bulkDone)
+			_, _ = io.Copy(io.Discard, bulkConn)
+		}()
+		var loadedUoT []time.Duration
+		for range 40 {
+			start := time.Now()
+			finish, err := oprotoPerfEcho(b.entry, "udp", 'E')
+			if err != nil {
+				_ = bulkConn.Close()
+				<-bulkDone
+				t.Fatal(err)
+			}
+			loadedUoT = append(loadedUoT, finish.Sub(start))
+		}
+		_ = bulkConn.Close()
+		<-bulkDone
+		t.Logf("uot under bulk TCP load p50/p95 %s", oprotoPerfLatency(loadedUoT))
+	})
+}
+
+func (r *oprotoPerfRig) startUoT() *oprotoPerfStack {
+	t := r.t
+	t.Helper()
+	r.checkDelay.Store(0)
+	var ports [3]int
+	for i := range ports {
+		ln := oprotoTestListen(t, "127.0.0.1:0")
+		ports[i] = ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+	}
+	b := &oprotoPerfStack{entry: fmt.Sprintf("127.0.0.1:%d", ports[0])}
+	t.Cleanup(b.close)
+	links := []oprotoLink{
+		{Name: "uot-hop1", SenderID: r.nodeIDs[0], ReceiverID: r.nodeIDs[1], SourcePort: uint16(ports[0]),
+			Receiver: fmt.Sprintf("127.0.0.1:%d", ports[1]), ReceiveListen: "127.0.0.1",
+			Target: r.target, NextLink: "uot-hop2", UDP: "uot"},
+		{Name: "uot-hop2", SenderID: r.nodeIDs[1], ReceiverID: r.nodeIDs[2],
+			Receiver: fmt.Sprintf("127.0.0.1:%d", ports[2]), ReceiveListen: "127.0.0.1",
+			Target: r.target, UDP: "uot"},
+	}
+	_ = putOProtoTestLink(t, r.server, links...)
+	for i := 2; i >= 0; i-- {
+		value, err := r.server.managedOProtoConfig(t.Context(), r.nodeIDs[i], oprotoPerfBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := oprotoTestInjectCA(t, value, r.ca, false)
+		pid, stop := startOProtoTestKernel(t, r.kernel, raw, fmt.Sprintf("127.0.0.1:%d", ports[i]))
+		b.ports = append(b.ports, pid)
+		b.stops = append(b.stops, stop)
+	}
+	return b
 }
 
 func oprotoPerfBulkTCP(t *testing.T, b *oprotoPerfStack, streams int) (float64, float64) {

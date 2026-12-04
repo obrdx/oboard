@@ -54,9 +54,10 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		"receiver": stringValue, "receive_listen": stringValue,
 		"target": stringValue, "targets": arrayOf(stringValue), "deny_targets": arrayOf(stringValue),
 		"allow_private": boolValue, "next_link": stringValue,
-		"mux": map[string]any{"type": "string", "enum": []string{"auto", "on", "off"}}, "max_links": map[string]any{"type": "integer", "minimum": 1, "maximum": 16},
-		"udp":     map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}},
-		"shaping": oprotoShaping,
+		"mux":       map[string]any{"type": "string", "enum": []string{"auto", "on", "off"}}, "max_links": map[string]any{"type": "integer", "minimum": 1, "maximum": 16},
+		"udp":       map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}},
+		"quic_mode": map[string]any{"type": "string", "enum": []string{"allow", "reject_on_uot", "reject"}},
+		"shaping":   oprotoShaping,
 	}, "name", "sender_server_id", "receiver_server_id", "receiver", "receive_listen")}
 	stealthStatus := closedObject(map[string]any{
 		"enabled": boolValue, "listen_address": stringValue, "public_address": stringValue,

@@ -230,6 +230,7 @@ func TestOProtoDynamicRoutingShapingAndCycleValidation(t *testing.T) {
 		Mux:            "auto",
 		MaxLinks:       6,
 		UDP:            "auto",
+		QuicMode:       "reject_on_uot",
 		Shaping: &oprotoShaping{
 			PaddingMode:        "bucket",
 			MaxPadBytes:        256,
@@ -244,6 +245,8 @@ func TestOProtoDynamicRoutingShapingAndCycleValidation(t *testing.T) {
 		Receiver:      "127.0.0.1:19102",
 		ReceiveListen: "127.0.0.1",
 		Targets:       []string{"*.example.com:443", "1.1.1.1:53"},
+		UDP:           "uot",
+		QuicMode:      "reject_on_uot",
 		Shaping: &oprotoShaping{
 			PaddingMode: "random",
 			MaxPadBytes: 128,
@@ -262,6 +265,16 @@ func TestOProtoDynamicRoutingShapingAndCycleValidation(t *testing.T) {
 	firstRule := rules[0].(map[string]any)
 	if firstRule["outbound"] != "oproto-dyn-hop1-send" || firstRule["override_address"] != nil {
 		t.Fatalf("dynamic sender rule unexpectedly overrode address: %+v", firstRule)
+	}
+	var foundQuicMode bool
+	for _, ob := range senderCfg["outbounds"].([]any) {
+		m := ob.(map[string]any)
+		if m["tag"] == "oproto-dyn-hop1-send" && m["quic_mode"] == "reject_on_uot" {
+			foundQuicMode = true
+		}
+	}
+	if !foundQuicMode {
+		t.Fatalf("expected quic_mode=reject_on_uot in sender outbound: %s", senderCfgRaw)
 	}
 
 	relayCfgRaw, err := s.managedOProtoConfig(ctx, first.ReceiverID, oprotoPerfBase)
@@ -290,5 +303,14 @@ func TestOProtoDynamicRoutingShapingAndCycleValidation(t *testing.T) {
 	badShapingReq, _ := json.Marshal(map[string]any{"changes": map[string]any{settingOProtoLinks: []oprotoLink{badShaping}}})
 	if _, err := s.settingsUpdateCandidate(ctx, badShapingReq, true); err == nil {
 		t.Fatal("invalid shaping padding_mode was accepted")
+	}
+
+	// Invalid quic_mode must be rejected.
+	badQuic := hop2
+	badQuic.SourceInbounds = []string{"socks-in"}
+	badQuic.QuicMode = "bogus"
+	badQuicReq, _ := json.Marshal(map[string]any{"changes": map[string]any{settingOProtoLinks: []oprotoLink{badQuic}}})
+	if _, err := s.settingsUpdateCandidate(ctx, badQuicReq, true); err == nil {
+		t.Fatal("invalid quic_mode was accepted")
 	}
 }

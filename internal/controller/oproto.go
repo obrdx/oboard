@@ -63,6 +63,7 @@ type oprotoLink struct {
 	Mux            string         `json:"mux,omitempty"`
 	MaxLinks       int            `json:"max_links,omitempty"`
 	UDP            string         `json:"udp,omitempty"`
+	QuicMode       string         `json:"quic_mode,omitempty"`
 	Shaping        *oprotoShaping `json:"shaping,omitempty"`
 }
 
@@ -369,6 +370,11 @@ func (s *Server) prepareOProtoSettings(ctx context.Context, fields map[string]js
 		default:
 			return fmt.Errorf("OProto link %q has invalid udp mode %q", link.Name, link.UDP)
 		}
+		switch link.QuicMode {
+		case "", "allow", "reject_on_uot", "reject":
+		default:
+			return fmt.Errorf("OProto link %q has invalid quic_mode %q", link.Name, link.QuicMode)
+		}
 		if err := validateOProtoShaping(link.Shaping); err != nil {
 			return fmt.Errorf("OProto link %q: %w", link.Name, err)
 		}
@@ -632,6 +638,9 @@ func (s *Server) managedOProtoConfig(ctx context.Context, serverID int64, value 
 			}
 			if link.MaxLinks > 0 {
 				outbound["max_links"] = link.MaxLinks
+			}
+			if link.QuicMode != "" {
+				outbound["quic_mode"] = link.QuicMode
 			}
 			if shaping != nil {
 				outbound["shaping"] = shaping

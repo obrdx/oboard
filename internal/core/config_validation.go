@@ -1160,6 +1160,9 @@ func (v *configValidator) validateManagedOProto(path string, item map[string]any
 		!strings.HasPrefix(stringFromAny(authority["url"]), "https://") || stringFromAny(authority["token"]) == "" {
 		v.addf("%s requires native TCP and a managed OProto authority", path)
 	}
+	if qm := stringFromAny(item["quic_mode"]); qm != "" && qm != "allow" && qm != "reject_on_uot" && qm != "reject" {
+		v.addf("%s invalid OProto quic_mode %q", path, qm)
+	}
 	if sh, ok := item["shaping"].(map[string]any); ok {
 		mode := stringFromAny(sh["padding_mode"])
 		if mode != "" && mode != "off" && mode != "random" && mode != "bucket" {
