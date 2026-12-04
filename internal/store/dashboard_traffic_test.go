@@ -29,7 +29,11 @@ func TestDashboardTrafficQueries(t *testing.T) {
 	exec(`insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,updated_at) values(1,'cur','2026-11-01T00:00:00Z','2026-12-01T00:00:00Z',10,90,?)`, ts)
 	exec(`insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,updated_at) values(2,'cur','2026-11-01T00:00:00Z','2026-12-01T00:00:00Z',20,180,?)`, ts)
 	exec(`insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,updated_at) values(3,'cur','2026-11-01T00:00:00Z','2026-12-01T00:00:00Z',0,0,?)`, ts)
-	users, count, err := s.TopUserPeriodTraffic(ctx, 8)
+	count, err := s.CountActiveUserPeriodTraffic(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := s.ListTopUserPeriodTraffic(ctx, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

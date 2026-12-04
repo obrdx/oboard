@@ -2736,7 +2736,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil && r.URL.Query().Get("defer_traffic") != "1" {
 			err = timing.run("traffic", func() error {
-				out["traffic"], err = s.dashboardTraffic(ctx)
+				out["traffic"], err = s.dashboardTraffic(ctx, timing)
 				return err
 			})
 		}
@@ -2768,7 +2768,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 	case "dashboard-traffic":
 		if err = require(model.RoleOperator); err == nil {
 			err = timing.run("traffic", func() error {
-				out["traffic"], err = s.dashboardTraffic(ctx)
+				out["traffic"], err = s.dashboardTraffic(ctx, timing)
 				return err
 			})
 		}

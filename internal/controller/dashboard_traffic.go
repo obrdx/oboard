@@ -30,46 +30,93 @@ type dashboardTraffic struct {
 // dashboardTrafficCache keeps the 30-day hourly scan off every dashboard poll.
 // The user ranking is cheap and always read fresh.
 type dashboardTrafficCache struct {
-	mu       sync.Mutex
-	hourly   []store.TrafficHourBucket
-	loadedAt time.Time
+	mu         sync.Mutex
+	hourly     []store.TrafficHourBucket
+	loadedAt   time.Time
+	now        func() time.Time
+	beforeLock func()
+	load       func(context.Context, time.Time) ([]store.TrafficHourBucket, error)
 }
 
-func (s *Server) dashboardTraffic(ctx context.Context) (dashboardTraffic, error) {
+func (c *dashboardTrafficCache) clockNow() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func isDashboardTrafficCacheFresh(loadedAt, now time.Time) bool {
+	if loadedAt.IsZero() {
+		return false
+	}
+	age := now.Sub(loadedAt)
+	return age >= 0 && age < dashboardTrafficTTL
+}
+
+func (s *Server) dashboardTraffic(ctx context.Context, timing *pageStageTimer) (dashboardTraffic, error) {
 	settings := s.runtimeSettings(ctx)
 	loc := trafficLocation(settings)
-	now := time.Now()
-	hourly, err := s.dashboardTrafficHourly(ctx, now)
+	hourly, asOf, err := s.dashboardTrafficHourly(ctx, timing)
 	if err != nil {
 		return dashboardTraffic{}, err
 	}
-	users, count, err := s.store.TopUserPeriodTraffic(ctx, dashboardTrafficTopUsers)
-	if err != nil {
+	var count int64
+	if err := timing.run("traffic_rank_count", func() error {
+		var countErr error
+		count, countErr = s.store.CountActiveUserPeriodTraffic(ctx)
+		return countErr
+	}); err != nil {
+		return dashboardTraffic{}, err
+	}
+	var users []store.UserPeriodTraffic
+	if err := timing.run("traffic_rank_list", func() error {
+		var listErr error
+		users, listErr = s.store.ListTopUserPeriodTraffic(ctx, dashboardTrafficTopUsers)
+		return listErr
+	}); err != nil {
 		return dashboardTraffic{}, err
 	}
 	return dashboardTraffic{
 		Timezone:  loc.String(),
-		Days:      bucketDashboardTrafficDays(hourly, now, loc, dashboardTrafficDays),
+		Days:      bucketDashboardTrafficDays(hourly, asOf, loc, dashboardTrafficDays),
 		Users:     users,
 		UserCount: count,
 	}, nil
 }
 
-func (s *Server) dashboardTrafficHourly(ctx context.Context, now time.Time) ([]store.TrafficHourBucket, error) {
+func (s *Server) dashboardTrafficHourly(ctx context.Context, timing *pageStageTimer) ([]store.TrafficHourBucket, time.Time, error) {
 	cache := &s.dashboardTrafficCache
+	if cache.beforeLock != nil {
+		cache.beforeLock()
+	}
+	lockStart := time.Now()
 	cache.mu.Lock()
+	lockWait := time.Since(lockStart)
 	defer cache.mu.Unlock()
-	if !cache.loadedAt.IsZero() && now.Sub(cache.loadedAt) < dashboardTrafficTTL && now.After(cache.loadedAt) {
-		return cache.hourly, nil
+	timing.record("traffic_lock", lockWait)
+
+	checkedAt := cache.clockNow()
+	if isDashboardTrafficCacheFresh(cache.loadedAt, checkedAt) {
+		timing.record("traffic_hourly", 0)
+		return cache.hourly, checkedAt, nil
 	}
 	// One extra day covers any timezone offset at the window's first day.
-	since := now.UTC().Truncate(time.Hour).Add(-time.Duration(dashboardTrafficDays+1) * 24 * time.Hour)
-	hourly, err := s.store.TrafficHourly(ctx, since)
-	if err != nil {
-		return nil, err
+	since := checkedAt.UTC().Truncate(time.Hour).Add(-time.Duration(dashboardTrafficDays+1) * 24 * time.Hour)
+	load := cache.load
+	if load == nil {
+		load = s.store.TrafficHourly
 	}
-	cache.hourly, cache.loadedAt = hourly, now
-	return hourly, nil
+	var hourly []store.TrafficHourBucket
+	if err := timing.run("traffic_hourly", func() error {
+		var loadErr error
+		hourly, loadErr = load(ctx, since)
+		return loadErr
+	}); err != nil {
+		return nil, time.Time{}, err
+	}
+	loadedAt := cache.clockNow()
+	cache.hourly, cache.loadedAt = hourly, loadedAt
+	return hourly, loadedAt, nil
 }
 
 // bucketDashboardTrafficDays folds UTC hours into the last `days` calendar

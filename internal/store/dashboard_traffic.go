@@ -50,37 +50,44 @@ func (s *Store) TrafficHourly(ctx context.Context, since time.Time) ([]TrafficHo
 	return out, rows.Err()
 }
 
-// TopUserPeriodTraffic returns the users with the most traffic in their
-// current period, highest first, plus how many users have any traffic.
-func (s *Store) TopUserPeriodTraffic(ctx context.Context, limit int) ([]UserPeriodTraffic, int64, error) {
+const latestUserPeriodTrafficSQL = `select p.user_id, p.upload_bytes, p.download_bytes, p.traffic_limit_bytes
+	from (
+		select user_id, upload_bytes, download_bytes, traffic_limit_bytes,
+			row_number() over (partition by user_id order by started_at desc) as rn
+		from traffic_periods
+	) p where p.rn = 1 and p.upload_bytes + p.download_bytes > 0`
+
+// CountActiveUserPeriodTraffic returns how many users have any traffic in their
+// current period.
+func (s *Store) CountActiveUserPeriodTraffic(ctx context.Context) (int64, error) {
+	var count int64
+	if err := s.db.QueryRowContext(ctx, `select count(*) from (`+latestUserPeriodTrafficSQL+`)`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// ListTopUserPeriodTraffic returns the users with the most traffic in their
+// current period, highest first.
+func (s *Store) ListTopUserPeriodTraffic(ctx context.Context, limit int) ([]UserPeriodTraffic, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	const latest = `select p.user_id, p.upload_bytes, p.download_bytes, p.traffic_limit_bytes
-		from (
-			select user_id, upload_bytes, download_bytes, traffic_limit_bytes,
-				row_number() over (partition by user_id order by started_at desc) as rn
-			from traffic_periods
-		) p where p.rn = 1 and p.upload_bytes + p.download_bytes > 0`
-	var count int64
-	if err := s.db.QueryRowContext(ctx, `select count(*) from (`+latest+`)`).Scan(&count); err != nil {
-		return nil, 0, err
-	}
 	rows, err := s.db.QueryContext(ctx, `select u.id, u.username, u.nickname, l.upload_bytes, l.download_bytes, l.traffic_limit_bytes
-		from (`+latest+`) l join users u on u.id = l.user_id
+		from (`+latestUserPeriodTrafficSQL+`) l join users u on u.id = l.user_id
 		order by l.upload_bytes + l.download_bytes desc, u.id
 		limit ?`, limit)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 	out := []UserPeriodTraffic{}
 	for rows.Next() {
 		var item UserPeriodTraffic
 		if err := rows.Scan(&item.UserID, &item.Username, &item.Nickname, &item.Upload, &item.Download, &item.LimitBytes); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		out = append(out, item)
 	}
-	return out, count, rows.Err()
+	return out, rows.Err()
 }

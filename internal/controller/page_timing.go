@@ -32,10 +32,24 @@ func newPageStageTimer(page string) *pageStageTimer {
 
 // run records the wall-clock duration of fn under the given stage name.
 func (t *pageStageTimer) run(name string, fn func() error) error {
+	if t == nil {
+		return fn()
+	}
 	start := time.Now()
 	err := fn()
 	t.stages = append(t.stages, pageStage{name: name, dur: time.Since(start)})
 	return err
+}
+
+// record appends a pre-measured stage duration under the given stage name.
+func (t *pageStageTimer) record(name string, dur time.Duration) {
+	if t == nil {
+		return
+	}
+	if dur < 0 {
+		dur = 0
+	}
+	t.stages = append(t.stages, pageStage{name: name, dur: dur})
 }
 
 // total is the elapsed time since the timer was created.
