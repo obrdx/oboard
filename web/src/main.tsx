@@ -6331,7 +6331,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
       }}>重试</button></p>}
       <section className="dash-traffic-row">
         <DailyTrafficChart days={trafficOverview.days || []} loading={trafficLoading} unavailable={trafficError && !traffic} />
-        <LiveRateChart live={live} unknown={liveUnknown} />
+        <LiveRateChart live={live} unknown={liveUnknown} history={data.live_rates} />
       </section>
 
       {isolationError && <p role="status">离线隔离状态加载失败。<button type="button" onClick={() => setIsolationRefresh(value => value + 1)}>重试</button></p>}

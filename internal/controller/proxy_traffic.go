@@ -12,7 +12,11 @@ import (
 const proxyRateStaleAfter = 90 * time.Second
 
 func (s *Server) publishProxyTraffic(proxy *store.ServerProxyTraffic, at time.Time) {
-	if proxy == nil || s.realtime == nil {
+	if proxy == nil {
+		return
+	}
+	s.dashboardLiveRates.recordProxy(proxy.ServerID, proxy.UploadBPS, proxy.DownloadBPS, at)
+	if s.realtime == nil {
 		return
 	}
 	s.proxyRateLive.Store(proxy.ServerID, at)

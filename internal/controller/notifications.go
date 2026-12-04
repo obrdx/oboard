@@ -189,6 +189,11 @@ func (s *Server) StartMonitor(ctx context.Context) {
 		defer workers.Done()
 		s.runNotificationMonitor(ctx)
 	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		s.runDashboardLiveRateSampler(ctx)
+	}()
 	<-ctx.Done()
 	workers.Wait()
 }
@@ -297,6 +302,9 @@ func (s *Server) checkOfflineAt(ctx context.Context, now time.Time) {
 		}
 	}
 	if len(items) > 0 {
+		for _, item := range items {
+			s.dashboardLiveRates.markOffline(item.ID)
+		}
 		s.publishRealtime("server_metrics")
 		if s.realtime != nil {
 			for _, item := range items {

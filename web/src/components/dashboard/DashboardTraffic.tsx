@@ -7,6 +7,8 @@ import './dashboard-traffic.css'
 export type DashboardTrafficDay = { date: string; upload_bytes: number; download_bytes: number }
 export type DashboardUserTraffic = { user_id: number; username: string; nickname?: string; upload_bytes: number; download_bytes: number; traffic_limit_bytes: number }
 export type DashboardTrafficData = { timezone?: string; days?: DashboardTrafficDay[]; users?: DashboardUserTraffic[]; user_count?: number }
+export type DashboardLiveRateSample = { sampled_at?: string; proxy_upload_bps: number; proxy_download_bps: number; host_upload_bps: number; host_download_bps: number }
+export type DashboardLiveRates = { interval_ms?: number; max_samples?: number; samples?: DashboardLiveRateSample[] }
 
 const LIVE_SAMPLE_MS = 3000
 const LIVE_MAX_SAMPLES = 120
@@ -122,35 +124,93 @@ export function DailyTrafficChart({ days, loading, unavailable = false }: { days
 
 type LiveSample = { up: number; down: number; host: number }
 
-export function LiveRateChart({ live, unknown }: { live: DashboardLiveTotals; unknown: boolean }) {
+function nonNegativeRate(value: unknown): number {
+  const rate = Number(value)
+  return Number.isFinite(rate) && rate > 0 ? rate : 0
+}
+
+function resolveLiveRateConfig(history?: DashboardLiveRates) {
+  const intervalMs = Number(history?.interval_ms)
+  const maxSamples = Number(history?.max_samples)
+  return {
+    sampleMs: Number.isFinite(intervalMs) && intervalMs >= 500 ? Math.round(intervalMs) : LIVE_SAMPLE_MS,
+    maxSamples: Number.isFinite(maxSamples) && maxSamples >= 2 ? Math.round(maxSamples) : LIVE_MAX_SAMPLES,
+  }
+}
+
+function liveHistoryTimestamp(history?: DashboardLiveRates): number | null {
+  const list = history?.samples
+  if (!Array.isArray(list) || list.length === 0) return null
+  const raw = list[list.length - 1]?.sampled_at
+  if (!raw) return null
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+export function normalizeLiveRateSamples(history?: DashboardLiveRates): LiveSample[] {
+  const raw = history?.samples
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const { maxSamples } = resolveLiveRateConfig(history)
+  return raw.slice(-maxSamples).map(sample => ({
+    up: nonNegativeRate(sample?.proxy_upload_bps),
+    down: nonNegativeRate(sample?.proxy_download_bps),
+    host: nonNegativeRate(sample?.host_upload_bps) + nonNegativeRate(sample?.host_download_bps),
+  }))
+}
+
+export function LiveRateChart({ live, unknown, history }: { live: DashboardLiveTotals; unknown: boolean; history?: DashboardLiveRates }) {
+  const { sampleMs, maxSamples } = resolveLiveRateConfig(history)
   const liveRef = useRef(live)
   liveRef.current = live
   const unknownRef = useRef(unknown)
   unknownRef.current = unknown
-  const [samples, setSamples] = useState<LiveSample[]>([])
+  const historySamples = useMemo(() => normalizeLiveRateSamples(history), [history])
+  const appliedHistoryRef = useRef<{ source?: DashboardLiveRates; latestAt: number | null }>({
+    source: historySamples.length > 0 ? history : undefined,
+    latestAt: historySamples.length > 0 ? liveHistoryTimestamp(history) : null,
+  })
+  const hasRecordedRef = useRef(historySamples.length > 0)
+  const [samples, setSamples] = useState<LiveSample[]>(() => historySamples)
+  const [syncGeneration, setSyncGeneration] = useState(0)
+
+  useEffect(() => {
+    if (historySamples.length === 0) return
+    const prev = appliedHistoryRef.current
+    if (prev.source === history) return
+    const latestAt = liveHistoryTimestamp(history)
+    if (prev.latestAt !== null && latestAt !== null && latestAt <= prev.latestAt) return
+    appliedHistoryRef.current = { source: history, latestAt }
+    hasRecordedRef.current = true
+    setSamples(historySamples)
+    setSyncGeneration(value => value + 1)
+  }, [history, historySamples])
 
   useEffect(() => {
     const record = () => {
       if (unknownRef.current) return
+      hasRecordedRef.current = true
       const current = liveRef.current
-      setSamples(previous => [...previous.slice(-(LIVE_MAX_SAMPLES - 1)), { up: current.uploadBps, down: current.downloadBps, host: current.hostUploadBps + current.hostDownloadBps }])
+      setSamples(previous => [...previous.slice(-(maxSamples - 1)), { up: current.uploadBps, down: current.downloadBps, host: current.hostUploadBps + current.hostDownloadBps }])
     }
-    record()
-    const timer = window.setInterval(record, LIVE_SAMPLE_MS)
+    if (!hasRecordedRef.current) {
+      record()
+    }
+    const timer = window.setInterval(record, sampleMs)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [sampleMs, maxSamples, syncGeneration, unknown])
 
-  const max = niceByteAxisMax(Math.max(0, ...samples.map(sample => Math.max(sample.up, sample.down, sample.host))))
+  const visibleSamples = useMemo(() => samples.slice(-maxSamples), [samples, maxSamples])
+  const max = niceByteAxisMax(Math.max(0, ...visibleSamples.map(sample => Math.max(sample.up, sample.down, sample.host))))
   const paths = useMemo(() => {
-    if (samples.length < 2) return null
-    const span = LIVE_MAX_SAMPLES - 1
-    const offset = span - (samples.length - 1)
-    const toPoints = (key: keyof LiveSample) => samples.map((sample, index) => ({ x: ((offset + index) / span) * 100, y: 100 - (sample[key] / max) * 100 }))
+    if (visibleSamples.length < 2) return null
+    const span = maxSamples - 1
+    const offset = span - (visibleSamples.length - 1)
+    const toPoints = (key: keyof LiveSample) => visibleSamples.map((sample, index) => ({ x: ((offset + index) / span) * 100, y: 100 - (sample[key] / max) * 100 }))
     const down = toPoints('down')
     const up = toPoints('up')
     return { downLine: buildLinePath(down, true), downArea: buildAreaPath(down, 100, true), upLine: buildLinePath(up, true), upArea: buildAreaPath(up, 100, true), hostLine: buildLinePath(toPoints('host'), true) }
-  }, [samples, max])
-  const minutes = Math.round((LIVE_MAX_SAMPLES * LIVE_SAMPLE_MS) / 60000)
+  }, [visibleSamples, max, maxSamples])
+  const minutes = Math.max(1, Math.round((maxSamples * sampleMs) / 60000))
 
   return (
     <div className="dash-panel dash-chart-panel">

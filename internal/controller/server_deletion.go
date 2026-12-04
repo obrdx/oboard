@@ -365,6 +365,8 @@ func (s *Server) forgetServerRuntimeState(serverID int64) {
 	s.serverDeletionLocks.Delete(serverID)
 	s.runtimeSecurityReports.Delete(serverID)
 	s.proxyDSCPShadows.Delete(serverID)
+	s.proxyRateLive.Delete(serverID)
+	s.dashboardLiveRates.forgetServer(serverID)
 	s.deployedSSHPlans.forgetServer(serverID)
 	s.tasks.forget(serverID)
 	s.forgetVPNGateServer(serverID)

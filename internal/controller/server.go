@@ -91,6 +91,7 @@ type Server struct {
 	globalProbes               globalProbeRuntime
 	vpngate                    vpngateRuntime
 	dashboardTrafficCache      dashboardTrafficCache
+	dashboardLiveRates         dashboardLiveRateHistory
 	proxyRateLive              sync.Map
 	ipData                     ipDataRuntime
 	runtimeSecurityReports     sync.Map
@@ -2773,6 +2774,9 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			err = timing.run("settings", addSettings)
+		}
+		if err == nil {
+			out["live_rates"] = s.dashboardLiveRates.snapshot()
 		}
 	case "dashboard-traffic":
 		if err = require(model.RoleOperator); err == nil {
@@ -16180,6 +16184,7 @@ func (s *Server) processAgentSocketMessage(ctx context.Context, server *model.Se
 				s.hotPath.remoteAccessFailed.Add(1)
 			}
 			if err == nil {
+				s.dashboardLiveRates.recordHealth(result.Curr)
 				s.clearAgentIdentityRejection(server.ID)
 				if !result.Coalesced {
 					_ = s.store.ReleaseOfflineConfigurationHold(ctx, server.ID)
