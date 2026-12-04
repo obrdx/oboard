@@ -59,6 +59,13 @@ func TestConfigurationSyncProblemClassificationAndMCP(t *testing.T) {
 	if p := configurationPrepareProblem(42, fmt.Errorf("wrapped: %w", missingDNSCredentialError{})); p.Code != missingDNSCredentialCode {
 		t.Fatal(p)
 	}
+	conflictErr := fmt.Errorf("%w: %w: 0.0.0.0:51371 token=secret", core.ErrInvalidDesiredState, core.ErrListenResourceConflict)
+	if p := configurationPrepareProblem(42, conflictErr); p.Code != "listen_resource_conflict" || strings.Contains(p.Message, "secret") || strings.Contains(p.Message, "51371") {
+		t.Fatalf("conflict problem: %#v", p)
+	}
+	if diag := configurationPrepareDiagnostic(conflictErr); !strings.Contains(diag, "reason_code listen_resource_conflict ") || strings.Contains(diag, "secret") {
+		t.Fatalf("conflict diagnostic: %s", diag)
+	}
 	db, err := store.Open(filepath.Join(t.TempDir(), "sync.sqlite"))
 	if err != nil {
 		t.Fatal(err)

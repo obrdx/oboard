@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/automation"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
 	"github.com/OboardProject/oboard/internal/store"
@@ -1194,5 +1195,277 @@ func TestConfigurationReconcilerIsolatesServerWithInvalidDesiredState(t *testing
 		if stateErr != nil || state.State != "queued" || state.LastTaskID == 0 {
 			t.Fatalf("healthy server %s state=%#v err=%v", server.Name, state, stateErr)
 		}
+	}
+}
+
+func TestConfigurationReconcilerHoldsUpstreamOnDownstreamFailureAndHealsDirtyPort(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	srv := newTestServer(db, "test-secret", "")
+
+	now := time.Now().UTC()
+	cdt := &model.Server{Name: "CDT", AgentID: "cdt-agent", AgentTokenHash: security.HashSecret("cdt-tok"), PublicIPv4: "203.0.113.10", Status: model.ServerOnline, LastSeenAt: &now, ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
+	softbank := &model.Server{Name: "SoftBank", AgentID: "sb-agent", AgentTokenHash: security.HashSecret("sb-tok"), PublicIPv4: "219.62.10.238", Status: model.ServerOnline, LastSeenAt: &now, ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 51370, PortRangeEnd: 51375}
+	unrelated := &model.Server{Name: "Unrelated", AgentID: "un-agent", AgentTokenHash: security.HashSecret("un-tok"), PublicIPv4: "198.51.100.5", Status: model.ServerOnline, LastSeenAt: &now, ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 40000, PortRangeEnd: 40100}
+	for _, s := range []*model.Server{cdt, softbank, unrelated} {
+		if err := db.CreateServer(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		srv.registerAgentLive(s.ID, make(chan any, 8))
+	}
+
+	cdtEntry := &model.Inbound{ServerID: cdt.ID, Name: "cdt-entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 10443, ConfigJSON: `{}`, Enabled: true}
+	sbEntry1 := &model.Inbound{ServerID: softbank.ID, Name: "sb-anytls", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 51370, ConfigJSON: `{}`, Enabled: true}
+	// Duplicate port 51370 forces SoftBank into a real listen_resource_conflict.
+	sbConflict := &model.Inbound{ServerID: softbank.ID, Name: "sb-conflict", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 51370, ConfigJSON: `{}`, Enabled: true}
+	unEntry := &model.Inbound{ServerID: unrelated.ID, Name: "un-entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 20443, ConfigJSON: `{}`, Enabled: true}
+	for _, in := range []*model.Inbound{cdtEntry, sbEntry1, sbConflict, unEntry} {
+		if err := db.CreateInbound(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sbID := softbank.ID
+	ssPath := &model.ProxyPath{InboundID: cdtEntry.ID, Name: "cdt-sb-ss", Secret: "ss-sec", Enabled: true}
+	opPath := &model.ProxyPath{InboundID: cdtEntry.ID, Name: "cdt-sb-oproto", Secret: "op-sec", Enabled: true}
+	for _, p := range []*model.ProxyPath{ssPath, opPath} {
+		if err := db.CreateProxyPath(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.CreateProxyPathStep(ctx, &model.ProxyPathStep{PathID: ssPath.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &sbID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateProxyPathStep(ctx, &model.ProxyPathStep{PathID: opPath.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &sbID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate persisted SS allocation on 51371.
+	if err := db.SaveProxyPathPortAllocations(ctx, []model.ProxyPathPortAllocation{
+		{Kind: model.ProxyPathPortKindChainService, ScopeKey: core.DefaultProxyPathChainMethod, ServerID: softbank.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rev, err := db.ConfigurationRevision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MarkConfigurationSyncPending(ctx, rev, []int64{cdt.ID, softbank.ID, unrelated.ID}); err != nil {
+		t.Fatal(err)
+	}
+	srv.reconcileConfiguration(ctx)
+
+	sbState, err := db.ConfigurationSyncState(ctx, softbank.ID)
+	if err != nil || sbState.State != "failed" || len(sbState.Problems) == 0 || sbState.Problems[0].Code != "listen_resource_conflict" {
+		t.Fatalf("softbank state = %#v err=%v, want listen_resource_conflict", sbState, err)
+	}
+	cdtState, err := db.ConfigurationSyncState(ctx, cdt.ID)
+	if err != nil || cdtState.State != "failed" || cdtState.LastTaskID != 0 || len(cdtState.Problems) == 0 || cdtState.Problems[0].Code != "downstream_configuration_invalid" {
+		t.Fatalf("CDT must be held back when downstream SoftBank fails: %#v err=%v", cdtState, err)
+	}
+	unState, err := db.ConfigurationSyncState(ctx, unrelated.ID)
+	if err != nil || unState.State != "queued" || unState.LastTaskID == 0 {
+		t.Fatalf("unrelated server should still deploy: %#v err=%v", unState, err)
+	}
+	allocs, err := db.ListProxyPathPortAllocations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range allocs {
+		if a.ServerID == softbank.ID && a.ScopeKey == "oproto:v1" {
+			t.Fatalf("failed SoftBank must not have oproto:v1 persisted during isolated deploy: %#v", a)
+		}
+	}
+
+	// Simulate the dirty production DB state (both SS and OProto stored on 51371),
+	// remove the manual conflict on SoftBank, and verify SoftBank heals OProto to a
+	// fresh port, queues BEFORE CDT, and preserves SS on 51371.
+	if err := db.SaveProxyPathPortAllocations(ctx, []model.ProxyPathPortAllocation{
+		{Kind: model.ProxyPathPortKindChainService, ScopeKey: "oproto:v1", ServerID: softbank.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteInbound(ctx, sbConflict.ID); err != nil {
+		t.Fatal(err)
+	}
+	rev, err = db.ConfigurationRevision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MarkConfigurationSyncPending(ctx, rev, []int64{cdt.ID, softbank.ID}); err != nil {
+		t.Fatal(err)
+	}
+	srv.reconcileConfiguration(ctx)
+
+	sbState, err = db.ConfigurationSyncState(ctx, softbank.ID)
+	if err != nil || sbState.State != "queued" || sbState.LastTaskID == 0 {
+		t.Fatalf("healed softbank state = %#v err=%v", sbState, err)
+	}
+	cdtState, err = db.ConfigurationSyncState(ctx, cdt.ID)
+	if err != nil || cdtState.State != "queued" || cdtState.LastTaskID == 0 {
+		t.Fatalf("healed CDT state = %#v err=%v", cdtState, err)
+	}
+	if sbState.LastTaskID >= cdtState.LastTaskID {
+		t.Fatalf("downstream SoftBank task (%d) must be queued before upstream CDT task (%d)", sbState.LastTaskID, cdtState.LastTaskID)
+	}
+	allocs, err = db.ListProxyPathPortAllocations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	portsByScope := map[string]int{}
+	for _, a := range allocs {
+		if a.ServerID == softbank.ID {
+			portsByScope[a.ScopeKey] = a.Port
+		}
+	}
+	if portsByScope[core.DefaultProxyPathChainMethod] != 51371 {
+		t.Fatalf("SS port moved: %#v", portsByScope)
+	}
+	if opPort := portsByScope["oproto:v1"]; opPort == 0 || opPort == 51370 || opPort == 51371 {
+		t.Fatalf("OProto port was not healed away from 51371: %#v", portsByScope)
+	}
+}
+
+// TestSoftBankHealedPortAutoResyncsUpstreamCDT reproduces the exact production
+// recovery path: CDT is already "synced" dialing 51371, SoftBank's last applied
+// task only had Shadowsocks on 51371, and SQLite contains dirty duplicate
+// active rows (SS=51371 and OProto=51371). Retrying SoftBank heals OProto to a
+// fresh port, queues SoftBank first, and automatically marks CDT pending so CDT
+// cuts over to the healed OProto port on the next reconcile pass.
+func TestSoftBankHealedPortAutoResyncsUpstreamCDT(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	srv := newTestServer(db, "test-secret", "")
+
+	now := time.Now().UTC()
+	cdt := &model.Server{Name: "CDT", AgentID: "cdt-agent", AgentTokenHash: security.HashSecret("cdt-tok"), PublicIPv4: "203.0.113.10", Status: model.ServerOnline, LastSeenAt: &now, ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
+	softbank := &model.Server{Name: "SoftBank", AgentID: "sb-agent", AgentTokenHash: security.HashSecret("sb-tok"), PublicIPv4: "219.62.10.238", Status: model.ServerOnline, LastSeenAt: &now, ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 51370, PortRangeEnd: 51375}
+	for _, s := range []*model.Server{cdt, softbank} {
+		if err := db.CreateServer(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		srv.registerAgentLive(s.ID, make(chan any, 8))
+	}
+
+	cdtEntry := &model.Inbound{ServerID: cdt.ID, Name: "cdt-entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 10443, ConfigJSON: `{}`, Enabled: true}
+	sbEntry := &model.Inbound{ServerID: softbank.ID, Name: "sb-anytls", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 51370, ConfigJSON: `{}`, Enabled: true}
+	for _, in := range []*model.Inbound{cdtEntry, sbEntry} {
+		if err := db.CreateInbound(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sbID := softbank.ID
+	ssPath := &model.ProxyPath{InboundID: cdtEntry.ID, Name: "cdt-sb-ss", Secret: "ss-sec", Enabled: true}
+	opPath := &model.ProxyPath{InboundID: cdtEntry.ID, Name: "cdt-sb-oproto", Secret: "op-sec", Enabled: true}
+	for _, p := range []*model.ProxyPath{ssPath, opPath} {
+		if err := db.CreateProxyPath(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.CreateProxyPathStep(ctx, &model.ProxyPathStep{PathID: ssPath.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &sbID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateProxyPathStep(ctx, &model.ProxyPathStep{PathID: opPath.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &sbID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed the dirty DB state: both SS (older) and OProto (newer) on 51371.
+	if err := db.SaveProxyPathPortAllocations(ctx, []model.ProxyPathPortAllocation{
+		{Kind: model.ProxyPathPortKindChainService, ScopeKey: core.DefaultProxyPathChainMethod, ServerID: softbank.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+		{Kind: model.ProxyPathPortKindChainService, ScopeKey: "oproto:v1", ServerID: softbank.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Drain any intents from fixture setup, then mark CDT synced at current rev
+	// (simulating CDT already deployed to 51371) and SoftBank pending for retry.
+	_, _ = db.DrainConfigurationSyncIntents(ctx)
+	rev, err := db.ConfigurationRevision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MarkConfigurationSyncPending(ctx, rev, []int64{cdt.ID, softbank.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ClaimConfigurationSync(ctx, cdt.ID, rev); err != nil || !ok {
+		t.Fatalf("claim CDT: ok=%v err=%v", ok, err)
+	}
+	if err := db.MarkConfigurationSyncNoop(ctx, cdt.ID, rev, "old-cdt-51371"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 1: SoftBank alone reconciles, heals oproto:v1 away from 51371, and
+	// automatically re-marks CDT pending.
+	srv.reconcileConfiguration(ctx)
+
+	sbState, err := db.ConfigurationSyncState(ctx, softbank.ID)
+	if err != nil || sbState.State != "queued" || sbState.LastTaskID == 0 {
+		t.Fatalf("softbank state = %#v err=%v", sbState, err)
+	}
+	allocs, err := db.ListProxyPathPortAllocations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ssPort, opPort int
+	for _, a := range allocs {
+		if a.ServerID == softbank.ID {
+			if a.ScopeKey == core.DefaultProxyPathChainMethod {
+				ssPort = a.Port
+			}
+			if a.ScopeKey == "oproto:v1" {
+				opPort = a.Port
+			}
+		}
+	}
+	if ssPort != 51371 || opPort == 0 || opPort == 51370 || opPort == 51371 {
+		t.Fatalf("expected SS=51371 and OProto healed to free port, got ss=%d oproto=%d", ssPort, opPort)
+	}
+	cdtState, err := db.ConfigurationSyncState(ctx, cdt.ID)
+	if err != nil || cdtState.State != "pending" {
+		t.Fatalf("CDT should be automatically marked pending after SoftBank healed OProto port: %#v err=%v", cdtState, err)
+	}
+
+	// Pass 2: CDT reconciles and queues a deployment dialing SoftBank's healed OProto port.
+	srv.reconcileConfiguration(ctx)
+	cdtState, err = db.ConfigurationSyncState(ctx, cdt.ID)
+	if err != nil || cdtState.State != "queued" || cdtState.LastTaskID == 0 {
+		t.Fatalf("CDT state after auto resync = %#v err=%v", cdtState, err)
+	}
+	cdtTask, err := db.GetTask(ctx, cdtState.LastTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload model.DeploymentTaskPayload
+	if err := json.Unmarshal([]byte(cdtTask.PayloadJSON), &payload); err != nil {
+		t.Fatal(err)
+	}
+	var cfg core.SingBoxConfig
+	if err := json.Unmarshal([]byte(payload.Config.Config), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var gotSSPort, gotOProtoPort int
+	for _, out := range cfg.Outbounds {
+		switch out["type"] {
+		case "shadowsocks":
+			if port, ok := out["server_port"].(float64); ok {
+				gotSSPort = int(port)
+			}
+		case "oproto":
+			if port, ok := out["server_port"].(float64); ok {
+				gotOProtoPort = int(port)
+			}
+		}
+	}
+	if gotSSPort != 51371 || gotOProtoPort != opPort {
+		t.Fatalf("CDT resynced outbound ports = (ss=%d, oproto=%d), want (ss=51371, oproto=%d)", gotSSPort, gotOProtoPort, opPort)
 	}
 }

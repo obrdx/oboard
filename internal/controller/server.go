@@ -14063,18 +14063,77 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		}
 		prepared = filtered
 	}
-	// Every server validated, so the ports this projection chose are the ones the
-	// Agents will receive. Persist them before queueing any task: from now on a
-	// later topology change must reuse these values instead of re-deriving them.
-	staleAllocationIDs := core.StaleProxyPathPortAllocationIDs(allocations, ledger)
-	if len(ignoredPathIDs) > 0 {
-		staleAllocationIDs = nil
+	// Persist port allocations ONLY for servers that actually validated in this
+	// batch. A scoped or isolated deployment (for example after a downstream
+	// receiver failed validation) must never commit unvalidated ports for an
+	// excluded server into SQLite.
+	preparedServerIDs := make(map[int64]bool, len(prepared))
+	preparedByServer := make(map[int64]preparedDeployment, len(prepared))
+	preparedOrder := make([]int64, 0, len(prepared))
+	for _, item := range prepared {
+		preparedServerIDs[item.serverID] = true
+		preparedByServer[item.serverID] = item
+		preparedOrder = append(preparedOrder, item.serverID)
 	}
-	if err := s.store.SaveProxyPathPortAllocations(ctx, ledger.Pending(), staleAllocationIDs); err != nil {
+	pendingAllocations := make([]model.ProxyPathPortAllocation, 0, len(ledger.Pending()))
+	for _, allocation := range ledger.Pending() {
+		if preparedServerIDs[allocation.ServerID] {
+			pendingAllocations = append(pendingAllocations, allocation)
+		}
+	}
+	staleAllocationIDs := make([]int64, 0)
+	if len(ignoredPathIDs) == 0 {
+		staleCandidates := core.StaleProxyPathPortAllocationIDs(allocations, ledger)
+		staleSet := make(map[int64]bool, len(staleCandidates))
+		for _, id := range staleCandidates {
+			staleSet[id] = true
+		}
+		for _, allocation := range allocations {
+			if preparedServerIDs[allocation.ServerID] && staleSet[allocation.ID] {
+				staleAllocationIDs = append(staleAllocationIDs, allocation.ID)
+			}
+		}
+	}
+	if err := s.store.SaveProxyPathPortAllocations(ctx, pendingAllocations, staleAllocationIDs); err != nil {
 		return nil, 0, deploymentFail(500, err)
 	}
+	// Queue downstream receivers before upstream senders so new shared-chain
+	// listeners (e.g. OProto) start accepting traffic before upstream hops cut over.
+	upstreamByTarget := core.ProxyPathUpstreamServersByTarget(data.ProxyPaths, data.ProxyPathSteps, in)
+	if len(pendingAllocations) > 0 {
+		previousPorts := make(map[[3]string]int, len(allocations))
+		for _, prev := range allocations {
+			previousPorts[[3]string{prev.Kind, prev.ScopeKey, fmt.Sprint(prev.ServerID)}] = prev.Port
+		}
+		upstreamSet := map[int64]bool{}
+		for _, alloc := range pendingAllocations {
+			prevPort, existed := previousPorts[[3]string{alloc.Kind, alloc.ScopeKey, fmt.Sprint(alloc.ServerID)}]
+			if existed && prevPort == alloc.Port {
+				continue
+			}
+			for upstreamID := range upstreamByTarget[alloc.ServerID] {
+				if !preparedServerIDs[upstreamID] {
+					upstreamSet[upstreamID] = true
+				}
+			}
+		}
+		if len(upstreamSet) > 0 {
+			upstreamIDs := make([]int64, 0, len(upstreamSet))
+			for id := range upstreamSet {
+				upstreamIDs = append(upstreamIDs, id)
+			}
+			sort.Slice(upstreamIDs, func(i, j int) bool { return upstreamIDs[i] < upstreamIDs[j] })
+			if rev, revErr := s.store.ConfigurationRevision(ctx); revErr == nil && rev > 0 {
+				if _, markErr := s.store.MarkConfigurationSyncPending(ctx, rev, upstreamIDs); markErr == nil {
+					s.signalConfigurationReconcile()
+				}
+			}
+		}
+	}
+	orderedServerIDs := core.ProxyPathDownstreamFirstOrder(preparedOrder, upstreamByTarget)
 	tasks := make([]model.AgentTask, 0, len(prepared))
-	for _, item := range prepared {
+	for _, serverID := range orderedServerIDs {
+		item := preparedByServer[serverID]
 		task, err := s.queueAgentTask(ctx, item.serverID, model.AgentTaskTypeApplyDeployment, item.payload, version)
 		if err != nil {
 			return nil, 0, deploymentFail(500, err)

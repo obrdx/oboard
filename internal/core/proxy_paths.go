@@ -217,8 +217,159 @@ func (g *proxyPathPortGeneration) primaryRow() (model.ProxyPathPortAllocation, b
 }
 
 func (l *ProxyPathPortLedger) recordPending(row model.ProxyPathPortAllocation, key proxyPathPortKey) {
+	for i := range l.pending {
+		existing := l.pending[i]
+		if existing.Kind == row.Kind && existing.ScopeKey == row.ScopeKey && existing.ServerID == row.ServerID && existing.Generation == row.Generation && existing.Ordinal == row.Ordinal {
+			l.pending[i] = row
+			l.pendingByKey[key] = true
+			return
+		}
+	}
 	l.pending = append(l.pending, row)
 	l.pendingByKey[key] = true
+}
+
+// activeEntry returns the active primary persisted row for an owner, if present.
+func (l *ProxyPathPortLedger) activeEntry(kind, scopeKey string, serverID int64) (model.ProxyPathPortAllocation, bool) {
+	if l == nil {
+		return model.ProxyPathPortAllocation{}, false
+	}
+	owner, ok := l.owners[proxyPathPortKey{Kind: kind, ScopeKey: scopeKey, ServerID: serverID}]
+	if !ok {
+		return model.ProxyPathPortAllocation{}, false
+	}
+	gen := owner.activeGeneration()
+	if gen == nil {
+		return model.ProxyPathPortAllocation{}, false
+	}
+	item, ok := gen.primaryRow()
+	if !ok || item.Port <= 0 {
+		return model.ProxyPathPortAllocation{}, false
+	}
+	return item, true
+}
+
+// reallocateActive repairs an active generated owner whose persisted port
+// collides with another already-claimed generated listener on the same server
+// (for example after an earlier partial/isolated deployment persisted a
+// duplicate port). It keeps the owner's generation identity and overwrites the
+// active row with a non-conflicting port so the next commit heals the ledger.
+func (l *ProxyPathPortLedger) reallocateActive(requirement PortRequirement) int {
+	if l == nil {
+		if requirement.Allocate != nil {
+			return requirement.Allocate()
+		}
+		return 0
+	}
+	key := proxyPathPortKey{Kind: requirement.Kind, ScopeKey: requirement.ScopeKey, ServerID: requirement.ServerID}
+	owner := l.ownerFor(requirement.Kind, requirement.ScopeKey, requirement.ServerID)
+	l.used[key] = true
+	port := 0
+	if requirement.AllocateOrdinal != nil {
+		port = requirement.AllocateOrdinal(0)
+	}
+	if port <= 0 && requirement.Allocate != nil {
+		port = requirement.Allocate()
+	}
+	if port <= 0 {
+		return 0
+	}
+	if gen := owner.activeGeneration(); gen != nil {
+		if item, ok := gen.primaryRow(); ok {
+			updated := item
+			updated.Port = port
+			updated.Pool = requirement.Pool
+			updated.ListenIP = requirement.ListenIP
+			updated.Network = forwardNetworkName(requirement.Network)
+			updated.PolicyRevision = requirement.PolicyRevision
+			gen.ports[item.Ordinal] = updated
+			l.recordPending(updated, key)
+			return port
+		}
+	}
+	generation := owner.nextGeneration()
+	gen := &proxyPathPortGeneration{generation: generation, state: model.PortAllocationStateActive, policyRevision: requirement.PolicyRevision, ports: map[int]model.ProxyPathPortAllocation{}}
+	row := model.ProxyPathPortAllocation{
+		Kind:           requirement.Kind,
+		ScopeKey:       requirement.ScopeKey,
+		ServerID:       requirement.ServerID,
+		Pool:           requirement.Pool,
+		ListenIP:       requirement.ListenIP,
+		Network:        forwardNetworkName(requirement.Network),
+		Generation:     generation,
+		Ordinal:        0,
+		Port:           port,
+		State:          model.PortAllocationStateActive,
+		PolicyRevision: requirement.PolicyRevision,
+	}
+	gen.ports[0] = row
+	owner.generations = append(owner.generations, gen)
+	sort.Slice(owner.generations, func(i, j int) bool { return owner.generations[i].generation < owner.generations[j].generation })
+	l.recordPending(row, key)
+	return port
+}
+
+func (l *ProxyPathPortLedger) reservedListenResources(serverID int64, exclude proxyPathPortKey, activeChainScopeKeys map[string]bool, includeUnclaimedChain bool) []listenResource {
+	if l == nil {
+		return nil
+	}
+	var out []listenResource
+	for ownerKey, owner := range l.owners {
+		if ownerKey.ServerID != serverID || ownerKey == exclude {
+			continue
+		}
+		for _, gen := range owner.generations {
+			if !includeUnclaimedChain && ownerKey.Kind == model.ProxyPathPortKindChainService && gen.state == model.PortAllocationStateActive && activeChainScopeKeys != nil && !activeChainScopeKeys[ownerKey.ScopeKey] {
+				continue
+			}
+			for _, item := range gen.ports {
+				if item.Port <= 0 || (item.ID > 0 && l.removed[item.ID]) {
+					continue
+				}
+				out = append(out, listenResource{
+					serverID: item.ServerID,
+					address:  ledgerRowListenAddress(item),
+					port:     item.Port,
+					protocol: ledgerRowListenTransport(item),
+					owner:    fmt.Sprintf("ledger %s/%s", item.Kind, item.ScopeKey),
+				})
+			}
+		}
+	}
+	return out
+}
+
+func ledgerRowListenAddress(item model.ProxyPathPortAllocation) string {
+	if strings.TrimSpace(item.ListenIP) != "" {
+		return normalizeListenAddress(item.ListenIP)
+	}
+	switch item.Kind {
+	case model.ProxyPathPortKindTunnelWG:
+		return "*"
+	case model.ProxyPathPortKindTunnelSSH:
+		return "127.0.0.1"
+	default:
+		return "0.0.0.0"
+	}
+}
+
+func ledgerRowListenTransport(item model.ProxyPathPortAllocation) listenTransport {
+	switch strings.ToLower(strings.TrimSpace(item.Network)) {
+	case "tcp":
+		return listenTCP
+	case "udp":
+		return listenUDP
+	case "tcp_udp":
+		return listenTCP | listenUDP
+	}
+	switch item.Kind {
+	case model.ProxyPathPortKindTunnelSSH:
+		return listenTCP
+	case model.ProxyPathPortKindTunnelWG:
+		return listenUDP
+	default:
+		return listenTCP | listenUDP
+	}
 }
 
 // resolve returns the port of the active generation for one listener,
@@ -928,21 +1079,48 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 		occupied[inbound.ID] = inbound
 	}
 	keys := make([]proxyPathChainServiceKey, 0, len(services))
+	activeChainScopeKeysByServer := make(map[int64]map[string]bool)
 	for key := range services {
 		keys = append(keys, key)
+		if activeChainScopeKeysByServer[key.ServerID] == nil {
+			activeChainScopeKeysByServer[key.ServerID] = map[string]bool{}
+		}
+		activeChainScopeKeysByServer[key.ServerID][proxyPathChainServiceScopeKey(key)] = true
 	}
+	// Resolve already-persisted chain services BEFORE allocating ports for newly
+	// introduced protocols (regardless of protocol alphabetical order, e.g.
+	// "oproto" < "shadowsocks"), ordering persisted rows oldest-first so an
+	// existing live listener keeps its port and any newer colliding row is
+	// cleanly reallocated.
 	sort.SliceStable(keys, func(i, j int) bool {
-		if keys[i].ServerID == keys[j].ServerID {
-			if keys[i].InterconnectScope == keys[j].InterconnectScope {
-				if keys[i].Protocol == keys[j].Protocol {
-					return keys[i].Profile < keys[j].Profile
-				}
-				return keys[i].Protocol < keys[j].Protocol
+		if keys[i].ServerID != keys[j].ServerID {
+			return keys[i].ServerID < keys[j].ServerID
+		}
+		leftStored, leftHas := ledger.activeEntry(model.ProxyPathPortKindChainService, proxyPathChainServiceScopeKey(keys[i]), keys[i].ServerID)
+		rightStored, rightHas := ledger.activeEntry(model.ProxyPathPortKindChainService, proxyPathChainServiceScopeKey(keys[j]), keys[j].ServerID)
+		if leftHas != rightHas {
+			return leftHas
+		}
+		if leftHas && rightHas {
+			if (leftStored.ID > 0) != (rightStored.ID > 0) {
+				return leftStored.ID > 0
 			}
+			if leftStored.ID != rightStored.ID {
+				return leftStored.ID < rightStored.ID
+			}
+			if !leftStored.CreatedAt.Equal(rightStored.CreatedAt) {
+				return leftStored.CreatedAt.Before(rightStored.CreatedAt)
+			}
+		}
+		if keys[i].InterconnectScope != keys[j].InterconnectScope {
 			return keys[i].InterconnectScope < keys[j].InterconnectScope
 		}
-		return keys[i].ServerID < keys[j].ServerID
+		if keys[i].Protocol != keys[j].Protocol {
+			return keys[i].Protocol < keys[j].Protocol
+		}
+		return keys[i].Profile < keys[j].Profile
 	})
+	claimedGenerated := make([]listenResource, 0, len(keys))
 	for _, key := range keys {
 		service := services[key]
 		server := serverByID[key.ServerID]
@@ -967,18 +1145,43 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 		if key.Protocol == model.ProtocolSS || key.Protocol == model.ProtocolSocks || key.Protocol == model.ProtocolOProto {
 			portProtocol = model.ForwardProtocolTCPUDP
 		}
-		port := ledger.resolve(PortRequirement{
+		scopeKey := proxyPathChainServiceScopeKey(key)
+		ownerKey := proxyPathPortKey{Kind: model.ProxyPathPortKindChainService, ScopeKey: scopeKey, ServerID: server.ID}
+		req := PortRequirement{
 			Kind:           model.ProxyPathPortKindChainService,
-			ScopeKey:       proxyPathChainServiceScopeKey(key),
+			ScopeKey:       scopeKey,
 			ServerID:       server.ID,
 			Pool:           pool,
 			ListenIP:       listenIP,
 			Network:        portProtocol,
 			PolicyRevision: serverPortPolicyRevision(server),
 			Allocate: func() int {
-				return proxyPathAvailablePortForProtocol(server, server.ID*977, seed, start, end, portProtocol, listenIP, occupied)
+				return proxyPathAvailablePortForProtocolWithLedger(server, server.ID*977, seed, start, end, portProtocol, listenIP, occupied, ledger, ownerKey, activeChainScopeKeysByServer[server.ID])
 			},
-		})
+		}
+		port := 0
+		if stored, ok := ledger.activeEntry(req.Kind, req.ScopeKey, req.ServerID); ok {
+			candidate := listenResource{
+				serverID: server.ID,
+				address:  normalizeListenAddress(listenIP),
+				port:     stored.Port,
+				protocol: listenTransportForAllocation(portProtocol),
+			}
+			conflictsGenerated := false
+			for _, claimed := range claimedGenerated {
+				if candidate.conflicts(claimed) {
+					conflictsGenerated = true
+					break
+				}
+			}
+			if conflictsGenerated {
+				port = ledger.reallocateActive(req)
+			} else {
+				port = ledger.resolve(req)
+			}
+		} else {
+			port = ledger.resolve(req)
+		}
 		if port == 0 {
 			capacity, used := proxyPathPortRangeUsage(server.ID, start, end, occupied)
 			return nil, fmt.Errorf(
@@ -1002,6 +1205,13 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 			Enabled:    true,
 		}
 		occupied[service.Inbound.ID] = service.Inbound
+		claimedGenerated = append(claimedGenerated, listenResource{
+			serverID: server.ID,
+			address:  normalizeListenAddress(listenIP),
+			port:     port,
+			protocol: listenTransportForAllocation(portProtocol),
+			owner:    service.Tag,
+		})
 	}
 	return services, nil
 }
@@ -1969,6 +2179,114 @@ func TransparentForwardServerIDs(paths []model.ProxyPath, steps []model.ProxyPat
 	return required
 }
 
+// ProxyPathUpstreamServersByTarget maps each downstream target server ID to the
+// set of upstream source server IDs that dial it through an enabled proxy path.
+// Automatic reconciliation uses this dependency graph so a failed downstream
+// receiver holds back upstream senders in the same batch instead of cutting
+// senders over to a listener that did not validate or deploy.
+func ProxyPathUpstreamServersByTarget(paths []model.ProxyPath, steps []model.ProxyPathStep, inbounds []model.Inbound) map[int64]map[int64]bool {
+	inboundByID := make(map[int64]model.Inbound, len(inbounds))
+	for _, inbound := range inbounds {
+		inboundByID[inbound.ID] = inbound
+	}
+	stepsByPath := map[int64][]model.ProxyPathStep{}
+	for _, step := range steps {
+		stepsByPath[step.PathID] = append(stepsByPath[step.PathID], step)
+	}
+	out := map[int64]map[int64]bool{}
+	for _, path := range paths {
+		if !path.Enabled {
+			continue
+		}
+		ordered := orderedProxyPathSteps(stepsByPath[path.ID])
+		previousServerID := int64(0)
+		if !IsFamilyBranch(path) {
+			root, ok := inboundByID[path.InboundID]
+			if !ok || !root.Enabled {
+				continue
+			}
+			previousServerID = root.ServerID
+		}
+		for _, step := range ordered {
+			if step.NodeType != model.ProxyPathStepServerInbound {
+				continue
+			}
+			targetServerID, _, ok := proxyPathStepTargetServer(step, inboundByID)
+			if !ok || targetServerID <= 0 {
+				continue
+			}
+			if previousServerID > 0 && previousServerID != targetServerID {
+				if out[targetServerID] == nil {
+					out[targetServerID] = map[int64]bool{}
+				}
+				out[targetServerID][previousServerID] = true
+			}
+			previousServerID = targetServerID
+		}
+	}
+	return out
+}
+
+// ProxyPathDownstreamFirstOrder orders serverIDs so downstream proxy-path
+// receivers come before upstream senders whenever both appear in the batch.
+// Relative order is preserved when there is no dependency or if a cycle exists.
+func ProxyPathDownstreamFirstOrder(serverIDs []int64, upstreamByTarget map[int64]map[int64]bool) []int64 {
+	if len(serverIDs) <= 1 || len(upstreamByTarget) == 0 {
+		return append([]int64(nil), serverIDs...)
+	}
+	indexByID := make(map[int64]int, len(serverIDs))
+	for idx, id := range serverIDs {
+		indexByID[id] = idx
+	}
+	// Edge downstream -> upstream: downstream must precede upstream.
+	inDegree := make(map[int64]int, len(serverIDs))
+	edges := make(map[int64][]int64, len(serverIDs))
+	for targetID, upstreams := range upstreamByTarget {
+		if _, ok := indexByID[targetID]; !ok {
+			continue
+		}
+		for upstreamID := range upstreams {
+			if _, ok := indexByID[upstreamID]; !ok || upstreamID == targetID {
+				continue
+			}
+			edges[targetID] = append(edges[targetID], upstreamID)
+			inDegree[upstreamID]++
+		}
+	}
+	for id := range edges {
+		sort.Slice(edges[id], func(i, j int) bool { return indexByID[edges[id][i]] < indexByID[edges[id][j]] })
+	}
+	ready := make([]int64, 0, len(serverIDs))
+	for _, id := range serverIDs {
+		if inDegree[id] == 0 {
+			ready = append(ready, id)
+		}
+	}
+	ordered := make([]int64, 0, len(serverIDs))
+	placed := make(map[int64]bool, len(serverIDs))
+	for len(ready) > 0 {
+		sort.Slice(ready, func(i, j int) bool { return indexByID[ready[i]] < indexByID[ready[j]] })
+		current := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, current)
+		placed[current] = true
+		for _, upstreamID := range edges[current] {
+			inDegree[upstreamID]--
+			if inDegree[upstreamID] == 0 {
+				ready = append(ready, upstreamID)
+			}
+		}
+	}
+	if len(ordered) < len(serverIDs) {
+		for _, id := range serverIDs {
+			if !placed[id] {
+				ordered = append(ordered, id)
+			}
+		}
+	}
+	return ordered
+}
+
 // ProxyPathRequiresAccountingPathID reports whether traffic for an inbound can
 // only be accounted on a downstream transparent-processing server. In that
 // case an Agent report must identify the path; accepting a path-less report
@@ -2394,6 +2712,7 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 		if err != nil {
 			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳生成共享 SSH 凭据: %w", path.Name, step.Position, err)
 		}
+		sshOwnerKey := proxyPathPortKey{Kind: model.ProxyPathPortKindTunnelSSH, ScopeKey: fmt.Sprint(tunnel.ID), ServerID: source.ID}
 		listenPort := ledger.resolve(PortRequirement{
 			Kind:           model.ProxyPathPortKindTunnelSSH,
 			ScopeKey:       fmt.Sprint(tunnel.ID),
@@ -2403,7 +2722,7 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 			Network:        model.ForwardProtocolTCP,
 			PolicyRevision: serverPortPolicyRevision(source),
 			Allocate: func() int {
-				return proxyPathTunnelPort(source, tunnel.ID, 0, 31, inbounds)
+				return proxyPathTunnelPortWithLedger(source, tunnel.ID, 0, 31, inbounds, ledger, sshOwnerKey)
 			},
 		})
 		sshPort := intValueFromMap(cfg, "ssh_port", 0)
@@ -2440,6 +2759,7 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳生成共享 WireGuard 目标凭据: %w", path.Name, step.Position, err)
 		}
 		sourceAddress, targetAddress := proxyPathWireGuardAddresses(tunnel.ID, 0)
+		wgOwnerKey := proxyPathPortKey{Kind: model.ProxyPathPortKindTunnelWG, ScopeKey: fmt.Sprint(tunnel.ID), ServerID: target.ID}
 		listenPort := ledger.resolve(PortRequirement{
 			Kind:           model.ProxyPathPortKindTunnelWG,
 			ScopeKey:       fmt.Sprint(tunnel.ID),
@@ -2449,7 +2769,7 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 			Network:        model.ForwardProtocolUDP,
 			PolicyRevision: serverPortPolicyRevision(target),
 			Allocate: func() int {
-				return proxyPathTunnelPort(target, tunnel.ID, 0, 47, inbounds)
+				return proxyPathTunnelPortWithLedger(target, tunnel.ID, 0, 47, inbounds, ledger, wgOwnerKey)
 			},
 		})
 		if listenPort == 0 {
@@ -2517,13 +2837,17 @@ func proxyPathTunnelDialTarget(tunnel model.Tunnel) (string, int, error) {
 }
 
 func proxyPathTunnelPort(server model.Server, pathID int64, position, salt int, inbounds map[int64]model.Inbound) int {
+	return proxyPathTunnelPortWithLedger(server, pathID, position, salt, inbounds, nil, proxyPathPortKey{})
+}
+
+func proxyPathTunnelPortWithLedger(server model.Server, pathID int64, position, salt int, inbounds map[int64]model.Inbound, ledger *ProxyPathPortLedger, ownerKey proxyPathPortKey) int {
 	// SSH local forwarding listens only on loopback. Keeping it in the internal
 	// pool prevents a one-port server range from colliding with the public
 	// inbound that already owns that port, and provider port-range changes never
 	// touch it.
 	if salt == 31 {
 		start, end := proxyPathInternalPortRange(server)
-		return proxyPathAvailablePort(server, pathID*193, position*71+salt, start, end, "127.0.0.1", inbounds)
+		return proxyPathAvailablePortForProtocolWithLedger(server, pathID*193, position*71+salt, start, end, model.ForwardProtocolTCP, "127.0.0.1", inbounds, ledger, ownerKey, nil)
 	}
 	start, end := proxyPathServerPortRange(server)
 	protocol := model.ForwardProtocolTCP
@@ -2532,7 +2856,7 @@ func proxyPathTunnelPort(server model.Server, pathID int64, position, salt int, 
 		protocol = model.ForwardProtocolUDP
 		listenIP = "*"
 	}
-	return proxyPathAvailablePortForProtocol(server, pathID*193, position*71+salt, start, end, protocol, listenIP, inbounds)
+	return proxyPathAvailablePortForProtocolWithLedger(server, pathID*193, position*71+salt, start, end, protocol, listenIP, inbounds, ledger, ownerKey, nil)
 }
 
 func proxyPathAvailablePort(server model.Server, pathSeed int64, positionSeed, start, end int, listenIP string, inbounds map[int64]model.Inbound) int {
@@ -2549,21 +2873,45 @@ func proxyPathAvailablePort(server model.Server, pathSeed int64, positionSeed, s
 // reached through the provider's NAT or firewall is useless even if the bind
 // would succeed.
 func proxyPathAvailablePortForProtocol(server model.Server, pathSeed int64, positionSeed, start, end int, protocol model.ForwardProtocol, listenIP string, inbounds map[int64]model.Inbound) int {
-	reserved := make([]listenResource, 0, len(inbounds))
+	return proxyPathAvailablePortForProtocolWithLedger(server, pathSeed, positionSeed, start, end, protocol, listenIP, inbounds, nil, proxyPathPortKey{}, nil)
+}
+
+func proxyPathAvailablePortForProtocolWithLedger(server model.Server, pathSeed int64, positionSeed, start, end int, protocol model.ForwardProtocol, listenIP string, inbounds map[int64]model.Inbound, ledger *ProxyPathPortLedger, excludeOwner proxyPathPortKey, activeChainScopeKeys map[string]bool) int {
+	baseReserved := make([]listenResource, 0, len(inbounds))
 	for _, inbound := range inbounds {
 		// Disabled inbounds are reserved too. Allocation is deterministic, so
 		// handing a disabled inbound's port to a generated listener would create a
 		// listener conflict the operator cannot resolve by re-enabling it.
 		if inbound.ServerID == server.ID && inbound.Port > 0 {
-			reserved = append(reserved, inboundListenResource(inbound))
+			baseReserved = append(baseReserved, inboundListenResource(inbound))
 		}
 	}
+	if ledger == nil {
+		return findFreeProxyPathPort(server.ID, pathSeed, positionSeed, start, end, protocol, listenIP, baseReserved)
+	}
+	// Tier 1: avoid every persisted ledger reservation (including soon-to-be-stale
+	// listeners so rolling cutovers never clash with an outgoing listener).
+	tier1 := append(append([]listenResource(nil), baseReserved...), ledger.reservedListenResources(server.ID, excludeOwner, activeChainScopeKeys, true)...)
+	if port := findFreeProxyPathPort(server.ID, pathSeed, positionSeed, start, end, protocol, listenIP, tier1); port > 0 {
+		return port
+	}
+	if activeChainScopeKeys == nil {
+		return 0
+	}
+	// Tier 2: when a tight NAT range has no spare port left, allow reusing an
+	// unclaimed/retiring chain-service slot whose owner is no longer in the
+	// desired topology, while still strictly protecting every active listener.
+	tier2 := append(append([]listenResource(nil), baseReserved...), ledger.reservedListenResources(server.ID, excludeOwner, activeChainScopeKeys, false)...)
+	return findFreeProxyPathPort(server.ID, pathSeed, positionSeed, start, end, protocol, listenIP, tier2)
+}
+
+func findFreeProxyPathPort(serverID, pathSeed int64, positionSeed, start, end int, protocol model.ForwardProtocol, listenIP string, reserved []listenResource) int {
 	// The candidate carries the address the listener will actually bind:
 	// loopback for SSH forwards, wildcard for WireGuard, and the server listen
 	// address elsewhere. Using the wrong scope would let allocation pick a port
 	// that deployment validation later rejects (or skip one it could reuse).
 	candidate := listenResource{
-		serverID: server.ID,
+		serverID: serverID,
 		address:  normalizeListenAddress(listenIP),
 		protocol: listenTransportForAllocation(protocol),
 	}

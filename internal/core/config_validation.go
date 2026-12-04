@@ -20,6 +20,12 @@ import (
 // reporting a server fault.
 var ErrInvalidDesiredState = errors.New("invalid desired state")
 
+// ErrListenResourceConflict marks a duplicate IP/port/transport listener
+// conflict on one server. It is always wrapped alongside ErrInvalidDesiredState
+// so callers that check either sentinel handle it consistently while operators
+// receive a specific safe diagnostic code instead of a generic validation error.
+var ErrListenResourceConflict = errors.New("listen resource conflict")
+
 type invalidDesiredStateError struct {
 	cause error
 }
@@ -247,6 +253,9 @@ func ValidateGeneratedSingBoxConfig(config SingBoxConfig) error {
 	v.validateInbounds(config.Inbounds)
 	v.validateRoute(config.Route)
 	if len(v.issues) > 0 {
+		if v.hasListenConflict {
+			return fmt.Errorf("%w: %w: generated sing-box config invalid: %s", ErrInvalidDesiredState, ErrListenResourceConflict, strings.Join(v.issues, "; "))
+		}
 		return fmt.Errorf("%w: generated sing-box config invalid: %s", ErrInvalidDesiredState, strings.Join(v.issues, "; "))
 	}
 	return nil
@@ -260,6 +269,7 @@ type configValidator struct {
 	routeTarget        map[string]bool
 	listens            []listenResource
 	runtimeUserInbound map[string]bool
+	hasListenConflict  bool
 }
 
 func runtimeUserInboundTags(config SingBoxConfig) map[string]bool {
@@ -509,6 +519,7 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 			resource := listenResource{address: listen, port: port, protocol: singBoxInboundListenTransport(inbound), owner: path}
 			for _, previous := range v.listens {
 				if resource.conflicts(previous) {
+					v.hasListenConflict = true
 					v.addf("%s listen resource %s:%d (%s) conflicts with %s", path, listen, port, listenTransportName(resource.protocol&previous.protocol), previous.owner)
 				}
 			}

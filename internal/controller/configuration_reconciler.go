@@ -746,6 +746,7 @@ func configurationTaskResultMessage(resultJSON string) string {
 // An error that names no server still fails the whole batch.
 func (s *Server) deployConfigurationIsolatingServers(ctx context.Context, claimedByServer map[int64]store.ConfigurationSyncState, serverIDs, ignoredPathIDs map[int64]bool, failure error) ([]model.AgentTask, int64, error) {
 	var grouped map[int64]bool
+	var upstreamByTarget map[int64]map[int64]bool
 	for attempt := 0; ; attempt++ {
 		if failure == nil {
 			tasks, version, err := s.deployConfigurationScoped(withAutomaticConfigurationSync(ctx), 0, true, serverIDs, ignoredPathIDs, false)
@@ -767,11 +768,36 @@ func (s *Server) deployConfigurationIsolatingServers(ctx context.Context, claime
 			}
 			filtered := routingConfigWithoutProxyPaths(data, ignoredPathIDs)
 			grouped = core.TransparentForwardServerIDs(filtered.ProxyPaths, filtered.ProxyPathSteps, filtered.Inbounds)
+			upstreamByTarget = core.ProxyPathUpstreamServersByTarget(filtered.ProxyPaths, filtered.ProxyPathSteps, filtered.Inbounds)
 		}
 		isolated := map[int64]bool{serverErr.serverID: true}
+		transparentGrouped := map[int64]bool{}
+		downstreamBlocked := map[int64]bool{}
 		if grouped[serverErr.serverID] {
 			for serverID := range grouped {
+				if serverID != serverErr.serverID {
+					transparentGrouped[serverID] = true
+				}
 				isolated[serverID] = true
+			}
+		}
+		// Hold back upstream proxy-path senders in this batch that dial a failed
+		// downstream receiver so senders never switch over to an unvalidated or
+		// undeployed listener.
+		queue := make([]int64, 0, len(isolated))
+		for id := range isolated {
+			queue = append(queue, id)
+		}
+		for len(queue) > 0 {
+			targetID := queue[0]
+			queue = queue[1:]
+			for upstreamID := range upstreamByTarget[targetID] {
+				if !serverIDs[upstreamID] || isolated[upstreamID] {
+					continue
+				}
+				isolated[upstreamID] = true
+				downstreamBlocked[upstreamID] = true
+				queue = append(queue, upstreamID)
 			}
 		}
 		progressed := false
@@ -789,7 +815,14 @@ func (s *Server) deployConfigurationIsolatingServers(ctx context.Context, claime
 				s.recordConfigurationPrepareError(ctx, state, err)
 				continue
 			}
-			_ = s.store.MarkConfigurationSyncPreparationFailure(ctx, state.ServerID, state.WantedRevision, "", configurationLocalProblem(state.ServerID, "related_configuration_invalid", "configuration", "after_change", "关联的透明转发成员存在配置问题；修复该成员后会成组重试"))
+			if transparentGrouped[serverID] {
+				_ = s.store.MarkConfigurationSyncPreparationFailure(ctx, state.ServerID, state.WantedRevision, "", configurationLocalProblem(state.ServerID, "related_configuration_invalid", "configuration", "after_change", "关联的透明转发成员存在配置问题；修复该成员后会成组重试"))
+				continue
+			}
+			if downstreamBlocked[serverID] {
+				_ = s.store.MarkConfigurationSyncPreparationFailure(ctx, state.ServerID, state.WantedRevision, "", configurationLocalProblem(state.ServerID, "downstream_configuration_invalid", "configuration", "after_change", "下游节点存在配置问题；待下游节点校验通过后会一起重试"))
+				continue
+			}
 		}
 		if !progressed {
 			return nil, 0, err
@@ -1130,6 +1163,8 @@ func configurationPrepareDiagnostic(err error) string {
 	switch {
 	case errors.As(err, &missing):
 		reason = missingDNSCredentialCode
+	case errors.Is(err, core.ErrListenResourceConflict):
+		reason = "listen_resource_conflict"
 	case errors.Is(err, core.ErrInvalidDesiredState):
 		reason = "invalid_desired_state"
 	case errors.Is(err, context.Canceled):
@@ -1160,6 +1195,9 @@ func configurationPrepareProblem(serverID int64, err error) model.ConfigurationS
 	var coded interface{ Code() string }
 	if errors.As(err, &coded) && coded.Code() == missingDNSCredentialCode {
 		return configurationLocalProblem(serverID, missingDNSCredentialCode, "configuration", "after_change", "启用 DNS 自动解析时需要选择 DNS 凭据")
+	}
+	if errors.Is(err, core.ErrListenResourceConflict) {
+		return configurationLocalProblem(serverID, "listen_resource_conflict", "configuration", "after_change", "服务器存在监听端口冲突（多个入站或共享链式监听占用了同一端口），请检查端口分配与入站端口后重试")
 	}
 	if errors.Is(err, core.ErrInvalidDesiredState) {
 		return configurationLocalProblem(serverID, "invalid_desired_state", "configuration", "after_change", "配置校验未通过，请检查服务器配置后重试")

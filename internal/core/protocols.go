@@ -1574,9 +1574,11 @@ func proxyPathInternalInbound(path model.ProxyPath, step model.ProxyPathStep, se
 		pool = model.PortPoolInternal
 		listenIP = "127.0.0.1"
 	}
+	scopeKey := fmt.Sprintf("%d:%d", path.ID, step.Position)
+	ownerKey := proxyPathPortKey{Kind: model.ProxyPathPortKindInternal, ScopeKey: scopeKey, ServerID: server.ID}
 	port := ledger.resolve(PortRequirement{
 		Kind:           model.ProxyPathPortKindInternal,
-		ScopeKey:       fmt.Sprintf("%d:%d", path.ID, step.Position),
+		ScopeKey:       scopeKey,
 		ServerID:       server.ID,
 		Pool:           pool,
 		ListenIP:       listenIP,
@@ -1585,9 +1587,10 @@ func proxyPathInternalInbound(path model.ProxyPath, step model.ProxyPathStep, se
 		Allocate: func() int {
 			if managedSSH {
 				start, end := proxyPathInternalPortRange(server)
-				return proxyPathAvailablePort(server, path.ID*149, step.Position*29, start, end, "127.0.0.1", inboundByID)
+				return proxyPathAvailablePortForProtocolWithLedger(server, path.ID*149, step.Position*29, start, end, model.ForwardProtocolTCP, "127.0.0.1", inboundByID, ledger, ownerKey, nil)
 			}
-			return proxyPathInternalPort(server, path.ID, step.Position, listenIP, inboundByID)
+			start, end := proxyPathServerPortRange(server)
+			return proxyPathAvailablePortForProtocolWithLedger(server, path.ID*97, step.Position*17, start, end, model.ForwardProtocolTCP, listenIP, inboundByID, ledger, ownerKey, nil)
 		},
 	})
 	return model.Inbound{ID: proxyPathInternalOutboundID(path.ID, step.Position), ServerID: server.ID, Name: fmt.Sprintf("%s / 第%d跳内部入口", firstNonEmpty(path.Name, "代理路径"), step.Position), Protocol: model.ProtocolVLESS, ListenIP: listenIP, Port: port, ConfigJSON: `{}`, Enabled: true}
@@ -1603,16 +1606,19 @@ func proxyPathSharedTransparentInboundTag(inboundID int64, position int) string 
 
 func proxyPathSharedTransparentInbound(inboundID int64, step model.ProxyPathStep, server model.Server, inboundByID map[int64]model.Inbound, ledger *ProxyPathPortLedger) model.Inbound {
 	scopeKey := fmt.Sprintf("inbound:%d:%d", inboundID, step.Position)
+	ownerKey := proxyPathPortKey{Kind: model.ProxyPathPortKindInternal, ScopeKey: scopeKey, ServerID: server.ID}
+	listenIP := EffectiveListenIP(server, server.ListenIP)
 	port := ledger.resolve(PortRequirement{
 		Kind:           model.ProxyPathPortKindInternal,
 		ScopeKey:       scopeKey,
 		ServerID:       server.ID,
 		Pool:           model.PortPoolPublic,
-		ListenIP:       EffectiveListenIP(server, server.ListenIP),
+		ListenIP:       listenIP,
 		Network:        model.ForwardProtocolTCP,
 		PolicyRevision: serverPortPolicyRevision(server),
 		Allocate: func() int {
-			return proxyPathInternalPort(server, inboundID, step.Position, EffectiveListenIP(server, server.ListenIP), inboundByID)
+			start, end := proxyPathServerPortRange(server)
+			return proxyPathAvailablePortForProtocolWithLedger(server, inboundID*97, step.Position*17, start, end, model.ForwardProtocolTCP, listenIP, inboundByID, ledger, ownerKey, nil)
 		},
 	})
 	return model.Inbound{ID: proxyPathSharedTransparentInboundID(inboundID, step.Position), ServerID: server.ID, Name: fmt.Sprintf("入口 %d / 透明第%d跳内部入口", inboundID, step.Position), Protocol: model.ProtocolVLESS, ListenIP: EffectiveListenIP(server, server.ListenIP), Port: port, ConfigJSON: `{}`, Enabled: true}

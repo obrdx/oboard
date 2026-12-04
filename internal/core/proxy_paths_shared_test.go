@@ -450,6 +450,119 @@ func TestGeneratedProxyPathOProtoServiceSharesListenerAndAppliesUDPQuicPolicy(t 
 	}
 }
 
+func TestGeneratedOProtoChainAvoidsPersistedShadowsocksPortAndHealsCollision(t *testing.T) {
+	serverA := model.Server{ID: 1, Name: "CDT", ChainSecret: "chain-cdt", PublicIPv4: "203.0.113.1", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
+	serverB := model.Server{ID: 42, Name: "SoftBank", ChainSecret: "chain-sb", PublicIPv4: "219.62.10.238", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 51370, PortRangeEnd: 51375}
+	root := model.Inbound{ID: 10, ServerID: serverA.ID, Name: "cdt-entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, ConfigJSON: `{}`, Enabled: true}
+	existingAnyTLS := model.Inbound{ID: 20, ServerID: serverB.ID, Name: "Softbank-anytls", Protocol: model.ProtocolAnyTLS, ListenIP: "0.0.0.0", Port: 51370, ConfigJSON: `{"tls":{"enabled":true,"certificate_path":"/etc/cert.pem","key_path":"/etc/key.pem"}}`, Enabled: true}
+	bID := serverB.ID
+	paths := []model.ProxyPath{
+		{ID: 41, Name: "ss-existing", InboundID: root.ID, Secret: "path-41", Enabled: true},
+		{ID: 43, Name: "oproto-new", InboundID: root.ID, Secret: "path-43", Enabled: true},
+	}
+	steps := []model.ProxyPathStep{
+		{ID: 410, PathID: 41, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm"}`},
+		{ID: 430, PathID: 43, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`},
+	}
+
+	t.Run("fresh oproto skips persisted shadowsocks port despite alphabetical order", func(t *testing.T) {
+		stored := []model.ProxyPathPortAllocation{
+			{ID: 100, Kind: model.ProxyPathPortKindChainService, ScopeKey: DefaultProxyPathChainMethod, ServerID: serverB.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+		}
+		ledger := NewProxyPathPortLedger(stored)
+		opts := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root, existingAnyTLS}, ProxyPaths: paths, ProxyPathSteps: steps, PortLedger: ledger}
+		services, err := buildProxyPathChainServices(paths, steps, opts.Servers, opts.Inbounds, ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ssSvc := services[proxyPathChainServiceKey{ServerID: serverB.ID, Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}]
+		opSvc := services[proxyPathChainServiceKey{ServerID: serverB.ID, Protocol: model.ProtocolOProto, Profile: "v1"}]
+		if ssSvc == nil || opSvc == nil {
+			t.Fatalf("missing chain services: ss=%v oproto=%v", ssSvc, opSvc)
+		}
+		if ssSvc.Inbound.Port != 51371 {
+			t.Fatalf("persisted Shadowsocks port moved: got %d want 51371", ssSvc.Inbound.Port)
+		}
+		if opSvc.Inbound.Port == 51370 || opSvc.Inbound.Port == 51371 || opSvc.Inbound.Port < 51372 || opSvc.Inbound.Port > 51375 {
+			t.Fatalf("OProto picked conflicting or out-of-range port %d", opSvc.Inbound.Port)
+		}
+		// Both servers generate valid sing-box configs with matching OProto port.
+		cfgA := mustServerConfig(t, serverA, opts.Inbounds, nil, opts)
+		if got := intFromAny(findOutbound(cfgA, proxyPathStepTag(43, 1))["server_port"]); got != opSvc.Inbound.Port {
+			t.Fatalf("CDT OProto outbound port = %d, want %d", got, opSvc.Inbound.Port)
+		}
+		_ = mustServerConfig(t, serverB, opts.Inbounds, nil, opts)
+	})
+
+	t.Run("heals dirty duplicate active ledger row while keeping older shadowsocks port", func(t *testing.T) {
+		dirty := []model.ProxyPathPortAllocation{
+			{ID: 100, Kind: model.ProxyPathPortKindChainService, ScopeKey: DefaultProxyPathChainMethod, ServerID: serverB.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+			{ID: 250, Kind: model.ProxyPathPortKindChainService, ScopeKey: "oproto:v1", ServerID: serverB.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+		}
+		ledger := NewProxyPathPortLedger(dirty)
+		opts := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root, existingAnyTLS}, ProxyPaths: paths, ProxyPathSteps: steps, PortLedger: ledger}
+		services, err := buildProxyPathChainServices(paths, steps, opts.Servers, opts.Inbounds, ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ssSvc := services[proxyPathChainServiceKey{ServerID: serverB.ID, Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}]
+		opSvc := services[proxyPathChainServiceKey{ServerID: serverB.ID, Protocol: model.ProtocolOProto, Profile: "v1"}]
+		if ssSvc.Inbound.Port != 51371 {
+			t.Fatalf("older Shadowsocks port moved during self-heal: got %d want 51371", ssSvc.Inbound.Port)
+		}
+		if opSvc.Inbound.Port == 51371 || opSvc.Inbound.Port < 51372 || opSvc.Inbound.Port > 51375 {
+			t.Fatalf("dirty OProto port was not healed: got %d", opSvc.Inbound.Port)
+		}
+		healedPending := false
+		for _, item := range ledger.Pending() {
+			if item.ScopeKey == "oproto:v1" && item.Port == opSvc.Inbound.Port {
+				healedPending = true
+			}
+		}
+		if !healedPending {
+			t.Fatalf("healed OProto allocation missing from ledger.Pending(): %#v", ledger.Pending())
+		}
+		_ = mustServerConfig(t, serverA, opts.Inbounds, nil, opts)
+		_ = mustServerConfig(t, serverB, opts.Inbounds, nil, opts)
+	})
+
+	t.Run("tight two-port range fails clearly when both ports are active and reuses when ss is removed", func(t *testing.T) {
+		tightB := serverB
+		tightB.PortRangeEnd = 51371
+		stored := []model.ProxyPathPortAllocation{
+			{ID: 100, Kind: model.ProxyPathPortKindChainService, ScopeKey: DefaultProxyPathChainMethod, ServerID: tightB.ID, Pool: model.PortPoolPublic, ListenIP: "0.0.0.0", Network: "tcp_udp", Generation: 1, Ordinal: 0, Port: 51371, State: model.PortAllocationStateActive, PolicyRevision: 1},
+		}
+		if _, err := buildProxyPathChainServices(paths, steps, []model.Server{serverA, tightB}, []model.Inbound{root, existingAnyTLS}, NewProxyPathPortLedger(stored)); err == nil || !strings.Contains(err.Error(), "已耗尽") {
+			t.Fatalf("expected exhaustion error on full two-port range, got %v", err)
+		}
+		// Replacing the only SS path with OProto may reuse 51371 once SS is no longer active.
+		services, err := buildProxyPathChainServices(paths[1:], steps[1:], []model.Server{serverA, tightB}, []model.Inbound{root, existingAnyTLS}, NewProxyPathPortLedger(stored))
+		if err != nil {
+			t.Fatalf("expected OProto to reuse unclaimed 51371 when SS removed, got %v", err)
+		}
+		if got := services[proxyPathChainServiceKey{ServerID: tightB.ID, Protocol: model.ProtocolOProto, Profile: "v1"}].Inbound.Port; got != 51371 {
+			t.Fatalf("reused port = %d, want 51371", got)
+		}
+	})
+}
+
+func TestProxyPathDownstreamFirstOrder(t *testing.T) {
+	upstreamByTarget := map[int64]map[int64]bool{
+		3: {2: true},
+		2: {1: true},
+	}
+	got := ProxyPathDownstreamFirstOrder([]int64{1, 2, 3, 4}, upstreamByTarget)
+	want := []int64{3, 2, 1, 4}
+	if len(got) != len(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestExplicitProxyPathInboundOverridesSharedShadowsocksDefault(t *testing.T) {
 	serverA := model.Server{ID: 1, Name: "A", ChainSecret: "chain-a", PublicIPv4: "203.0.113.1", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
 	serverB := model.Server{ID: 2, Name: "B", ChainSecret: "chain-b", PublicIPv4: "203.0.113.2", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 31000, PortRangeEnd: 31100}
