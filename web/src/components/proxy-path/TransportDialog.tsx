@@ -7,6 +7,7 @@ export type TunnelKind = 'ssh' | 'wireguard'
 export type GeneratedChainProtocol = 'oproto' | 'shadowsocks' | 'vless' | 'mieru' | 'socks'
 export type OProtoUDPMode = 'auto' | 'native' | 'uot' | 'off'
 export type OProtoQuicMode = 'allow' | 'reject_on_uot' | 'reject'
+export type OProtoPaddingMode = 'off' | 'random' | 'bucket'
 export type BranchCopyMode = 'none' | 'all' | 'single'
 export type AddressFamily = 'auto' | 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only'
 
@@ -21,6 +22,12 @@ export const OPROTO_QUIC_OPTIONS: Array<{ value: OProtoQuicMode; label: string; 
   { value: 'allow', label: '允许 QUIC（默认）', shortLabel: '允许 QUIC' },
   { value: 'reject_on_uot', label: '回退 UoT 时拒绝 QUIC', shortLabel: 'UoT 拒 QUIC' },
   { value: 'reject', label: '始终拒绝 QUIC', shortLabel: '拒绝 QUIC' },
+]
+
+export const OPROTO_PADDING_OPTIONS: Array<{ value: OProtoPaddingMode; label: string; shortLabel: string }> = [
+  { value: 'off', label: '关闭（默认）', shortLabel: '关闭' },
+  { value: 'random', label: '随机填充', shortLabel: '随机填充' },
+  { value: 'bucket', label: '分桶对齐', shortLabel: '分桶对齐' },
 ]
 
 export const ADDRESS_FAMILY_OPTIONS: Array<{ value: AddressFamily; label: string }> = [
@@ -44,6 +51,8 @@ export type ProxyPathReuseRequest = {
   reality_handshake_port?: number
   oproto_udp?: OProtoUDPMode
   oproto_quic_mode?: OProtoQuicMode
+  oproto_max_links?: number
+  oproto_padding_mode?: OProtoPaddingMode
   transport_mode: TransportMode
   tunnel_type?: TunnelKind
   ssh_port?: number
@@ -153,6 +162,11 @@ export function TransportDialog({
   const [realityPort, setRealityPort] = useState<string>(() => String(numberOr(existing.reality_handshake_port, DEFAULT_REALITY_PORT)))
   const [oprotoUDP, setOProtoUDP] = useState<OProtoUDPMode>(() => oprotoUDPOr(existing.oproto_udp))
   const [oprotoQuicMode, setOProtoQuicMode] = useState<OProtoQuicMode>(() => oprotoQuicModeOr(existing.oproto_quic_mode))
+  const [oprotoMaxLinks, setOProtoMaxLinks] = useState<string>(() => {
+    const stored = numberOr(existing.oproto_max_links, 0)
+    return stored > 0 ? String(stored) : ''
+  })
+  const [oprotoPaddingMode, setOProtoPaddingMode] = useState<OProtoPaddingMode>(() => oprotoPaddingModeOr(existing.oproto_padding_mode))
   const [tunnelKind, setTunnelKind] = useState<TunnelKind>(() => existing.type === 'wireguard' ? 'wireguard' : 'ssh')
   const [sshPort, setSSHPort] = useState<string>(() => {
     const stored = numberOr(existing.ssh_port, 0)
@@ -181,12 +195,15 @@ export function TransportDialog({
   const sshPortValue = Number(sshPort)
   const keepaliveValue = Number(keepalive)
   const realityPortValue = Number(realityPort)
+  const oprotoMaxLinksTrimmed = oprotoMaxLinks.trim()
+  const oprotoMaxLinksValue = oprotoMaxLinksTrimmed === '' ? 0 : Number(oprotoMaxLinksTrimmed)
   const needsSSHPort = mode === 'tunnel' && tunnelKind === 'ssh'
   const showRealitySettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'vless'
   const showOProtoSettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'oproto'
   const sshPortInvalid = needsSSHPort && (!Number.isInteger(sshPortValue) || sshPortValue < 1 || sshPortValue > 65535)
   const keepaliveInvalid = mode === 'tunnel' && tunnelKind === 'wireguard' && (!Number.isInteger(keepaliveValue) || keepaliveValue < 0 || keepaliveValue > 65535)
   const realityInvalid = showRealitySettings && (realityServer.trim() === '' || !Number.isInteger(realityPortValue) || realityPortValue < 1 || realityPortValue > 65535)
+  const oprotoMaxLinksInvalid = showOProtoSettings && oprotoMaxLinksTrimmed !== '' && (!Number.isInteger(oprotoMaxLinksValue) || oprotoMaxLinksValue < 1 || oprotoMaxLinksValue > 32)
   const branchInvalid = targetKind === 'existing' && copyMode === 'single' && branchPathID <= 0
 
   const reuseRequest = useMemo<ProxyPathReuseRequest | null>(() => {
@@ -202,6 +219,8 @@ export function TransportDialog({
       realityPort: realityPortValue,
       oprotoUDP,
       oprotoQuicMode,
+      oprotoMaxLinks: oprotoMaxLinksValue,
+      oprotoPaddingMode,
       mode,
       tunnelKind,
       sshPort: sshPortValue,
@@ -210,13 +229,13 @@ export function TransportDialog({
       copyMode: targetKind === 'existing' ? copyMode : 'none',
       branchPathID,
     })
-  }, [reuseEnabled, target.targetServerID, sources, targetKind, targetInboundID, chainProtocol, chainMethod, realityServer, realityPortValue, oprotoUDP, oprotoQuicMode, mode, tunnelKind, sshPortValue, keepaliveValue, addressFamily, copyMode, branchPathID])
+  }, [reuseEnabled, target.targetServerID, sources, targetKind, targetInboundID, chainProtocol, chainMethod, realityServer, realityPortValue, oprotoUDP, oprotoQuicMode, oprotoMaxLinksValue, oprotoPaddingMode, mode, tunnelKind, sshPortValue, keepaliveValue, addressFamily, copyMode, branchPathID])
 
   const requestKey = JSON.stringify(reuseRequest)
   const currentPreview = previewKey === requestKey ? preview : null
 
   useEffect(() => {
-    if (!reuseRequest || !previewAvailable || !previewHandlerRef.current || sshPortInvalid || keepaliveInvalid || realityInvalid || branchInvalid) {
+    if (!reuseRequest || !previewAvailable || !previewHandlerRef.current || sshPortInvalid || keepaliveInvalid || realityInvalid || oprotoMaxLinksInvalid || branchInvalid) {
       setPreviewKey('')
       setPreviewLoading(false)
       setPreviewError('')
@@ -248,14 +267,14 @@ export function TransportDialog({
       active = false
       window.clearTimeout(timer)
     }
-  }, [reuseRequest, requestKey, previewAvailable, sshPortInvalid, keepaliveInvalid, realityInvalid, branchInvalid, retry])
+  }, [reuseRequest, requestKey, previewAvailable, sshPortInvalid, keepaliveInvalid, realityInvalid, oprotoMaxLinksInvalid, branchInvalid, retry])
 
   const targetOptions = preview?.target_options || target.staticTargetOptions || []
   const generatedOptions = targetOptions.filter(option => option.kind === 'generated')
   const existingOptions = targetOptions.filter(option => option.kind === 'existing')
   const branchOptions = preview?.branch_options || []
   const selectedTarget = targetOptions.find(option => targetOptionSelected(option, targetKind, targetInboundID, chainProtocol, chainMethod))
-  const blocked = sshPortInvalid || keepaliveInvalid || realityInvalid || branchInvalid || (reuseEnabled && (previewLoading || !currentPreview?.valid))
+  const blocked = sshPortInvalid || keepaliveInvalid || realityInvalid || oprotoMaxLinksInvalid || branchInvalid || (reuseEnabled && (previewLoading || !currentPreview?.valid))
 
   const chooseTarget = (option: ProxyPathReuseTargetOption) => {
     if (!option.eligible) return
@@ -280,7 +299,7 @@ export function TransportDialog({
     setSaving(true)
     setSaveError('')
     try {
-      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, oprotoUDP, oprotoQuicMode, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily, interconnect: mode === 'singbox' ? existing.interconnect : undefined })
+      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, oprotoUDP, oprotoQuicMode, oprotoMaxLinks: oprotoMaxLinksValue, oprotoPaddingMode, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily, interconnect: mode === 'singbox' ? existing.interconnect : undefined })
       await onSubmit({
         transport_mode: mode,
         processing_role: false,
@@ -348,7 +367,19 @@ export function TransportDialog({
                 {OPROTO_QUIC_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             </label>
-            <small className="muted">OProto 在节点间复用持久链路并支持 0-RTT 开流；原生 UDP 不通时自动回退 UoT，并按策略处理 QUIC。</small>
+            <label className="transport-field">
+              <span>最大链路数</span>
+              <input type="number" min={1} max={32} value={oprotoMaxLinks} placeholder="默认 8（1-32）" onChange={event => setOProtoMaxLinks(event.target.value)} aria-invalid={oprotoMaxLinksInvalid} />
+            </label>
+            <label className="transport-field">
+              <span>流量整形填充</span>
+              <select value={oprotoPaddingMode} onChange={event => setOProtoPaddingMode(event.target.value as OProtoPaddingMode)}>
+                {OPROTO_PADDING_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            {oprotoMaxLinksInvalid
+              ? <small className="transport-field-error">最大链路数留空表示默认 8，填写时必须是 1 到 32 的整数。</small>
+              : <small className="muted">OProto 在节点间复用持久链路（默认最多 8 条）并支持 0-RTT 开流与 X25519 前向保密；原生 UDP 不通时自动回退 UoT。</small>}
           </div>}
           {showRealitySettings && <div className="transport-settings-row transport-reality-settings">
             <label className="transport-field"><span>Reality 握手域名</span><input value={realityServer} onChange={event => setRealityServer(event.target.value)} aria-invalid={realityInvalid} /></label>
@@ -386,7 +417,7 @@ export function TransportDialog({
         {addressFamily !== 'auto' && <small className="muted">连接地址族：{ADDRESS_FAMILY_OPTIONS.find(option => option.value === addressFamily)?.label}（在上一节点右键“后续连接地址族”中修改）</small>}
         <div className="transport-preview">
           <span>本次变更</span>
-          <strong>{describeSelection(target, mode, selectedTarget, oprotoUDP, oprotoQuicMode, tunnelKind, sshPortValue, addressFamily, currentPreview)}</strong>
+          <strong>{describeSelection(target, mode, selectedTarget, oprotoUDP, oprotoQuicMode, oprotoMaxLinksValue, oprotoPaddingMode, tunnelKind, sshPortValue, addressFamily, currentPreview)}</strong>
           {reuseEnabled && <div className="transport-preview-status" aria-live="polite">
             {previewLoading ? <small className="muted">正在检查拓扑...</small> : previewError ? <small className="transport-field-error">{previewError}</small> : currentPreview?.valid ? <small className="muted">拓扑检查通过</small> : null}
             {!previewAvailable && <small role="alert">暂时无法检查拓扑，请关闭后重试。</small>}
@@ -423,7 +454,7 @@ function TargetGroup({ title, hint, options, selected, onChoose }: { title: stri
 export function buildProxyPathReuseRequest(input: {
   sources: ProxyPathReuseSource[]; targetServerID: number; targetKind: 'generated' | 'existing'; targetInboundID: number
   chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number
-  oprotoUDP?: OProtoUDPMode; oprotoQuicMode?: OProtoQuicMode
+  oprotoUDP?: OProtoUDPMode; oprotoQuicMode?: OProtoQuicMode; oprotoMaxLinks?: number; oprotoPaddingMode?: OProtoPaddingMode
   mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily?: AddressFamily; copyMode: BranchCopyMode; branchPathID: number
 }): ProxyPathReuseRequest {
   const request: ProxyPathReuseRequest = {
@@ -444,6 +475,8 @@ export function buildProxyPathReuseRequest(input: {
     if (input.chainProtocol === 'oproto') {
       if (input.oprotoUDP) request.oproto_udp = input.oprotoUDP
       if (input.oprotoQuicMode) request.oproto_quic_mode = input.oprotoQuicMode
+      if (input.oprotoMaxLinks && input.oprotoMaxLinks > 0) request.oproto_max_links = input.oprotoMaxLinks
+      if (input.oprotoPaddingMode && input.oprotoPaddingMode !== 'off') request.oproto_padding_mode = input.oprotoPaddingMode
     }
   }
   if (input.mode === 'tunnel') {
@@ -456,7 +489,7 @@ export function buildProxyPathReuseRequest(input: {
   return request
 }
 
-function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; oprotoUDP: OProtoUDPMode; oprotoQuicMode: OProtoQuicMode; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily; interconnect?: any }) {
+function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; oprotoUDP: OProtoUDPMode; oprotoQuicMode: OProtoQuicMode; oprotoMaxLinks: number; oprotoPaddingMode: OProtoPaddingMode; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily; interconnect?: any }) {
   const config: Record<string, any> = {}
   if (input.addressFamily !== 'auto') config.address_family = input.addressFamily
   if (input.mode === 'port_forward') return JSON.stringify(config)
@@ -473,6 +506,8 @@ function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; cha
     if (input.chainProtocol === 'oproto') {
       config.oproto_udp = input.oprotoUDP
       config.oproto_quic_mode = input.oprotoQuicMode
+      if (input.oprotoMaxLinks > 0) config.oproto_max_links = input.oprotoMaxLinks
+      config.oproto_padding_mode = input.oprotoPaddingMode
     }
   }
   if (input.mode === 'tunnel') {
@@ -483,12 +518,14 @@ function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; cha
   return JSON.stringify(config)
 }
 
-function describeSelection(target: TransportDialogTarget, mode: TransportMode, selected: ProxyPathReuseTargetOption | undefined, oprotoUDP: OProtoUDPMode, oprotoQuicMode: OProtoQuicMode, tunnelKind: TunnelKind, sshPort: number, addressFamily: AddressFamily, preview: ProxyPathReusePreview | null) {
+function describeSelection(target: TransportDialogTarget, mode: TransportMode, selected: ProxyPathReuseTargetOption | undefined, oprotoUDP: OProtoUDPMode, oprotoQuicMode: OProtoQuicMode, oprotoMaxLinks: number, oprotoPaddingMode: OProtoPaddingMode, tunnelKind: TunnelKind, sshPort: number, addressFamily: AddressFamily, preview: ProxyPathReusePreview | null) {
   let service = selected?.kind === 'existing' ? `复用 ${selected.label}` : selected?.label || '系统生成入口'
   if (mode !== 'port_forward' && selected?.kind === 'generated' && selected.protocol === 'oproto') {
     const extras: string[] = []
     if (oprotoUDP !== 'auto') extras.push(OPROTO_UDP_OPTIONS.find(option => option.value === oprotoUDP)?.shortLabel || oprotoUDP)
     if (oprotoUDP !== 'off' && oprotoQuicMode !== 'allow') extras.push(OPROTO_QUIC_OPTIONS.find(option => option.value === oprotoQuicMode)?.shortLabel || oprotoQuicMode)
+    if (oprotoMaxLinks > 0) extras.push(`${oprotoMaxLinks} 链路`)
+    if (oprotoPaddingMode !== 'off') extras.push(OPROTO_PADDING_OPTIONS.find(option => option.value === oprotoPaddingMode)?.shortLabel || oprotoPaddingMode)
     if (extras.length) service = `${service}（${extras.join(' / ')}）`
   }
   const transport = mode === 'port_forward' ? '透明端口转发' : mode === 'tunnel' ? `${tunnelKind === 'wireguard' ? 'WireGuard' : `SSH${sshPort > 0 ? ` :${sshPort}` : ''}`} 隧道` : 'sing-box 出站链'
@@ -518,6 +555,10 @@ function oprotoUDPOr(value: any): OProtoUDPMode {
 
 function oprotoQuicModeOr(value: any): OProtoQuicMode {
   return OPROTO_QUIC_OPTIONS.some(option => option.value === value) ? value : 'allow'
+}
+
+function oprotoPaddingModeOr(value: any): OProtoPaddingMode {
+  return OPROTO_PADDING_OPTIONS.some(option => option.value === value) ? value : 'off'
 }
 
 function parseConfig(raw?: string): Record<string, any> {

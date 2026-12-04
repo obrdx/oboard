@@ -162,7 +162,7 @@ func inboundNeedsCoreConfigFallback(server model.Server, inbound model.Inbound) 
 		// Restricted SSH stays Agent-native: the signed ssh_inbounds plan still
 		// needs apply_core_config, but that path does not restart the kernel.
 		return true
-	case model.ProtocolVLESS, model.ProtocolHY2:
+	case model.ProtocolVLESS, model.ProtocolHY2, model.ProtocolOProto:
 		return !core.ServerSupportsRuntimeUserProtocol(server, inbound.Protocol)
 	case model.ProtocolSS:
 		if !core.ServerSupportsRuntimeUserProtocol(server, inbound.Protocol) {

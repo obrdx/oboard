@@ -362,8 +362,8 @@ func (s *Server) prepareOProtoSettings(ctx context.Context, fields map[string]js
 		default:
 			return fmt.Errorf("OProto link %q has invalid mux mode %q", link.Name, link.Mux)
 		}
-		if link.MaxLinks < 0 || link.MaxLinks > 16 {
-			return fmt.Errorf("OProto link %q max_links must be between 0 and 16", link.Name)
+		if link.MaxLinks < 0 || link.MaxLinks > 32 {
+			return fmt.Errorf("OProto link %q max_links must be between 0 and 32", link.Name)
 		}
 		switch link.UDP {
 		case "", "auto", "native", "uot", "off":

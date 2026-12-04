@@ -37,6 +37,7 @@ var proxyPathStepAutomationFields = map[string]bool{
 	"server_id": true, "inbound_id": true, "external_outbound_id": true,
 	"chain_protocol": true, "chain_method": true, "reality_handshake_server": true,
 	"reality_handshake_port": true, "oproto_udp": true, "oproto_quic_mode": true,
+	"oproto_max_links": true, "oproto_padding_mode": true,
 	"tunnel_type": true, "ssh_port": true,
 	"persistent_keepalive": true, "listen_ip": true, "vpngate_pool_id": true,
 	"address_family": true,
@@ -644,12 +645,12 @@ func (s *Server) decodeProxyPathStepAutomationOperation(ctx context.Context, pri
 		}
 		step.Position = position
 	}
-	if hasAnyAutomationField(fields, "node_type", "transport_mode", "chain_protocol", "chain_method", "reality_handshake_server", "reality_handshake_port", "oproto_udp", "oproto_quic_mode", "tunnel_type", "ssh_port", "persistent_keepalive", "listen_ip", "vpngate_pool_id", "address_family") || current == nil {
+	if hasAnyAutomationField(fields, "node_type", "transport_mode", "chain_protocol", "chain_method", "reality_handshake_server", "reality_handshake_port", "oproto_udp", "oproto_quic_mode", "oproto_max_links", "oproto_padding_mode", "tunnel_type", "ssh_port", "persistent_keepalive", "listen_ip", "vpngate_pool_id", "address_family") || current == nil {
 		config := map[string]any{}
 		if current != nil && !hasAnyAutomationField(fields, "node_type", "transport_mode") {
 			_ = json.Unmarshal([]byte(current.ConfigJSON), &config)
 		}
-		for _, field := range []string{"chain_protocol", "chain_method", "reality_handshake_server", "reality_handshake_port", "oproto_udp", "oproto_quic_mode", "listen_ip", "address_family"} {
+		for _, field := range []string{"chain_protocol", "chain_method", "reality_handshake_server", "reality_handshake_port", "oproto_udp", "oproto_quic_mode", "oproto_max_links", "oproto_padding_mode", "listen_ip", "address_family"} {
 			if value, ok := fields[field]; ok {
 				var decoded any
 				_ = json.Unmarshal(value, &decoded)

@@ -534,9 +534,12 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 			v.validateOProto(path, inbound)
 			peers := mapList(inbound["tcp_peers"])
 			managed := inbound["managed"] != nil || strings.HasPrefix(tag, "oproto-")
-			if managed && len(peers) != 1 {
+			managedUsers, _ := inbound["managed_users"].(bool)
+			if managed && managedUsers {
+				v.addf("%s cannot combine managed authority with managed_users", path)
+			} else if managed && len(peers) != 1 {
 				v.addf("%s requires one OProto peer", path)
-			} else if len(peers) == 0 {
+			} else if !managedUsers && len(peers) == 0 {
 				v.addf("%s requires at least one OProto peer", path)
 			} else {
 				seenCreds := map[string]bool{}
@@ -1196,6 +1199,12 @@ func (v *configValidator) validateOProto(path string, item map[string]any) {
 	}
 	if qm := stringFromAny(item["quic_mode"]); qm != "" && qm != "allow" && qm != "reject_on_uot" && qm != "reject" {
 		v.addf("%s invalid OProto quic_mode %q", path, qm)
+	}
+	if rawMax, ok := item["max_links"]; ok && rawMax != nil {
+		maxLinks := intFromAny(rawMax)
+		if maxLinks < 1 || maxLinks > 32 {
+			v.addf("%s invalid OProto max_links %d", path, maxLinks)
+		}
 	}
 	if sh, ok := item["shaping"].(map[string]any); ok {
 		mode := stringFromAny(sh["padding_mode"])

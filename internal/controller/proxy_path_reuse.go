@@ -32,6 +32,8 @@ type proxyPathReuseRequest struct {
 	RealityHandshakePort   int                              `json:"reality_handshake_port,omitempty"`
 	OProtoUDP              string                           `json:"oproto_udp,omitempty"`
 	OProtoQuicMode         string                           `json:"oproto_quic_mode,omitempty"`
+	OProtoMaxLinks         int                              `json:"oproto_max_links,omitempty"`
+	OProtoPaddingMode      string                           `json:"oproto_padding_mode,omitempty"`
 	TransportMode          model.ProxyPathStepTransportMode `json:"transport_mode,omitempty"`
 	TunnelType             model.TunnelType                 `json:"tunnel_type,omitempty"`
 	SSHPort                int                              `json:"ssh_port,omitempty"`
@@ -515,8 +517,18 @@ func normalizeProxyPathReuseRequest(request *proxyPathReuseRequest) error {
 		if err != nil {
 			return err
 		}
+		maxLinks, err := core.NormalizeProxyPathOProtoMaxLinks(request.OProtoMaxLinks)
+		if err != nil {
+			return err
+		}
+		paddingMode, err := core.NormalizeProxyPathOProtoPaddingMode(request.OProtoPaddingMode)
+		if err != nil {
+			return err
+		}
 		request.OProtoUDP = udpMode
 		request.OProtoQuicMode = quicMode
+		request.OProtoMaxLinks = maxLinks
+		request.OProtoPaddingMode = paddingMode
 	}
 	if request.TransportMode == "" {
 		request.TransportMode = model.ProxyPathTransportSingBox
@@ -680,6 +692,12 @@ func proxyPathReuseTargetStep(request proxyPathReuseRequest, targetInbound *mode
 			}
 			if request.OProtoQuicMode != "" {
 				cfg["oproto_quic_mode"] = request.OProtoQuicMode
+			}
+			if request.OProtoMaxLinks > 0 {
+				cfg["oproto_max_links"] = request.OProtoMaxLinks
+			}
+			if request.OProtoPaddingMode != "" {
+				cfg["oproto_padding_mode"] = request.OProtoPaddingMode
 			}
 		}
 	}

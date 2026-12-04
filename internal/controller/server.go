@@ -11641,6 +11641,10 @@ func normalizedProxyPathChainFields(cfg map[string]any) (map[string]any, error) 
 	case model.ProtocolOProto:
 		managed["oproto_udp"] = chain.OProtoUDP
 		managed["oproto_quic_mode"] = chain.OProtoQuicMode
+		if chain.OProtoMaxLinks > 0 {
+			managed["oproto_max_links"] = chain.OProtoMaxLinks
+		}
+		managed["oproto_padding_mode"] = chain.OProtoPaddingMode
 	default:
 		return nil, errors.New("链路协议必须是 oproto、shadowsocks、vless、mieru 或 socks")
 	}

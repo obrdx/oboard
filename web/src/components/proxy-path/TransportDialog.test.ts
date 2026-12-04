@@ -59,7 +59,7 @@ describe('buildProxyPathReuseRequest', () => {
     })
   })
 
-  it('encodes generated OProto UDP and QUIC options', () => {
+  it('encodes generated OProto UDP, QUIC, max_links, and padding options', () => {
     expect(buildProxyPathReuseRequest({
       sources: [{ inbound_id: 10 }],
       targetServerID: 20,
@@ -71,6 +71,8 @@ describe('buildProxyPathReuseRequest', () => {
       realityPort: 443,
       oprotoUDP: 'uot',
       oprotoQuicMode: 'reject_on_uot',
+      oprotoMaxLinks: 16,
+      oprotoPaddingMode: 'bucket',
       mode: 'singbox',
       tunnelKind: 'ssh',
       sshPort: 0,
@@ -84,6 +86,8 @@ describe('buildProxyPathReuseRequest', () => {
       chain_protocol: 'oproto',
       oproto_udp: 'uot',
       oproto_quic_mode: 'reject_on_uot',
+      oproto_max_links: 16,
+      oproto_padding_mode: 'bucket',
       transport_mode: 'singbox',
       copy_mode: 'none',
     })

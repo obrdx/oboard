@@ -376,7 +376,7 @@ func TestGeneratedProxyPathOProtoServiceSharesListenerAndAppliesUDPQuicPolicy(t 
 	bID := serverB.ID
 	steps := []model.ProxyPathStep{
 		{ID: 11, PathID: paths[0].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`},
-		{ID: 21, PathID: paths[1].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto","oproto_udp":"uot","oproto_quic_mode":"reject_on_uot"}`},
+		{ID: 21, PathID: paths[1].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto","oproto_udp":"uot","oproto_quic_mode":"reject_on_uot","oproto_max_links":16,"oproto_padding_mode":"bucket"}`},
 	}
 	opts := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root}, ProxyPaths: paths, ProxyPathSteps: steps}
 	services, err := buildProxyPathChainServices(paths, steps, opts.Servers, opts.Inbounds, nil)
@@ -393,10 +393,11 @@ func TestGeneratedProxyPathOProtoServiceSharesListenerAndAppliesUDPQuicPolicy(t 
 	out2 := findOutbound(configA, proxyPathStepTag(paths[1].ID, 1))
 	cred1 := stringValue(out1, "credential", "")
 	cred2 := stringValue(out2, "credential", "")
-	if out1["type"] != "oproto" || out1["transport"] != "tcp" || out1["udp"] != "auto" || out1["quic_mode"] != nil || len(cred1) != 98 {
+	if out1["type"] != "oproto" || out1["transport"] != "tcp" || out1["udp"] != "auto" || out1["quic_mode"] != nil || out1["max_links"] != nil || out1["shaping"] != nil || len(cred1) != 98 {
 		t.Fatalf("OProto default outbound = %#v", out1)
 	}
-	if out2["type"] != "oproto" || out2["transport"] != "tcp" || out2["udp"] != "uot" || out2["quic_mode"] != "reject_on_uot" || len(cred2) != 98 || cred2 == cred1 {
+	shaping2, _ := out2["shaping"].(map[string]any)
+	if out2["type"] != "oproto" || out2["transport"] != "tcp" || out2["udp"] != "uot" || out2["quic_mode"] != "reject_on_uot" || out2["max_links"] != float64(16) || shaping2["padding_mode"] != "bucket" || shaping2["dynamic_record"] != true || len(cred2) != 98 || cred2 == cred1 {
 		t.Fatalf("OProto custom outbound = %#v", out2)
 	}
 

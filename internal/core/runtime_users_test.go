@@ -119,6 +119,86 @@ func TestGenerateServerConfigRewritesCapableShadowsocksUsers(t *testing.T) {
 	}
 }
 
+func TestGenerateServerConfigRewritesCapableOProtoUsersAndKeepsChainStatic(t *testing.T) {
+	users := []model.User{
+		{ID: 1, Username: "alice", Status: "active", ProxyUUID: "11111111-1111-4111-8111-111111111111", ProxyPassword: "pass-a"},
+	}
+	var pkg *RuntimeUserPackage
+	config, err := generateFixtureConfig(
+		capableRuntimeUserServer(model.AgentCapabilityRuntimeUsersOProto),
+		[]model.Inbound{{ID: 8, ServerID: 1, Name: "oproto-in", Protocol: model.ProtocolOProto, ListenIP: "0.0.0.0", Port: 9443, ConfigJSON: `{"chain_seed":"seed-user-oproto"}`, Enabled: true}},
+		nil,
+		nil,
+		users,
+		ConfigOptions{
+			InboundUsers:    []model.InboundUser{{InboundID: 8, UserID: 1, Enabled: true}},
+			RuntimeUsersOut: &pkg,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg == nil || len(pkg.Entries) != 1 || pkg.Entries[0].InboundTag != "in-8" || pkg.Entries[0].AuthUser != "alice" || len(pkg.Entries[0].Credential.Password) != 98 {
+		t.Fatalf("oproto runtime user package = %+v", pkg)
+	}
+	var parsed SingBoxConfig
+	if err := json.Unmarshal([]byte(config), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if managedUsers, _ := parsed.Inbounds[0]["managed_users"].(bool); !managedUsers {
+		t.Fatalf("capable oproto inbound not marked managed_users: %#v", parsed.Inbounds[0])
+	}
+	if peers, ok := parsed.Inbounds[0]["tcp_peers"].([]any); !ok || len(peers) != 0 {
+		t.Fatalf("capable oproto tcp_peers not stripped: %#v", parsed.Inbounds[0])
+	}
+	if err := ValidateGeneratedSingBoxConfig(parsed); err != nil {
+		t.Fatalf("managed_users oproto config failed validation: %v", err)
+	}
+
+	// Internal OProto chain service has no authorization key and MUST remain static.
+	serverA := model.Server{ID: 1, Name: "A", ChainSecret: "chain-a", PublicIPv4: "203.0.113.1", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
+	serverB := capableRuntimeUserServer(model.AgentCapabilityRuntimeUsersOProto)
+	serverB.ID, serverB.Name, serverB.ChainSecret = 2, "B", "chain-b"
+	serverB.PublicIPv4, serverB.ListenIP, serverB.IPStack = "203.0.113.2", "0.0.0.0", model.IPStackIPv4Only
+	serverB.PortRangeStart, serverB.PortRangeEnd = 31000, 31100
+	root := model.Inbound{ID: 10, ServerID: serverA.ID, Name: "entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, ConfigJSON: `{}`, Enabled: true}
+	path := model.ProxyPath{ID: 44, Name: "oproto-chain", InboundID: root.ID, Secret: "path-secret", Enabled: true}
+	bID := serverB.ID
+	step := model.ProxyPathStep{ID: 45, PathID: path.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`}
+	var chainPkg *RuntimeUserPackage
+	chainCfg, err := generateFixtureConfig(serverB, nil, nil, nil, users, ConfigOptions{
+		Servers:         []model.Server{serverA, serverB},
+		Inbounds:        []model.Inbound{root},
+		ProxyPaths:      []model.ProxyPath{path},
+		ProxyPathSteps:  []model.ProxyPathStep{step},
+		InboundUsers:    []model.InboundUser{{InboundID: root.ID, UserID: 1, Enabled: true}},
+		ProxyPathUsers:  []model.ProxyPathUser{{ProxyPathID: path.ID, InboundID: root.ID, UserID: 1, Enabled: true}},
+		RuntimeUsersOut: &chainPkg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chainPkg != nil {
+		t.Fatalf("oproto chain service entered runtime_users: %+v", chainPkg)
+	}
+	chainParsed := parseSingBoxConfig(t, chainCfg)
+	foundChain := false
+	for _, in := range chainParsed.Inbounds {
+		if strings.HasPrefix(stringValue(in, "tag", ""), "oboard-chain-oproto") {
+			foundChain = true
+			if peers, ok := in["tcp_peers"].([]any); !ok || len(peers) == 0 {
+				t.Fatalf("oproto chain inbound lost static tcp_peers: %#v", in)
+			}
+			if mu, _ := in["managed_users"].(bool); mu {
+				t.Fatalf("oproto chain inbound marked managed_users: %#v", in)
+			}
+		}
+	}
+	if !foundChain {
+		t.Fatalf("no oproto chain inbound generated: %s", chainCfg)
+	}
+}
+
 // A proxy-path chain service authenticates the previous hop with an internal
 // identity that never gets an authorization key, so the runtime lane cannot
 // install it. The inbound must therefore keep its static users: stripping it

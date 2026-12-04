@@ -1757,6 +1757,19 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 				} else {
 					delete(item, "quic_mode")
 				}
+				if chainCfg.OProtoMaxLinks > 0 {
+					item["max_links"] = chainCfg.OProtoMaxLinks
+				} else {
+					delete(item, "max_links")
+				}
+				if chainCfg.OProtoPaddingMode != "" && chainCfg.OProtoPaddingMode != "off" {
+					item["shaping"] = map[string]any{
+						"dynamic_record": true,
+						"padding_mode":   chainCfg.OProtoPaddingMode,
+					}
+				} else {
+					delete(item, "shaping")
+				}
 			}
 		}
 		item["tag"] = outboundTag

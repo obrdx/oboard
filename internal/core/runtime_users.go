@@ -64,7 +64,7 @@ func UsersContentDigest(scope []string, entries []model.UsersInstallEntry) (stri
 
 func ProtocolSupportsRuntimeUsers(protocol model.Protocol, inbound model.Inbound) bool {
 	switch protocol {
-	case model.ProtocolVLESS, model.ProtocolHY2:
+	case model.ProtocolVLESS, model.ProtocolHY2, model.ProtocolOProto:
 		return true
 	case model.ProtocolSnell:
 		return SnellSharedPort(inbound)
@@ -137,6 +137,8 @@ func ServerSupportsRuntimeUserProtocol(server model.Server, protocol model.Proto
 		return stringSliceContains(server.KernelCapabilities, model.AgentCapabilityRuntimeUsersShadowsocks)
 	case model.ProtocolSnell:
 		return stringSliceContains(server.KernelCapabilities, "runtime_users_snell_psk_v1") && stringSliceContains(server.KernelCapabilities, "runtime_users_snell_psk_control_v1")
+	case model.ProtocolOProto:
+		return stringSliceContains(server.KernelCapabilities, model.AgentCapabilityRuntimeUsersOProto)
 	default:
 		return false
 	}
@@ -231,6 +233,11 @@ func inboundIsRuntimeManaged(server model.Server, item map[string]any, limits ma
 		}
 	case "snell":
 		if item["auth_mode"] != "multi_psk" || !ServerSupportsRuntimeUserProtocol(server, model.ProtocolSnell) {
+			return false
+		}
+	case "oproto":
+		tag, _ := item["tag"].(string)
+		if item["transport"] != "tcp" || item["managed"] != nil || strings.HasPrefix(tag, "oproto-") || !ServerSupportsRuntimeUserProtocol(server, model.ProtocolOProto) {
 			return false
 		}
 	default:
@@ -332,6 +339,11 @@ func rewriteRuntimeUserStructure(config *SingBoxConfig, managed map[string]struc
 		if item["type"] == "shadowsocks" {
 			item["managed"] = true
 			delete(item, "users")
+			continue
+		}
+		if item["type"] == "oproto" {
+			item["managed_users"] = true
+			item["tcp_peers"] = []any{}
 			continue
 		}
 		item["users"] = []any{}
@@ -455,6 +467,26 @@ func isPureAuthRoute(rule map[string]any) bool {
 }
 
 func inboundUserObjects(item map[string]any) []map[string]any {
+	if item["type"] == "oproto" {
+		var peers []map[string]any
+		switch raw := item["tcp_peers"].(type) {
+		case []any:
+			for _, value := range raw {
+				if peer, ok := value.(map[string]any); ok {
+					peers = append(peers, peer)
+				}
+			}
+		case []map[string]any:
+			peers = raw
+		}
+		out := make([]map[string]any, 0, len(peers))
+		for _, peer := range peers {
+			name, _ := peer["route_tag"].(string)
+			cred, _ := peer["credential"].(string)
+			out = append(out, map[string]any{"name": name, "password": cred})
+		}
+		return out
+	}
 	raw, ok := item["users"].([]any)
 	if !ok {
 		if typed, ok := item["users"].([]map[string]any); ok {

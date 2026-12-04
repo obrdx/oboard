@@ -791,6 +791,8 @@ type ProxyPathChainConfig struct {
 	RealityHandshakePort   int
 	OProtoUDP              string
 	OProtoQuicMode         string
+	OProtoMaxLinks         int
+	OProtoPaddingMode      string
 }
 
 func NormalizeProxyPathOProtoUDP(mode string) (string, error) {
@@ -818,6 +820,29 @@ func NormalizeProxyPathOProtoQuicMode(mode string) (string, error) {
 		return "reject", nil
 	default:
 		return "", fmt.Errorf("unsupported proxy path OProto QUIC mode %q", mode)
+	}
+}
+
+func NormalizeProxyPathOProtoMaxLinks(maxLinks int) (int, error) {
+	if maxLinks == 0 {
+		return 0, nil
+	}
+	if maxLinks < 1 || maxLinks > 32 {
+		return 0, fmt.Errorf("unsupported proxy path OProto max_links %d (must be 1..32)", maxLinks)
+	}
+	return maxLinks, nil
+}
+
+func NormalizeProxyPathOProtoPaddingMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "off":
+		return "off", nil
+	case "random":
+		return "random", nil
+	case "bucket":
+		return "bucket", nil
+	default:
+		return "", fmt.Errorf("unsupported proxy path OProto padding mode %q", mode)
 	}
 }
 
@@ -986,8 +1011,18 @@ func ParseProxyPathChainConfig(raw string) (ProxyPathChainConfig, error) {
 		if err != nil {
 			return ProxyPathChainConfig{}, err
 		}
+		maxLinks, err := NormalizeProxyPathOProtoMaxLinks(intValueFromMap(cfg, "oproto_max_links", 0))
+		if err != nil {
+			return ProxyPathChainConfig{}, err
+		}
+		paddingMode, err := NormalizeProxyPathOProtoPaddingMode(stringValue(cfg, "oproto_padding_mode", ""))
+		if err != nil {
+			return ProxyPathChainConfig{}, err
+		}
 		out.OProtoUDP = udpMode
 		out.OProtoQuicMode = quicMode
+		out.OProtoMaxLinks = maxLinks
+		out.OProtoPaddingMode = paddingMode
 	default:
 		return ProxyPathChainConfig{}, fmt.Errorf("unsupported generated proxy path protocol %q", protocol)
 	}

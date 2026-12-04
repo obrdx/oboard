@@ -1409,6 +1409,8 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 		RealityHandshakePort   int                              `json:"reality_handshake_port,omitempty"`
 		OProtoUDP              string                           `json:"oproto_udp,omitempty"`
 		OProtoQuicMode         string                           `json:"oproto_quic_mode,omitempty"`
+		OProtoMaxLinks         int                              `json:"oproto_max_links,omitempty"`
+		OProtoPaddingMode      string                           `json:"oproto_padding_mode,omitempty"`
 	}
 	var wire struct {
 		Path        model.ProxyPath    `json:"path"`
@@ -1438,7 +1440,7 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 		if step.NodeType == model.ProxyPathStepVPNGate {
 			step.ConfigJSON = fmt.Sprintf(`{"vpngate_pool_id":%d}`, value.VPNGatePoolID)
 		}
-		chain := value.ChainProtocol != "" || value.ChainMethod != "" || value.RealityHandshakeServer != "" || value.RealityHandshakePort != 0 || value.OProtoUDP != "" || value.OProtoQuicMode != ""
+		chain := value.ChainProtocol != "" || value.ChainMethod != "" || value.RealityHandshakeServer != "" || value.RealityHandshakePort != 0 || value.OProtoUDP != "" || value.OProtoQuicMode != "" || value.OProtoMaxLinks != 0 || value.OProtoPaddingMode != ""
 		if chain && (step.NodeType != model.ProxyPathStepServerInbound || step.InboundID != nil) {
 			return topologyWriteOperation{}, errors.New("chain_protocol and its options only apply to a generated server_inbound step without inbound_id")
 		}
@@ -1467,6 +1469,12 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 			}
 			if value.OProtoQuicMode != "" {
 				config["oproto_quic_mode"] = strings.ToLower(strings.TrimSpace(value.OProtoQuicMode))
+			}
+			if value.OProtoMaxLinks != 0 {
+				config["oproto_max_links"] = value.OProtoMaxLinks
+			}
+			if value.OProtoPaddingMode != "" {
+				config["oproto_padding_mode"] = strings.ToLower(strings.TrimSpace(value.OProtoPaddingMode))
 			}
 			encoded, _ := json.Marshal(config)
 			step.ConfigJSON = string(encoded)

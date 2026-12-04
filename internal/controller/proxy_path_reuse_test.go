@@ -319,8 +319,10 @@ func TestProxyPathReuseOProtoGeneratesSharedListenerAndNormalizesOptions(t *test
 		TargetServerID: fixture.servers["B"].ID,
 		TargetKind:     "generated",
 		ChainProtocol:  model.ProtocolOProto,
-		OProtoUDP:      "uot",
-		OProtoQuicMode: "reject_on_uot",
+		OProtoUDP:         "uot",
+		OProtoQuicMode:    "reject_on_uot",
+		OProtoMaxLinks:    12,
+		OProtoPaddingMode: "random",
 		TransportMode:  model.ProxyPathTransportSingBox,
 		CopyMode:       "none",
 	}
@@ -342,7 +344,7 @@ func TestProxyPathReuseOProtoGeneratesSharedListenerAndNormalizesOptions(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Protocol != model.ProtocolOProto || cfg.OProtoUDP != "uot" || cfg.OProtoQuicMode != "reject_on_uot" {
+			if cfg.Protocol != model.ProtocolOProto || cfg.OProtoUDP != "uot" || cfg.OProtoQuicMode != "reject_on_uot" || cfg.OProtoMaxLinks != 12 || cfg.OProtoPaddingMode != "random" {
 				t.Fatalf("stored OProto step config = %+v (raw=%s)", cfg, step.ConfigJSON)
 			}
 			foundStep = true

@@ -217,7 +217,9 @@ describe('TransportDialog preview', () => {
     act(() => oprotoBtn.click())
 
     const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('.transport-oproto-settings select'))
-    expect(selects).toHaveLength(2)
+    const maxLinksInput = container.querySelector<HTMLInputElement>('.transport-oproto-settings input[type="number"]')!
+    expect(selects).toHaveLength(3)
+    expect(maxLinksInput).toBeTruthy()
     act(() => {
       selects[0].value = 'uot'
       selects[0].dispatchEvent(new Event('change', { bubbles: true }))
@@ -226,13 +228,24 @@ describe('TransportDialog preview', () => {
       selects[1].value = 'reject_on_uot'
       selects[1].dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(container.querySelector('.transport-preview strong')?.textContent).toContain('OProto（UoT / UoT 拒 QUIC）')
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(maxLinksInput, '12')
+      maxLinksInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => {
+      selects[2].value = 'random'
+      selects[2].dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.querySelector('.transport-preview strong')?.textContent).toContain('OProto（UoT / UoT 拒 QUIC / 12 链路 / 随机填充）')
 
     await act(async () => button('确定').click())
     expect(JSON.parse(onSubmit.mock.calls[0][0].config_json)).toMatchObject({
       chain_protocol: 'oproto',
       oproto_udp: 'uot',
       oproto_quic_mode: 'reject_on_uot',
+      oproto_max_links: 12,
+      oproto_padding_mode: 'random',
     })
   })
 })
