@@ -131,7 +131,13 @@ function SchematicDemoPlayer({
 
   const [chapter, setChapter] = useState(startIndex)
   const [run, setRun] = useState(0)
-  const [scene, setScene] = useState<SchematicScene>(() => chapters[startIndex].start())
+  const layerKey = `${tourKey}-${chapter}-${run}`
+  const initialScene = useMemo(() => chapters[chapter].start(), [chapters, chapter, run])
+  const [sceneState, setSceneState] = useState<{ key: string; value: SchematicScene }>(() => ({
+    key: `${tourKey}-${startIndex}-0`,
+    value: chapters[startIndex].start(),
+  }))
+  const scene = sceneState.key === layerKey ? sceneState.value : initialScene
   const [caption, setCaption] = useState<CaptionPayload>({ text: '' })
   const [playing, setPlaying] = useState(true)
   const [speed, setSpeed] = useState<number>(1)
@@ -160,8 +166,8 @@ function SchematicDemoPlayer({
     const current = chapters[chapter]
     const timeline = new DemoTimeline({ instant: reducedMotion, speed: speedRef.current })
     timelineRef.current = timeline
-    let sceneValue = current.start()
-    setScene(sceneValue)
+    let sceneValue = initialScene
+    setSceneState({ key: layerKey, value: sceneValue })
     setCaption({ text: '' })
     progress.set(0)
     if (!playingRef.current) timeline.pause()
@@ -170,7 +176,7 @@ function SchematicDemoPlayer({
       scene: () => sceneValue,
       update: change => {
         sceneValue = change(sceneValue)
-        setScene(sceneValue)
+        setSceneState({ key: layerKey, value: sceneValue })
       },
       caption: (text, tag) => setCaption({ text, tag }),
     }
@@ -189,7 +195,7 @@ function SchematicDemoPlayer({
         if (!(error instanceof DemoAborted)) throw error
       })
     return () => timeline.abort()
-  }, [chapter, run, chapters, reducedMotion, progress])
+  }, [chapter, run, chapters, initialScene, layerKey, reducedMotion, progress])
 
   useEffect(() => {
     const total = durations[chapter]
@@ -279,8 +285,14 @@ function SchematicDemoPlayer({
 
       <div className="pd-main">
         <div className="pd-viewport">
-          <AnimatePresence initial={false}>
-            <m.div key={`${tourKey}-${chapter}-${run}`} className="pd-layer" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+          <AnimatePresence mode="wait" initial={false}>
+            <m.div
+              key={layerKey}
+              className="pd-layer"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, transition: { duration: reducedMotion ? 0.01 : 0.16 } }}
+              exit={{ opacity: 0, transition: { duration: reducedMotion ? 0.01 : 0.1 } }}
+            >
               <SchematicStage scene={scene} paused={!playing} speed={speed} reducedMotion={reducedMotion} />
             </m.div>
           </AnimatePresence>

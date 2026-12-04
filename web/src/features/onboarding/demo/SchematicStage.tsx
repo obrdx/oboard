@@ -207,9 +207,9 @@ function SchematicLinkPath({
         : <m.path className="sc-link-base" d={d} initial={reducedMotion ? { opacity: 0 } : { pathLength: 0, opacity: 0.4 }} animate={{ pathLength: 1, opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }} />}
       {showFlow && (
         <>
-          <path className={`sc-link-flow is-halo${reverse ? ' is-reverse' : ''}`} d={d} pathLength={100} />
-          <path className={`sc-link-flow${reverse ? ' is-reverse' : ''}`} d={d} pathLength={100} />
-          {bidir && <path className="sc-link-flow is-reverse is-secondary" d={d} pathLength={100} />}
+          <m.path className={`sc-link-flow is-halo${reverse ? ' is-reverse' : ''}`} d={d} pathLength={100} exit={{ opacity: 0, transition: { duration: 0.08 } }} />
+          <m.path className={`sc-link-flow${reverse ? ' is-reverse' : ''}`} d={d} pathLength={100} exit={{ opacity: 0, transition: { duration: 0.08 } }} />
+          {bidir && <m.path className="sc-link-flow is-reverse is-secondary" d={d} pathLength={100} exit={{ opacity: 0, transition: { duration: 0.08 } }} />}
         </>
       )}
     </g>

@@ -293,7 +293,7 @@ function DemoEdgePath({ edge, from, to, fromMotion, toMotion, dimmed, flowDepth 
   const dashed = edge.kind === 'belongs' || edge.kind === 'device'
   // Traffic is a short light streak sliding along the line itself rather
   // than separate dots, which crowded the handles on short hops.
-  const flowStyle = flowDepth === null ? undefined : { animationDelay: `calc(${flowDepth * 0.32}s / var(--pd-speed, 1))` }
+  const flowStyle = flowDepth === null ? undefined : { animationDelay: `calc(${(flowDepth + 1) * 0.32}s / var(--pd-speed, 1))` }
   return <g className={`pd-edge is-${edge.kind}${dimmed ? ' is-dimmed' : ''}`}>
     {dashed
       ? <m.path className="pd-edge-line" d={d} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.4 }} />

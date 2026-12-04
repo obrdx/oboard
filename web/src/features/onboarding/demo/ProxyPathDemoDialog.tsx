@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, m, motionValue, useMotionValue, useReducedMotion } from 'motion/react'
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { Dialog } from '../../../components/ui/dialog'
@@ -47,7 +47,14 @@ export function ProxyPathDemo({
   }
   const [chapter, setChapter] = useState<number>(resolveStartIndex)
   const [run, setRun] = useState(0)
-  const [scene, setScene] = useState<DemoScene>(() => chapters[resolveStartIndex()].start())
+  const layerKey = `${chapter}-${run}`
+  const initialScene = useMemo(() => chapters[chapter].start(), [chapters, chapter, run])
+  const camera = useMemo(() => makeCamera(initialScene.camera), [initialScene])
+  const [sceneState, setSceneState] = useState<{ key: string; value: DemoScene }>(() => ({
+    key: `${resolveStartIndex()}-0`,
+    value: chapters[resolveStartIndex()].start(),
+  }))
+  const scene = sceneState.key === layerKey ? sceneState.value : initialScene
   const [caption, setCaption] = useState('')
   const [playing, setPlaying] = useState(true)
   const [speed, setSpeed] = useState<number>(1)
@@ -56,9 +63,6 @@ export function ProxyPathDemo({
   const [durations, setDurations] = useState<number[]>([])
   const cursorX = useMotionValue(0)
   const cursorY = useMotionValue(0)
-  // Each chapter run gets its own camera, so the layer fading out keeps its
-  // framing while the next chapter sets up a different one.
-  const [camera, setCamera] = useState<DemoCamera>(() => makeCamera(chapters[resolveStartIndex()].start().camera))
   const progress = useMotionValue(0)
   const timelineRef = useRef<DemoTimeline | null>(null)
   const playingRef = useRef(playing)
@@ -81,10 +85,8 @@ export function ProxyPathDemo({
     const current = chapters[chapter]
     const timeline = new DemoTimeline({ instant: reducedMotion, speed: speedRef.current })
     timelineRef.current = timeline
-    let sceneValue = current.start()
-    const runCamera = makeCamera(sceneValue.camera)
-    setCamera(runCamera)
-    setScene(sceneValue)
+    let sceneValue = initialScene
+    setSceneState({ key: layerKey, value: sceneValue })
     setCaption('')
     progress.set(0)
     cursorX.set(current.cursorStart?.x ?? 520)
@@ -94,13 +96,13 @@ export function ProxyPathDemo({
       timeline,
       cursorX,
       cursorY,
-      cameraX: runCamera.x,
-      cameraY: runCamera.y,
-      cameraScale: runCamera.scale,
+      cameraX: camera.x,
+      cameraY: camera.y,
+      cameraScale: camera.scale,
       scene: () => sceneValue,
       update: change => {
         sceneValue = change(sceneValue)
-        setScene(sceneValue)
+        setSceneState({ key: layerKey, value: sceneValue })
       },
       caption: setCaption,
     }
@@ -119,7 +121,7 @@ export function ProxyPathDemo({
         if (!(error instanceof DemoAborted)) throw error
       })
     return () => timeline.abort()
-  }, [chapter, run, chapters, reducedMotion, cursorX, cursorY, progress])
+  }, [chapter, run, chapters, initialScene, camera, layerKey, reducedMotion, cursorX, cursorY, progress])
 
   // Progress is read from the timeline each frame and written to a motion
   // value, so the bar moves without re-rendering the dialog.
@@ -188,8 +190,10 @@ export function ProxyPathDemo({
   }
 
   const removeRipple = useCallback((id: number) => {
-    setScene(current => ({ ...current, ripples: current.ripples.filter(item => item.id !== id) }))
-  }, [])
+    setSceneState(current => current.key === layerKey
+      ? { key: current.key, value: { ...current.value, ripples: current.value.ripples.filter(item => item.id !== id) } }
+      : current)
+  }, [layerKey])
 
   const current = chapters[chapter]
   return <div className="pd-player" tabIndex={-1} onKeyDown={onKeyDown}>
@@ -205,8 +209,14 @@ export function ProxyPathDemo({
 
     <div className="pd-main">
       <div className="pd-viewport">
-        <AnimatePresence initial={false}>
-          <m.div key={`${chapter}-${run}`} className="pd-layer" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+        <AnimatePresence mode="wait" initial={false}>
+          <m.div
+            key={layerKey}
+            className="pd-layer"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: reducedMotion ? 0.01 : 0.16 } }}
+            exit={{ opacity: 0, transition: { duration: reducedMotion ? 0.01 : 0.1 } }}
+          >
             <DemoStage scene={scene} cursorX={cursorX} cursorY={cursorY} camera={camera} paused={!playing} speed={speed} reducedMotion={reducedMotion} onRippleDone={removeRipple} />
           </m.div>
         </AnimatePresence>

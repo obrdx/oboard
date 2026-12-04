@@ -208,7 +208,9 @@ it('renders the top-bar onboarding entry only on the dashboard page', () => {
 
 it('locks setup guide height and reserves independent scrollbars to prevent layout shift', () => {
   const css = readFileSync(resolve(__dirname, './onboarding.css'), 'utf8')
+  const demoCss = readFileSync(resolve(__dirname, './demo/demo.css'), 'utf8')
   expect(css).toContain('height: min(88dvh, 820px);')
   expect(css).toMatch(/\.onboarding-rail\s*\{[^}]*overflow-y:\s*auto;[^}]*scrollbar-gutter:\s*stable;/s)
   expect(css).toMatch(/\.onboarding-detail-stage\s*\{[^}]*overflow-y:\s*auto;[^}]*scrollbar-gutter:\s*stable;/s)
+  expect(demoCss).not.toContain('border-left: 3px solid')
 })
