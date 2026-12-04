@@ -74,6 +74,7 @@ type AuthorizationDenial struct {
 }
 
 const authorizationStateSelectSQL = `select server_id,desired_revision,desired_digest,desired_keys_json,evaluated_routing_revision,issued_sequence,last_issued_expires_at,delivered_revision,delivered_sequence,delivered_message_id,delivered_at,confirmed_revision,confirmed_sequence,confirmed_digest,confirmed_boot_id,confirmed_at,pending_reason,last_error,retryable,updated_at from authorization_states`
+const authorizationStateSummarySelectSQL = `select server_id,desired_revision,desired_digest,evaluated_routing_revision,issued_sequence,last_issued_expires_at,delivered_revision,delivered_sequence,delivered_message_id,delivered_at,confirmed_revision,confirmed_sequence,confirmed_digest,confirmed_boot_id,confirmed_at,pending_reason,last_error,retryable,updated_at from authorization_states`
 
 // AuthorizationDesiredEvaluation is the outcome of comparing a freshly computed
 // grant projection with the stored desired state.
@@ -93,12 +94,6 @@ type AuthorizationDesiredEvaluation struct {
 func (s *Store) EvaluateAuthorizationDesired(ctx context.Context, serverID int64, routingRevision uint64, digest string, keys []string, now time.Time) (AuthorizationDesiredEvaluation, error) {
 	if serverID <= 0 {
 		return AuthorizationDesiredEvaluation{}, fmt.Errorf("server id must be positive")
-	}
-	sorted := append([]string(nil), keys...)
-	sort.Strings(sorted)
-	keysJSON, err := json.Marshal(sorted)
-	if err != nil {
-		return AuthorizationDesiredEvaluation{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -126,6 +121,12 @@ func (s *Store) EvaluateAuthorizationDesired(ctx context.Context, serverID int64
 		}
 		out.State.EvaluatedRoutingRevision = routingRevision
 		return out, nil
+	}
+	sorted := append([]string(nil), keys...)
+	sort.Strings(sorted)
+	keysJSON, err := json.Marshal(sorted)
+	if err != nil {
+		return AuthorizationDesiredEvaluation{}, err
 	}
 	nextRevision := current.DesiredRevision + 1
 	previous := make(map[string]struct{}, len(current.DesiredKeys))
@@ -220,12 +221,6 @@ func (s *Store) EvaluateAuthorizationDesiredWithSequence(ctx context.Context, se
 	if serverID <= 0 {
 		return AuthorizationDesiredEvaluation{}, 0, fmt.Errorf("server id must be positive")
 	}
-	sorted := append([]string(nil), keys...)
-	sort.Strings(sorted)
-	keysJSON, err := json.Marshal(sorted)
-	if err != nil {
-		return AuthorizationDesiredEvaluation{}, 0, err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AuthorizationDesiredEvaluation{}, 0, err
@@ -235,12 +230,24 @@ func (s *Store) EvaluateAuthorizationDesiredWithSequence(ctx context.Context, se
 	if _, err := tx.ExecContext(ctx, `insert or ignore into authorization_states(server_id,updated_at) values(?,?)`, serverID, ts); err != nil {
 		return AuthorizationDesiredEvaluation{}, 0, err
 	}
-	current, err := scanAuthorizationState(tx.QueryRowContext(ctx, authorizationStateSelectSQL+` where server_id=?`, serverID))
+	current, err := scanAuthorizationStateSummary(tx.QueryRowContext(ctx, authorizationStateSummarySelectSQL+` where server_id=?`, serverID))
 	if err != nil {
 		return AuthorizationDesiredEvaluation{}, 0, err
 	}
 	out := AuthorizationDesiredEvaluation{State: current}
 	if current.DesiredDigest != digest || current.DesiredRevision <= 0 {
+		fullCurrent, loadErr := scanAuthorizationState(tx.QueryRowContext(ctx, authorizationStateSelectSQL+` where server_id=?`, serverID))
+		if loadErr != nil {
+			return AuthorizationDesiredEvaluation{}, 0, loadErr
+		}
+		current = fullCurrent
+		out.State = current
+		sorted := append([]string(nil), keys...)
+		sort.Strings(sorted)
+		keysJSON, marshalErr := json.Marshal(sorted)
+		if marshalErr != nil {
+			return AuthorizationDesiredEvaluation{}, 0, marshalErr
+		}
 		nextRevision := current.DesiredRevision + 1
 		previous := make(map[string]struct{}, len(current.DesiredKeys))
 		for _, key := range current.DesiredKeys {
@@ -321,6 +328,16 @@ func (s *Store) RestateAuthorizationConfirmation(ctx context.Context, serverID, 
 	if serverID <= 0 || revision <= 0 || boot == "" {
 		return s.RecordAuthorizationConfirmation(ctx, serverID, revision, sequence, digest, bootID)
 	}
+	// Steady-state heartbeats repeat the already-confirmed watermark. Check
+	// through the reader pool first so an unchanged report never acquires the
+	// single SQLite writer lock.
+	var confirmedRev, confirmedSeq int64
+	var confirmedBoot string
+	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_sequence,confirmed_boot_id from authorization_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedSeq, &confirmedBoot); err == nil {
+		if (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence)) {
+			return false, nil
+		}
+	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := s.db.ExecContext(ctx, `update authorization_states set confirmed_revision=?,confirmed_sequence=?,confirmed_digest=?,confirmed_boot_id=?,confirmed_at=?,pending_reason='',last_error='',updated_at=? where server_id=? and confirmed_boot_id<>'' and confirmed_boot_id<>? and confirmed_revision>?`, revision, sequence, strings.TrimSpace(digest), boot, ts, ts, serverID, boot, revision)
 	if err != nil {
@@ -340,6 +357,12 @@ func (s *Store) RestateAuthorizationConfirmation(ctx context.Context, serverID, 
 func (s *Store) RecordAuthorizationConfirmation(ctx context.Context, serverID, revision, sequence int64, digest, bootID string) (bool, error) {
 	if serverID <= 0 || revision <= 0 {
 		return false, nil
+	}
+	var confirmedRev, confirmedSeq int64
+	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_sequence from authorization_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedSeq); err == nil {
+		if confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence) {
+			return false, nil
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -408,6 +431,16 @@ func (s *Store) MarkAuthorizationPending(ctx context.Context, serverID int64, re
 	}
 	_, err := s.db.ExecContext(ctx, `update authorization_states set pending_reason=?,last_error=?,retryable=?,updated_at=? where server_id=?`, strings.TrimSpace(reason), strings.TrimSpace(lastError), retryFlag, ts, serverID)
 	return err
+}
+
+// AuthorizationStateSummary returns the ledger row for one server without
+// loading or unmarshaling desired_keys_json.
+func (s *Store) AuthorizationStateSummary(ctx context.Context, serverID int64) (AuthorizationState, error) {
+	state, err := scanAuthorizationStateSummary(s.db.QueryRowContext(ctx, authorizationStateSummarySelectSQL+` where server_id=?`, serverID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AuthorizationState{ServerID: serverID, Retryable: true}, nil
+	}
+	return state, err
 }
 
 // AuthorizationState returns the ledger row for one server. A server without a
@@ -535,6 +568,22 @@ func (s *Store) PruneAuthorizationDenials(ctx context.Context, now time.Time) (i
 
 type authorizationStateScanner interface {
 	Scan(dest ...any) error
+}
+
+func scanAuthorizationStateSummary(scanner authorizationStateScanner) (AuthorizationState, error) {
+	var item AuthorizationState
+	var lastIssued, deliveredAt, confirmedAt sql.NullString
+	var retryable int
+	var updatedAt string
+	if err := scanner.Scan(&item.ServerID, &item.DesiredRevision, &item.DesiredDigest, &item.EvaluatedRoutingRevision, &item.IssuedSequence, &lastIssued, &item.DeliveredRevision, &item.DeliveredSequence, &item.DeliveredMessageID, &deliveredAt, &item.ConfirmedRevision, &item.ConfirmedSequence, &item.ConfirmedDigest, &item.ConfirmedBootID, &confirmedAt, &item.PendingReason, &item.LastError, &retryable, &updatedAt); err != nil {
+		return AuthorizationState{}, err
+	}
+	item.LastIssuedExpiresAt = parseNullTimePtr(lastIssued)
+	item.DeliveredAt = parseNullTimePtr(deliveredAt)
+	item.ConfirmedAt = parseNullTimePtr(confirmedAt)
+	item.Retryable = retryable != 0
+	item.UpdatedAt = parseTime(updatedAt)
+	return item, nil
 }
 
 func scanAuthorizationState(scanner authorizationStateScanner) (AuthorizationState, error) {

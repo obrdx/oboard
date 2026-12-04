@@ -145,6 +145,14 @@ func (s *Store) RecordRuntimeUserConfirmation(ctx context.Context, serverID, rev
 	if serverID <= 0 || revision <= 0 {
 		return false, nil
 	}
+	trimmedDigest, trimmedBoot := strings.TrimSpace(digest), strings.TrimSpace(bootID)
+	var confirmedRev int64
+	var confirmedDigest, confirmedBoot string
+	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_digest,confirmed_boot_id from runtime_user_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedDigest, &confirmedBoot); err == nil {
+		if confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == trimmedBoot) {
+			return false, nil
+		}
+	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -187,6 +195,16 @@ func (s *Store) RestateRuntimeUserConfirmation(ctx context.Context, serverID, re
 	boot := strings.TrimSpace(bootID)
 	if serverID <= 0 || revision <= 0 || boot == "" {
 		return s.RecordRuntimeUserConfirmation(ctx, serverID, revision, digest, bootID)
+	}
+	trimmedDigest := strings.TrimSpace(digest)
+	// Fast read-only check on the reader pool so steady-state heartbeats never
+	// acquire the single SQLite writer lock when the reported state matches.
+	var confirmedRev int64
+	var confirmedDigest, confirmedBoot string
+	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_digest,confirmed_boot_id from runtime_user_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedDigest, &confirmedBoot); err == nil {
+		if (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == boot)) {
+			return false, nil
+		}
 	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := s.db.ExecContext(ctx, `update runtime_user_states set confirmed_revision=?,confirmed_digest=?,confirmed_boot_id=?,confirmed_at=?,pending_reason=case when desired_revision<=? and pending_reason<>? then '' else pending_reason end,last_error=case when desired_revision<=? and pending_reason<>? then '' else last_error end,updated_at=? where server_id=? and confirmed_boot_id<>'' and confirmed_boot_id<>? and confirmed_revision>?`, revision, strings.TrimSpace(digest), boot, ts, revision, RuntimeUsersPendingRevisionConflict, revision, RuntimeUsersPendingRevisionConflict, ts, serverID, boot, revision)

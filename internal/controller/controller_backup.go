@@ -284,6 +284,12 @@ func (s *Server) StartControllerBackups(ctx context.Context) {
 }
 
 func (s *Server) runScheduledControllerBackup(ctx context.Context) {
+	doneTick := s.trackWorkerTick("controller_backups")
+	defer doneTick()
+	cached := s.runtimeSettings(ctx)
+	if !settingBool(cached, controllerBackupEnabledSetting, false) || strings.TrimSpace(cached[controllerBackupSecretsSetting]) == "" {
+		return
+	}
 	s.backupMu.Lock()
 	settings, err := s.loadControllerBackupSettings(ctx)
 	if err != nil || !settings.Enabled || strings.TrimSpace(settings.Secrets.RecoveryPassword) == "" {
@@ -295,8 +301,8 @@ func (s *Server) runScheduledControllerBackup(ctx context.Context) {
 		s.backupMu.Unlock()
 		return
 	}
-	items, err := s.store.ListSettings(ctx)
-	if err != nil || items[controllerBackupLastPeriodSetting] == period {
+	items := s.runtimeSettings(ctx)
+	if items[controllerBackupLastPeriodSetting] == period {
 		s.backupMu.Unlock()
 		return
 	}

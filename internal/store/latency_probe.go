@@ -582,6 +582,36 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 	if checkedAt.IsZero() {
 		checkedAt = time.Now().UTC()
 	}
+	taskIDSet := map[int64]struct{}{}
+	for _, item := range report.Items {
+		if strings.TrimSpace(item.ProbeID) != "" && item.TaskID > 0 {
+			taskIDSet[item.TaskID] = struct{}{}
+		}
+	}
+	validTasks := map[int64]bool{}
+	if len(taskIDSet) > 0 {
+		ids := make([]int64, 0, len(taskIDSet))
+		for id := range taskIDSet {
+			ids = append(ids, id)
+		}
+		rows, err := s.db.QueryContext(ctx, `select id from latency_probe_tasks where id in (`+int64Placeholders(len(ids))+`)`, int64Args(ids)...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			validTasks[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		_ = rows.Close()
+	}
 	history, err := s.historyDB()
 	if err != nil {
 		return err
@@ -597,14 +627,8 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 		if strings.TrimSpace(item.ProbeID) == "" {
 			continue
 		}
-		if item.TaskID > 0 {
-			var exists bool
-			if err := s.db.QueryRowContext(ctx, `select exists(select 1 from latency_probe_tasks where id=?)`, item.TaskID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				continue
-			}
+		if item.TaskID > 0 && !validTasks[item.TaskID] {
+			continue
 		}
 		if len(item.MeasurementRevision) > 64 {
 			return errors.New("invalid measurement revision")

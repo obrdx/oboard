@@ -92,12 +92,20 @@ func (m *Manager) Path() string {
 }
 
 func (m *Manager) Write(p []byte) (int, error) {
+	return m.writeRedacted(redact(p), len(p))
+}
+
+// WriteRedacted writes already-redacted bytes without re-running secret regexes.
+func (m *Manager) WriteRedacted(clean []byte) (int, error) {
+	return m.writeRedacted(clean, len(clean))
+}
+
+func (m *Manager) writeRedacted(clean []byte, origLen int) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return 0, os.ErrClosed
 	}
-	clean := redact(p)
 	if int64(len(clean)) > m.config.MaxBytes {
 		clean = clean[int64(len(clean))-m.config.MaxBytes:]
 	}
@@ -112,7 +120,7 @@ func (m *Manager) Write(p []byte) (int, error) {
 		return n, err
 	}
 	// Report the original byte count so io.MultiWriter accepts redacted writes.
-	return len(p), nil
+	return origLen, nil
 }
 
 var privateKeyBlock = regexp.MustCompile("(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")

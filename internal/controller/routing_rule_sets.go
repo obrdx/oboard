@@ -130,8 +130,14 @@ func (s *Server) routingRuleSets(w http.ResponseWriter, r *http.Request) {
 			input.LastAttemptAt, input.LastSuccessAt = &now, &now
 			contentChanged = input.Revision != current.Revision
 		}
-		if err := s.store.UpdateRoutingRuleSet(r.Context(), &input); err != nil {
-			fail(w, err, 500)
+		var saveErr error
+		if contentChanged {
+			saveErr = s.store.UpdateRoutingRuleSet(r.Context(), &input)
+		} else {
+			saveErr = s.store.UpdateRoutingRuleSetMetadata(r.Context(), &input)
+		}
+		if saveErr != nil {
+			fail(w, saveErr, 500)
 			return
 		}
 		if contentChanged {
@@ -272,7 +278,7 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 	if fetchErr != nil {
 		item.Status = model.RoutingRuleSetStatusError
 		item.LastError = fetchErr.Error()
-		if err := s.store.UpdateRoutingRuleSet(ctx, item); err != nil {
+		if err := s.store.UpdateRoutingRuleSetMetadata(ctx, item); err != nil {
 			return nil, false, err
 		}
 		return item, false, fetchErr
@@ -290,7 +296,7 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 			}
 			if err := core.ValidateRoutingDNSOverride(rule, []model.RoutingRuleSet{candidate}); err != nil {
 				item.Status, item.LastError = model.RoutingRuleSetStatusError, err.Error()
-				if saveErr := s.store.UpdateRoutingRuleSet(ctx, item); saveErr != nil {
+				if saveErr := s.store.UpdateRoutingRuleSetMetadata(ctx, item); saveErr != nil {
 					return nil, false, saveErr
 				}
 				return item, false, err
@@ -304,8 +310,14 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 		item.Content, item.Revision = fetched.content, fetched.revision
 		item.ETag, item.LastModified = fetched.etag, fetched.lastModified
 	}
-	if err := s.store.UpdateRoutingRuleSet(ctx, item); err != nil {
-		return nil, false, err
+	var saveErr error
+	if changed {
+		saveErr = s.store.UpdateRoutingRuleSet(ctx, item)
+	} else {
+		saveErr = s.store.UpdateRoutingRuleSetMetadata(ctx, item)
+	}
+	if saveErr != nil {
+		return nil, false, saveErr
 	}
 	if changed {
 		serverIDs, err := s.store.ListServerIDsReferencingRoutingRuleSet(ctx, id)

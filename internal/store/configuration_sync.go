@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -465,8 +466,19 @@ func (s *Store) ReleaseOfflineConfigurationHold(ctx context.Context, serverID in
 	if serverID <= 0 {
 		return nil
 	}
+	var held int
+	if err := s.db.QueryRowContext(ctx, `select 1 from configuration_sync_states where server_id=? and state='pending' and trigger_reason=?`, serverID, ConfigurationSyncTriggerBlockedOffline).Scan(&held); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	_, err := s.db.ExecContext(ctx, `update configuration_sync_states set next_retry_at=null, updated_at=? where server_id=? and state='pending' and trigger_reason=?`, time.Now().UTC().Format(time.RFC3339Nano), serverID, ConfigurationSyncTriggerBlockedOffline)
 	return err
+}
+
+// ConfigurationSyncHeartbeatSummary returns only the three fields needed by
+// Agent heartbeats without reading or unmarshaling problems_json.
+func (s *Store) ConfigurationSyncHeartbeatSummary(ctx context.Context, serverID int64) (wantedRevision uint64, state string, lastConfigVersion int64, err error) {
+	err = s.db.QueryRowContext(ctx, `select wanted_revision,state,last_config_version from configuration_sync_states where server_id=?`, serverID).Scan(&wantedRevision, &state, &lastConfigVersion)
+	return
 }
 
 func (s *Store) ConfigurationSyncState(ctx context.Context, serverID int64) (ConfigurationSyncState, error) {

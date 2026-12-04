@@ -43,11 +43,23 @@ func scanPluginInstallation(row pluginScanner) (model.PluginInstallation, error)
 }
 
 const pluginPackageColumns = `id,installation_id,plugin_key,version,sha256,manifest_json,source,icon_png,readme,license,publisher_identity,publisher_name,signature_state,source_kind,source_repository,source_ref,source_commit,created_by_user_id,created_at`
+const pluginPackageMetadataColumns = `id,installation_id,plugin_key,version,sha256,manifest_json,publisher_identity,publisher_name,signature_state,source_kind,source_repository,source_ref,source_commit,created_by_user_id,created_at`
 
 func scanPluginPackage(row pluginScanner) (model.PluginPackage, error) {
 	var item model.PluginPackage
 	var manifest, created string
 	if err := row.Scan(&item.ID, &item.InstallationID, &item.PluginKey, &item.Version, &item.SHA256, &manifest, &item.Source, &item.IconPNG, &item.Readme, &item.License, &item.PublisherIdentity, &item.PublisherName, &item.SignatureState, &item.SourceKind, &item.SourceRepository, &item.SourceRef, &item.SourceCommit, &item.CreatedByUserID, &created); err != nil {
+		return item, err
+	}
+	item.ManifestJSON = json.RawMessage(manifest)
+	item.CreatedAt = parseTime(created)
+	return item, nil
+}
+
+func scanPluginPackageMetadata(row pluginScanner) (model.PluginPackage, error) {
+	var item model.PluginPackage
+	var manifest, created string
+	if err := row.Scan(&item.ID, &item.InstallationID, &item.PluginKey, &item.Version, &item.SHA256, &manifest, &item.PublisherIdentity, &item.PublisherName, &item.SignatureState, &item.SourceKind, &item.SourceRepository, &item.SourceRef, &item.SourceCommit, &item.CreatedByUserID, &created); err != nil {
 		return item, err
 	}
 	item.ManifestJSON = json.RawMessage(manifest)
@@ -321,6 +333,12 @@ func (s *Store) DeletePluginInstallation(ctx context.Context, id int64) error {
 
 func (s *Store) GetPluginPackage(ctx context.Context, id int64) (model.PluginPackage, error) {
 	return scanPluginPackage(s.db.QueryRowContext(ctx, `select `+pluginPackageColumns+` from plugin_packages where id=?`, id))
+}
+
+// GetPluginPackageMetadata loads package metadata and manifest without reading
+// large source, icon, readme, or license blobs.
+func (s *Store) GetPluginPackageMetadata(ctx context.Context, id int64) (model.PluginPackage, error) {
+	return scanPluginPackageMetadata(s.db.QueryRowContext(ctx, `select `+pluginPackageMetadataColumns+` from plugin_packages where id=?`, id))
 }
 
 func (s *Store) GetPluginPackageBySHA(ctx context.Context, installationID int64, sha string) (model.PluginPackage, error) {
@@ -1122,14 +1140,31 @@ func (s *Store) ListPluginAuditEvents(ctx context.Context, instanceID, beforeID 
 // PrunePluginHistory removes run logs and finished runs older than the
 // retention windows, and audit events older than the run window.
 func (s *Store) PrunePluginHistory(ctx context.Context, logsBefore, runsBefore time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `delete from plugin_run_logs where run_id in (select id from plugin_runs where finished_at is not null and finished_at<?)`, logsBefore.UTC().Format(time.RFC3339Nano)); err != nil {
+	logsCutoff := logsBefore.UTC().Format(time.RFC3339Nano)
+	runsCutoff := runsBefore.UTC().Format(time.RFC3339Nano)
+	var hasLogs, hasRuns, hasAudit int
+	if err := s.db.QueryRowContext(ctx, `select
+		exists(select 1 from plugin_runs where finished_at is not null and finished_at<? limit 1),
+		exists(select 1 from plugin_runs where finished_at is not null and finished_at<? limit 1),
+		exists(select 1 from plugin_audit_events where created_at<? limit 1)`, logsCutoff, runsCutoff, runsCutoff).Scan(&hasLogs, &hasRuns, &hasAudit); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `delete from plugin_runs where finished_at is not null and finished_at<?`, runsBefore.UTC().Format(time.RFC3339Nano)); err != nil {
-		return err
+	if hasLogs == 1 {
+		if _, err := s.db.ExecContext(ctx, `delete from plugin_run_logs where run_id in (select id from plugin_runs where finished_at is not null and finished_at<?)`, logsCutoff); err != nil {
+			return err
+		}
 	}
-	_, err := s.db.ExecContext(ctx, `delete from plugin_audit_events where created_at<?`, runsBefore.UTC().Format(time.RFC3339Nano))
-	return err
+	if hasRuns == 1 {
+		if _, err := s.db.ExecContext(ctx, `delete from plugin_runs where finished_at is not null and finished_at<?`, runsCutoff); err != nil {
+			return err
+		}
+	}
+	if hasAudit == 1 {
+		if _, err := s.db.ExecContext(ctx, `delete from plugin_audit_events where created_at<?`, runsCutoff); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RevokePluginAuthorityAfterRestore keeps restored plugins inert: the runtime
@@ -1159,7 +1194,11 @@ func (s *Store) RevokePluginAuthorityAfterRestore(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `update plugin_runs set status='cancelled',error_code='CANCELLED',error_message='备份恢复后取消',finished_at=?,lease_generation=lease_generation+1,lease_owner='',lease_until=null where status in ('queued','running')`, ts); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsRevision.Add(1)
+	return nil
 }
 
 type EventOutboxItem struct {
@@ -1179,12 +1218,20 @@ func (s *Store) EnqueuePluginEventTx(ctx context.Context, tx *sql.Tx, topic, agg
 }
 
 func (s *Store) ClaimPluginEvents(ctx context.Context, owner string, until time.Time, limit int) ([]EventOutboxItem, error) {
+	ts := now()
+	var hasWork int
+	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from event_outbox where topic like 'plugin.%' and ((status='pending' and available_at<=?) or (status='leased' and lease_until is not null and lease_until<=?)) limit 1)`, ts, ts).Scan(&hasWork); err != nil {
+		return nil, err
+	}
+	if hasWork == 0 {
+		return nil, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	ts := now()
+	ts = now()
 	// A worker can disappear after leasing an event. Requeue leases that have
 	// expired before selecting new work; otherwise one abandoned event remains
 	// stuck in leased forever and is never retried.

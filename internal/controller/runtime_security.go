@@ -21,6 +21,12 @@ type runtimeSecurityOperation struct {
 	Mode     string `json:"mode,omitempty"`
 }
 
+type runtimeSecurityShadow struct {
+	hash        [32]byte
+	settingsRev int64
+	desiredRev  int64
+}
+
 func (s *Server) readRuntimeSecurity(ctx context.Context, p application.Principal, id int64) (map[string]any, error) {
 	if id <= 0 || !p.AllowsInt64("server_ids", id) {
 		return nil, errors.New("authorized server_id is required")
@@ -140,6 +146,7 @@ func (s *Server) registerRuntimeSecurityOperations() {
 				if err := s.store.SaveRuntimeSecurityDesired(ctx, *server, desired); err != nil {
 					return nil, err
 				}
+				s.runtimeSecurityReports.Delete(server.ID)
 			}
 			if action != "update" {
 				if _, err := s.store.ActiveTaskByServerType(ctx, server.ID, model.AgentTaskTypeRuntimeSecurity); err == nil {
@@ -206,6 +213,14 @@ func (s *Server) recordRuntimeSecurity(ctx context.Context, server *model.Server
 	if report == nil || !validRuntimeSecurityReport(*report) {
 		return
 	}
+	raw, _ := json.Marshal(report)
+	hash := sha256.Sum256(append([]byte(server.CreatedAt.UTC().Format(time.RFC3339Nano)+":"+server.AgentID), raw...))
+	settingsRev := s.store.SettingsRevision()
+	if previous, ok := s.runtimeSecurityReports.Load(server.ID); ok {
+		if shadow, ok := previous.(runtimeSecurityShadow); ok && shadow.hash == hash && shadow.settingsRev == settingsRev && shadow.desiredRev <= report.Revision {
+			return
+		}
+	}
 	s.runtimeSecurityQueueMu.Lock()
 	defer s.runtimeSecurityQueueMu.Unlock()
 	if !s.runtimeSecurityServerCurrent(ctx, server) {
@@ -218,17 +233,28 @@ func (s *Server) recordRuntimeSecurity(ctx context.Context, server *model.Server
 	if previousReport != nil && (report.Revision < previousReport.Revision || (report.Revision == previousReport.Revision && report.CheckedAt.Before(previousReport.CheckedAt))) {
 		return
 	}
-	raw, _ := json.Marshal(report)
-	hash := sha256.Sum256(append([]byte(server.CreatedAt.UTC().Format(time.RFC3339Nano)+":"+server.AgentID), raw...))
-	if previous, ok := s.runtimeSecurityReports.Load(server.ID); !ok || previous != hash {
+	var prevHash [32]byte
+	hasPrevHash := false
+	if previous, ok := s.runtimeSecurityReports.Load(server.ID); ok {
+		if shadow, ok := previous.(runtimeSecurityShadow); ok {
+			prevHash, hasPrevHash = shadow.hash, true
+		}
+	}
+	if !hasPrevHash || prevHash != hash {
 		if err := s.store.SaveRuntimeSecurityReport(ctx, *server, *report); err != nil {
 			return
 		}
-		s.runtimeSecurityReports.Store(server.ID, hash)
 	}
 	desired, err := s.store.RuntimeSecurityDesired(ctx, server.ID)
-	if err == nil && server.Status == model.ServerOnline && desired.Revision > report.Revision && serverSupportsCapability(*server, model.RuntimeSecurityCapability) {
-		_, _ = s.queueRuntimeSecurity(ctx, *server, desired)
+	if err == nil {
+		s.runtimeSecurityReports.Store(server.ID, runtimeSecurityShadow{
+			hash:        hash,
+			settingsRev: s.store.SettingsRevision(),
+			desiredRev:  desired.Revision,
+		})
+		if server.Status == model.ServerOnline && desired.Revision > report.Revision && serverSupportsCapability(*server, model.RuntimeSecurityCapability) {
+			_, _ = s.queueRuntimeSecurity(ctx, *server, desired)
+		}
 	}
 }
 func validRuntimeSecurityReport(report model.RuntimeSecurityReport) bool {

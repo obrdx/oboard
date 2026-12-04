@@ -22,7 +22,7 @@ func (s *Server) StartSubscriptionPlanReconciler(ctx context.Context) {
 	// Ensure every plan with current != latest gets a reconcile signal
 	s.reconcilePlans(ctx)
 	timer := time.NewTimer(s.planReconcileDelay())
-	recovery := time.NewTicker(time.Second)
+	recovery := time.NewTicker(15 * time.Second)
 	defer timer.Stop()
 	defer recovery.Stop()
 	pending := true
@@ -66,6 +66,8 @@ func (s *Server) signalPlanReconcile(planID int64) {
 }
 
 func (s *Server) reconcilePlans(ctx context.Context) {
+	doneTick := s.trackWorkerTick("plan_reconciler")
+	defer doneTick()
 	plans, err := s.store.ListSubscriptionPlansToReconcile(ctx)
 	if err != nil {
 		log.Printf("plan reconcile list plans: %v", err)
@@ -84,19 +86,22 @@ func (s *Server) reconcileOnePlan(ctx context.Context, plan model.SubscriptionPl
 	if plan.LatestRevisionID == 0 {
 		return nil
 	}
-	if _, released, err := s.store.FailStalePreparingPlanChange(ctx, plan.ID, time.Now().UTC().Add(-planphase.StaleApplyAfter), "应用超过 15 分钟没有进展，当前已发布版本保持不变"); err != nil {
-		return err
-	} else if released {
-		return nil
-	}
-	// If there is an open access change for this plan, wait for it
-	hasOpen, err := s.store.HasOpenPlanAccessChange(ctx, plan.ID)
-	if err != nil {
+	open, err := s.store.GetOpenPlanAccessChange(ctx, plan.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if hasOpen {
-		open, err := s.store.GetOpenPlanAccessChange(ctx, plan.ID)
-		if err == nil && open != nil {
+	if open != nil {
+		if open.Status == model.AccessChangePreparing && open.ActivatedAt == nil && open.UpdatedAt.Before(time.Now().UTC().Add(-planphase.StaleApplyAfter)) {
+			if _, released, failErr := s.store.FailStalePreparingPlanChange(ctx, plan.ID, time.Now().UTC().Add(-planphase.StaleApplyAfter), "应用超过 15 分钟没有进展，当前已发布版本保持不变"); failErr != nil {
+				return failErr
+			} else if released {
+				return nil
+			}
+		}
+		state, stateErr := s.store.GetPlanReconcileState(ctx, plan.ID)
+		if stateErr != nil || state == nil || state.Status != string(open.Status) ||
+			state.ApplyingRevisionID == nil || *state.ApplyingRevisionID != open.CandidateRevisionID ||
+			state.LastAccessChangeID == nil || *state.LastAccessChangeID != open.ID {
 			_ = s.store.SetPlanReconcileApplying(ctx, plan.ID, open.CandidateRevisionID, open.ID, string(open.Status))
 		}
 		return nil

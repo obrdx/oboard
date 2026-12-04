@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -95,11 +94,9 @@ func (s *Server) agentConnectionReports(w http.ResponseWriter, r *http.Request) 
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	data := routing.data
 	userByID := routing.usersByID
 	inboundByID := routing.inboundsByID
-	paths := data.ProxyPaths
-	steps := data.ProxyPathSteps
+	accounting := routing.accountingLookup()
 	allowed := routing.allowedAccessPairs()
 	reports := make([]model.ConnectionAuditReport, 0, len(req.Items))
 	accepted := make([]string, 0, len(req.Items))
@@ -159,8 +156,8 @@ func (s *Server) agentConnectionReports(w http.ResponseWriter, r *http.Request) 
 				accepted = append(accepted, report.ReportID)
 				continue
 			}
-			accountingLocation = core.IsProxyPathAccountingLocation(server.ID, inbound.ID, path.ID, paths, steps, data.Inbounds)
-		} else if core.ProxyPathRequiresAccountingPathID(inbound.ID, paths, steps, data.Inbounds) {
+			accountingLocation = accounting.isPathLocation(server.ID, path.ID)
+		} else if accounting.requiresPathID[inbound.ID] {
 			if inbound.ServerID != server.ID {
 				fail(w, errors.New("connection audit inbound does not belong to this agent"), http.StatusForbidden)
 				return

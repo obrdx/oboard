@@ -8,7 +8,6 @@ import (
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
 	"log"
-	"sort"
 	"strings"
 	"time"
 )
@@ -19,16 +18,13 @@ func (s *Server) StartProbeMonitors(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		tasks, err := s.store.ListProbeMonitors(ctx)
+		doneTick := s.trackWorkerTick("probe_monitors")
+		tasks, err := s.store.ListDueProbeMonitors(ctx, time.Now(), 8)
 		if err == nil {
-			sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].CheckedAt < tasks[j].CheckedAt })
-			processed := 0
 			for _, task := range tasks {
 				if ctx.Err() != nil {
+					doneTick()
 					return
-				}
-				if !task.Enabled {
-					continue
 				}
 				claimed, err := s.store.ClaimProbeMonitor(ctx, task, time.Now())
 				if err != nil || !claimed {
@@ -38,17 +34,15 @@ func (s *Server) StartProbeMonitors(ctx context.Context) {
 				status, message, result, route := s.runProbeMonitor(runCtx, client, task)
 				cancel()
 				if ctx.Err() != nil {
+					doneTick()
 					return
 				}
 				if err := s.store.FinishProbeMonitor(ctx, task, status, message, result, route); err != nil {
 					log.Printf("save probe monitor %d: %v", task.ID, err)
 				}
-				processed++
-				if processed >= 8 {
-					break
-				}
 			}
 		}
+		doneTick()
 		select {
 		case <-ctx.Done():
 			return

@@ -55,7 +55,7 @@ func (s *Server) StartConfigurationReconciler(ctx context.Context) {
 	}
 	s.cleanupTrafficStormPendingDeployments(ctx)
 	timer := time.NewTimer(s.configurationReconcileDelay())
-	recovery := time.NewTicker(time.Second)
+	recovery := time.NewTicker(15 * time.Second)
 	sweep := time.NewTicker(configurationSweepPeriod)
 	defer timer.Stop()
 	defer recovery.Stop()
@@ -385,6 +385,8 @@ func valueOrZero(value *int64) int64 {
 }
 
 func (s *Server) reconcileConfiguration(ctx context.Context) {
+	doneTick := s.trackWorkerTick("configuration_reconciler")
+	defer doneTick()
 	intents, intentErr := s.store.DrainConfigurationSyncIntents(ctx)
 	if intentErr != nil {
 		logConfigurationError("drain committed intent", intentErr)

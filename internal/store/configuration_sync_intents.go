@@ -99,6 +99,13 @@ func (s *Store) QueueConfigurationSyncSweep(ctx context.Context) error {
 // state machine. State updates and intent removal either both commit or neither
 // does; a lost wake, crash, or repeated drain cannot lose the handoff.
 func (s *Store) DrainConfigurationSyncIntents(ctx context.Context) ([]ConfigurationSyncIntent, error) {
+	var hasIntent int
+	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from configuration_sync_intents limit 1)`).Scan(&hasIntent); err != nil {
+		return nil, err
+	}
+	if hasIntent == 0 {
+		return nil, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

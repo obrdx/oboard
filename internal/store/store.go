@@ -62,6 +62,17 @@ type Store struct {
 	// settings write. The Controller caches ListSettings behind it so hot
 	// paths (health reports, audit gates) avoid a per-message settings query.
 	settingsRevision atomic.Int64
+	// nodeMetadataRevision is a process-local monotonic counter bumped whenever
+	// assignable_node_metadata changes, so plan-rule reconciler and subscription
+	// lookups can skip redundant catalog builds.
+	nodeMetadataRevision atomic.Uint64
+	// slaDetailsMigrated caches that no sla_projection_servers rows remain at
+	// details_version=0 so RunSLAProjectionBatch avoids a writer UPDATE per tick.
+	slaDetailsMigrated atomic.Bool
+	// trafficPolicyStructuralRevision bumps only on structural quota/speed/period
+	// changes or quota state transitions (active <-> quota_exceeded), not on
+	// ordinary traffic byte accounting, so runtimeUserPackageCache stays warm.
+	trafficPolicyStructuralRevision atomic.Uint64
 	// metricSampleMinInterval bounds server_metric_samples writes; zero means
 	// the default applies. Resolved from SQLiteOptions at open time.
 	metricSampleMinInterval time.Duration
@@ -299,12 +310,12 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	// Startup, in-memory databases and restore use the original connection.
 	if !memory && !restore {
 		readerCacheKB := resolvedReaderCacheKB(opts)
-		readerDSN, err := sqliteDSNWithMmap(path, opts.BusyTimeout, readerCacheKB, mmapBytes, false)
+		readerDSN, err := sqliteDSNWithSync(path, opts.BusyTimeout, readerCacheKB, mmapBytes, false, 0, true)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		reader, err := sql.Open("sqlite", readerDSN+"&_pragma=query_only(1)")
+		reader, err := sql.Open("sqlite", readerDSN)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
@@ -360,6 +371,14 @@ func sqliteDSN(path string, busyTimeout time.Duration, cacheKB int, restore bool
 }
 
 func sqliteDSNWithMmap(path string, busyTimeout time.Duration, cacheKB int, mmapBytes int64, restore bool) (string, error) {
+	syncMode := 2
+	if restore {
+		syncMode = 0
+	}
+	return sqliteDSNWithSync(path, busyTimeout, cacheKB, mmapBytes, restore, syncMode, false)
+}
+
+func sqliteDSNWithSync(path string, busyTimeout time.Duration, cacheKB int, mmapBytes int64, restore bool, syncMode int, readOnly bool) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", errors.New("SQLite path is required")
@@ -398,19 +417,20 @@ func sqliteDSNWithMmap(path string, busyTimeout time.Duration, cacheKB int, mmap
 		dsn = (&url.URL{Scheme: "file", Path: strings.TrimPrefix(dsn, "file:")}).String()
 	}
 	pragmas.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", timeoutMS))
-	pragmas.Add("_pragma", "foreign_keys(1)")
 	// A negative cache_size is a size in kibibytes rather than a page count,
 	// so the budget stays fixed regardless of page size.
 	pragmas.Add("_pragma", fmt.Sprintf("cache_size(-%d)", cacheKB))
 	pragmas.Add("_pragma", fmt.Sprintf("mmap_size(%d)", mmapBytes))
+	pragmas.Add("_pragma", "foreign_keys(1)")
+	if readOnly {
+		pragmas.Add("_pragma", "query_only(1)")
+		return dsn + "?" + pragmas.Encode(), nil
+	}
 	pragmas.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", sqliteJournalSizeLimitBytes))
-	if !restore {
-		// synchronous=FULL: every commit fsyncs the WAL. Accounting confirmation
-		// and authorization state share this connection pool, so durability for
-		// those writes is preferred over the NORMAL-mode host-crash window.
-		// Performance reports must compare against the prior NORMAL (1) setting
-		// explicitly and must not attribute FULL's cost as algorithmic regression.
-		pragmas.Add("_pragma", "synchronous(2)")
+	if !restore && syncMode > 0 {
+		// Core DB uses synchronous(2)=FULL for accounting/authorization durability;
+		// history DB uses synchronous(1)=NORMAL to avoid per-commit WAL fsync stalls.
+		pragmas.Add("_pragma", fmt.Sprintf("synchronous(%d)", syncMode))
 	}
 	// Store transactions are read-modify-write operations. Reserving the single
 	// SQLite writer before their first read avoids deferred-transaction upgrade
@@ -604,8 +624,41 @@ func (s *Store) SQLStatementCount() int64 {
 }
 
 // SQLWriteTransactionCount returns the number of write transactions started
-// through Store databases in this process since it started.
+// through the core Store database in this process since it started.
 func (s *Store) SQLWriteTransactionCount() int64 { return s.db.txs.Load() }
+
+// SQLAutocommitWriteCount returns the number of standalone write/DDL statements
+// executed outside explicit transactions on Store databases.
+func (s *Store) SQLAutocommitWriteCount() int64 {
+	total := s.db.writes.Load()
+	if s.history != nil {
+		total += s.history.writes.Load()
+	}
+	return total
+}
+
+// SQLHistoryStatementCount returns SQL statements routed to the history DB.
+func (s *Store) SQLHistoryStatementCount() int64 {
+	if s.history == nil {
+		return 0
+	}
+	return s.history.stmts.Load()
+}
+
+// SQLHistoryWriteCount returns write transactions + autocommit writes on the
+// history DB.
+func (s *Store) SQLHistoryWriteCount() int64 {
+	if s.history == nil {
+		return 0
+	}
+	return s.history.txs.Load() + s.history.writes.Load()
+}
+
+// SQLCoreWriteOpCount returns explicit write transactions plus standalone
+// autocommit write/DDL statements on the core DB.
+func (s *Store) SQLCoreWriteOpCount() int64 {
+	return s.db.txs.Load() + s.db.writes.Load()
+}
 
 func (s *Store) CheckHealth(ctx context.Context) error {
 	for _, query := range []string{
@@ -966,6 +1019,14 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists agent_update_retries (server_id integer primary key references servers(id) on delete cascade, target_build text not null default '', attempts integer not null default 0, next_retry_at text, last_error text not null default '', updated_at text not null, failure_round integer not null default 0)`,
 		`create index if not exists idx_servers_agent_update_scan on servers(status, agent_build, id)`,
 		`create index if not exists idx_agent_tasks_update_active on agent_tasks(type, status, server_id)`,
+		`create index if not exists idx_traffic_leases_user_period on traffic_leases(user_id, period_key, server_id)`,
+		`create index if not exists idx_traffic_counter_streams_user on traffic_counter_streams(user_id, period_key)`,
+		`create index if not exists idx_notification_delivery_due on notification_deliveries(next_attempt_at, id) where status in ('pending','failed') and attempts < 3`,
+		`create index if not exists idx_notification_delivery_status_created on notification_deliveries(status, created_at)`,
+		`create index if not exists idx_node_publication_isolations_restore on node_publication_isolations(restore_at) where status='hidden' and restore_at is not null`,
+		`create index if not exists idx_server_connectivity_events_effective on server_connectivity_events(effective_at)`,
+		`create index if not exists idx_database_diagnostics_samples_time on database_diagnostics_samples(sampled_at)`,
+		`create index if not exists idx_rate_limits_updated_at on rate_limits(updated_at)`,
 	}
 	for _, stmt := range schema {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -4020,6 +4081,9 @@ func (s *Store) UpdateServerTelemetryReport(ctx context.Context, serverID int64,
 	if err != nil {
 		return err
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	cpuUsage, memoryUsed, memoryTotal := report.CPUUsagePercent, report.MemoryUsedBytes, report.MemoryTotalBytes
 	swapUsed, swapTotal := report.SwapUsedBytes, report.SwapTotalBytes
 	diskUsed, diskTotal := report.DiskBytes, report.DiskTotalBytes
@@ -4037,11 +4101,11 @@ func (s *Store) UpdateServerTelemetryReport(ctx context.Context, serverID int64,
 	var lastSample sql.NullString
 	history, err := s.historyDB()
 	if err != nil {
-		return tx.Commit()
+		return nil
 	}
 	if err := history.QueryRowContext(ctx, `select max(sampled_at) from server_metric_samples where server_id=?`, serverID).Scan(&lastSample); err != nil {
 		s.recordHistoryError(err)
-		return tx.Commit()
+		return nil
 	}
 	rateLimited := false
 	if lastSample.Valid {
@@ -4054,7 +4118,7 @@ func (s *Store) UpdateServerTelemetryReport(ctx context.Context, serverID int64,
 			s.recordHistoryError(err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func nullableString(value sql.NullString) any {
@@ -7076,10 +7140,13 @@ func (s *Store) MaxGuardedConfigVersion(ctx context.Context, serverID int64) (in
 // so configuration deployments are not blocked behind long-running log
 // collection or network diagnosis work.
 func (s *Store) SupersedePendingOperationalTasks(ctx context.Context, serverID int64, reason string) error {
+	if serverID <= 0 {
+		return nil
+	}
 	if reason == "" {
 		reason = "配置下发优先，诊断类任务已取消"
 	}
-	for _, taskType := range []string{
+	types := []string{
 		model.AgentTaskTypeDiagnoseNetwork,
 		model.AgentTaskTypeCollectLogs,
 		model.AgentTaskTypeManageLogs,
@@ -7097,12 +7164,25 @@ func (s *Store) SupersedePendingOperationalTasks(ctx context.Context, serverID i
 		model.AgentTaskTypeNetworkHTTP,
 		model.AgentTaskTypeGoogleRegion,
 		model.AgentTaskTypeLANRequest,
-	} {
-		if err := s.SupersedePendingTasksByServerType(ctx, serverID, taskType, reason); err != nil {
-			return err
-		}
 	}
-	return nil
+	result, err := json.Marshal(map[string]any{
+		"message":    reason,
+		"error":      reason,
+		"superseded": true,
+	})
+	if err != nil {
+		return err
+	}
+	ts := now()
+	args := make([]any, 0, len(types)+4)
+	args = append(args, string(result), ts, ts, serverID)
+	placeholders := make([]string, 0, len(types))
+	for _, taskType := range types {
+		placeholders = append(placeholders, "?")
+		args = append(args, taskType)
+	}
+	_, err = s.db.ExecContext(ctx, `update agent_tasks set status='failed', result_json=?, updated_at=?, completed_at=? where server_id=? and status='pending' and type in (`+strings.Join(placeholders, ",")+`)`, args...)
+	return err
 }
 
 func (s *Store) SupersedePendingTask(ctx context.Context, taskID int64, reason string) error {
@@ -7200,6 +7280,20 @@ func (s *Store) SetProxyPathStepProcessingRoleForTest(ctx context.Context, stepI
 	return err
 }
 
+func (s *Store) NodeMetadataRevision() uint64 { return s.nodeMetadataRevision.Load() }
+
+func (s *Store) TrafficPolicyStructuralRevision() uint64 {
+	return s.trafficPolicyStructuralRevision.Load()
+}
+
+func (s *Store) HasAnyPlanMembershipRules(ctx context.Context) (bool, error) {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from subscription_plan_revision_rules limit 1)`).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists == 1, nil
+}
+
 func (s *Store) FailTimedOutTasks(ctx context.Context, pendingOlderThan, runningOlderThan, updateAgentRunningOlderThan time.Time, pendingResult, runningResult, runningUpdateAgentResult string) ([]model.AgentTask, error) {
 	ts := now()
 	failed := []model.AgentTask{}
@@ -7211,6 +7305,32 @@ func (s *Store) FailTimedOutTasks(ctx context.Context, pendingOlderThan, running
 	}
 	if runningUpdateAgentResult == "" {
 		runningUpdateAgentResult = runningResult
+	}
+	// Fast read-only probe so the 30s monitor tick skips acquiring the single
+	// SQLite writer connection when no task has timed out.
+	var hasCandidates int
+	var probeClauses []string
+	var probeArgs []any
+	if !runningOlderThan.IsZero() {
+		probeClauses = append(probeClauses, `(status='running' and type<>? and updated_at<?)`)
+		probeArgs = append(probeArgs, model.AgentTaskTypeUpdateAgent, runningOlderThan.UTC().Format(time.RFC3339Nano))
+	}
+	if !updateAgentRunningOlderThan.IsZero() {
+		probeClauses = append(probeClauses, `(status='running' and type=? and updated_at<?)`)
+		probeArgs = append(probeArgs, model.AgentTaskTypeUpdateAgent, updateAgentRunningOlderThan.UTC().Format(time.RFC3339Nano))
+	}
+	if !pendingOlderThan.IsZero() {
+		probeClauses = append(probeClauses, `(status='pending' and updated_at<?)`)
+		probeArgs = append(probeArgs, pendingOlderThan.UTC().Format(time.RFC3339Nano))
+	}
+	if len(probeClauses) == 0 {
+		return failed, nil
+	}
+	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from agent_tasks where `+strings.Join(probeClauses, ` or `)+` limit 1)`, probeArgs...).Scan(&hasCandidates); err != nil {
+		return nil, err
+	}
+	if hasCandidates == 0 {
+		return failed, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -7261,6 +7381,9 @@ func (s *Store) FailTimedOutTasks(ctx context.Context, pendingOlderThan, running
 		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if len(items) == 0 {
+			return nil
 		}
 		if _, err := tx.ExecContext(ctx, update, updateArgs...); err != nil {
 			return err
@@ -8131,7 +8254,13 @@ func (s *Store) AddTrafficReports(ctx context.Context, reports []model.TrafficRe
 	if _, err := tx.ExecContext(ctx, `update users set traffic_used_bytes=(select coalesce(upload_bytes+download_bytes,0) from traffic_periods where user_id=? and period_key=?), updated_at=? where id=?`, period.UserID, period.PeriodKey, ts, period.UserID); err != nil {
 		return nil, err
 	}
-	return accepted, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if len(accepted) > 0 {
+		s.trafficPolicyStructuralRevision.Add(1)
+	}
+	return accepted, nil
 }
 
 type TrafficLeaseAllocation struct {
@@ -8397,8 +8526,12 @@ const trafficPeriodUpsertSQL = `insert into traffic_periods(user_id,period_key,s
 
 func (s *Store) EnsureTrafficPeriod(ctx context.Context, userID int64, periodKey string, start, end time.Time, limit int64) (model.TrafficPeriod, error) {
 	ts := now()
-	if _, err := s.db.ExecContext(ctx, trafficPeriodUpsertSQL, userID, periodKey, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), limit, ts); err != nil {
+	res, err := s.db.ExecContext(ctx, trafficPeriodUpsertSQL, userID, periodKey, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), limit, ts)
+	if err != nil {
 		return model.TrafficPeriod{}, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.trafficPolicyStructuralRevision.Add(1)
 	}
 	return s.GetTrafficPeriod(ctx, userID, periodKey)
 }

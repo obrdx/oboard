@@ -151,21 +151,63 @@ type Settings struct {
 }
 
 type Service struct {
-	store   *store.Store
-	rbac    *authorization.RBAC
-	host    Host
-	now     func() time.Time
-	limiter *rateLimiter
-	wake    chan struct{}
-	mu      sync.Mutex
+	store           *store.Store
+	rbac            *authorization.RBAC
+	host            Host
+	now             func() time.Time
+	limiter         *rateLimiter
+	wake            chan struct{}
+	mu              sync.Mutex
+	settingsMu      sync.Mutex
+	settingsRev     int64
+	settingsCached  Settings
+	settingsValid   bool
+	disabledSwept   bool
+	manifestCacheMu sync.RWMutex
+	manifestCache   map[int64]Manifest
 }
 
 func NewService(db *store.Store, rbac *authorization.RBAC, host Host) *Service {
 	return &Service{store: db, rbac: rbac, host: host, now: func() time.Time { return time.Now().UTC() }, limiter: newRateLimiter(), wake: make(chan struct{}, 1)}
 }
 
+func (s *Service) cachedManifest(packageID int64, raw []byte) (Manifest, error) {
+	if packageID > 0 {
+		s.manifestCacheMu.RLock()
+		if cached, ok := s.manifestCache[packageID]; ok {
+			s.manifestCacheMu.RUnlock()
+			return cached, nil
+		}
+		s.manifestCacheMu.RUnlock()
+	}
+	parsed, err := ParseManifest(raw)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if packageID > 0 {
+		s.manifestCacheMu.Lock()
+		if s.manifestCache == nil {
+			s.manifestCache = make(map[int64]Manifest, 16)
+		} else if len(s.manifestCache) >= 256 {
+			clear(s.manifestCache)
+		}
+		s.manifestCache[packageID] = parsed
+		s.manifestCacheMu.Unlock()
+	}
+	return parsed, nil
+}
+
 func (s *Service) Settings(ctx context.Context) Settings {
-	values, _ := s.store.ListSettings(ctx)
+	rev := s.store.SettingsRevision()
+	s.settingsMu.Lock()
+	if s.settingsValid && s.settingsRev == rev {
+		cached := s.settingsCached
+		s.settingsMu.Unlock()
+		return cached
+	}
+	s.settingsMu.Unlock()
+
+	values, err := s.store.ListSettings(ctx)
 	atoi := func(key string, fallback, min, max int) int {
 		n, err := strconv.Atoi(strings.TrimSpace(values[key]))
 		if err != nil || n < min || n > max {
@@ -173,11 +215,11 @@ func (s *Service) Settings(ctx context.Context) Settings {
 		}
 		return n
 	}
-	gen, err := strconv.ParseInt(strings.TrimSpace(values[model.PluginSettingRecoveryGeneration]), 10, 64)
-	if err != nil || gen <= 0 {
+	gen, genErr := strconv.ParseInt(strings.TrimSpace(values[model.PluginSettingRecoveryGeneration]), 10, 64)
+	if genErr != nil || gen <= 0 {
 		gen = 1
 	}
-	return Settings{
+	parsed := Settings{
 		Enabled:          values[model.PluginSettingEnabled] == "true",
 		SchedulerPaused:  values[model.PluginSettingSchedulerPaused] == "true",
 		RecoveryGen:      gen,
@@ -186,6 +228,14 @@ func (s *Service) Settings(ctx context.Context) Settings {
 		LogRetentionDays: atoi(model.PluginSettingLogRetentionDays, 14, 1, 365),
 		RunRetentionDays: atoi(model.PluginSettingRunRetentionDays, 30, 1, 365),
 	}
+	if err == nil {
+		s.settingsMu.Lock()
+		s.settingsRev = rev
+		s.settingsCached = parsed
+		s.settingsValid = true
+		s.settingsMu.Unlock()
+	}
+	return parsed
 }
 
 // SettingsUpdate is an administrator change to the global runtime policy.

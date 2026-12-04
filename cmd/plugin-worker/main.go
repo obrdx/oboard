@@ -56,19 +56,40 @@ func main() {
 	if !worker.isolation.Available {
 		log.Printf("plugin isolation unavailable: %s", worker.isolation.Reason)
 	}
-	ticker := time.NewTicker(*pollInterval)
-	defer ticker.Stop()
+	baseInterval := *pollInterval
+	if baseInterval <= 0 {
+		baseInterval = 2 * time.Second
+	}
+	const disabledPollInterval = 15 * time.Second
+	timer := time.NewTimer(baseInterval)
+	defer timer.Stop()
 	for {
-		worker.heartbeat(ctx)
-		for worker.isolation.Available && worker.leaseAndRun(ctx) {
-			if ctx.Err() != nil {
-				return
+		enabled, hbOK := worker.heartbeat(ctx)
+		wait := baseInterval
+		if hbOK && !enabled {
+			wait = disabledPollInterval
+			if wait < baseInterval {
+				wait = baseInterval
+			}
+		} else if worker.isolation.Available {
+			for {
+				ran, retryAfter := worker.leaseAndRun(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				if !ran {
+					if retryAfter > wait {
+						wait = retryAfter
+					}
+					break
+				}
 			}
 		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
@@ -107,16 +128,27 @@ func (w *worker) post(ctx context.Context, path string, body any, out any, limit
 	return json.Unmarshal(raw, out)
 }
 
-func (w *worker) heartbeat(ctx context.Context) {
+func (w *worker) heartbeat(ctx context.Context) (bool, bool) {
 	request := pluginrpc.HeartbeatRequest{WorkerID: w.id, ProtocolVersion: pluginrpc.ProtocolVersion, IsolationAvailable: w.isolation.Available, IsolationMode: w.isolation.Mode, IsolationReason: w.isolation.Reason}
-	_ = w.post(ctx, "/rpc/plugins/heartbeat", request, nil, 4096)
+	var resp pluginrpc.HeartbeatResponse
+	if err := w.post(ctx, "/rpc/plugins/heartbeat", request, &resp, 4096); err != nil {
+		return false, false
+	}
+	return resp.Enabled, true
 }
 
 // leaseAndRun executes at most one run and reports whether it found work.
-func (w *worker) leaseAndRun(ctx context.Context) bool {
+func (w *worker) leaseAndRun(ctx context.Context) (bool, time.Duration) {
 	var leased pluginrpc.LeaseResponse
 	if err := w.post(ctx, "/rpc/plugins/lease", pluginrpc.LeaseRequest{WorkerID: w.id}, &leased, 4<<20); err != nil || leased.Run == nil {
-		return false
+		if leased.RetryAfterMS > 0 {
+			retry := time.Duration(leased.RetryAfterMS) * time.Millisecond
+			if retry > 30*time.Second {
+				retry = 30 * time.Second
+			}
+			return false, retry
+		}
+		return false, 0
 	}
 	run := leased.Run
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -141,7 +173,7 @@ func (w *worker) leaseAndRun(ctx context.Context) bool {
 	if err := w.post(completeCtx, "/rpc/plugins/complete", complete, nil, 4096); err != nil {
 		log.Printf("report plugin run %s: %v", run.RunUUID, err)
 	}
-	return true
+	return true, 0
 }
 
 // statusFor maps a runtime outcome code to the PluginRun terminal status.

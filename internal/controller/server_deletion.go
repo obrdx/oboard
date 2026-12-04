@@ -308,9 +308,16 @@ func (s *Server) releaseServerDeletionInBackground(deletion store.ServerDeletion
 func (s *Server) completeServerDeletion(ctx context.Context, deletion store.ServerDeletion) error {
 	lock := s.serverDeletionLock(deletion.ServerID)
 	lock.Lock()
-	defer lock.Unlock()
+	completed := false
+	defer func() {
+		lock.Unlock()
+		if completed {
+			s.serverDeletionLocks.Delete(deletion.ServerID)
+		}
+	}()
 	current, err := s.store.GetServerDeletion(ctx, deletion.ServerID)
 	if errors.Is(err, sql.ErrNoRows) {
+		completed = true
 		return nil
 	}
 	if err != nil {
@@ -329,7 +336,11 @@ func (s *Server) completeServerDeletion(ctx context.Context, deletion store.Serv
 		}
 		return fmt.Errorf("%w: %v", errServerExternalCleanupPending, err)
 	}
-	return s.store.CompleteServerDeletion(ctx, deletion.ServerID)
+	if err := s.store.CompleteServerDeletion(ctx, deletion.ServerID); err != nil {
+		return err
+	}
+	completed = true
+	return nil
 }
 
 // forgetServerRuntimeState drops every per-server cache entry and lock object
@@ -346,15 +357,17 @@ func (s *Server) forgetServerRuntimeState(serverID int64) {
 	s.forgetPresenceAuditState(serverID)
 	s.forgetAuthorizationLease(serverID)
 	s.forgetRuntimeUsersSettled(serverID)
+	s.runtimeUsersSyncMu.Lock()
+	delete(s.runtimeUserTopologies, serverID)
+	delete(s.usersFallbackAttempts, serverID)
+	s.runtimeUsersSyncMu.Unlock()
 	s.store.ForgetMetricSampleAdmission(serverID)
 	s.serverDeletionLocks.Delete(serverID)
 	s.runtimeSecurityReports.Delete(serverID)
+	s.proxyDSCPShadows.Delete(serverID)
 	s.deployedSSHPlans.forgetServer(serverID)
 	s.tasks.forget(serverID)
 	s.forgetVPNGateServer(serverID)
-	s.dnsDDNSMu.Lock()
-	delete(s.dnsDDNSNext, serverID)
-	s.dnsDDNSMu.Unlock()
 	s.agentAuthMu.Lock()
 	delete(s.agentAuthCode, serverID)
 	s.agentAuthMu.Unlock()

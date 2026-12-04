@@ -37,6 +37,7 @@ func TestTCPFastOpenColumnsMigrateFromPreviousSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
+		`drop trigger if exists routing_rev_servers_update`,
 		`alter table snell_profiles drop column tcp_fast_open`,
 		`alter table servers drop column tcp_fastopen_state`,
 		`alter table servers drop column tcp_fastopen_value`,

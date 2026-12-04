@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
-	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -21,14 +20,23 @@ type countingDB struct {
 	metrics *databaseMetrics
 	stmts   atomic.Int64
 	txs     atomic.Int64
+	writes  atomic.Int64
 }
 
 func newCountingDB(db *sql.DB) *countingDB { return &countingDB{db: db} }
+
+func isAutocommitWriteQuery(query string) bool {
+	kind := classifySQLOperation(query)
+	return kind == "write" || kind == "schema"
+}
 
 func (d *countingDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	d.stmts.Add(1)
 	if target := d.historyTarget(query); target != nil {
 		return target.ExecContext(ctx, query, args...)
+	}
+	if isAutocommitWriteQuery(query) {
+		d.writes.Add(1)
 	}
 	started := time.Now()
 	result, err := d.db.ExecContext(ctx, query, args...)
@@ -54,16 +62,16 @@ func (d *countingDB) QueryRowContext(ctx context.Context, query string, args ...
 	}
 	started := time.Now()
 	result := d.readDB().QueryRowContext(ctx, query, args...)
-	d.metrics.observe(d.role, query, time.Since(started), nil)
+	d.metrics.observe(d.role, query, time.Since(started), result.Err())
 	return result
 }
 
 func (d *countingDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	d.stmts.Add(1)
-	d.txs.Add(1)
 	if opts != nil && opts.ReadOnly {
 		return d.readDB().BeginTx(ctx, opts)
 	}
+	d.txs.Add(1)
 	return d.db.BeginTx(ctx, opts)
 }
 
@@ -81,6 +89,9 @@ func (d *countingDB) Exec(query string, args ...any) (sql.Result, error) {
 	d.stmts.Add(1)
 	if target := d.historyTarget(query); target != nil {
 		return target.Exec(query, args...)
+	}
+	if isAutocommitWriteQuery(query) {
+		d.writes.Add(1)
 	}
 	started := time.Now()
 	result, err := d.db.Exec(query, args...)
@@ -106,7 +117,7 @@ func (d *countingDB) QueryRow(query string, args ...any) *sql.Row {
 	}
 	started := time.Now()
 	result := d.readDB().QueryRow(query, args...)
-	d.metrics.observe(d.role, query, time.Since(started), nil)
+	d.metrics.observe(d.role, query, time.Since(started), result.Err())
 	return result
 }
 
@@ -116,12 +127,55 @@ var coreTableReference = regexp.MustCompile(`(?i)\b(?:servers|users|user_devices
 
 var historyObjectReference = regexp.MustCompile(`(?i)\b(?:idx_server_metric_samples_[a-z_]+|idx_server_latency_probe_results_[a-z_]+|idx_connection_audit_[a-z_]+|idx_latency_rollup_[a-z_]+|rollup_fail)\b`)
 
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 || len(s) < len(needle) {
+		return false
+	}
+	first := needle[0]
+	for i := 0; i <= len(s)-len(needle); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(needle); j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func mayReferenceHistoryObject(query string) bool {
+	return containsFoldASCII(query, "server_metric_") ||
+		containsFoldASCII(query, "server_latency_probe_results") ||
+		containsFoldASCII(query, "latency_rollup_") ||
+		containsFoldASCII(query, "connection_audit_") ||
+		containsFoldASCII(query, "audit_rollup_state") ||
+		containsFoldASCII(query, "rollup_fail")
+}
+
 func (d *countingDB) historyTarget(query string) *countingDB {
 	if d.history == nil || d.history == d {
 		return nil
 	}
-	upper := strings.ToUpper(strings.TrimSpace(query))
-	if !strings.Contains(upper, "SELECT") && !strings.Contains(upper, "INSERT") && !strings.Contains(upper, "UPDATE") && !strings.Contains(upper, "DELETE") && !strings.Contains(upper, "REPLACE") && !strings.Contains(upper, "CREATE") && !strings.Contains(upper, "DROP") && !strings.Contains(upper, "ALTER") && !strings.Contains(upper, "EXPLAIN") {
+	if !mayReferenceHistoryObject(query) {
+		return nil
+	}
+	kind := classifySQLOperation(query)
+	if kind == "pragma" {
 		return nil
 	}
 	if (!historyTableReference.MatchString(query) && !historyObjectReference.MatchString(query)) || coreTableReference.MatchString(query) {
@@ -145,11 +199,23 @@ func (d *countingDB) readDB() *sql.DB {
 // WriteQuery methods keep statements with RETURNING on the serialized writer.
 func (d *countingDB) WriteQueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	d.stmts.Add(1)
-	return d.db.QueryContext(ctx, query, args...)
+	if isAutocommitWriteQuery(query) {
+		d.writes.Add(1)
+	}
+	started := time.Now()
+	rows, err := d.db.QueryContext(ctx, query, args...)
+	d.metrics.observe(d.role, query, time.Since(started), err)
+	return rows, err
 }
 func (d *countingDB) WriteQueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	d.stmts.Add(1)
-	return d.db.QueryRowContext(ctx, query, args...)
+	if isAutocommitWriteQuery(query) {
+		d.writes.Add(1)
+	}
+	started := time.Now()
+	row := d.db.QueryRowContext(ctx, query, args...)
+	d.metrics.observe(d.role, query, time.Since(started), row.Err())
+	return row
 }
 func (d *countingDB) ReadConn(ctx context.Context) (*sql.Conn, error) {
 	d.stmts.Add(1)

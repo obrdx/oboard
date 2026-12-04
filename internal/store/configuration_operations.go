@@ -49,13 +49,14 @@ begin
  (select a.operation_id,a.target_type,a.target_id from configuration_operation_attempts a where a.target_id=cast(new.server_id as text) and a.config_version=new.last_config_version and a.actual_revision=new.wanted_revision
  and a.attempt=(select max(l.attempt) from task_operation_links l where l.operation_id=a.operation_id and l.target_type=a.target_type and l.target_id=a.target_id));
 end;
+drop trigger if exists configuration_operations_preparation_failure;
 create trigger if not exists configuration_operations_preparation_failure after update of state on configuration_sync_states
 when old.state='preparing' and new.state='failed'
 begin
  update task_operation_targets set state='failed',updated_at=new.updated_at
  where target_type='server' and target_id=cast(new.server_id as text) and desired_revision<=new.wanted_revision
  and state in ('pending','queued','evidence_insufficient')
- and operation_id in (select id from task_operations where kind='servers.update');
+ and exists (select 1 from task_operations o where o.id=task_operation_targets.operation_id and o.kind='servers.update');
 end;
 create trigger if not exists configuration_operations_superseded after update of state on configuration_sync_states
 when old.state in ('queued','running') and new.state='pending' and new.trigger_reason='superseded'
@@ -68,13 +69,14 @@ begin
  (select operation_id,target_type,target_id from configuration_operation_attempts
  where target_id=cast(new.server_id as text) and config_version=old.last_config_version and actual_revision=old.wanted_revision);
 end;
+drop trigger if exists configuration_operations_semantic_noop;
 create trigger if not exists configuration_operations_semantic_noop after update of state on configuration_sync_states
 when new.state='synced' and new.sync_strategy='semantic_noop'
 begin
  update task_operation_targets set state='evidence_insufficient',updated_at=new.updated_at
  where target_type='server' and target_id=cast(new.server_id as text) and desired_revision<=new.wanted_revision
  and state in ('pending','queued','failed','evidence_insufficient')
- and operation_id in (select id from task_operations where kind='servers.update');
+ and exists (select 1 from task_operations o where o.id=task_operation_targets.operation_id and o.kind='servers.update');
 end;`)
 	return err
 }

@@ -142,27 +142,27 @@ func percentileDuration(sorted []time.Duration, percentile float64) float64 {
 }
 
 func classifySQLOperation(query string) string {
-	query = strings.TrimSpace(strings.ToLower(query))
-	for _, item := range []struct {
-		prefix string
-		kind   string
-	}{
-		{"select", "read"},
-		{"with", "read"},
-		{"insert", "write"},
-		{"update", "write"},
-		{"delete", "write"},
-		{"replace", "write"},
-		{"pragma", "pragma"},
-		{"create", "schema"},
-		{"alter", "schema"},
-		{"drop", "schema"},
-	} {
-		if strings.HasPrefix(query, item.prefix) {
-			return item.kind
-		}
+	i := 0
+	for i < len(query) && (query[i] == ' ' || query[i] == '\t' || query[i] == '\n' || query[i] == '\r') {
+		i++
 	}
-	return "other"
+	start := i
+	for i < len(query) && ((query[i] >= 'a' && query[i] <= 'z') || (query[i] >= 'A' && query[i] <= 'Z')) {
+		i++
+	}
+	word := query[start:i]
+	switch {
+	case strings.EqualFold(word, "select"), strings.EqualFold(word, "with"):
+		return "read"
+	case strings.EqualFold(word, "insert"), strings.EqualFold(word, "update"), strings.EqualFold(word, "delete"), strings.EqualFold(word, "replace"):
+		return "write"
+	case strings.EqualFold(word, "pragma"):
+		return "pragma"
+	case strings.EqualFold(word, "create"), strings.EqualFold(word, "alter"), strings.EqualFold(word, "drop"):
+		return "schema"
+	default:
+		return "other"
+	}
 }
 
 func minMetricInt(a, b int) int {

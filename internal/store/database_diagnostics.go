@@ -190,28 +190,10 @@ func (s *Store) applyTableGrowth(ctx context.Context, role string, tables []Hist
 }
 
 func collectDatabaseTableSpace(ctx context.Context, db *countingDB, role string) ([]HistoryTableSpace, bool) {
-	rows, err := db.QueryContext(ctx, `select name,sum(pgsize) from dbstat group by name`)
-	if err != nil {
-		return []HistoryTableSpace{}, false
-	}
-	defer rows.Close()
-	sizes := map[string]int64{}
-	for rows.Next() {
-		var name string
-		var bytes int64
-		if err := rows.Scan(&name, &bytes); err != nil {
-			return []HistoryTableSpace{}, false
-		}
-		sizes[name] = bytes
-	}
-	if err := rows.Err(); err != nil {
-		return []HistoryTableSpace{}, false
-	}
 	metaRows, err := db.QueryContext(ctx, `select type,name,tbl_name from sqlite_master where type in ('table','index') and name not like 'sqlite_%'`)
 	if err != nil {
 		return []HistoryTableSpace{}, false
 	}
-	defer metaRows.Close()
 	type object struct {
 		kind, name, table string
 	}
@@ -219,12 +201,26 @@ func collectDatabaseTableSpace(ctx context.Context, db *countingDB, role string)
 	for metaRows.Next() {
 		var item object
 		if err := metaRows.Scan(&item.kind, &item.name, &item.table); err != nil {
+			metaRows.Close()
 			return []HistoryTableSpace{}, false
 		}
 		objects = append(objects, item)
 	}
 	if err := metaRows.Err(); err != nil {
+		metaRows.Close()
 		return []HistoryTableSpace{}, false
+	}
+	_ = metaRows.Close()
+
+	// Query dbstat one object at a time so each statement releases its WAL read
+	// snapshot immediately instead of pinning WAL checkpoints for minutes.
+	sizes := make(map[string]int64, len(objects))
+	for _, item := range objects {
+		var bytes int64
+		if err := db.QueryRowContext(ctx, `select coalesce(sum(pgsize),0) from dbstat where name=?`, item.name).Scan(&bytes); err != nil {
+			return []HistoryTableSpace{}, false
+		}
+		sizes[item.name] = bytes
 	}
 	byTable := map[string]*HistoryTableSpace{}
 	for _, item := range objects {
@@ -256,7 +252,7 @@ func collectDatabaseTableSpace(ctx context.Context, db *countingDB, role string)
 
 func estimateTableRows(ctx context.Context, db *countingDB, table string) int64 {
 	var count int64
-	query := `select coalesce(max(rowid),0) from "` + strings.ReplaceAll(table, `"`, ``) + ``
+	query := `select coalesce(max(rowid),0) from "` + strings.ReplaceAll(table, `"`, ``) + `"`
 	if err := db.QueryRowContext(ctx, query).Scan(&count); err != nil {
 		return 0
 	}

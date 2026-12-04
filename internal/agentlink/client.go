@@ -107,7 +107,7 @@ func Dial(ctx context.Context, cfg ClientConfig) (*Session, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	accept, err := readFrame(conn)
+	accept, err := readFrame(session.reader())
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -144,7 +144,7 @@ func (s *Session) RunClient(onMessage func(map[string]json.RawMessage)) error {
 	s.msgHandler = onMessage
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		f, err := readFrame(s.conn)
+		f, err := readFrame(s.reader())
 		if err != nil {
 			s.shutdown(err)
 			return err

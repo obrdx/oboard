@@ -164,6 +164,9 @@ func indentFragmentLines(fragment, indent string) string {
 	if fragment == "" {
 		return ""
 	}
+	if indent == "" {
+		return strings.TrimSuffix(fragment, "\n")
+	}
 	trailing := strings.HasSuffix(fragment, "\n")
 	text := strings.TrimSuffix(fragment, "\n")
 	parts := strings.Split(text, "\n")

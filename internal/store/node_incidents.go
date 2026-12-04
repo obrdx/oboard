@@ -313,15 +313,33 @@ func (s *Store) ListNodeIncidentActions(ctx context.Context, incidentID int64) (
 }
 
 func (s *Store) ReconcileNodeIncidentActions(ctx context.Context) ([]model.NodeIncidentAction, error) {
-	items, err := s.ListNodeIncidentActions(ctx, 0)
+	rows, err := s.db.QueryContext(ctx, `select id,incident_id,actor_user_id,kind,status,inbound_ids_json,changeset_id,config_version,task_count,error,created_at,completed_at,updated_at from node_incident_actions where status='deployment_pending' order by id`)
 	if err != nil {
+		return nil, err
+	}
+	items := []model.NodeIncidentAction{}
+	for rows.Next() {
+		var item model.NodeIncidentAction
+		var created, updated string
+		var completed sql.NullString
+		if err := rows.Scan(&item.ID, &item.IncidentID, &item.ActorUserID, &item.Kind, &item.Status, &item.InboundIDsJSON, &item.ChangesetID, &item.ConfigVersion, &item.TaskCount, &item.Error, &created, &completed, &updated); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item.CreatedAt = parseTime(created)
+		item.CompletedAt = parseNullTime(completed)
+		item.UpdatedAt = parseTime(updated)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 	completed := []model.NodeIncidentAction{}
 	for _, item := range items {
-		if item.Status != "deployment_pending" {
-			continue
-		}
 		rows, err := s.db.QueryContext(ctx, `select status from agent_tasks where config_version=? and type=? order by id`, item.ConfigVersion, model.AgentTaskTypeApplyDeployment)
 		if err != nil {
 			return nil, err
@@ -508,6 +526,13 @@ func (s *Store) listPublicationIsolations(ctx context.Context, filter string, ar
 
 func (s *Store) RestoreDueNodePublicationIsolations(ctx context.Context, at time.Time) (int64, error) {
 	ts := at.UTC().Format(time.RFC3339Nano)
+	var hasDue int
+	if err := s.db.QueryRowContext(ctx, `select exists(select 1 from node_publication_isolations where status='hidden' and restore_at is not null and restore_at<=? limit 1)`, ts).Scan(&hasDue); err != nil {
+		return 0, err
+	}
+	if hasDue == 0 {
+		return 0, nil
+	}
 	res, err := s.db.ExecContext(ctx, `update node_publication_isolations set status='restored',restored_at=?,updated_at=? where status='hidden' and restore_at is not null and restore_at<=?`, ts, ts, ts)
 	if err != nil {
 		return 0, err

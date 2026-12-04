@@ -36,11 +36,11 @@ func SemanticConfigDigest(cfg string) (ConfigSemanticDigest, error) {
 	if err != nil {
 		return ConfigSemanticDigest{}, err
 	}
-	dataPlane, err := canonicalJSONSHA256(stripRateLimits(cloneJSON(root)))
+	traffic, err := canonicalJSONSHA256(extractRateLimits(root))
 	if err != nil {
 		return ConfigSemanticDigest{}, err
 	}
-	traffic, err := canonicalJSONSHA256(extractRateLimits(root))
+	dataPlane, err := canonicalJSONSHA256(stripRateLimits(root))
 	if err != nil {
 		return ConfigSemanticDigest{}, err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"sync"
 	"time"
@@ -223,6 +224,10 @@ func (c *subscriptionPublicationCache) store(key string, entry subscriptionPubli
 // Empty inputs mean "do not publish": the caller has a credential whose payload
 // is spent by this request.
 func (s *Server) publishSubscription(inputs subscriptionPublicationInputs, nodes []core.SubscriptionNode, format model.SubscriptionFormat, opts core.SubscriptionRenderOptions, profileID int64, ageRecipient any) (string, string, string, error) {
+	return s.publishSubscriptionLazy(inputs, func() ([]core.SubscriptionNode, error) { return nodes, nil }, format, opts, profileID, ageRecipient)
+}
+
+func (s *Server) publishSubscriptionLazy(inputs subscriptionPublicationInputs, buildNodes func() ([]core.SubscriptionNode, error), format model.SubscriptionFormat, opts core.SubscriptionRenderOptions, profileID int64, ageRecipient any) (string, string, string, error) {
 	key := ""
 	if inputs.UserID > 0 {
 		key = inputs.key()
@@ -232,11 +237,26 @@ func (s *Server) publishSubscription(inputs subscriptionPublicationInputs, nodes
 		s.subscriptionPublicationHits.Add(1)
 		return entry.body, entry.revision, entry.etag, nil
 	}
+	nodes, err := buildNodes()
+	if err != nil {
+		return "", "", "", err
+	}
 	body, err := core.RenderSubscriptionNodesWithOptions(nodes, format, opts)
 	if err != nil {
 		return "", "", "", err
 	}
-	digest := sha256.Sum256([]byte("oboard-subscription-v3\x00" + strconv.FormatInt(profileID, 10) + "\x00" + string(format) + "\x00" + opts.TemplateDigest + "\x00" + body + "\x00" + fmt.Sprint(ageRecipient)))
+	hasher := sha256.New()
+	_, _ = io.WriteString(hasher, "oboard-subscription-v3\x00")
+	_, _ = io.WriteString(hasher, strconv.FormatInt(profileID, 10))
+	_, _ = io.WriteString(hasher, "\x00")
+	_, _ = io.WriteString(hasher, string(format))
+	_, _ = io.WriteString(hasher, "\x00")
+	_, _ = io.WriteString(hasher, opts.TemplateDigest)
+	_, _ = io.WriteString(hasher, "\x00")
+	_, _ = io.WriteString(hasher, body)
+	_, _ = io.WriteString(hasher, "\x00")
+	_, _ = io.WriteString(hasher, fmt.Sprint(ageRecipient))
+	digest := hasher.Sum(nil)
 	revision := fmt.Sprintf("sub_%x", digest[:16])
 	etag := fmt.Sprintf("W/%q", revision)
 	s.subscriptionPublicationBuilds.Add(1)

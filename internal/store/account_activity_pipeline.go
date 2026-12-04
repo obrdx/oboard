@@ -280,7 +280,10 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 	if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_stream VALUES(?,?,?,?,?,?) ON CONFLICT(server,stream) DO UPDATE SET boot=excluded.boot,retired=excluded.retired,high=excluded.high,floor=excluded.floor`, batch.ServerID, batch.StreamType, boot, filter, high, floor); err != nil {
 		return receipt, err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_inbox WHERE server=? AND stream=? AND payload IS NULL AND (boot<>? OR seq<=?)`, batch.ServerID, batch.StreamType, boot, floor); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_inbox WHERE server=? AND stream=? AND boot<>? AND payload IS NULL`, batch.ServerID, batch.StreamType, boot); err != nil {
+		return receipt, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM account_activity_v1_inbox WHERE server=? AND stream=? AND boot=? AND seq<=? AND payload IS NULL`, batch.ServerID, batch.StreamType, boot, floor); err != nil {
 		return receipt, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_inbox(server,stream,boot,seq,minute,digest,payload,gap,payload_bytes) VALUES(?,?,?,?,?,?,?,?,?)`, batch.ServerID, batch.StreamType, boot, batch.Sequence, batch.MinuteUnix, digest[:], payload, gap, len(payload)); err != nil {

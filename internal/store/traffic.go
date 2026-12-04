@@ -311,12 +311,16 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 	phase = time.Now()
 	touchedPeriods := map[string]bool{}
 	touchedUsers := map[int64]string{}
+	structuralChanged := false
 	var proxyUpload, proxyDownload int64
 	var proxySpan time.Duration
 	for _, report := range commit.Reports {
-		accepted, checkpoint, err := commitTrafficReportTx(tx, ctx, commit.ServerID, commit.AgentInstanceID, report, commit.periodFor(report.UserID, report.PeriodKey), ts)
+		accepted, checkpoint, changed, err := commitTrafficReportTx(tx, ctx, commit.ServerID, commit.AgentInstanceID, report, commit.periodFor(report.UserID, report.PeriodKey), ts)
 		if err != nil {
 			return result, err
+		}
+		if changed {
+			structuralChanged = true
 		}
 		result.AcceptedReports = append(result.AcceptedReports, accepted)
 		switch accepted.Status {
@@ -383,6 +387,9 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 	sample.durations[stage] = time.Since(phase)
 	phase = time.Time{}
 	committed = true
+	if structuralChanged {
+		s.trafficPolicyStructuralRevision.Add(1)
+	}
 	sample.durations[ledgerHold] = time.Since(heldAt)
 	for _, checkpoint := range seen {
 		result.StreamCheckpoints = append(result.StreamCheckpoints, checkpoint)
@@ -390,42 +397,42 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 	return result, nil
 }
 
-func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, agentInstanceID string, report model.TrafficReport, period model.TrafficPeriod, ts string) (model.TrafficAcceptedReport, model.TrafficStreamCheckpoint, error) {
+func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, agentInstanceID string, report model.TrafficReport, period model.TrafficPeriod, ts string) (model.TrafficAcceptedReport, model.TrafficStreamCheckpoint, bool, error) {
 	out := model.TrafficAcceptedReport{
 		ReportID: report.ReportID, StreamID: report.StreamID, CounterEpoch: report.CounterEpoch, PeriodKey: report.PeriodKey,
 	}
 	if strings.TrimSpace(report.ReportID) == "" || strings.TrimSpace(report.StreamID) == "" || strings.TrimSpace(report.CounterEpoch) == "" || strings.TrimSpace(report.PeriodKey) == "" || strings.TrimSpace(report.CounterSource) == "" || report.UserID <= 0 {
 		out.Status = trafficAcceptRejected
-		return out, model.TrafficStreamCheckpoint{}, nil
+		return out, model.TrafficStreamCheckpoint{}, false, nil
 	}
 	if report.ToUploadBytes < report.FromUploadBytes || report.ToDownloadBytes < report.FromDownloadBytes {
 		out.Status = trafficAcceptRejected
-		return out, model.TrafficStreamCheckpoint{}, nil
+		return out, model.TrafficStreamCheckpoint{}, false, nil
 	}
 	var existingID string
 	err := tx.QueryRowContext(ctx, `select report_id from traffic_reports where report_id=?`, report.ReportID).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return out, model.TrafficStreamCheckpoint{}, err
+		return out, model.TrafficStreamCheckpoint{}, false, err
 	}
 	stream, err := loadOrCreateTrafficStreamTx(tx, ctx, serverID, agentInstanceID, report, ts)
 	if err != nil {
-		return out, model.TrafficStreamCheckpoint{}, err
+		return out, model.TrafficStreamCheckpoint{}, false, err
 	}
 	out.AcceptedUpload = stream.AcceptedUploadBytes
 	out.AcceptedDownload = stream.AcceptedDownloadBytes
 	checkpoint := streamCheckpoint(stream)
 	if existingID != "" {
 		out.Status = trafficAcceptDuplicate
-		return out, checkpoint, nil
+		return out, checkpoint, false, nil
 	}
 	var coveredID string
 	coverErr := tx.QueryRowContext(ctx, `select report_id from traffic_reports where server_id=? and counter_source=? and stream_id=? and counter_epoch=? and period_key=? and from_upload_bytes=? and to_upload_bytes=? and from_download_bytes=? and to_download_bytes=? and stream_id<>''`, serverID, report.CounterSource, report.StreamID, report.CounterEpoch, report.PeriodKey, report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes).Scan(&coveredID)
 	if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
-		return out, checkpoint, coverErr
+		return out, checkpoint, false, coverErr
 	}
 	if coveredID != "" {
 		out.Status = trafficAcceptCovered
-		return out, checkpoint, nil
+		return out, checkpoint, false, nil
 	}
 	status := validateTrafficCheckpoint(report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes, stream.AcceptedUploadBytes, stream.AcceptedDownloadBytes)
 	out.Status = status
@@ -436,13 +443,13 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 		}
 		checkpoint.Status = status
 		if _, err := tx.ExecContext(ctx, `update traffic_counter_streams set status=?, last_error=?, last_seen_at=?, updated_at=? where id=?`, status, status, ts, ts, stream.ID); err != nil {
-			return out, checkpoint, err
+			return out, checkpoint, false, err
 		}
 		checkpoint.LastError = status
 		stream.Status = status
 		stream.LastError = status
 		cacheTrafficStream(tx, stream)
-		return out, checkpoint, nil
+		return out, checkpoint, false, nil
 	}
 	deltaUpload := report.ToUploadBytes - report.FromUploadBytes
 	deltaDownload := report.ToDownloadBytes - report.FromDownloadBytes
@@ -462,22 +469,29 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 	if _, err := tx.ExecContext(ctx, `insert into traffic_reports(report_id,server_id,user_id,inbound_id,path_id,period_key,upload_bytes,download_bytes,started_at,ended_at,created_at,protocol_version,counter_source,stream_id,counter_epoch,from_upload_bytes,to_upload_bytes,from_download_bytes,to_download_bytes,accept_status) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, report.ReportID, serverID, report.UserID, report.InboundID, report.PathID, report.PeriodKey, deltaUpload, deltaDownload, report.StartedAt.Format(time.RFC3339Nano), report.EndedAt.Format(time.RFC3339Nano), ts, 1, report.CounterSource, report.StreamID, report.CounterEpoch, report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes, trafficAcceptAccepted); err != nil {
 		if isUniqueConstraint(err) {
 			out.Status = trafficAcceptCovered
-			return out, checkpoint, nil
+			return out, checkpoint, false, nil
 		}
-		return out, checkpoint, err
+		return out, checkpoint, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `insert into traffic_stats(server_id,user_id,inbound_id,upload_bytes,download_bytes,created_at) values(?,?,?,?,?,?)`, serverID, report.UserID, report.InboundID, deltaUpload, deltaDownload, ts); err != nil {
-		return out, checkpoint, err
+		return out, checkpoint, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,traffic_limit_bytes,state,updated_at) values(?,?,?,?,?,?,?,?,?) on conflict(user_id,period_key) do update set started_at=excluded.started_at, ends_at=excluded.ends_at, traffic_limit_bytes=excluded.traffic_limit_bytes, upload_bytes=traffic_periods.upload_bytes+excluded.upload_bytes, download_bytes=traffic_periods.download_bytes+excluded.download_bytes, state=case when excluded.traffic_limit_bytes>0 and traffic_periods.upload_bytes+traffic_periods.download_bytes+excluded.upload_bytes+excluded.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end, updated_at=excluded.updated_at`, period.UserID, period.PeriodKey, period.StartedAt.Format(time.RFC3339Nano), period.EndsAt.Format(time.RFC3339Nano), deltaUpload, deltaDownload, period.Limit, periodState(deltaUpload+deltaDownload, period.Limit), ts); err != nil {
-		return out, checkpoint, err
+	var prevPeriodState string
+	prevPeriodErr := tx.QueryRowContext(ctx, `select state from traffic_periods where user_id=? and period_key=?`, period.UserID, period.PeriodKey).Scan(&prevPeriodState)
+	if prevPeriodErr != nil && !errors.Is(prevPeriodErr, sql.ErrNoRows) {
+		return out, checkpoint, false, prevPeriodErr
 	}
+	var nextPeriodState string
+	if err := tx.QueryRowContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,traffic_limit_bytes,state,updated_at) values(?,?,?,?,?,?,?,?,?) on conflict(user_id,period_key) do update set started_at=excluded.started_at, ends_at=excluded.ends_at, traffic_limit_bytes=excluded.traffic_limit_bytes, upload_bytes=traffic_periods.upload_bytes+excluded.upload_bytes, download_bytes=traffic_periods.download_bytes+excluded.download_bytes, state=case when excluded.traffic_limit_bytes>0 and traffic_periods.upload_bytes+traffic_periods.download_bytes+excluded.upload_bytes+excluded.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end, updated_at=excluded.updated_at returning state`, period.UserID, period.PeriodKey, period.StartedAt.Format(time.RFC3339Nano), period.EndsAt.Format(time.RFC3339Nano), deltaUpload, deltaDownload, period.Limit, periodState(deltaUpload+deltaDownload, period.Limit), ts).Scan(&nextPeriodState); err != nil {
+		return out, checkpoint, false, err
+	}
+	structuralChanged := errors.Is(prevPeriodErr, sql.ErrNoRows) || prevPeriodState != nextPeriodState
 
 	if _, err := tx.ExecContext(ctx, `insert into traffic_leases(server_id,user_id,period_key,lease_bytes,consumed_bytes,updated_at) values(?,?,?,0,?,?) on conflict(server_id,user_id,period_key) do update set consumed_bytes=consumed_bytes+excluded.consumed_bytes, updated_at=excluded.updated_at`, serverID, report.UserID, report.PeriodKey, deltaUpload+deltaDownload, ts); err != nil {
-		return out, checkpoint, err
+		return out, checkpoint, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `update traffic_counter_streams set accepted_upload_bytes=?, accepted_download_bytes=?, status=?, last_error='', last_seen_at=?, updated_at=? where id=?`, report.ToUploadBytes, report.ToDownloadBytes, trafficStreamHealthy, ts, ts, stream.ID); err != nil {
-		return out, checkpoint, err
+		return out, checkpoint, false, err
 	}
 	out.AcceptedUpload = report.ToUploadBytes
 	out.AcceptedDownload = report.ToDownloadBytes
@@ -491,7 +505,7 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 	stream.Status = trafficStreamHealthy
 	stream.LastError = ""
 	cacheTrafficStream(tx, stream)
-	return out, checkpoint, nil
+	return out, checkpoint, structuralChanged, nil
 }
 
 func validateTrafficCheckpoint(fromUp, toUp, fromDown, toDown, acceptedUp, acceptedDown int64) string {

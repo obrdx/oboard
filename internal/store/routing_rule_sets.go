@@ -46,6 +46,21 @@ func (s *Store) UpdateRoutingRuleSet(ctx context.Context, value *model.RoutingRu
 	return err
 }
 
+// UpdateRoutingRuleSetMetadata updates a rule set's metadata and refresh status
+// without rewriting its multi-megabyte content BLOB into the WAL.
+func (s *Store) UpdateRoutingRuleSetMetadata(ctx context.Context, value *model.RoutingRuleSet) error {
+	value.UpdatedAt = parseTime(now())
+	result, err := s.db.ExecContext(ctx, `update routing_rule_sets set name=?,url=?,format=?,mihomo_behavior=?,etag=?,last_modified=?,status=?,last_error=?,last_attempt_at=?,last_success_at=?,updated_at=? where id=?`, value.Name, value.URL, value.Format, value.MihomoBehavior, value.ETag, value.LastModified, value.Status, value.LastError, timePtrString(value.LastAttemptAt), timePtrString(value.LastSuccessAt), value.UpdatedAt.UTC().Format(timeLayout), value.ID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
 const timeLayout = "2006-01-02T15:04:05.999999999Z07:00"
 
 func (s *Store) ListRoutingRuleSets(ctx context.Context) ([]model.RoutingRuleSet, error) {

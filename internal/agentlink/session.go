@@ -1,9 +1,11 @@
 package agentlink
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 // channel (the WS-equivalent stream), RPC-style requests, and data streams.
 type Session struct {
 	conn      net.Conn
+	br        *bufio.Reader
 	certPin   string
 	writeMu   sync.Mutex
 	nextReqID int64
@@ -33,6 +36,16 @@ type Session struct {
 
 // ErrClosed is returned once the session has ended.
 var ErrClosed = errors.New("agentlink session closed")
+
+func (s *Session) reader() io.Reader {
+	if s.br == nil && s.conn != nil {
+		s.br = bufio.NewReaderSize(s.conn, 16<<10)
+	}
+	if s.br != nil {
+		return s.br
+	}
+	return s.conn
+}
 
 // WriteMessage sends one JSON message envelope, padded to the minimum frame
 // size.

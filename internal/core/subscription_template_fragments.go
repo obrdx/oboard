@@ -201,9 +201,12 @@ func validateRenderedSubscription(format model.SubscriptionFormat, body string) 
 			return fmt.Errorf("rendered %s document is not valid YAML: %w", format, err)
 		}
 	case model.SubscriptionFormatSingBox:
-		var parsed any
-		if err := json.Unmarshal([]byte(body), &parsed); err != nil {
-			return fmt.Errorf("rendered %s document is not valid JSON: %w", format, err)
+		if !json.Valid([]byte(body)) {
+			var parsed any
+			if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+				return fmt.Errorf("rendered %s document is not valid JSON: %w", format, err)
+			}
+			return fmt.Errorf("rendered %s document is not valid JSON", format)
 		}
 	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatLoon, model.SubscriptionFormatQX, model.SubscriptionFormatSurfboard:
 		if !strings.Contains(body, "[General]") || !strings.Contains(body, "[Proxy]") || !strings.Contains(body, "[Proxy Group]") || !strings.Contains(body, "[Rule]") {

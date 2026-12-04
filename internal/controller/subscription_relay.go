@@ -98,12 +98,15 @@ func (s *Server) isSubscriptionRelayPath(path string) bool {
 func (s *Server) consumeSubscriptionRelayNonce(nonce string, now time.Time) bool {
 	s.subscriptionRelayMu.Lock()
 	defer s.subscriptionRelayMu.Unlock()
-	for value, expires := range s.subscriptionRelayNonces {
-		if !expires.After(now) {
-			delete(s.subscriptionRelayNonces, value)
+	if s.subscriptionRelayLastSweep.IsZero() || now.Sub(s.subscriptionRelayLastSweep) >= 2*time.Second || len(s.subscriptionRelayNonces) >= 65536 {
+		for value, expires := range s.subscriptionRelayNonces {
+			if !expires.After(now) {
+				delete(s.subscriptionRelayNonces, value)
+			}
 		}
+		s.subscriptionRelayLastSweep = now
 	}
-	if _, exists := s.subscriptionRelayNonces[nonce]; exists {
+	if expires, exists := s.subscriptionRelayNonces[nonce]; exists && expires.After(now) {
 		return false
 	}
 	if len(s.subscriptionRelayNonces) >= 65536 {

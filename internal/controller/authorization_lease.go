@@ -329,6 +329,8 @@ func buildAuthorizationProjection(revision uint64, at time.Time, data store.Full
 		times = append([]time.Time{at}, times...)
 		single := data
 		single.Users = []model.User{user}
+		single.PlanBindings = bindingsByUser[user.ID]
+		single.UserNodeExceptions = exceptionsByUser[user.ID]
 		presence := make([]map[credentialScopeKey]bool, len(times))
 		for i, t := range times {
 			if i == 0 {
@@ -584,9 +586,14 @@ func (s *Server) buildSharedAuthorizationProjection(ctx context.Context, before 
 // the grant set changed), allocates the renewal sequence, and carries every
 // still-unconfirmed denial so a kernel can deny before the snapshot lands.
 func (s *Server) currentAuthorizationLease(ctx context.Context, serverID int64) (*model.AuthorizationLease, error) {
+	lease, _, err := s.currentAuthorizationLeaseWithJSON(ctx, serverID)
+	return lease, err
+}
+
+func (s *Server) currentAuthorizationLeaseWithJSON(ctx context.Context, serverID int64) (*model.AuthorizationLease, string, error) {
 	projection, err := s.authorizationProjection(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	state := s.serverAuthorizationLeaseState(serverID)
 	// Only this server's issuance is serialized. A fleet renewing together no
@@ -603,7 +610,12 @@ func (s *Server) currentAuthorizationLease(ctx context.Context, serverID int64) 
 	continueOffline := settingBool(s.runtimeSettings(ctx), settingAgentContinueWhenDisconnected, false)
 	if state.reusable(projection, now) && state.lease.ContinueWhenDisconnected == continueOffline {
 		s.hotPath.authorizationLeaseReused.Add(1)
-		return state.lease, nil
+		if state.leaseJSON == "" {
+			if encoded, marshalErr := json.Marshal(state.lease); marshalErr == nil {
+				state.leaseJSON = string(encoded)
+			}
+		}
+		return state.lease, state.leaseJSON, nil
 	}
 	s.hotPath.authorizationLeaseIssued.Add(1)
 
@@ -616,11 +628,11 @@ func (s *Server) currentAuthorizationLease(ctx context.Context, serverID int64) 
 	expires := now.Add(authorizationLeaseDuration)
 	evaluation, sequence, err := s.store.EvaluateAuthorizationDesiredWithSequence(ctx, serverID, projection.routingRevision, digest, keys, now, expires)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	denials, err := s.store.PendingAuthorizationDenials(ctx, serverID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	lease := &model.AuthorizationLease{
 		Revision:  evaluation.State.DesiredRevision,
@@ -651,11 +663,16 @@ func (s *Server) currentAuthorizationLease(ctx context.Context, serverID int64) 
 		lease.Denied = append(lease.Denied, denial.CredentialID)
 	}
 	sort.Strings(lease.Denied)
+	leaseJSON := ""
+	if encoded, marshalErr := json.Marshal(lease); marshalErr == nil {
+		leaseJSON = string(encoded)
+	}
 	state.projectionID = projection.id
 	state.lease = lease
+	state.leaseJSON = leaseJSON
 	state.issuedAt = now
 	state.nextBoundary = projection.nextServerTransition(serverID, now)
-	return lease, nil
+	return lease, leaseJSON, nil
 }
 
 // buildAuthorizationLease is the stateless projection of one server's grants

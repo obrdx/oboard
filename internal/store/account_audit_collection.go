@@ -95,7 +95,11 @@ func (s *Store) SetAuditCollection(ctx context.Context, c model.AuditCollectionC
 	if err != nil {
 		return c, err
 	}
-	return c, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return c, err
+	}
+	s.settingsRevision.Add(1)
+	return c, nil
 }
 
 // AuditDetailAllowedTx enforces global and per-account row budgets inside the

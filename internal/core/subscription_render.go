@@ -28,11 +28,16 @@ func renderSubscriptionDocument(nodes []SubscriptionNode, format model.Subscript
 		return "", err
 	}
 	template := opts.Template
+	builtinTemplate, builtinErr := BuiltinSubscriptionTemplate(format)
+	isBuiltin := false
 	if strings.TrimSpace(template) == "" {
-		template, err = BuiltinSubscriptionTemplate(format)
-		if err != nil {
-			return "", err
+		if builtinErr != nil {
+			return "", builtinErr
 		}
+		template = builtinTemplate
+		isBuiltin = true
+	} else if builtinErr == nil && template == builtinTemplate {
+		isBuiltin = true
 	}
 	rendered, err := renderClientTemplate(format, template, fragments)
 	if err != nil {
@@ -44,8 +49,14 @@ func renderSubscriptionDocument(nodes []SubscriptionNode, format model.Subscript
 	if format == model.SubscriptionFormatV2Ray {
 		rendered = base64.StdEncoding.EncodeToString([]byte(strings.TrimSuffix(rendered, "\n")))
 	}
-	if err := validateRenderedSubscription(format, rendered); err != nil {
-		return "", err
+	// Built-in templates inject fragments just produced by yaml.Marshal /
+	// json.Marshal / base64.EncodeToString; skip the redundant full-document
+	// YAML/base64 round-trip parse on built-in templates while still validating
+	// custom operator templates and sing-box JSON structure.
+	if !isBuiltin || format == model.SubscriptionFormatSingBox {
+		if err := validateRenderedSubscription(format, rendered); err != nil {
+			return "", err
+		}
 	}
 	return rendered, nil
 }

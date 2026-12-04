@@ -75,16 +75,27 @@ func (s *Server) StartDatabaseMaintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-rollupTick:
-			rollupTimer.Reset(s.runLatencyRollup(ctx, rollup))
+			doneRollup := s.trackWorkerTick("latency_rollup")
+			nextRollup := s.runLatencyRollup(ctx, rollup)
+			doneRollup()
+			rollupTimer.Reset(nextRollup)
 		case <-presenceTimer.C:
-			presenceTimer.Reset(s.runConnectionPresencePrune(ctx))
+			donePresence := s.trackWorkerTick("presence_prune")
+			nextPresence := s.runConnectionPresencePrune(ctx)
+			donePresence()
+			presenceTimer.Reset(nextPresence)
 		case <-ticker.C:
+			s.purgeExpiredOAuthRefreshReplays(time.Now())
 			if catchUp || time.Since(lastFull) >= databaseMaintenanceInterval {
+				doneMaint := s.trackWorkerTick("database_maintenance")
 				catchUp = s.runDatabaseMaintenance(ctx, catchUp)
+				doneMaint()
 				lastFull = time.Now()
 				continue
 			}
+			doneWAL := s.trackWorkerTick("wal_checkpoint")
 			s.runWALCheckpoint(ctx)
+			doneWAL()
 		}
 	}
 }

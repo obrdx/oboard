@@ -102,7 +102,7 @@ func (s *Service) authorizeCall(ctx context.Context, request pluginrpc.CallReque
 	if !settings.Enabled {
 		return call, Fail(CodePluginDisabled, "plugin execution is disabled")
 	}
-	loaded, instance, loadErr := s.loadInstance(ctx, run.InstanceID)
+	loaded, instance, loadErr := s.loadInstanceMetadata(ctx, run.InstanceID)
 	if loadErr != nil || loaded.pkg == nil || loaded.manifest == nil {
 		return call, Fail(CodePluginDisabled, "plugin is no longer installed")
 	}

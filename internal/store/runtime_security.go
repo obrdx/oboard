@@ -78,7 +78,13 @@ func (s *Store) saveRuntimeSecurityValue(ctx context.Context, server model.Serve
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if kind == "desired" {
+		s.settingsRevision.Add(1)
+	}
+	return nil
 }
 func (s *Store) CreateRuntimeSecurityTask(ctx context.Context, server model.Server, task *model.AgentTask) error {
 	if task.Type != model.AgentTaskTypeRuntimeSecurity || task.ServerID != server.ID {

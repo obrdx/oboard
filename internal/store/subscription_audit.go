@@ -121,29 +121,66 @@ func (s *Store) authorizeSubscriptionPull(ctx context.Context, userID int64, cre
 		event.RequestedAt = event.RequestedAt.UTC()
 	}
 	event.UserID = userID
+	// Fast read-only path for persistent, custom_path, and device credentials
+	// (>99% of subscription pulls): avoid acquiring the single SQLite core
+	// writer lock unless a one_time or burn_after_read token must be consumed.
+	var tokenKind string
+	var err error
+	if deviceID != "" {
+		var deviceHash string
+		var suspended int
+		err = s.db.QueryRowContext(ctx, `select device_id_hash,subscription_suspended from user_devices where id=? and user_id=? and token_hash=? and status='active'`, deviceID, userID, deviceTokenHash).Scan(&deviceHash, &suspended)
+		if err != nil {
+			return decision, err
+		}
+		tokenKind = "device"
+		event.DeviceIDHash = deviceHash
+		decision.DeviceID = deviceID
+		if suspended != 0 {
+			return decision, nil
+		}
+	} else {
+		tokenKind, err = subscriptionCredentialKindQuery(ctx, s.db, userID, credential, custom)
+		if err != nil {
+			return decision, err
+		}
+	}
+	event.TokenKind = tokenKind
+	if tokenKind != "one_time" && tokenKind != "burn_after_read" {
+		state, err := getSubscriptionAccessState(ctx, s.db, userID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return decision, err
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			state = model.SubscriptionAccessState{UserID: userID}
+		}
+		if state.Suspended {
+			decision.Access = state
+			return decision, nil
+		}
+		rateLimited, retryAfter := false, time.Duration(0)
+		if !options.IngressAccountCharged {
+			rateLimited, retryAfter = s.consumeAccountSubscriptionLimit(userID, policy.RawRequestsPer60Seconds.Hard, event.RequestedAt)
+		}
+		if rateLimited {
+			decision.RateLimited = true
+			decision.RetryAfter = retryAfter
+			decision.Access = state
+			return decision, nil
+		}
+		decision.Allowed = true
+		decision.Access = state
+		return decision, nil
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return decision, err
 	}
 	defer tx.Rollback()
-	tokenKind := "device"
-	if deviceID != "" {
-		var deviceHash string
-		var suspended int
-		err = tx.QueryRowContext(ctx, `select device_id_hash,subscription_suspended from user_devices where id=? and user_id=? and token_hash=? and status='active'`, deviceID, userID, deviceTokenHash).Scan(&deviceHash, &suspended)
-		if err != nil {
-			return decision, err
-		}
-		event.DeviceIDHash = deviceHash
-		decision.DeviceID = deviceID
-		if suspended != 0 {
-			return decision, tx.Commit()
-		}
-	} else {
-		tokenKind, err = subscriptionCredentialKind(ctx, tx, userID, credential, custom)
-		if err != nil {
-			return decision, err
-		}
+	tokenKind, err = subscriptionCredentialKind(ctx, tx, userID, credential, custom)
+	if err != nil {
+		return decision, err
 	}
 	event.TokenKind = tokenKind
 	state, err := getSubscriptionAccessState(ctx, tx, userID)
@@ -176,10 +213,18 @@ func (s *Store) authorizeSubscriptionPull(ctx context.Context, userID int64, cre
 	return decision, tx.Commit()
 }
 
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func subscriptionCredentialKind(ctx context.Context, tx *sql.Tx, userID int64, credential string, custom bool) (string, error) {
+	return subscriptionCredentialKindQuery(ctx, tx, userID, credential, custom)
+}
+
+func subscriptionCredentialKindQuery(ctx context.Context, q queryRower, userID int64, credential string, custom bool) (string, error) {
 	if custom {
 		var exists int
-		err := tx.QueryRowContext(ctx, `select exists(select 1 from subscription_custom_paths p join users u on u.id=p.user_id where p.user_id=? and p.alias=? and u.status='active')`, userID, credential).Scan(&exists)
+		err := q.QueryRowContext(ctx, `select exists(select 1 from subscription_custom_paths p join users u on u.id=p.user_id where p.user_id=? and p.alias=? and u.status='active')`, userID, credential).Scan(&exists)
 		if err != nil || exists == 0 {
 			if err != nil {
 				return "", err
@@ -188,14 +233,18 @@ func subscriptionCredentialKind(ctx context.Context, tx *sql.Tx, userID int64, c
 		}
 		return "custom_path", nil
 	}
-	return subscriptionTokenKind(ctx, tx, userID, credential)
+	return subscriptionTokenKindQuery(ctx, q, userID, credential)
 }
 
 func subscriptionTokenKind(ctx context.Context, tx *sql.Tx, userID int64, token string) (string, error) {
+	return subscriptionTokenKindQuery(ctx, tx, userID, token)
+}
+
+func subscriptionTokenKindQuery(ctx context.Context, q queryRower, userID int64, token string) (string, error) {
 	var persistent string
 	var burnAfterRead, oneTime int
 	var burnedAt sql.NullString
-	err := tx.QueryRowContext(ctx, `select coalesce(u.subscription_token,''),coalesce(p.burn_after_read,0),p.burned_at,
+	err := q.QueryRowContext(ctx, `select coalesce(u.subscription_token,''),coalesce(p.burn_after_read,0),p.burned_at,
 		exists(select 1 from subscription_one_time_tokens t where t.user_id=u.id and t.token=?)
 		from users u left join subscription_token_policies p on p.user_id=u.id where u.id=? and u.status='active'`, token, userID).Scan(&persistent, &burnAfterRead, &burnedAt, &oneTime)
 	if err != nil {

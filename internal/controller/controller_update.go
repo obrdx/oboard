@@ -172,15 +172,20 @@ func (s *Server) runScheduledControllerUpdate(ctx context.Context) {
 		return
 	}
 	defer s.controllerUpdateRunMu.Unlock()
-	settings, settingsErr := s.store.ListSettings(ctx)
-	autoUpdateEnabled := settingsErr == nil && settingBool(settings, controllerAutoUpdateSetting, false)
-	if settingsErr == nil {
-		s.retainControllerUpdateBackups()
+	doneTick := s.trackWorkerTick("controller_updates")
+	defer doneTick()
+	settings := s.runtimeSettings(ctx)
+	autoUpdateEnabled := settingBool(settings, controllerAutoUpdateSetting, false)
+	activeRun, activeErr := s.store.GetActiveControllerUpdateRun(ctx)
+	hasActiveRun := activeErr == nil && activeRun != nil
+	if !autoUpdateEnabled && !hasActiveRun && strings.TrimSpace(settings[controllerBackupSetting]) == "" {
+		return
 	}
+	s.retainControllerUpdateBackups()
 	status, err := s.controllerUpdater.Status(ctx)
 	if err == nil {
-		if run, runErr := s.store.GetActiveControllerUpdateRun(ctx); runErr == nil {
-			s.reconcileControllerUpdateRun(ctx, run, status)
+		if hasActiveRun {
+			s.reconcileControllerUpdateRun(ctx, activeRun, status)
 		}
 		s.removeSuccessfulControllerUpdateBackup(ctx, settings, status)
 	}

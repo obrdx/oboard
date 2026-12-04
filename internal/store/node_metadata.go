@@ -99,6 +99,7 @@ func (s *Store) UpsertNodeMetadata(ctx context.Context, nodeType model.Assignabl
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.nodeMetadataRevision.Add(1)
 	return s.GetNodeMetadata(ctx, nodeType, nodeID)
 }
 

@@ -1048,20 +1048,40 @@ type telegramBotRateLimiter struct {
 	counts map[string][]time.Time
 }
 
+const telegramBotRateLimiterMaxKeys = 4096
+
 func (l *telegramBotRateLimiter) allow(key string) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.counts) >= telegramBotRateLimiterMaxKeys {
+		for k, stamps := range l.counts {
+			kept := stamps[:0]
+			for _, stamp := range stamps {
+				if now.Sub(stamp) < time.Minute {
+					kept = append(kept, stamp)
+				}
+			}
+			if len(kept) == 0 {
+				delete(l.counts, k)
+			} else {
+				l.counts[k] = kept
+			}
+		}
+		if len(l.counts) >= telegramBotRateLimiterMaxKeys {
+			clear(l.counts)
+		}
+	}
 	recent := l.counts[key][:0]
 	for _, stamp := range l.counts[key] {
 		if now.Sub(stamp) < time.Minute {
 			recent = append(recent, stamp)
 		}
 	}
-	l.counts[key] = recent
 	if len(recent) >= telegramBotRateLimit {
+		l.counts[key] = recent
 		return false
 	}
-	l.counts[key] = append(l.counts[key], now)
+	l.counts[key] = append(recent, now)
 	return true
 }

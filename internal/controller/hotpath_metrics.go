@@ -1,11 +1,26 @@
 package controller
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/store"
 )
+
+type backgroundWorkerCounters struct {
+	ticks         atomic.Int64
+	sqlStatements atomic.Int64
+	writeOps      atomic.Int64
+	durationNS    atomic.Int64
+}
+
+type hotPathWorkerSnapshot struct {
+	Ticks         int64   `json:"ticks"`
+	SQLStatements int64   `json:"sql_statements"`
+	WriteOps      int64   `json:"write_ops"`
+	DurationMS    float64 `json:"duration_ms"`
+}
 
 // hotPathCounters records how often the steady-state Agent paths performed real
 // work versus how often they proved the work was unnecessary. Every counter is
@@ -48,20 +63,63 @@ type hotPathCounters struct {
 	runtimeUsersSyncSkipped         atomic.Int64
 	runtimeUsersSyncEvaluated       atomic.Int64
 	runtimeUsersSyncOfflineSkipped  atomic.Int64
+
+	workerMu sync.Mutex
+	workers  map[string]*backgroundWorkerCounters
+}
+
+func (c *hotPathCounters) worker(name string) *backgroundWorkerCounters {
+	c.workerMu.Lock()
+	defer c.workerMu.Unlock()
+	if c.workers == nil {
+		c.workers = map[string]*backgroundWorkerCounters{}
+	}
+	entry := c.workers[name]
+	if entry == nil {
+		entry = &backgroundWorkerCounters{}
+		c.workers[name] = entry
+	}
+	return entry
+}
+
+func (s *Server) trackWorkerTick(name string) func() {
+	if s == nil {
+		return func() {}
+	}
+	started := time.Now()
+	var sqlBefore, writeBefore int64
+	if s.store != nil {
+		sqlBefore = s.store.SQLStatementCount()
+		writeBefore = s.store.SQLCoreWriteOpCount() + s.store.SQLHistoryWriteCount()
+	}
+	entry := s.hotPath.worker(name)
+	return func() {
+		entry.ticks.Add(1)
+		entry.durationNS.Add(time.Since(started).Nanoseconds())
+		if s.store != nil {
+			if delta := s.store.SQLStatementCount() - sqlBefore; delta > 0 {
+				entry.sqlStatements.Add(delta)
+			}
+			if delta := (s.store.SQLCoreWriteOpCount() + s.store.SQLHistoryWriteCount()) - writeBefore; delta > 0 {
+				entry.writeOps.Add(delta)
+			}
+		}
+	}
 }
 
 // hotPathSnapshot is the machine-readable form used by diagnostics and tests.
 type hotPathSnapshot struct {
-	AuthorizationTriggers   map[string]int64 `json:"authorization_sync_triggers"`
-	RuntimeUsersTriggers    map[string]int64 `json:"runtime_users_sync_triggers"`
-	ReaderWaitCount         int64            `json:"sqlite_reader_wait_count"`
-	ReaderWaitMS            float64          `json:"sqlite_reader_wait_ms"`
-	ReaderMaxIdleClosed     int64            `json:"sqlite_reader_max_idle_closed"`
-	ReaderMaxIdleTimeClosed int64            `json:"sqlite_reader_max_idle_time_closed"`
-	ReaderMaxLifetimeClosed int64            `json:"sqlite_reader_max_lifetime_closed"`
-	RemoteAccessWritten     int64            `json:"remote_access_status_written"`
-	RemoteAccessSkipped     int64            `json:"remote_access_status_skipped"`
-	RemoteAccessFailed      int64            `json:"remote_access_status_failed"`
+	AuthorizationTriggers   map[string]int64                 `json:"authorization_sync_triggers"`
+	RuntimeUsersTriggers    map[string]int64                 `json:"runtime_users_sync_triggers"`
+	BackgroundWorkers       map[string]hotPathWorkerSnapshot `json:"background_workers,omitempty"`
+	ReaderWaitCount         int64                            `json:"sqlite_reader_wait_count"`
+	ReaderWaitMS            float64                          `json:"sqlite_reader_wait_ms"`
+	ReaderMaxIdleClosed     int64                            `json:"sqlite_reader_max_idle_closed"`
+	ReaderMaxIdleTimeClosed int64                            `json:"sqlite_reader_max_idle_time_closed"`
+	ReaderMaxLifetimeClosed int64                            `json:"sqlite_reader_max_lifetime_closed"`
+	RemoteAccessWritten     int64                            `json:"remote_access_status_written"`
+	RemoteAccessSkipped     int64                            `json:"remote_access_status_skipped"`
+	RemoteAccessFailed      int64                            `json:"remote_access_status_failed"`
 
 	PresenceClearPerformed int64 `json:"presence_clear_performed"`
 	PresenceClearSkipped   int64 `json:"presence_clear_skipped"`
@@ -89,8 +147,11 @@ type hotPathSnapshot struct {
 	RuntimeUsersSyncEvaluated       int64 `json:"runtime_users_sync_evaluated"`
 	RuntimeUsersSyncOfflineSkipped  int64 `json:"runtime_users_sync_offline_skipped"`
 
-	SQLStatements       int64 `json:"sql_statements"`
-	SQLWriteTransactons int64 `json:"sql_write_transactions"`
+	SQLStatements          int64 `json:"sql_statements"`
+	SQLWriteTransactons    int64 `json:"sql_write_transactions"`
+	SQLAutocommitWrites    int64 `json:"sql_autocommit_writes"`
+	HistorySQLStatements   int64 `json:"history_sql_statements"`
+	HistorySQLWriteOps     int64 `json:"history_sql_write_ops"`
 }
 
 func (c *hotPathCounters) snapshot(db *store.Store) hotPathSnapshot {
@@ -125,6 +186,19 @@ func (c *hotPathCounters) snapshot(db *store.Store) hotPathSnapshot {
 		RuntimeUsersSyncEvaluated:       c.runtimeUsersSyncEvaluated.Load(),
 		RuntimeUsersSyncOfflineSkipped:  c.runtimeUsersSyncOfflineSkipped.Load(),
 	}
+	c.workerMu.Lock()
+	if len(c.workers) > 0 {
+		snapshot.BackgroundWorkers = make(map[string]hotPathWorkerSnapshot, len(c.workers))
+		for name, entry := range c.workers {
+			snapshot.BackgroundWorkers[name] = hotPathWorkerSnapshot{
+				Ticks:         entry.ticks.Load(),
+				SQLStatements: entry.sqlStatements.Load(),
+				WriteOps:      entry.writeOps.Load(),
+				DurationMS:    float64(entry.durationNS.Load()) / float64(time.Millisecond),
+			}
+		}
+	}
+	c.workerMu.Unlock()
 	if db != nil {
 		reader := db.ReadPoolStats()
 		snapshot.ReaderWaitCount = reader.WaitCount
@@ -134,6 +208,9 @@ func (c *hotPathCounters) snapshot(db *store.Store) hotPathSnapshot {
 		snapshot.ReaderMaxLifetimeClosed = reader.MaxLifetimeClosed
 		snapshot.SQLStatements = db.SQLStatementCount()
 		snapshot.SQLWriteTransactons = db.SQLWriteTransactionCount()
+		snapshot.SQLAutocommitWrites = db.SQLAutocommitWriteCount()
+		snapshot.HistorySQLStatements = db.SQLHistoryStatementCount()
+		snapshot.HistorySQLWriteOps = db.SQLHistoryWriteCount()
 	}
 	return snapshot
 }

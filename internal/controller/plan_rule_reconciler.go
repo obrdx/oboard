@@ -20,7 +20,32 @@ const planRuleReconcileInterval = 15 * time.Second
 // assignable-node catalog. Every material membership change is still an
 // immutable authorization version and enters the normal access-change worker.
 func (s *Server) StartPlanRuleReconciler(ctx context.Context) {
-	s.reconcilePlanRules(ctx)
+	var lastRoutingRev uint64
+	var lastMetadataRev uint64
+	var reconciled bool
+	runPass := func() {
+		done := s.trackWorkerTick("plan_rule_reconciler")
+		defer done()
+		hasRules, err := s.store.HasAnyPlanMembershipRules(ctx)
+		if err != nil || !hasRules {
+			reconciled = false
+			return
+		}
+		routingRev, err := s.store.RoutingCacheRevision(ctx)
+		if err != nil {
+			return
+		}
+		metadataRev := s.store.NodeMetadataRevision()
+		if reconciled && routingRev == lastRoutingRev && metadataRev == lastMetadataRev {
+			return
+		}
+		if s.reconcilePlanRulesWithStatus(ctx) {
+			lastRoutingRev = routingRev
+			lastMetadataRev = metadataRev
+			reconciled = true
+		}
+	}
+	runPass()
 	ticker := time.NewTicker(planRuleReconcileInterval)
 	defer ticker.Stop()
 	for {
@@ -28,7 +53,7 @@ func (s *Server) StartPlanRuleReconciler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.reconcilePlanRules(ctx)
+			runPass()
 		}
 	}
 }
@@ -54,56 +79,65 @@ func assignableCatalogDigest(catalog []core.AssignableNode) string {
 }
 
 func (s *Server) reconcilePlanRules(ctx context.Context) {
+	_ = s.reconcilePlanRulesWithStatus(ctx)
+}
+
+func (s *Server) reconcilePlanRulesWithStatus(ctx context.Context) bool {
 	catalog, err := s.assignableNodeCatalog(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	catalogDigest := assignableCatalogDigest(catalog)
 	plans, err := s.store.ListSubscriptionPlans(ctx)
 	if err != nil {
-		return
+		return false
 	}
+	settled := true
 	for index := range plans {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		s.reconcileOnePlanRules(ctx, &plans[index], catalog, catalogDigest)
+		if !s.reconcileOnePlanRules(ctx, &plans[index], catalog, catalogDigest) {
+			settled = false
+		}
 	}
+	return settled
 }
 
-func (s *Server) reconcileOnePlanRules(ctx context.Context, plan *model.SubscriptionPlan, catalog []core.AssignableNode, catalogDigest string) {
+func (s *Server) reconcileOnePlanRules(ctx context.Context, plan *model.SubscriptionPlan, catalog []core.AssignableNode, catalogDigest string) bool {
 	if plan.LatestRevisionID == 0 {
-		return
+		return true
 	}
 	if hasOpen, _ := s.store.HasOpenPlanAccessChange(ctx, plan.ID); hasOpen {
-		return
+		return false
 	}
 	rules, exclusions, err := s.store.ListPlanRevisionMembershipPolicy(ctx, plan.LatestRevisionID)
 	if err != nil || len(rules) == 0 {
-		return
+		return err == nil
 	}
 	baseNodes, err := s.store.ListPlanRevisionNodes(ctx, plan.LatestRevisionID)
 	if err != nil {
-		return
+		return false
 	}
 	resolution, err := core.ResolvePlanMembershipRules(baseNodes, rules, exclusions, catalog)
 	now := time.Now().UTC()
 	if err != nil {
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, Status: "failed", LastError: err.Error(), UpdatedAt: now})
-		return
+		return true
 	}
 	state, _ := s.store.GetPlanRuleReconcileState(ctx, plan.ID)
 	sourceChanged := planNodeRuleSourceChanged(baseNodes, resolution.Nodes)
 	if state != nil && state.CatalogDigest == catalogDigest && state.DesiredDigest == resolution.Digest && len(resolution.AddedKeys) == 0 && len(resolution.RemovedKeys) == 0 && !sourceChanged {
-		return
+		return true
 	}
 	if len(resolution.AddedKeys) == 0 && len(resolution.RemovedKeys) == 0 && !sourceChanged {
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "current", LastReconciledAt: &now, UpdatedAt: now})
-		return
+		return true
 	}
 	ordering, err := s.orderingForDesiredMembership(ctx, plan.ID, plan.LatestRevisionID, resolution.Nodes)
 	if err != nil {
-		return
+		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "failed", LastError: err.Error(), UpdatedAt: now})
+		return false
 	}
 	result, err := s.createPlanVersion(ctx, plan.ID, store.PlanVersionMutation{
 		BaseRevisionID: plan.LatestRevisionID, ExpectedLockVersion: plan.LockVersion,
@@ -112,18 +146,18 @@ func (s *Server) reconcileOnePlanRules(ctx context.Context, plan *model.Subscrip
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrPlanRevisionConflict) || errors.Is(err, store.ErrPlanVersionApplying) {
-			return
+			return false
 		}
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "failed", LastError: err.Error(), UpdatedAt: now})
-		return
+		return false
 	}
 	if result.NoChange {
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "current", LastReconciledAt: &now, UpdatedAt: now})
-		return
+		return true
 	}
 	if !result.RequiresDeployment {
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "current", LastReconciledAt: &now, UpdatedAt: now})
-		return
+		return true
 	}
 	plan.PendingRevisionID = result.PendingRevisionID
 	change, err := s.createPlanPublishChange(ctx, nil, plan, result.Revision.ID)
@@ -133,6 +167,7 @@ func (s *Server) reconcileOnePlanRules(ctx context.Context, plan *model.Subscrip
 	}
 	_ = change
 	_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: status, LastError: lastError, LastReconciledAt: &now, UpdatedAt: now})
+	return err == nil
 }
 
 func planNodeRuleSourceChanged(before, after []model.SubscriptionPlanNode) bool {

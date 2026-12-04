@@ -78,11 +78,13 @@ func (s *Server) StartPluginScheduler(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		doneTick := s.trackWorkerTick("plugin_scheduler")
 		s.plugins.Tick(ctx)
 		if time.Since(lastSweep) >= 30*time.Second {
 			s.plugins.Sweep(ctx)
 			lastSweep = time.Now()
 		}
+		doneTick()
 	}
 }
 

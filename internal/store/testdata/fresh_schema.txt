@@ -22,7 +22,10 @@ index account_subscription_activity_expiry on account_subscription_activity
 index configuration_operation_attempts_version on configuration_operation_attempts
 index idx_access_change_targets_change on access_change_targets
 index idx_access_changes_status on access_changes
+index idx_account_activity_v1_inbox_pending_order on account_activity_v1_inbox
 index idx_agent_tasks_one_active_update on agent_tasks
+index idx_agent_tasks_server_id_desc on agent_tasks
+index idx_agent_tasks_status_completed on agent_tasks
 index idx_agent_tasks_type_config_version on agent_tasks
 index idx_agent_tasks_update_active on agent_tasks
 index idx_ai_audit_review_evidence_review on ai_audit_review_evidence
@@ -33,6 +36,8 @@ index idx_ai_provider_endpoints_provider on ai_provider_endpoints
 index idx_ai_provider_endpoints_route on ai_provider_endpoints
 index idx_audit_feature_user_window on audit_feature_snapshots
 index idx_audit_incident_fingerprint on audit_incidents
+index idx_audit_logs_action_id on audit_logs
+index idx_audit_logs_created_at on audit_logs
 index idx_auth_challenges_expiry on auth_challenges
 index idx_authorization_denials_pending on authorization_denials
 index idx_automation_external_actions_one_workflow on automation_external_actions
@@ -49,6 +54,7 @@ index idx_consumed_step_up_tokens_expiry on consumed_step_up_tokens
 index idx_controller_backups_created on controller_backups
 index idx_controller_update_runs_one_active on controller_update_runs
 index idx_database_diagnostics_samples_role_time on database_diagnostics_samples
+index idx_database_diagnostics_samples_time on database_diagnostics_samples
 index idx_dns_bench_server on dns_benchmark_results
 index idx_dns_credential_zones_credential on dns_credential_zones
 index idx_dns_credential_zones_server on dns_credential_zones
@@ -62,6 +68,7 @@ index idx_global_probe_runs_created on global_probe_runs
 index idx_imported_nodes_source_fingerprint on imported_nodes
 index idx_imported_nodes_user_group on imported_nodes
 index idx_inbound_probe_inbound on inbound_probe_results
+index idx_interconnect_networks_name_nocase on interconnect_networks
 index idx_latency_legacy_server_time on latency_legacy_archive
 index idx_latency_probe_task_servers_server on latency_probe_task_servers
 index idx_latency_probe_tasks_name on latency_probe_tasks
@@ -70,6 +77,11 @@ index idx_mcp_fast_path_metrics_workflow on mcp_fast_path_metrics
 index idx_mcp_prepared_plans_expiry on mcp_prepared_plans
 index idx_mcp_privileged_grants_client on mcp_privileged_grants
 index idx_mcp_task_continuations_expiry on mcp_task_continuations
+index idx_mesh_cloud_cleanups_status on mesh_cloud_cleanups
+index idx_mesh_link_probes_pair on mesh_link_probes
+index idx_mesh_operations_one_active_activate on mesh_operations
+index idx_mesh_operations_server on mesh_operations
+index idx_mesh_operations_status on mesh_operations
 index idx_mtu_detection_server on mtu_detection_results
 index idx_node_groups_system on node_groups
 index idx_node_groups_user_name on node_groups
@@ -79,11 +91,14 @@ index idx_node_incidents_status_time on node_incidents
 index idx_node_order_templates_enabled on node_order_templates
 index idx_node_presets_protocol_kind on node_presets
 index idx_node_publication_incident on node_publication_isolations
+index idx_node_publication_isolations_restore on node_publication_isolations
 index idx_node_publication_one_hidden on node_publication_isolations
 index idx_node_publication_one_hidden_path on node_publication_isolations
 index idx_node_sources_refresh on node_sources
 index idx_notification_broadcast_targets_due on notification_broadcast_targets
+index idx_notification_delivery_due on notification_deliveries
 index idx_notification_delivery_pending on notification_deliveries
+index idx_notification_delivery_status_created on notification_deliveries
 index idx_notification_targets_user on notification_channel_user_targets
 index idx_oauth_access_grant on oauth_access_tokens
 index idx_oauth_grants_live_authorization on oauth_grants
@@ -111,6 +126,7 @@ index idx_proxy_credentials_active_scope on proxy_credentials
 index idx_proxy_path_port_allocations_server on proxy_path_port_allocations
 index idx_proxy_path_steps_position on proxy_path_steps
 index idx_proxy_paths_template_family on proxy_paths
+index idx_rate_limits_updated_at on rate_limits
 index idx_remote_access_audit_server on remote_access_audit
 index idx_remote_access_audit_time on remote_access_audit
 index idx_revoked_user_sessions_expiry on revoked_user_sessions
@@ -120,9 +136,11 @@ index idx_routing_rules_rule_set on routing_rules
 index idx_routing_rules_stage_order on routing_rules
 index idx_routing_rules_sync_group on routing_rules
 index idx_routing_rules_target_path on routing_rules
+index idx_server_connectivity_events_effective on server_connectivity_events
 index idx_server_connectivity_events_kind_time on server_connectivity_events
 index idx_server_connectivity_events_server_kind_time on server_connectivity_events
 index idx_server_connectivity_events_server_time on server_connectivity_events
+index idx_server_mesh_members_network on server_mesh_members
 index idx_servers_agent_update_scan on servers
 index idx_sla_projection_time on sla_projection_buckets
 index idx_sla_projection_work on sla_projection_servers
@@ -141,6 +159,7 @@ index idx_subscription_pull_audits_source_time on subscription_pull_audits
 index idx_subscription_pull_audits_time on subscription_pull_audits
 index idx_subscription_pull_audits_user_time on subscription_pull_audits
 index idx_subscription_rate_buckets_updated on subscription_rate_buckets
+index idx_task_operations_kind on task_operations
 index idx_tasks_config_version on agent_tasks
 index idx_tasks_server_status_id on agent_tasks
 index idx_tasks_server_type_version on agent_tasks
@@ -149,7 +168,10 @@ index idx_telegram_action_tokens_expiry on telegram_action_tokens
 index idx_telegram_binding_codes_expiry on telegram_binding_codes
 index idx_telegram_bindings_user on telegram_bindings
 index idx_traffic_counter_streams_lookup on traffic_counter_streams
+index idx_traffic_counter_streams_user on traffic_counter_streams
 index idx_traffic_leases_server on traffic_leases
+index idx_traffic_leases_user_period on traffic_leases
+index idx_traffic_leases_valid_until on traffic_leases
 index idx_traffic_period_transitions_target on traffic_period_transitions
 index idx_traffic_periods_user on traffic_periods
 index idx_traffic_periods_user_started on traffic_periods
@@ -1125,6 +1147,20 @@ table inbounds
     created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
     ddns_record_id INTEGER notnull=0 default=- pk=0
+table interconnect_networks
+    id INTEGER notnull=0 default=- pk=1
+    name TEXT notnull=1 default=- pk=0
+    provider TEXT notnull=1 default='cloudflare_mesh' pk=0
+    account_id TEXT notnull=1 default=- pk=0
+    organization TEXT notnull=1 default=- pk=0
+    token_encrypted TEXT notnull=1 default='' pk=0
+    mesh_cidr TEXT notnull=1 default='100.96.0.0/12' pk=0
+    managed_scope_json TEXT notnull=1 default='{}' pk=0
+    status TEXT notnull=1 default='pending' pk=0
+    last_checked_at TEXT notnull=0 default=- pk=0
+    last_error TEXT notnull=1 default='' pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
 table latency_legacy_archive
     id INTEGER notnull=0 default=- pk=1
     server_id INTEGER notnull=1 default=- pk=0
@@ -1217,6 +1253,52 @@ table mcp_task_continuations
     state_json TEXT notnull=1 default='{}' pk=0
     created_at TEXT notnull=1 default=- pk=0
     expires_at TEXT notnull=1 default=- pk=0
+table mesh_cloud_cleanups
+    id INTEGER notnull=0 default=- pk=1
+    network_id INTEGER notnull=1 default=- pk=0
+    server_id INTEGER notnull=0 default=- pk=0
+    cf_node_id TEXT notnull=1 default=- pk=0
+    reason TEXT notnull=1 default='' pk=0
+    status TEXT notnull=1 default='pending' pk=0
+    attempts INTEGER notnull=1 default=0 pk=0
+    last_error TEXT notnull=1 default='' pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table mesh_link_probes
+    id INTEGER notnull=0 default=- pk=1
+    network_id INTEGER notnull=1 default=- pk=0
+    source_server_id INTEGER notnull=1 default=- pk=0
+    target_server_id INTEGER notnull=1 default=- pk=0
+    step_id INTEGER notnull=1 default=0 pk=0
+    target_mesh_ip TEXT notnull=1 default='' pk=0
+    target_port INTEGER notnull=1 default=0 pk=0
+    protocol TEXT notnull=1 default='' pk=0
+    status TEXT notnull=1 default='failed' pk=0
+    latency_ms INTEGER notnull=1 default=0 pk=0
+    exit_ip TEXT notnull=1 default='' pk=0
+    error TEXT notnull=1 default='' pk=0
+    checked_at TEXT notnull=1 default=- pk=0
+table mesh_operations
+    id TEXT notnull=0 default=- pk=1
+    kind TEXT notnull=1 default=- pk=0
+    network_id INTEGER notnull=1 default=0 pk=0
+    server_id INTEGER notnull=1 default=0 pk=0
+    target_server_id INTEGER notnull=1 default=0 pk=0
+    stage TEXT notnull=1 default='' pk=0
+    status TEXT notnull=1 default='pending' pk=0
+    cf_node_id TEXT notnull=1 default='' pk=0
+    agent_task_id INTEGER notnull=1 default=0 pk=0
+    steps_json TEXT notnull=1 default='[]' pk=0
+    attempt_count INTEGER notnull=1 default=1 pk=0
+    last_error TEXT notnull=1 default='' pk=0
+    failure_code TEXT notnull=1 default='' pk=0
+    failed_stage TEXT notnull=1 default='' pk=0
+    retryable INTEGER notnull=1 default=0 pk=0
+    cleanup_state TEXT notnull=1 default='' pk=0
+    created_by TEXT notnull=1 default='' pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+    completed_at TEXT notnull=0 default=- pk=0
 table mtu_detection_results
     id INTEGER notnull=0 default=- pk=1
     server_id INTEGER notnull=1 default=- pk=0
@@ -1984,6 +2066,34 @@ table server_latency_probe_settings
     resource_version TEXT notnull=1 default='' pk=0
     plan_version INTEGER notnull=1 default=0 pk=0
     plan_digest TEXT notnull=1 default='' pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table server_mesh_members
+    server_id INTEGER notnull=0 default=- pk=1
+    network_id INTEGER notnull=1 default=- pk=0
+    desired_state TEXT notnull=1 default='inactive' pk=0
+    activation_state TEXT notnull=1 default='inactive' pk=0
+    cf_node_id TEXT notnull=1 default='' pk=0
+    cf_node_name TEXT notnull=1 default='' pk=0
+    actual_identity TEXT notnull=1 default='' pk=0
+    mesh_ip TEXT notnull=1 default='' pk=0
+    mesh_ipv6 TEXT notnull=1 default='' pk=0
+    mesh_interface TEXT notnull=1 default='' pk=0
+    client_version TEXT notnull=1 default='' pk=0
+    config_generation INTEGER notnull=1 default=1 pk=0
+    connection_state TEXT notnull=1 default='unknown' pk=0
+    route_verified INTEGER notnull=1 default=0 pk=0
+    dns_verified INTEGER notnull=1 default=0 pk=0
+    distro_supported INTEGER notnull=1 default=1 pk=0
+    unsupported_reason TEXT notnull=1 default='' pk=0
+    conflict_reason TEXT notnull=1 default='' pk=0
+    pending_cloud_cleanup INTEGER notnull=1 default=0 pk=0
+    last_reported_at TEXT notnull=0 default=- pk=0
+    last_checked_at TEXT notnull=0 default=- pk=0
+    last_error TEXT notnull=1 default='' pk=0
+    failure_code TEXT notnull=1 default='' pk=0
+    failed_stage TEXT notnull=1 default='' pk=0
+    retryable INTEGER notnull=1 default=0 pk=0
+    created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
 table server_offline_notices
     server_id INTEGER notnull=0 default=- pk=1

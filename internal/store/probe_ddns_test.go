@@ -47,6 +47,9 @@ func TestProbeDDNSMigratesPreviousInbound(t *testing.T) {
 	if _, err = db.db.Exec(`drop trigger if exists config_rev_inbounds_update`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.db.Exec(`drop trigger if exists routing_rev_inbounds_update`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = db.db.Exec(`alter table inbounds drop column ddns_record_id`); err != nil {
 		t.Fatal(err)
 	}

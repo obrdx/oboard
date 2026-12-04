@@ -241,22 +241,33 @@ func (s *Server) readLatencyChart(ctx context.Context, p application.Principal, 
 	for _, task := range tasks {
 		names[task.ID] = task.Name
 	}
+	nameGrowth := 0
 	for i := range response.ProbeTargetStats {
 		if name, ok := names[response.ProbeTargetStats[i].TaskID]; ok {
+			if delta := len(name) - len(response.ProbeTargetStats[i].TaskName); delta > 0 {
+				nameGrowth += delta
+			}
 			response.ProbeTargetStats[i].TaskName = name
 		}
 	}
 	for i := range response.RegionalLatencyPoints {
 		if name, ok := names[response.RegionalLatencyPoints[i].TaskID]; ok {
+			if delta := len(name) - len(response.RegionalLatencyPoints[i].TaskName); delta > 0 {
+				nameGrowth += delta
+			}
 			response.RegionalLatencyPoints[i].TaskName = name
 		}
 	}
-	encoded, err := json.Marshal(response)
-	if err != nil {
-		return response, err
-	}
-	if len(encoded) > latencyResponseMaxBytes-4096 {
-		return response, errHistoryTooLarge
+	// Avoid re-marshaling the entire response on every cache hit unless the
+	// cached size plus upper-bound metadata/name delta could approach the cap.
+	if len(entry.value)+nameGrowth+512 > latencyResponseMaxBytes-4096 {
+		encoded, err := json.Marshal(response)
+		if err != nil {
+			return response, err
+		}
+		if len(encoded) > latencyResponseMaxBytes-4096 {
+			return response, errHistoryTooLarge
+		}
 	}
 	return response, nil
 }

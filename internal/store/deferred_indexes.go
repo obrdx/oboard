@@ -64,6 +64,51 @@ var deferredIndexes = []deferredIndex{
 		create:   `create index if not exists idx_connection_audit_source_window on connection_audit_reports(source_ip, ended_at desc, user_id)`,
 		replaces: "idx_connection_audit_source_time",
 	},
+	{
+		name:   "idx_latency_rollup_buckets_server_res_bucket",
+		table:  "latency_rollup_buckets",
+		create: `create index if not exists idx_latency_rollup_buckets_server_res_bucket on latency_rollup_buckets(server_id, resolution_seconds, bucket_start)`,
+	},
+	{
+		name:   "idx_connection_audit_hourly_dimensions_hour",
+		table:  "connection_audit_hourly_dimensions",
+		create: `create index if not exists idx_connection_audit_hourly_dimensions_hour on connection_audit_hourly_dimensions(utc_hour)`,
+	},
+	{
+		name:   "idx_connection_audit_hourly_dirty_hour",
+		table:  "connection_audit_hourly_dirty",
+		create: `create index if not exists idx_connection_audit_hourly_dirty_hour on connection_audit_hourly_dirty(utc_hour)`,
+	},
+	{
+		name:   "idx_agent_tasks_server_id_desc",
+		table:  "agent_tasks",
+		create: `create index if not exists idx_agent_tasks_server_id_desc on agent_tasks(server_id, id desc)`,
+	},
+	{
+		name:   "idx_agent_tasks_status_completed",
+		table:  "agent_tasks",
+		create: `create index if not exists idx_agent_tasks_status_completed on agent_tasks(status, completed_at) where completed_at is not null`,
+	},
+	{
+		name:   "idx_audit_logs_action_id",
+		table:  "audit_logs",
+		create: `create index if not exists idx_audit_logs_action_id on audit_logs(action, id desc)`,
+	},
+	{
+		name:   "idx_audit_logs_created_at",
+		table:  "audit_logs",
+		create: `create index if not exists idx_audit_logs_created_at on audit_logs(created_at)`,
+	},
+	{
+		name:   "idx_account_activity_v1_inbox_pending_order",
+		table:  "account_activity_v1_inbox",
+		create: `create index if not exists idx_account_activity_v1_inbox_pending_order on account_activity_v1_inbox(minute, server, stream, seq) where payload is not null`,
+	},
+	{
+		name:   "idx_traffic_leases_valid_until",
+		table:  "traffic_leases",
+		create: `create index if not exists idx_traffic_leases_valid_until on traffic_leases(valid_until) where valid_until is not null and valid_until<>''`,
+	},
 }
 
 // PendingDeferredIndexes names the deferred migrations that have not finished,

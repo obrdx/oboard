@@ -119,13 +119,13 @@ func (s *Server) markAgentConfigurationDrift(ctx context.Context, serverID int64
 }
 
 func (s *Server) configurationHeartbeatFields(ctx context.Context, serverID int64) map[string]any {
-	state, err := s.store.ConfigurationSyncState(ctx, serverID)
+	wantedRevision, state, lastConfigVersion, err := s.store.ConfigurationSyncHeartbeatSummary(ctx, serverID)
 	if err != nil {
 		return nil
 	}
 	return map[string]any{
-		"desired_config_revision":    state.WantedRevision,
-		"configuration_sync_state":   state.State,
-		"configuration_sync_version": state.LastConfigVersion,
+		"desired_config_revision":    wantedRevision,
+		"configuration_sync_state":   state,
+		"configuration_sync_version": lastConfigVersion,
 	}
 }

@@ -43,12 +43,16 @@ func (s *Server) usersEnvelopeFor(server model.Server, pkg core.RuntimeUserPacka
 	if err != nil {
 		return model.UsersEnvelope{}, err
 	}
+	return s.usersEnvelopeForJSON(server, pkg, string(usersJSON), messageType), nil
+}
+
+func (s *Server) usersEnvelopeForJSON(server model.Server, pkg core.RuntimeUserPackage, usersJSON string, messageType string) model.UsersEnvelope {
 	messageID := newUsersMessageID()
-	envelope := model.UsersEnvelope{Type: messageType, MessageID: messageID, ServerID: server.ID, UsersJSON: string(usersJSON)}
+	envelope := model.UsersEnvelope{Type: messageType, MessageID: messageID, ServerID: server.ID, UsersJSON: usersJSON}
 	envelope.Signature = security.SignUsersEnvelope(server.AgentTokenHash, security.UsersEnvelopeFields{
 		ServerID: server.ID, MessageID: messageID, Revision: pkg.UsersRevision, Digest: pkg.UsersDigest, UsersJSON: envelope.UsersJSON,
 	})
-	return envelope, nil
+	return envelope
 }
 
 func newUsersMessageID() string {
@@ -345,13 +349,19 @@ func (s *Server) syncServerRuntimeUsers(ctx context.Context, serverID int64, for
 		_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingAgentOffline, "", true)
 		return
 	}
-	parts := chunkRuntimeUserPackages(pkg)
+	parts, singleJSON := chunkRuntimeUserPackagesWithJSON(pkg)
 	var lastMessageID string
-	for _, part := range parts {
-		envelope, err := s.usersEnvelopeFor(*server, part, model.AgentControlUsersUpdate)
-		if err != nil {
-			_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingDeliveryFailed, err.Error(), true)
-			return
+	for index, part := range parts {
+		var envelope model.UsersEnvelope
+		if index == 0 && len(parts) == 1 && singleJSON != "" {
+			envelope = s.usersEnvelopeForJSON(*server, part, singleJSON, model.AgentControlUsersUpdate)
+		} else {
+			var err error
+			envelope, err = s.usersEnvelopeFor(*server, part, model.AgentControlUsersUpdate)
+			if err != nil {
+				_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingDeliveryFailed, err.Error(), true)
+				return
+			}
 		}
 		if !s.sendAgentControl(serverID, envelope) {
 			_ = s.store.MarkRuntimeUsersPending(ctx, serverID, store.RuntimeUsersPendingAgentOffline, "", true)
@@ -371,18 +381,24 @@ const (
 )
 
 func chunkRuntimeUserPackages(pkg core.RuntimeUserPackage) []core.RuntimeUserPackage {
+	parts, _ := chunkRuntimeUserPackagesWithJSON(pkg)
+	return parts
+}
+
+func chunkRuntimeUserPackagesWithJSON(pkg core.RuntimeUserPackage) ([]core.RuntimeUserPackage, string) {
 	// The encoded size does not depend on the chunk size, so it is measured once
-	// and reused. Re-encoding the whole package inside the halving loop below
-	// produced the same bytes up to seven times per delivery.
+	// and reused both for the sizing check and for signing the single-chunk fast path.
 	encodedSize := -1
-	if raw, err := json.Marshal(pkg.Request()); err == nil {
+	var raw []byte
+	if encoded, err := json.Marshal(pkg.Request()); err == nil {
+		raw = encoded
 		encodedSize = len(raw)
 	}
 	if len(pkg.Entries) <= runtimeUsersChunkEntryLimit && encodedSize >= 0 && encodedSize <= runtimeUsersChunkBytesLimit {
-		return []core.RuntimeUserPackage{pkg}
+		return []core.RuntimeUserPackage{pkg}, string(raw)
 	}
 	if len(pkg.Entries) == 0 {
-		return []core.RuntimeUserPackage{pkg}
+		return []core.RuntimeUserPackage{pkg}, string(raw)
 	}
 	size := runtimeUsersChunkEntryLimit
 	if size < 1 {
@@ -396,7 +412,7 @@ func chunkRuntimeUserPackages(pkg core.RuntimeUserPackage) []core.RuntimeUserPac
 	}
 	total := (len(pkg.Entries) + size - 1) / size
 	if total <= 1 {
-		return []core.RuntimeUserPackage{pkg}
+		return []core.RuntimeUserPackage{pkg}, string(raw)
 	}
 	out := make([]core.RuntimeUserPackage, 0, total)
 	for index := 0; index < total; index++ {
@@ -412,7 +428,7 @@ func chunkRuntimeUserPackages(pkg core.RuntimeUserPackage) []core.RuntimeUserPac
 		part.Chunk = &model.UsersInstallChunk{Index: index, Total: total, SHA256: sum}
 		out = append(out, part)
 	}
-	return out
+	return out, ""
 }
 
 func sha256SumHex(payload []byte) string {

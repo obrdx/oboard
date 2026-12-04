@@ -215,6 +215,9 @@ func (s *Server) deliverPendingTelegramBroadcasts(ctx context.Context) {
 		s.logPeriodicError("pending-telegram-broadcasts", "list pending Telegram broadcasts: %v", err)
 		return
 	}
+	if len(targets) == 0 {
+		return
+	}
 	bot, botErr := s.globalTelegramBot(ctx)
 	for _, target := range targets {
 		channel, err := s.store.GetNotificationChannel(ctx, target.Channel.ID)

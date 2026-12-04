@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"strconv"
@@ -338,6 +339,11 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 	if _, err := s.db.ExecContext(ctx, `pragma optimize`); err != nil {
 		return result, fmt.Errorf("optimize SQLite database: %w", err)
 	}
+	if s.HistoryAvailable() {
+		if _, err := s.history.ExecContext(ctx, `pragma optimize`); err != nil {
+			logHistoryMaintenanceError("optimize SQLite history database", err)
+		}
+	}
 	// Return a bounded slice of the pages the deletes above freed to the
 	// filesystem. This is a no-op when the database is not in incremental
 	// auto-vacuum mode, and bounded so one maintenance pass cannot hold the
@@ -380,14 +386,39 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 
 func (s *Store) shrinkSQLiteMemory(ctx context.Context) {
 	_, _ = s.db.ExecContext(ctx, `pragma shrink_memory`)
-	if s.db.reader != nil {
-		_, _ = s.db.reader.ExecContext(ctx, `pragma shrink_memory`)
-	}
+	shrinkSQLitePool(ctx, s.db.reader)
 	if s.history != nil {
 		_, _ = s.history.ExecContext(ctx, `pragma shrink_memory`)
-		if s.history.reader != nil {
-			_, _ = s.history.reader.ExecContext(ctx, `pragma shrink_memory`)
+		shrinkSQLitePool(ctx, s.history.reader)
+	}
+}
+
+// shrinkSQLitePool borrows up to the currently idle reader connections at once
+// so PRAGMA shrink_memory reaches every pooled connection rather than just the
+// first idle slot.
+func shrinkSQLitePool(ctx context.Context, pool *sql.DB) {
+	if pool == nil {
+		return
+	}
+	idle := pool.Stats().Idle
+	if idle <= 0 {
+		_, _ = pool.ExecContext(ctx, `pragma shrink_memory`)
+		return
+	}
+	if idle > 16 {
+		idle = 16
+	}
+	conns := make([]*sql.Conn, 0, idle)
+	for i := 0; i < idle; i++ {
+		conn, err := pool.Conn(ctx)
+		if err != nil {
+			break
 		}
+		_, _ = conn.ExecContext(ctx, `pragma shrink_memory`)
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		_ = conn.Close()
 	}
 }
 
@@ -398,6 +429,11 @@ func (s *Store) CheckpointWAL(ctx context.Context) (MaintenanceResult, error) {
 	result := MaintenanceResult{}
 	if err := s.recordWALCheckpoint(ctx, &result); err != nil {
 		return result, err
+	}
+	if s.history != nil {
+		if err := s.recordHistoryWALCheckpoint(ctx, &result); err != nil {
+			s.recordHistoryError(err)
+		}
 	}
 	return result, nil
 }
@@ -610,7 +646,12 @@ func (s *Store) deleteMaintenanceBatchesWithProjection(ctx context.Context, quer
 			return deleted, false, nil
 		}
 		if (batch+1)%maintenanceCheckpointEveryBatches == 0 {
-			if _, err := s.CheckpointWAL(ctx); err != nil {
+			if db == s.history {
+				var checkpointResult MaintenanceResult
+				if err := s.recordHistoryWALCheckpoint(ctx, &checkpointResult); err != nil {
+					return deleted, true, err
+				}
+			} else if _, err := s.CheckpointWAL(ctx); err != nil {
 				return deleted, true, err
 			}
 		}

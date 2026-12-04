@@ -23,10 +23,11 @@ type planMembershipRulesRequest struct {
 }
 
 func (s *Server) assignableNodeCatalog(ctx context.Context) ([]core.AssignableNode, error) {
-	config, err := s.store.FullRoutingConfigData(ctx)
+	routing, err := s.routingSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	config := routing.data
 	metadata, err := s.store.ListNodeMetadata(ctx)
 	if err != nil {
 		return nil, err

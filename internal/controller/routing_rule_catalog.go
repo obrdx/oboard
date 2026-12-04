@@ -42,8 +42,10 @@ type routingRuleCatalogItem struct {
 
 var blackmatrixCatalogCache struct {
 	sync.Mutex
-	at    time.Time
-	items []routingRuleCatalogItem
+	at       time.Time
+	items    []routingRuleCatalogItem
+	inflight chan struct{}
+	lastErr  error
 }
 
 func (s *Server) routingRuleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -61,31 +63,65 @@ func (s *Server) routingRuleCatalog(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, http.StatusBadGateway)
 		return
 	}
+	var out []routingRuleCatalogItem
 	if query != "" {
 		needle := strings.ToLower(query)
-		filtered := items[:0]
+		out = make([]routingRuleCatalogItem, 0, 100)
 		for _, item := range items {
 			if strings.Contains(strings.ToLower(item.Name+" "+item.Path+" "+item.Category), needle) {
-				filtered = append(filtered, item)
+				out = append(out, item)
+				if len(out) == 100 {
+					break
+				}
 			}
 		}
-		items = filtered
+	} else if len(items) > 100 {
+		out = items[:100]
+	} else {
+		out = items
 	}
-	if len(items) > 100 {
-		items = items[:100]
-	}
-	write(w, http.StatusOK, map[string]any{"items": items, "source": "blackmatrix7/ios_rule_script"})
+	write(w, http.StatusOK, map[string]any{"items": out, "source": "blackmatrix7/ios_rule_script"})
 }
 
 func (s *Server) blackmatrixRuleCatalog(ctx context.Context) ([]routingRuleCatalogItem, error) {
-	blackmatrixCatalogCache.Lock()
-	if time.Since(blackmatrixCatalogCache.at) < blackmatrixCatalogTTL && blackmatrixCatalogCache.items != nil {
-		items := append([]routingRuleCatalogItem(nil), blackmatrixCatalogCache.items...)
+	for {
+		blackmatrixCatalogCache.Lock()
+		if time.Since(blackmatrixCatalogCache.at) < blackmatrixCatalogTTL && blackmatrixCatalogCache.items != nil {
+			items := blackmatrixCatalogCache.items
+			blackmatrixCatalogCache.Unlock()
+			return items, nil
+		}
+		if wait := blackmatrixCatalogCache.inflight; wait != nil {
+			blackmatrixCatalogCache.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		blackmatrixCatalogCache.inflight = done
 		blackmatrixCatalogCache.Unlock()
-		return items, nil
-	}
-	blackmatrixCatalogCache.Unlock()
 
+		items, err := fetchBlackmatrixRuleCatalog(ctx)
+
+		blackmatrixCatalogCache.Lock()
+		if err == nil {
+			blackmatrixCatalogCache.at = time.Now()
+			blackmatrixCatalogCache.items = items
+			blackmatrixCatalogCache.lastErr = nil
+		} else {
+			blackmatrixCatalogCache.lastErr = err
+		}
+		blackmatrixCatalogCache.inflight = nil
+		close(done)
+		blackmatrixCatalogCache.Unlock()
+		return items, err
+	}
+}
+
+func fetchBlackmatrixRuleCatalog(ctx context.Context) ([]routingRuleCatalogItem, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, blackmatrixRuleCatalogAPI, nil)
 	if err != nil {
 		return nil, err
@@ -128,9 +164,5 @@ func (s *Server) blackmatrixRuleCatalog(ctx context.Context) ([]routingRuleCatal
 		})
 	}
 	sort.Slice(items, func(i, j int) bool { return strings.ToLower(items[i].Path) < strings.ToLower(items[j].Path) })
-	blackmatrixCatalogCache.Lock()
-	blackmatrixCatalogCache.at = time.Now()
-	blackmatrixCatalogCache.items = append([]routingRuleCatalogItem(nil), items...)
-	blackmatrixCatalogCache.Unlock()
 	return items, nil
 }

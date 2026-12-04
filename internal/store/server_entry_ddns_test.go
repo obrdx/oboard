@@ -24,6 +24,7 @@ func TestServerEntryDDNSPreviousSchemaAndDeleteGuard(t *testing.T) {
 	// reference it.
 	for _, statement := range []string{
 		`drop trigger if exists config_rev_servers_update`,
+		`drop trigger if exists routing_rev_servers_update`,
 		`alter table servers drop column entry_ddns_record_id`,
 	} {
 		if _, err = db.db.Exec(statement); err != nil {

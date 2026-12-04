@@ -369,7 +369,7 @@ func (s *Store) QueryLatencySummaryChart(ctx context.Context, serverID int64, fr
 			}
 			summaryArgs := []any{serverID, span.resolution, span.from, span.to, latencyRollupSchemaVersion}
 			summaryArgs = append(summaryArgs, filterArgs...)
-			rows, err := conn.QueryContext(ctx, `select server_id,series_key,measurement_revision,revision_basis,kind,task_id,probe_id,mode,task_name,province,carrier,bucket_start,latency_sum,latency_value_count,latency_min,latency_max,latency_min_at,latency_max_at,curve_sum,curve_value_count,curve_min,curve_max,curve_min_at,curve_max_at,attempt_count,success_count,report_count,available_report_count,first_sample_at,last_sample_at from latency_rollup_buckets indexed by sqlite_autoindex_latency_rollup_buckets_1 where server_id=? and resolution_seconds=? and bucket_start>=? and bucket_start<? and summary_schema_version=?`+filter+` order by bucket_start limit 12001`, summaryArgs...)
+			rows, err := conn.QueryContext(ctx, `select server_id,series_key,measurement_revision,revision_basis,kind,task_id,probe_id,mode,task_name,province,carrier,bucket_start,latency_sum,latency_value_count,latency_min,latency_max,latency_min_at,latency_max_at,curve_sum,curve_value_count,curve_min,curve_max,curve_min_at,curve_max_at,attempt_count,success_count,report_count,available_report_count,first_sample_at,last_sample_at from latency_rollup_buckets where server_id=? and resolution_seconds=? and bucket_start>=? and bucket_start<? and summary_schema_version=?`+filter+` order by bucket_start limit 12001`, summaryArgs...)
 			if err != nil {
 				return empty, coverage, err
 			}

@@ -165,13 +165,16 @@ func (s *Server) checkServerExpiry(ctx context.Context) {
 }
 
 func (s *Server) checkServerExpiryAt(ctx context.Context, now time.Time) {
-	settings, err := s.store.ListSettings(ctx)
+	doneTick := s.trackWorkerTick("server_expiry")
+	defer doneTick()
+	settings := s.runtimeSettings(ctx)
+	servers, err := s.store.ListServers(ctx)
 	if err != nil {
-		log.Printf("list settings for server expiry: %v", err)
+		log.Printf("list servers for server expiry: %v", err)
 		return
 	}
-	s.runServerAutoRenewals(ctx, settings, now)
-	s.scheduleServerExpiryNotifications(ctx, settings, now)
+	s.runServerAutoRenewalsWithServers(ctx, settings, servers, now)
+	s.scheduleServerExpiryNotificationsWithServers(ctx, settings, servers, now)
 }
 
 func (s *Server) runServerAutoRenewals(ctx context.Context, settings map[string]string, now time.Time) {
@@ -180,9 +183,14 @@ func (s *Server) runServerAutoRenewals(ctx context.Context, settings map[string]
 		log.Printf("list servers for auto renewal: %v", err)
 		return
 	}
+	s.runServerAutoRenewalsWithServers(ctx, settings, servers, now)
+}
+
+func (s *Server) runServerAutoRenewalsWithServers(ctx context.Context, settings map[string]string, servers []model.Server, now time.Time) {
 	loc := trafficLocation(settings)
 	today := startOfDay(now.In(loc))
-	for _, server := range servers {
+	for i := range servers {
+		server := &servers[i]
 		if !server.AutoRenewEnabled || server.ExpiresAt == nil {
 			continue
 		}
@@ -199,6 +207,9 @@ func (s *Server) runServerAutoRenewals(ctx context.Context, settings map[string]
 			log.Printf("auto renew server %d: %v", server.ID, err)
 			continue
 		}
+		renewedAt := now
+		server.ExpiresAt = &next
+		server.LastAutoRenewedAt = &renewedAt
 		_ = s.store.AddAudit(ctx, model.AuditLog{
 			Action: "renew",
 			Target: "server",
@@ -219,11 +230,23 @@ func (s *Server) runServerAutoRenewals(ctx context.Context, settings map[string]
 }
 
 func (s *Server) scheduleServerExpiryNotifications(ctx context.Context, settings map[string]string, now time.Time) {
+	leadDays, notifyTime := expiryNotifySettings(settings)
+	if len(leadDays) != 2 {
+		return
+	}
+	loc := trafficLocation(settings)
+	if now.In(loc).Format("15:04") < notifyTime {
+		return
+	}
 	servers, err := s.store.ListServers(ctx)
 	if err != nil {
 		log.Printf("list servers for expiry notifications: %v", err)
 		return
 	}
+	s.scheduleServerExpiryNotificationsWithServers(ctx, settings, servers, now)
+}
+
+func (s *Server) scheduleServerExpiryNotificationsWithServers(ctx context.Context, settings map[string]string, servers []model.Server, now time.Time) {
 	leadDays, notifyTime := expiryNotifySettings(settings)
 	if len(leadDays) != 2 {
 		return

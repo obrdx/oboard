@@ -22,7 +22,7 @@ const (
 )
 
 func (c *MessageConn) ReadMessage() (int, []byte, error) {
-	f, err := readFrameLimited(c.Session.conn, InteractiveMaxMessage*2)
+	f, err := readFrameLimited(c.Session.reader(), InteractiveMaxMessage*2)
 	if err != nil {
 		return 0, nil, err
 	}

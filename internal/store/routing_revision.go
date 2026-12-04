@@ -100,11 +100,22 @@ const userDevicesUpdateWhen = `old.status<>new.status or old.proxy_access_state<
 
 func routingRevisionTriggerStatements() []string {
 	out := []string{fmt.Sprintf(`insert or ignore into %s(id,revision) values(1,0)`, routingCacheRevisionTable)}
+	routingUpdateWhen := map[string]string{
+		"servers": `coalesce(old.agent_id,'')<>coalesce(new.agent_id,'') or old.name<>new.name or old.status<>new.status or old.chain_secret<>new.chain_secret or coalesce(old.entry_address,'')<>coalesce(new.entry_address,'') or coalesce(old.public_ipv4,'')<>coalesce(new.public_ipv4,'') or coalesce(old.public_ipv6,'')<>coalesce(new.public_ipv6,'') or coalesce(old.interface_ipv6,'')<>coalesce(new.interface_ipv6,'') or coalesce(old.detected_region_code,'')<>coalesce(new.detected_region_code,'') or old.region_code<>new.region_code or old.region_mode<>new.region_mode or old.entry_ip_mode<>new.entry_ip_mode or coalesce(old.entry_ddns_record_id,0)<>coalesce(new.entry_ddns_record_id,0) or coalesce(old.listen_ip,'')<>coalesce(new.listen_ip,'') or old.listen_mode<>new.listen_mode or old.ip_stack<>new.ip_stack or old.udp_inbound_mode<>new.udp_inbound_mode or old.mtu_mode<>new.mtu_mode or old.mtu_value<>new.mtu_value or old.mtu_probe_host<>new.mtu_probe_host or old.mtu_probe_port<>new.mtu_probe_port or old.mtu_overhead_bytes<>new.mtu_overhead_bytes or old.port_range_start<>new.port_range_start or old.port_range_end<>new.port_range_end or old.internal_port_range_start<>new.internal_port_range_start or old.internal_port_range_end<>new.internal_port_range_end or old.port_policy_revision<>new.port_policy_revision or old.connection_audit_enabled<>new.connection_audit_enabled or coalesce(old.kernel_capabilities_json,'')<>coalesce(new.kernel_capabilities_json,'') or coalesce(old.sing_box_version,'')<>coalesce(new.sing_box_version,'') or old.tcp_fastopen_state<>new.tcp_fastopen_state or coalesce(old.tcp_fastopen_value,'')<>coalesce(new.tcp_fastopen_value,'')`,
+		"inbounds": `old.server_id<>new.server_id or old.name<>new.name or old.protocol<>new.protocol or old.listen_ip<>new.listen_ip or old.port<>new.port or coalesce(old.advertise_port,0)<>coalesce(new.advertise_port,0) or old.entry_ip_mode<>new.entry_ip_mode or old.external_ip<>new.external_ip or old.dns_sync_enabled<>new.dns_sync_enabled or coalesce(old.dns_credential_id,0)<>coalesce(new.dns_credential_id,0) or old.dns_domain<>new.dns_domain or old.dns_proxy_enabled<>new.dns_proxy_enabled or old.dns_record_types<>new.dns_record_types or coalesce(old.ddns_record_id,0)<>coalesce(new.ddns_record_id,0) or old.tls<>new.tls or old.config_json<>new.config_json or old.enabled<>new.enabled`,
+		"routing_rule_sets":   `old.name<>new.name or old.url<>new.url or old.format<>new.format or old.mihomo_behavior<>new.mihomo_behavior or old.revision<>new.revision or old.status<>new.status`,
+		"server_dns_policies": `coalesce(old.encrypted_list_id,0)<>coalesce(new.encrypted_list_id,0) or old.bootstrap_list_id<>new.bootstrap_list_id or old.revision<>new.revision or old.strategy<>new.strategy or old.auto_test<>new.auto_test or old.test_interval_seconds<>new.test_interval_seconds or old.encrypted_selection_revision<>new.encrypted_selection_revision or old.bootstrap_selection_revision<>new.bootstrap_selection_revision`,
+		"warp_profiles":       `old.server_id<>new.server_id or old.name<>new.name or old.config_json<>new.config_json or old.mtu<>new.mtu or old.dns_strategy<>new.dns_strategy or old.enabled<>new.enabled`,
+	}
 	for _, table := range routingRevisionTables {
 		for _, event := range []string{"insert", "update", "delete"} {
+			when := ""
+			if event == "update" && routingUpdateWhen[table] != "" {
+				when = " when " + routingUpdateWhen[table]
+			}
 			out = append(out,
 				fmt.Sprintf(`drop trigger if exists routing_rev_%s_%s`, table, event),
-				fmt.Sprintf(`create trigger routing_rev_%s_%s after %s on %s begin update %s set revision=revision+1 where id=1; end`, table, event, event, table, routingCacheRevisionTable),
+				fmt.Sprintf(`create trigger routing_rev_%s_%s after %s on %s%s begin update %s set revision=revision+1 where id=1; end`, table, event, event, table, when, routingCacheRevisionTable),
 			)
 		}
 	}
@@ -331,6 +342,7 @@ func (s *Store) BumpTrafficPolicyRevision(ctx context.Context) (uint64, error) {
 	if _, err := s.db.ExecContext(ctx, `update traffic_policy_revision set revision=revision+1 where id=1`); err != nil {
 		return 0, err
 	}
+	s.trafficPolicyStructuralRevision.Add(1)
 	return s.TrafficPolicyRevision(ctx)
 }
 

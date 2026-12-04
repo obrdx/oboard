@@ -239,17 +239,22 @@ func parseLogOutput(value string) (string, error) {
 	}
 }
 
+type redactedWriterFunc func([]byte) (int, error)
+
+func (f redactedWriterFunc) Write(p []byte) (int, error) { return f(p) }
+
 func controllerLogWriter(mode string, stdout, file io.Writer) io.Writer {
-	// The managed file sink redacts on write; wrap stdout so journald and
-	// container logs never become the unredacted copy.
-	stdout = oboardlog.NewRedactingWriter(stdout)
 	switch mode {
 	case "stdout":
-		return stdout
+		return oboardlog.NewRedactingWriter(stdout)
 	case "file":
 		return file
 	default:
-		return io.MultiWriter(stdout, file)
+		if manager, ok := file.(*oboardlog.Manager); ok {
+			// Redact once before fanning out to stdout and the managed file sink.
+			return oboardlog.NewRedactingWriter(io.MultiWriter(stdout, redactedWriterFunc(manager.WriteRedacted)))
+		}
+		return io.MultiWriter(oboardlog.NewRedactingWriter(stdout), file)
 	}
 }
 

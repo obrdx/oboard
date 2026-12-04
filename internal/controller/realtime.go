@@ -71,15 +71,16 @@ type realtimeServerSnapshot struct {
 }
 
 type realtimeBroker struct {
-	mu                sync.Mutex
-	clients           map[*realtimeClient]struct{}
-	resourceSequences map[string]uint64
-	sequence          atomic.Uint64
-	telemetrySequence atomic.Uint64
-	serverPatches     map[int64]map[string]any
-	patchTimer        *time.Timer
-	closed            bool
-	counters          realtimeCounters
+	mu                  sync.Mutex
+	clients             map[*realtimeClient]struct{}
+	liveOperatorClients atomic.Int64
+	resourceSequences   map[string]uint64
+	sequence            atomic.Uint64
+	telemetrySequence   atomic.Uint64
+	serverPatches       map[int64]map[string]any
+	patchTimer          *time.Timer
+	closed              bool
+	counters            realtimeCounters
 }
 
 // realtimeCounters are process-local metrics used to assert that realtime
@@ -142,11 +143,18 @@ func (b *realtimeBroker) subscribeMode(role model.Role, mode realtimeClientMode)
 	}
 	b.clients[client] = struct{}{}
 	b.counters.clients.Add(1)
+	if mode == realtimeClientLive && roleAllows(role, model.RoleOperator) {
+		b.liveOperatorClients.Add(1)
+	}
 	return client, b.sequence.Load(), true
 }
 
+func (b *realtimeBroker) hasLiveOperators() bool {
+	return b != nil && b.liveOperatorClients.Load() > 0
+}
+
 func (b *realtimeBroker) publishServerPatch(patch realtimeServerPatch) {
-	if patch.ServerID <= 0 || len(patch.Fields) == 0 {
+	if patch.ServerID <= 0 || len(patch.Fields) == 0 || !b.hasLiveOperators() {
 		return
 	}
 	b.mu.Lock()
@@ -217,6 +225,9 @@ func (b *realtimeBroker) unsubscribe(client *realtimeClient) {
 	delete(b.clients, client)
 	if present {
 		b.counters.clients.Add(-1)
+		if client.mode == realtimeClientLive && roleAllows(client.role, model.RoleOperator) {
+			b.liveOperatorClients.Add(-1)
+		}
 	}
 	b.mu.Unlock()
 	client.close()
@@ -237,6 +248,9 @@ func (b *realtimeBroker) publish(resources ...string) {
 		b.resourceSequences[resource] = sequence
 	}
 	for client := range b.clients {
+		if client.mode == realtimeClientLive {
+			continue
+		}
 		client.enqueue(sequence, resources)
 	}
 }
@@ -407,7 +421,7 @@ func (s *Server) publishRealtime(resources ...string) {
 }
 
 func (s *Server) publishServerPatch(result store.HealthApplyResult) {
-	if s.realtime == nil {
+	if !s.realtime.hasLiveOperators() {
 		return
 	}
 	patch := healthRealtimePatch(result)
@@ -620,18 +634,20 @@ func (s *Server) realtimeReadyMessage(ctx context.Context, role model.Role) (rea
 		ready.Sequence = s.realtime.telemetrySequence.Load()
 		return ready, nil
 	}
-	for {
+	for attempt := 0; attempt < 3; attempt++ {
 		sequence := s.realtime.telemetrySequence.Load()
 		snapshots, err := s.realtimeServerSnapshots(ctx)
 		if err != nil {
 			return realtimeMessage{}, err
 		}
-		if sequence == s.realtime.telemetrySequence.Load() {
-			ready.Sequence = sequence
+		after := s.realtime.telemetrySequence.Load()
+		if sequence == after || attempt == 2 {
+			ready.Sequence = after
 			ready.ServerSnapshots = snapshots
 			return ready, nil
 		}
 	}
+	return ready, nil
 }
 
 func (s *Server) realtimeServerSnapshots(ctx context.Context) ([]realtimeServerSnapshot, error) {
@@ -853,8 +869,10 @@ func realtimeResourcesForRequest(path string) []string {
 		return []string{"tasks", "deployments"}
 	case "traffic-reports":
 		return []string{"traffic", "user_overview"}
-	case "connection-reports":
+	case "connection-reports", "account-activity":
 		return []string{"audit", "user_overview"}
+	case "certificate-issues", "assets":
+		return nil
 	case "dns-benchmarks", "dns-lists":
 		return []string{"dns", "servers", "tasks", "probes"}
 	case "mtu-detections":

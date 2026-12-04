@@ -63,8 +63,6 @@ func (c *Client) SetToken(token string) {
 // appends NextTrace geography for them. It never touches hops the Agent
 // already attributed, and returns the first query error.
 func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if len(trace.Hops) > model.TraceMaxHops {
 		return errors.New("路由跳数超出限制")
 	}
@@ -72,6 +70,8 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 	seen := map[string]bool{}
 	found := map[string]model.NetworkTraceGeography{}
 	now := time.Now()
+
+	c.mu.Lock()
 	for _, hop := range trace.Hops {
 		have := map[string]bool{}
 		for _, geo := range hop.Geography {
@@ -92,21 +92,26 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 		}
 	}
 	if len(pending) > model.TraceMaxHops*model.TraceMaxQueriesPerHop {
+		c.mu.Unlock()
 		return errors.New("路由地址数量超出限制")
 	}
+	inCooldown := now.Before(c.cooldown)
+	v4Token := c.v4Token
+	v3Token := c.token
+	v3Expires := c.tokenExpires
+	c.mu.Unlock()
+
 	var err error
+	var newToken string
+	var newExpires time.Time
+	var clearToken bool
 	if len(pending) > 0 {
-		if now.Before(c.cooldown) {
+		if inCooldown {
 			err = errors.New("NextTrace API 冷却中")
 		} else {
 			lookupCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err = c.lookup(lookupCtx, pending, found)
+			newToken, newExpires, clearToken, err = c.lookupOffLock(lookupCtx, pending, found, v4Token, v3Token, v3Expires)
 			cancel()
-			if err != nil {
-				if until := time.Now().Add(time.Minute); c.cooldown.Before(until) {
-					c.cooldown = until
-				}
-			}
 		}
 	}
 	for i := range trace.Hops {
@@ -117,49 +122,66 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 			}
 		}
 	}
-	if len(c.cache)+len(pending) > 4096 {
-		c.cache = map[string]entry{}
-	}
-	for _, address := range pending {
-		if geo, ok := found[address]; ok {
-			c.cache[address] = entry{geo: geo, expires: now.Add(24 * time.Hour)}
+	if len(pending) > 0 {
+		c.mu.Lock()
+		if clearToken && c.token == v3Token {
+			c.token = ""
+		} else if newToken != "" {
+			c.token = newToken
+			c.tokenExpires = newExpires
 		}
+		if err != nil && !inCooldown {
+			if until := time.Now().Add(time.Minute); c.cooldown.Before(until) {
+				c.cooldown = until
+			}
+		}
+		if len(c.cache)+len(pending) > 4096 {
+			c.cache = map[string]entry{}
+		}
+		for _, address := range pending {
+			if geo, ok := found[address]; ok {
+				c.cache[address] = entry{geo: geo, expires: now.Add(24 * time.Hour)}
+			}
+		}
+		c.mu.Unlock()
 	}
 	return err
 }
 
-func (c *Client) lookup(ctx context.Context, addresses []string, found map[string]model.NetworkTraceGeography) error {
-	if c.v4Token != "" {
+func (c *Client) lookupOffLock(ctx context.Context, addresses []string, found map[string]model.NetworkTraceGeography, v4Token, token string, tokenExpires time.Time) (string, time.Time, bool, error) {
+	if v4Token != "" {
 		for _, ip := range addresses {
 			var raw json.RawMessage
-			if err := c.request(ctx, http.MethodGet, "/v4/ipGeo?ip="+url.QueryEscape(ip), nil, &raw, true); err != nil {
-				return err
+			if err := c.requestWithToken(ctx, http.MethodGet, "/v4/ipGeo?ip="+url.QueryEscape(ip), nil, &raw, v4Token); err != nil {
+				return "", time.Time{}, false, err
 			}
 			geo, err := decodeGeography(raw, ip)
 			if err != nil {
-				return err
+				return "", time.Time{}, false, err
 			}
 			found[ip] = geo
 		}
-		return nil
+		return "", time.Time{}, false, nil
 	}
-	if c.token == "" || time.Now().After(c.tokenExpires) {
+	var updatedToken string
+	var updatedExpires time.Time
+	if token == "" || time.Now().After(tokenExpires) {
 		tokenCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		token, err := c.getToken(tokenCtx)
+		fresh, err := c.getToken(tokenCtx)
 		cancel()
 		if err != nil {
-			return err
+			return "", time.Time{}, false, err
 		}
-		c.token = token
-		c.tokenExpires = time.Now().Add(5 * time.Minute)
+		token = fresh
+		updatedToken = fresh
+		updatedExpires = time.Now().Add(5 * time.Minute)
 	}
-	conn, resp, err := c.dialer.DialContext(ctx, c.wsEndpoint, http.Header{"User-Agent": []string{userAgent}, "Authorization": []string{"Bearer " + c.token}})
+	conn, resp, err := c.dialer.DialContext(ctx, c.wsEndpoint, http.Header{"User-Agent": []string{userAgent}, "Authorization": []string{"Bearer " + token}})
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
-		c.token = ""
-		return errors.New("NextTrace API 连接失败")
+		return "", time.Time{}, true, errors.New("NextTrace API 连接失败")
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -171,35 +193,45 @@ func (c *Client) lookup(ctx context.Context, addresses []string, found map[strin
 			deadline = end
 		}
 		if err = conn.SetWriteDeadline(deadline); err != nil {
-			return errors.New("NextTrace API 写入失败")
+			return updatedToken, updatedExpires, false, errors.New("NextTrace API 写入失败")
 		}
 		if err = conn.WriteMessage(websocket.TextMessage, []byte(ip)); err != nil {
-			return errors.New("NextTrace API 查询失败")
+			return updatedToken, updatedExpires, false, errors.New("NextTrace API 查询失败")
 		}
 		if err = conn.SetReadDeadline(deadline); err != nil {
-			return errors.New("NextTrace API 读取失败")
+			return updatedToken, updatedExpires, false, errors.New("NextTrace API 读取失败")
 		}
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			return errors.New("NextTrace API 响应超时或连接中断")
+			return updatedToken, updatedExpires, false, errors.New("NextTrace API 响应超时或连接中断")
 		}
 		geo, err := decodeGeography(raw, ip)
 		if err != nil {
-			return err
+			return updatedToken, updatedExpires, false, err
 		}
 		found[ip] = geo
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return errors.New("NextTrace API 查询超时")
+			return updatedToken, updatedExpires, false, errors.New("NextTrace API 查询超时")
 		case <-timer.C:
 		}
 	}
-	return nil
+	return updatedToken, updatedExpires, false, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body []byte, out any, v4 bool) error {
+	token := ""
+	if v4 {
+		c.mu.Lock()
+		token = c.v4Token
+		c.mu.Unlock()
+	}
+	return c.requestWithToken(ctx, method, path, body, out, token)
+}
+
+func (c *Client) requestWithToken(ctx context.Context, method, path string, body []byte, out any, v4Token string) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("NextTrace API 请求无效")
@@ -209,8 +241,8 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if v4 {
-		req.Header.Set("X-NextTrace-Token", c.v4Token)
+	if v4Token != "" {
+		req.Header.Set("X-NextTrace-Token", v4Token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -146,6 +146,15 @@ func (s *Store) scanSLAProjectionEvents(ctx context.Context, at time.Time, limit
 	if closeErr != nil {
 		return 0, closeErr
 	}
+	if count == 0 {
+		var hasNewServer int
+		if err := s.db.QueryRowContext(ctx, `select exists(select 1 from servers where id>? limit 1)`, state.enrolled).Scan(&hasNewServer); err != nil {
+			return 0, err
+		}
+		if hasNewServer == 0 {
+			return 0, nil
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -232,8 +241,16 @@ func (s *Store) RunSLAProjectionBatch(ctx context.Context, at time.Time, limit i
 	if count >= limit {
 		return result, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `update sla_projection_servers set seed_json='',dirty_from=coverage_from,repair_next=coverage_from,dirty_until=frontier,phase='correcting',details_version=1,revision=revision+1 where server_id in (select server_id from sla_projection_servers where details_version=0 limit 1)`); err != nil {
-		return result, err
+	if !s.slaDetailsMigrated.Load() {
+		var pendingDetails int
+		if err := s.db.QueryRowContext(ctx, `select exists(select 1 from sla_projection_servers where details_version=0 limit 1)`).Scan(&pendingDetails); err != nil {
+			return result, err
+		}
+		if pendingDetails == 0 {
+			s.slaDetailsMigrated.Store(true)
+		} else if _, err := s.db.ExecContext(ctx, `update sla_projection_servers set seed_json='',dirty_from=coverage_from,repair_next=coverage_from,dirty_until=frontier,phase='correcting',details_version=1,revision=revision+1 where server_id in (select server_id from sla_projection_servers where details_version=0 limit 1)`); err != nil {
+			return result, err
+		}
 	}
 	for jobs := 0; jobs < 16 && result.Events < limit; jobs++ {
 		work, err := s.prepareSLAProjectionWork(ctx, at, limit-result.Events)

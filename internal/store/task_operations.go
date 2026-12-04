@@ -23,6 +23,7 @@ create table if not exists task_operations (
  actor_principal text not null, actor_user_id integer, created_at text not null
 );
 create index if not exists task_operations_created on task_operations(created_at,id);
+create index if not exists idx_task_operations_kind on task_operations(kind);
 create table if not exists task_operation_targets (
  operation_id text not null references task_operations(id) on delete cascade,
  target_type text not null, target_id text not null, state text not null, cause_code text not null default '',
@@ -44,16 +45,16 @@ drop trigger if exists task_operations_task_delete;
 create trigger if not exists task_operations_task_update after update of status,result_json on agent_tasks begin
  update task_operation_links set state=case
  when new.status='succeeded' and json_extract(case when json_valid(new.result_json) then new.result_json else '{}' end,'$.superseded')=1 then 'superseded'
- else new.status end where task_id=new.id and operation_id not in (select id from task_operations where kind='servers.update');
+ else new.status end where task_id=new.id and not exists (select 1 from task_operations o where o.id=task_operation_links.operation_id and o.kind='servers.update');
  update task_operation_targets set state=(select l.state from task_operation_links l
  where l.operation_id=task_operation_targets.operation_id and l.target_type=task_operation_targets.target_type and l.target_id=task_operation_targets.target_id order by l.attempt desc limit 1), updated_at=new.updated_at
- where (operation_id,target_type,target_id) in (select operation_id,target_type,target_id from task_operation_links where task_id=new.id and operation_id not in (select id from task_operations where kind='servers.update'));
+ where (operation_id,target_type,target_id) in (select l.operation_id,l.target_type,l.target_id from task_operation_links l where l.task_id=new.id and not exists (select 1 from task_operations o where o.id=l.operation_id and o.kind='servers.update'));
 end;
 create trigger if not exists task_operations_task_delete before delete on agent_tasks begin
- update task_operation_links set state='unknown' where task_id=old.id and operation_id not in (select id from task_operations where kind='servers.update') and state not in ('succeeded','failed','rollback_failed','superseded');
+ update task_operation_links set state='unknown' where task_id=old.id and not exists (select 1 from task_operations o where o.id=task_operation_links.operation_id and o.kind='servers.update') and state not in ('succeeded','failed','rollback_failed','superseded');
  update task_operation_targets set state=(select l.state from task_operation_links l
  where l.operation_id=task_operation_targets.operation_id and l.target_type=task_operation_targets.target_type and l.target_id=task_operation_targets.target_id order by l.attempt desc limit 1)
- where (operation_id,target_type,target_id) in (select operation_id,target_type,target_id from task_operation_links where task_id=old.id and operation_id not in (select id from task_operations where kind='servers.update'));
+ where (operation_id,target_type,target_id) in (select l.operation_id,l.target_type,l.target_id from task_operation_links l where l.task_id=old.id and not exists (select 1 from task_operations o where o.id=l.operation_id and o.kind='servers.update'));
 end;`)
 	return err
 }

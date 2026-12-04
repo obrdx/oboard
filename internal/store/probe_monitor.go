@@ -13,6 +13,30 @@ import (
 )
 
 const probeMonitorColumns = "id,server_id,name,kind,target,mode,port,interval_seconds,enabled,revision,checked_at,status,error,result"
+const probeMonitorScheduleColumns = "id,server_id,name,kind,target,mode,port,interval_seconds,enabled,revision,checked_at,status,error"
+
+// ListDueProbeMonitors returns up to limit enabled monitors whose next_at is
+// due, omitting the 128 KiB result JSON column so idle worker ticks do not copy
+// historical blobs into heap or issue redundant ClaimProbeMonitor UPDATEs.
+func (s *Store) ListDueProbeMonitors(ctx context.Context, now time.Time, limit int) ([]model.ProbeMonitor, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	rows, err := s.db.QueryContext(ctx, "select "+probeMonitorScheduleColumns+" from probe_monitors where enabled=1 and next_at<=? order by checked_at asc, id asc limit ?", now.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.ProbeMonitor{}
+	for rows.Next() {
+		var v model.ProbeMonitor
+		if err := rows.Scan(&v.ID, &v.ServerID, &v.Name, &v.Kind, &v.Target, &v.Mode, &v.Port, &v.IntervalSeconds, &v.Enabled, &v.Revision, &v.CheckedAt, &v.Status, &v.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
 
 func (s *Store) ListProbeMonitors(ctx context.Context) ([]model.ProbeMonitor, error) {
 	rows, err := s.db.QueryContext(ctx, "select "+probeMonitorColumns+" from probe_monitors order by id desc limit 1000")

@@ -42,11 +42,9 @@ type controllerNTPState struct {
 }
 
 func (s *Server) refreshControllerTime(ctx context.Context) {
-	settings, err := s.store.ListSettings(ctx)
-	if err != nil {
-		s.recordControllerNTPError(err)
-		return
-	}
+	doneTick := s.trackWorkerTick("controller_time")
+	defer doneTick()
+	settings := s.runtimeSettings(ctx)
 	query := s.controllerNTPQuery
 	if query == nil {
 		query = queryControllerNTP

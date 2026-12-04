@@ -179,6 +179,7 @@ func (s *Store) EnsureTrafficPeriods(ctx context.Context, requests []TrafficPeri
 		return nil, err
 	}
 	pending := make([]TrafficPeriodRequest, 0, 8)
+	structuralChanged := false
 	for _, request := range requests {
 		if _, done := out[request.UserID]; done {
 			continue
@@ -187,6 +188,9 @@ func (s *Store) EnsureTrafficPeriods(ctx context.Context, requests []TrafficPeri
 		if ok && !trafficPeriodNeedsWrite(current, request) {
 			out[request.UserID] = current.period
 			continue
+		}
+		if ok {
+			structuralChanged = true
 		}
 		pending = append(pending, request)
 	}
@@ -207,6 +211,9 @@ func (s *Store) EnsureTrafficPeriods(ctx context.Context, requests []TrafficPeri
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if structuralChanged {
+		s.trafficPolicyStructuralRevision.Add(1)
 	}
 	for _, request := range pending {
 		period, err := s.GetTrafficPeriod(ctx, request.UserID, request.PeriodKey)

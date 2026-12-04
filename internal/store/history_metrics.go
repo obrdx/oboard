@@ -43,7 +43,22 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 	at = at.UTC()
 	start := at.Add(-metricAggregateRecomputeWindow).Truncate(time.Hour).Format(time.RFC3339Nano)
 	end := at.Truncate(time.Hour).Format(time.RFC3339Nano)
-	query := `insert into server_metric_hourly(
+	query := `with scoped as (
+		select server_id,
+			strftime('%Y-%m-%dT%H:00:00Z',sampled_at) as bucket_start,
+			sampled_at,resource_recorded,
+			cpu_usage_percent,memory_used_bytes,memory_total_bytes,
+			swap_used_bytes,swap_total_bytes,
+			disk_used_bytes,disk_total_bytes,
+			tcp_connection_count,udp_connection_count,process_count,
+			network_upload_bps,network_download_bps,
+			connectivity_available,connectivity_latency_ms,
+			traffic_upload_bytes,traffic_download_bytes,
+			row_number() over (partition by server_id,strftime('%Y-%m-%dT%H:00:00Z',sampled_at) order by sampled_at desc,id desc) as rn
+		from server_metric_samples
+		where sampled_at>=? and sampled_at<?
+	)
+	insert into server_metric_hourly(
 		server_id,bucket_start,sample_count,resource_sample_count,cpu_avg,cpu_min,cpu_max,
 		memory_used_avg,memory_used_min,memory_used_max,memory_total_avg,memory_total_min,memory_total_max,
 		swap_used_avg,swap_total_avg,
@@ -53,7 +68,7 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 		connectivity_known_count,connectivity_available_count,connectivity_unknown_count,
 		connectivity_latency_avg,connectivity_latency_min,connectivity_latency_max,
 		traffic_upload_last,traffic_download_last,last_sampled_at,updated_at)
-	select server_id,strftime('%Y-%m-%dT%H:00:00Z',sampled_at),count(*),
+	select server_id,bucket_start,count(*),
 		sum(case when resource_recorded=1 then 1 else 0 end),
 		coalesce(avg(case when resource_recorded=1 then cpu_usage_percent end),0),
 		min(case when resource_recorded=1 then cpu_usage_percent end),
@@ -89,12 +104,11 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 		coalesce(avg(case when connectivity_available=1 then connectivity_latency_ms end),0),
 		min(case when connectivity_available=1 then connectivity_latency_ms end),
 		max(case when connectivity_available=1 then connectivity_latency_ms end),
-		(select traffic_upload_bytes from server_metric_samples s2 where s2.server_id=s1.server_id and strftime('%Y-%m-%dT%H:00:00Z',s2.sampled_at)=strftime('%Y-%m-%dT%H:00:00Z',s1.sampled_at) order by s2.sampled_at desc limit 1),
-		(select traffic_download_bytes from server_metric_samples s2 where s2.server_id=s1.server_id and strftime('%Y-%m-%dT%H:00:00Z',s2.sampled_at)=strftime('%Y-%m-%dT%H:00:00Z',s1.sampled_at) order by s2.sampled_at desc limit 1),
+		coalesce(max(case when rn=1 then traffic_upload_bytes end),0),
+		coalesce(max(case when rn=1 then traffic_download_bytes end),0),
 		max(sampled_at),?
-	from server_metric_samples s1
-	where sampled_at>=? and sampled_at<?
-	group by server_id,strftime('%Y-%m-%dT%H:00:00Z',sampled_at)
+	from scoped
+	group by server_id,bucket_start
 	on conflict(server_id,bucket_start) do update set
 		sample_count=excluded.sample_count,resource_sample_count=excluded.resource_sample_count,
 		cpu_avg=excluded.cpu_avg,cpu_min=excluded.cpu_min,cpu_max=excluded.cpu_max,
@@ -116,7 +130,7 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 		connectivity_latency_max=excluded.connectivity_latency_max,
 		traffic_upload_last=excluded.traffic_upload_last,traffic_download_last=excluded.traffic_download_last,
 		last_sampled_at=excluded.last_sampled_at,updated_at=excluded.updated_at`
-	result, err := history.ExecContext(ctx, query, now(), start, end)
+	result, err := history.ExecContext(ctx, query, start, end, now())
 	if err != nil {
 		return 0, err
 	}
@@ -131,7 +145,29 @@ func (s *Store) BuildMetricDaily(ctx context.Context, at time.Time) (int64, erro
 	at = at.UTC()
 	start := at.Add(-72 * time.Hour).Truncate(24 * time.Hour).Format(time.RFC3339Nano)
 	end := at.Truncate(24 * time.Hour).Add(24 * time.Hour).Format(time.RFC3339Nano)
-	query := `insert into server_metric_daily(
+	query := `with scoped as (
+		select server_id,
+			substr(bucket_start,1,10) as day_start,
+			sample_count,resource_sample_count,
+			cpu_avg,cpu_min,cpu_max,
+			memory_used_avg,memory_used_min,memory_used_max,
+			memory_total_avg,memory_total_min,memory_total_max,
+			swap_used_avg,swap_total_avg,
+			disk_used_avg,disk_used_min,disk_used_max,
+			disk_total_avg,disk_total_min,disk_total_max,
+			tcp_avg,tcp_min,tcp_max,
+			udp_avg,udp_min,udp_max,
+			process_avg,process_min,process_max,
+			network_upload_avg,network_upload_max,
+			network_download_avg,network_download_max,
+			connectivity_known_count,connectivity_available_count,connectivity_unknown_count,
+			connectivity_latency_avg,connectivity_latency_min,connectivity_latency_max,
+			traffic_upload_last,traffic_download_last,last_sampled_at,
+			row_number() over (partition by server_id,substr(bucket_start,1,10) order by bucket_start desc) as rn
+		from server_metric_hourly
+		where bucket_start>=? and bucket_start<?
+	)
+	insert into server_metric_daily(
 		server_id,bucket_start,sample_count,resource_sample_count,cpu_avg,cpu_min,cpu_max,
 		memory_used_avg,memory_used_min,memory_used_max,memory_total_avg,memory_total_min,memory_total_max,
 		swap_used_avg,swap_total_avg,
@@ -141,7 +177,7 @@ func (s *Store) BuildMetricDaily(ctx context.Context, at time.Time) (int64, erro
 		connectivity_known_count,connectivity_available_count,connectivity_unknown_count,
 		connectivity_latency_avg,connectivity_latency_min,connectivity_latency_max,
 		traffic_upload_last,traffic_download_last,last_sampled_at,updated_at)
-	select server_id,substr(bucket_start,1,10),sum(sample_count),sum(resource_sample_count),
+	select server_id,day_start,sum(sample_count),sum(resource_sample_count),
 		case when sum(resource_sample_count)=0 then 0 else sum(cpu_avg*resource_sample_count)/sum(resource_sample_count) end,
 		min(cpu_min),max(cpu_max),
 		case when sum(resource_sample_count)=0 then 0 else sum(memory_used_avg*resource_sample_count)/sum(resource_sample_count) end,
@@ -167,12 +203,11 @@ func (s *Store) BuildMetricDaily(ctx context.Context, at time.Time) (int64, erro
 		sum(connectivity_known_count),sum(connectivity_available_count),sum(connectivity_unknown_count),
 		case when sum(connectivity_available_count)=0 then 0 else sum(connectivity_latency_avg*connectivity_available_count)/sum(connectivity_available_count) end,
 		min(connectivity_latency_min),max(connectivity_latency_max),
-		(select traffic_upload_last from server_metric_hourly h2 where h2.server_id=h1.server_id and substr(h2.bucket_start,1,10)=substr(h1.bucket_start,1,10) order by h2.bucket_start desc limit 1),
-		(select traffic_download_last from server_metric_hourly h2 where h2.server_id=h1.server_id and substr(h2.bucket_start,1,10)=substr(h1.bucket_start,1,10) order by h2.bucket_start desc limit 1),
+		coalesce(max(case when rn=1 then traffic_upload_last end),0),
+		coalesce(max(case when rn=1 then traffic_download_last end),0),
 		max(last_sampled_at),?
-	from server_metric_hourly h1
-	where bucket_start>=? and bucket_start<?
-	group by server_id,substr(bucket_start,1,10)
+	from scoped
+	group by server_id,day_start
 	on conflict(server_id,bucket_start) do update set
 		sample_count=excluded.sample_count,resource_sample_count=excluded.resource_sample_count,
 		cpu_avg=excluded.cpu_avg,cpu_min=excluded.cpu_min,cpu_max=excluded.cpu_max,
@@ -194,7 +229,7 @@ func (s *Store) BuildMetricDaily(ctx context.Context, at time.Time) (int64, erro
 		connectivity_latency_max=excluded.connectivity_latency_max,
 		traffic_upload_last=excluded.traffic_upload_last,traffic_download_last=excluded.traffic_download_last,
 		last_sampled_at=excluded.last_sampled_at,updated_at=excluded.updated_at`
-	result, err := history.ExecContext(ctx, query, now(), start, end)
+	result, err := history.ExecContext(ctx, query, start, end, now())
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +242,7 @@ func (s *Store) PurgeMetricHistoryBefore(ctx context.Context, hourlyCutoff, dail
 		return 0, 0, err
 	}
 	var hourly, daily int64
-	for {
+	for batches := 0; batches < maintenanceMaxBatches; batches++ {
 		result, err := history.ExecContext(ctx, `delete from server_metric_hourly where rowid in (
 			select rowid from server_metric_hourly where bucket_start<? order by bucket_start limit ?)`, hourlyCutoff.UTC().Format(time.RFC3339Nano), maintenanceBatchSize)
 		if err != nil {
@@ -221,8 +256,11 @@ func (s *Store) PurgeMetricHistoryBefore(ctx context.Context, hourlyCutoff, dail
 		if count < int64(maintenanceBatchSize) {
 			break
 		}
+		if (batches+1)%10 == 0 {
+			_, _ = history.ExecContext(ctx, `pragma wal_checkpoint(passive)`)
+		}
 	}
-	for {
+	for batches := 0; batches < maintenanceMaxBatches; batches++ {
 		result, err := history.ExecContext(ctx, `delete from server_metric_daily where rowid in (
 			select rowid from server_metric_daily where bucket_start<? order by bucket_start limit ?)`, dailyCutoff.UTC().Format(time.RFC3339Nano), maintenanceBatchSize)
 		if err != nil {
@@ -235,6 +273,9 @@ func (s *Store) PurgeMetricHistoryBefore(ctx context.Context, hourlyCutoff, dail
 		daily += count
 		if count < int64(maintenanceBatchSize) {
 			break
+		}
+		if (batches+1)%10 == 0 {
+			_, _ = history.ExecContext(ctx, `pragma wal_checkpoint(passive)`)
 		}
 	}
 	return hourly, daily, nil

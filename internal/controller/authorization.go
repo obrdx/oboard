@@ -38,10 +38,7 @@ func (s *Server) inboundUserCounts(ctx context.Context) (map[string]int, error) 
 	if err != nil {
 		return nil, err
 	}
-	snap, err := s.buildSubscriptionAccessSnapshot(ctx, routing.data)
-	if err != nil {
-		return nil, err
-	}
+	snap := routing.subscriptionAccessSnapshot()
 	counts := make(map[string]int, len(snap.InboundUsers))
 	for inboundID, users := range snap.InboundUsers {
 		counts[strconv.FormatInt(inboundID, 10)] = len(users)

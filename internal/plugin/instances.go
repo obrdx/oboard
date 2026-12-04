@@ -155,7 +155,27 @@ func (s *Service) loadInstallation(ctx context.Context, id int64) (loadedInstall
 		if err != nil {
 			return out, storeError(err)
 		}
-		manifest, err := ParseManifest(pkg.ManifestJSON)
+		manifest, err := s.cachedManifest(pkg.ID, pkg.ManifestJSON)
+		if err != nil {
+			return out, err
+		}
+		out.pkg, out.manifest = &pkg, &manifest
+	}
+	return out, nil
+}
+
+func (s *Service) loadInstallationMetadata(ctx context.Context, id int64) (loadedInstallation, error) {
+	installation, err := s.store.GetPluginInstallation(ctx, id)
+	if err != nil {
+		return loadedInstallation{}, storeError(err)
+	}
+	out := loadedInstallation{installation: installation}
+	if installation.ActivePackageID > 0 {
+		pkg, err := s.store.GetPluginPackageMetadata(ctx, installation.ActivePackageID)
+		if err != nil {
+			return out, storeError(err)
+		}
+		manifest, err := s.cachedManifest(pkg.ID, pkg.ManifestJSON)
 		if err != nil {
 			return out, err
 		}
@@ -364,6 +384,15 @@ func (s *Service) loadInstance(ctx context.Context, instanceID int64) (loadedIns
 		return loadedInstallation{}, instance, storeError(err)
 	}
 	loaded, err := s.loadInstallation(ctx, instance.InstallationID)
+	return loaded, instance, err
+}
+
+func (s *Service) loadInstanceMetadata(ctx context.Context, instanceID int64) (loadedInstallation, model.PluginInstance, error) {
+	instance, err := s.store.GetPluginInstance(ctx, instanceID)
+	if err != nil {
+		return loadedInstallation{}, instance, storeError(err)
+	}
+	loaded, err := s.loadInstallationMetadata(ctx, instance.InstallationID)
 	return loaded, instance, err
 }
 

@@ -36,6 +36,7 @@ type serverAuthorizationLease struct {
 	// derived from without retaining a strong pointer to obsolete projections.
 	projectionID uint64
 	lease        *model.AuthorizationLease
+	leaseJSON    string
 	issuedAt     time.Time
 	// nextBoundary is the first business time boundary after issuedAt that could
 	// change this server's grant set, including the start of a grant it is not
@@ -72,6 +73,7 @@ func (s *Server) invalidateAuthorizationLease(serverID int64) {
 	state.mu.Lock()
 	state.projectionID = 0
 	state.lease = nil
+	state.leaseJSON = ""
 	state.mu.Unlock()
 }
 

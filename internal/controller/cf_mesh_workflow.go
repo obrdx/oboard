@@ -1070,6 +1070,7 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 		return
 	}
 	nowTime := time.Now().UTC()
+	prev := *member
 	oldIP := member.MeshIP
 	member.DistroSupported = report.DistroSupported
 	member.UnsupportedReason = report.UnsupportedReason
@@ -1096,7 +1097,6 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 	}
 	member.RouteVerified = report.RouteVerified
 	member.DNSVerified = report.DNSVerified
-	member.LastReportedAt = &nowTime
 	if report.Error != "" {
 		member.LastError = report.Error
 	} else if report.Connected && report.RouteVerified {
@@ -1105,6 +1105,25 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 		member.FailedStage = ""
 		member.Retryable = false
 	}
+	stateChanged := member.DistroSupported != prev.DistroSupported ||
+		member.UnsupportedReason != prev.UnsupportedReason ||
+		member.ConflictReason != prev.ConflictReason ||
+		member.ClientVersion != prev.ClientVersion ||
+		member.MeshIP != prev.MeshIP ||
+		member.MeshIPv6 != prev.MeshIPv6 ||
+		member.MeshInterface != prev.MeshInterface ||
+		member.ActualIdentity != prev.ActualIdentity ||
+		member.ConnectionState != prev.ConnectionState ||
+		member.RouteVerified != prev.RouteVerified ||
+		member.DNSVerified != prev.DNSVerified ||
+		member.LastError != prev.LastError ||
+		member.FailureCode != prev.FailureCode ||
+		member.FailedStage != prev.FailedStage ||
+		member.Retryable != prev.Retryable
+	if !stateChanged && prev.LastReportedAt != nil && nowTime.Sub(*prev.LastReportedAt) < 5*time.Minute {
+		return
+	}
+	member.LastReportedAt = &nowTime
 	// Notice: brief disconnect NEVER downgrades activation_state from active to inactive!
 	_, _ = s.store.UpsertServerMeshMember(ctx, *member)
 

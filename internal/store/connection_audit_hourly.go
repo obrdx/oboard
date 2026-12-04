@@ -28,59 +28,6 @@ func connectionAuditHourStart(key string) time.Time {
 	return parseTime(key).UTC()
 }
 
-func (s *Store) ensureConnectionAuditHourlySchema(ctx context.Context) error {
-	stmts := []string{
-		`create table if not exists connection_audit_hourly (
-			user_id integer not null references users(id) on delete cascade,
-			utc_hour text not null,
-			connection_count integer not null default 0,
-			algorithm_version integer not null default 1,
-			source_watermark text not null default '',
-			updated_at text not null,
-			primary key(user_id, utc_hour)
-		)`,
-		`create index if not exists idx_connection_audit_hourly_hour on connection_audit_hourly(utc_hour)`,
-		// The distinct values behind count(distinct ...) for a window. Counts
-		// of distinct things cannot be merged from per-hour counts, so the
-		// values themselves are kept - a handful per user-hour against the
-		// thousands of raw rows they summarise.
-		`create table if not exists connection_audit_hourly_dimensions (
-			user_id integer not null references users(id) on delete cascade,
-			utc_hour text not null,
-			dimension text not null,
-			value text not null,
-			primary key(user_id, utc_hour, dimension, value)
-		)`,
-		`create index if not exists idx_connection_audit_hourly_dimensions_window on connection_audit_hourly_dimensions(user_id, dimension, utc_hour)`,
-		`create index if not exists idx_connection_audit_hourly_dimensions_hour on connection_audit_hourly_dimensions(utc_hour)`,
-		`create table if not exists connection_audit_hourly_dirty (
-			user_id integer not null references users(id) on delete cascade,
-			utc_hour text not null,
-			dirty_at text not null,
-			primary key(user_id, utc_hour)
-		)`,
-		`create index if not exists idx_connection_audit_hourly_dirty_at on connection_audit_hourly_dirty(dirty_at)`,
-		`create index if not exists idx_connection_audit_hourly_dirty_hour on connection_audit_hourly_dirty(utc_hour)`,
-		`create table if not exists audit_rollup_state (
-			id integer primary key check(id=1),
-			backfill_cursor text not null default '',
-			backfill_complete integer not null default 0,
-			read_path text not null default 'raw',
-			algorithm_version integer not null default 1,
-			updated_at text not null
-		)`,
-	}
-	for _, stmt := range stmts {
-		if _, err := s.history.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	ts := now()
-	_, err := s.history.ExecContext(ctx, `insert into audit_rollup_state(id,backfill_cursor,backfill_complete,read_path,algorithm_version,updated_at)
-		values(1,'',0,'raw',?,?) on conflict(id) do nothing`, connectionAuditHourlyAlgorithm, ts)
-	return err
-}
-
 // MarkConnectionAuditHoursDirty records UTC hours that must be recomputed from
 // raw reports. Duplicate marks in one batch collapse on the primary key.
 func (s *Store) MarkConnectionAuditHoursDirty(ctx context.Context, marks map[int64][]time.Time) error {

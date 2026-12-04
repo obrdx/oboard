@@ -119,7 +119,7 @@ type ServerSession struct {
 // request. It is the only frame the server accepts before authentication.
 func (s *Session) ReadAuth() (*AuthRequest, error) {
 	_ = s.conn.SetReadDeadline(time.Now().Add(helloTimeout))
-	f, err := readFrame(s.conn)
+	f, err := readFrame(s.reader())
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +160,10 @@ func (s *Session) RejectAuth(reason string) {
 // envelope; onRequest receives every RPC request. The session ends when
 // either callback returns an error or the connection drops.
 func (s *Session) Run(onMessage func(map[string]json.RawMessage) error, onRequest func(*RequestFrame) *ResponseFrame) error {
+	rpcSem := make(chan struct{}, 4)
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		f, err := readFrame(s.conn)
+		f, err := readFrame(s.reader())
 		if err != nil {
 			s.shutdown(err)
 			return err
@@ -205,20 +206,28 @@ func (s *Session) Run(onMessage func(map[string]json.RawMessage) error, onReques
 			}
 			var req RequestFrame
 			if err := json.Unmarshal(requestPayload, &req); err == nil {
-				var resp *ResponseFrame
-				if onRequest != nil {
-					resp = onRequest(&req)
+				select {
+				case rpcSem <- struct{}{}:
+				case <-s.closed:
+					return ErrClosed
 				}
-				if resp == nil {
-					resp = &ResponseFrame{ID: req.ID, Status: 404, Error: "not handled"}
-				}
-				encoded, err := json.Marshal(resp)
-				if err == nil {
-					if err := s.writePadded(frame{frameType: frameTypeResponse, flags: flagPayloadJSON}, encoded); err != nil {
-						s.shutdown(err)
-						return err
+				reqCopy := req
+				go func() {
+					defer func() { <-rpcSem }()
+					var resp *ResponseFrame
+					if onRequest != nil {
+						resp = onRequest(&reqCopy)
 					}
-				}
+					if resp == nil {
+						resp = &ResponseFrame{ID: reqCopy.ID, Status: 404, Error: "not handled"}
+					}
+					encoded, marshalErr := json.Marshal(resp)
+					if marshalErr == nil {
+						if writeErr := s.writePadded(frame{frameType: frameTypeResponse, flags: flagPayloadJSON}, encoded); writeErr != nil {
+							s.shutdown(writeErr)
+						}
+					}
+				}()
 			}
 		case frameTypeData:
 			// Data frames on the server side arrive in the download handler

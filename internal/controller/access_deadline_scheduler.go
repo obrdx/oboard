@@ -20,6 +20,7 @@ const accessDeadlineFallback = time.Minute
 func (s *Server) StartAccessDeadlineScheduler(ctx context.Context) {
 	immediateRuns := 0
 	for {
+		doneTick := s.trackWorkerTick("access_deadline_scheduler")
 		sleep := accessDeadlineFallback
 		now := time.Now().UTC()
 		due, err := s.store.AccessDeadlineNextDue(ctx, now)
@@ -48,6 +49,7 @@ func (s *Server) StartAccessDeadlineScheduler(ctx context.Context) {
 		} else {
 			immediateRuns = 0
 		}
+		doneTick()
 		timer := time.NewTimer(sleep)
 		select {
 		case <-ctx.Done():
@@ -58,7 +60,14 @@ func (s *Server) StartAccessDeadlineScheduler(ctx context.Context) {
 			continue
 		case <-timer.C:
 		}
-		s.fireAccessDeadlines(ctx, time.Now().UTC())
+		// Only invalidate caches and mark servers stale when a real deadline
+		// actually came due. Waking from the idle 1m fallback or the 1h sleep
+		// cap simply re-checks AccessDeadlineNextDue without thrashing caches.
+		if due != nil && !time.Now().UTC().Before(*due) {
+			doneFire := s.trackWorkerTick("access_deadline_fire")
+			s.fireAccessDeadlines(ctx, time.Now().UTC())
+			doneFire()
+		}
 	}
 }
 

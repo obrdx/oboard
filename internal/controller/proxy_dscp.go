@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,11 @@ type proxyDSCPOperation struct {
 	ServerID int64 `json:"server_id"`
 	Enabled  *bool `json:"enabled,omitempty"`
 	Retry    bool  `json:"retry,omitempty"`
+}
+
+type proxyDSCPShadow struct {
+	settingsRev int64
+	reportHash  [32]byte
 }
 
 func (s *Server) readProxyDSCP(ctx context.Context, p application.Principal, id int64) (map[string]any, error) {
@@ -111,11 +117,24 @@ func (s *Server) registerProxyDSCPOperations() {
 		if _, err = s.store.SetServerProxyDSCP(ctx, *server, req.Enabled, req.Retry); err != nil {
 			return nil, err
 		}
+		s.proxyDSCPShadows.Delete(server.ID)
 		s.reconcileProxyDSCP(ctx, server, nil)
 		return s.readProxyDSCP(ctx, p, server.ID)
 	})
 }
 func (s *Server) reconcileProxyDSCP(ctx context.Context, server *model.Server, report *model.ProxyDSCPReport) {
+	var reportHash [32]byte
+	reportValid := validProxyDSCPReport(report)
+	if reportValid {
+		raw, _ := json.Marshal(report)
+		reportHash = sha256.Sum256(append([]byte(server.CreatedAt.UTC().Format(time.RFC3339Nano)+":"+server.AgentID), raw...))
+		settingsRev := s.store.SettingsRevision()
+		if prev, ok := s.proxyDSCPShadows.Load(server.ID); ok {
+			if shadow, ok := prev.(proxyDSCPShadow); ok && shadow.settingsRev == settingsRev && shadow.reportHash == reportHash {
+				return
+			}
+		}
+	}
 	s.proxyDSCPMu.Lock()
 	defer s.proxyDSCPMu.Unlock()
 	if !s.runtimeSecurityServerCurrent(ctx, server) {
@@ -135,12 +154,17 @@ func (s *Server) reconcileProxyDSCP(ctx context.Context, server *model.Server, r
 		if err != nil {
 			return
 		}
+		s.proxyDSCPShadows.Delete(server.ID)
 	}
-	if validProxyDSCPReport(report) {
+	if reportValid {
 		if err = s.store.ObserveProxyDSCPReport(ctx, *server, *report); err != nil {
 			return
 		}
 		if report.Revision == desired.Revision && report.Enabled == desired.Enabled {
+			s.proxyDSCPShadows.Store(server.ID, proxyDSCPShadow{
+				settingsRev: s.store.SettingsRevision(),
+				reportHash:  reportHash,
+			})
 			return
 		}
 	}
@@ -148,7 +172,7 @@ func (s *Server) reconcileProxyDSCP(ctx context.Context, server *model.Server, r
 		return
 	}
 	// Binary capabilities alone do not mean the kernel local API is ready.
-	if !validProxyDSCPReport(report) {
+	if !reportValid {
 		return
 	}
 	if _, err = s.store.ActiveTaskByServerType(ctx, server.ID, model.AgentTaskTypeProxyDSCP); err == nil || !errors.Is(err, sql.ErrNoRows) {

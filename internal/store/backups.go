@@ -148,7 +148,11 @@ func (s *Store) RewrapEncryptedSecrets(ctx context.Context, sourceSecret, target
 	if _, err := tx.ExecContext(ctx, `update users set session_version=session_version+1`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsRevision.Add(1)
+	return nil
 }
 
 func rewrapColumn(ctx context.Context, tx *sql.Tx, selectSQL, updateSQL, sourceSecret, targetSecret, purpose string) error {

@@ -212,7 +212,7 @@ func (s *Store) ApplyHealthReportWithOptions(ctx context.Context, serverID int64
 	} else {
 		curr.LastSeenAt = prev.LastSeenAt
 	}
-	sampleInserted, sampleDue, err := s.updateServerTelemetryReportTx(ctx, tx, serverID, report, window, ts, nowText, &curr)
+	pendingSample, sampleDue, err := s.updateServerTelemetryReportTx(ctx, tx, serverID, report, window, ts, nowText, &curr)
 	if err != nil {
 		return HealthApplyResult{}, err
 	}
@@ -235,6 +235,14 @@ func (s *Store) ApplyHealthReportWithOptions(ctx context.Context, serverID int64
 	}
 	if err := tx.Commit(); err != nil {
 		return HealthApplyResult{}, err
+	}
+	sampleInserted := false
+	if pendingSample != nil {
+		inserted, sampleErr := s.insertMetricSampleHistory(ctx, pendingSample)
+		if sampleErr != nil {
+			return HealthApplyResult{}, sampleErr
+		}
+		sampleInserted = inserted
 	}
 	// The sampling admission cache only advances after the commit that actually
 	// inserted the row, so a rolled-back transaction never suppresses a due
@@ -329,7 +337,47 @@ func absUint64Diff(a, b uint64) uint64 {
 // accumulation with a 10-minute window, BPS tolerance, connectivity
 // preservation, and the rate-limited metric sample. It returns whether a
 // metric sample was inserted.
-func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingTx, serverID int64, report model.HealthReport, window model.ServerTrafficWindow, ts time.Time, nowText string, curr *ServerRuntimeState) (bool, bool, error) {
+type pendingMetricSample struct {
+	serverID               int64
+	cpuUsage               float64
+	memoryUsed             uint64
+	memoryTotal            uint64
+	swapUsed               uint64
+	swapTotal              uint64
+	diskUsed               uint64
+	diskTotal              uint64
+	tcpConnections         uint64
+	udpConnections         uint64
+	processes              uint64
+	resourceHistoryEnabled int
+	uploadBPS              uint64
+	downloadBPS            uint64
+	periodUp               uint64
+	periodDown             uint64
+	connectivityAvailable  int
+	connectivityLatency    int64
+	nowText                string
+	cutoffText             string
+}
+
+func (s *Store) insertMetricSampleHistory(ctx context.Context, p *pendingMetricSample) (bool, error) {
+	history, err := s.historyDB()
+	if err != nil {
+		return false, nil
+	}
+	res, err := history.ExecContext(ctx, `insert into server_metric_samples(server_id,cpu_usage_percent,memory_used_bytes,memory_total_bytes,swap_used_bytes,swap_total_bytes,disk_used_bytes,disk_total_bytes,tcp_connection_count,udp_connection_count,process_count,resource_recorded,network_upload_bps,network_download_bps,traffic_upload_bytes,traffic_download_bytes,connectivity_available,connectivity_latency_ms,sampled_at) select ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? where not exists(select 1 from server_metric_samples where server_id=? and sampled_at>?)`, p.serverID, p.cpuUsage, p.memoryUsed, p.memoryTotal, p.swapUsed, p.swapTotal, p.diskUsed, p.diskTotal, p.tcpConnections, p.udpConnections, p.processes, p.resourceHistoryEnabled, p.uploadBPS, p.downloadBPS, p.periodUp, p.periodDown, p.connectivityAvailable, p.connectivityLatency, p.nowText, p.serverID, p.cutoffText)
+	if err != nil {
+		s.recordHistoryError(err)
+		return false, nil
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
+func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingTx, serverID int64, report model.HealthReport, window model.ServerTrafficWindow, ts time.Time, nowText string, curr *ServerRuntimeState) (*pendingMetricSample, bool, error) {
 	var periodKey string
 	var periodUp, periodDown, previousUp, previousDown uint64
 	var lastRawAt sql.NullString
@@ -338,7 +386,7 @@ func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingT
 	var connectivityChecked sql.NullString
 	var connectivityError string
 	if err := tx.QueryRowContext(ctx, `select period_key,traffic_upload_bytes,traffic_download_bytes,raw_upload_bytes,raw_download_bytes,last_reported_at,resource_history_enabled,connectivity_available,connectivity_latency_ms,connectivity_checked_at,connectivity_error from server_telemetry where server_id=?`, serverID).Scan(&periodKey, &periodUp, &periodDown, &previousUp, &previousDown, &lastRawAt, &resourceHistoryEnabled, &connectivityAvailable, &connectivityLatency, &connectivityChecked, &connectivityError); err != nil {
-		return false, false, err
+		return nil, false, err
 	}
 	periodChanged := periodKey != window.Key
 	hasBaseline := lastRawAt.Valid && !periodChanged
@@ -380,7 +428,7 @@ func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingT
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `update server_telemetry set period_key=?,period_start=?,period_end=?,traffic_upload_bytes=?,traffic_download_bytes=?,raw_upload_bytes=?,raw_download_bytes=?,network_upload_bps=?,network_download_bps=?,last_reported_at=?,updated_at=? where server_id=?`, window.Key, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano), periodUp, periodDown, report.NetworkTotalUploadBytes, report.NetworkTotalDownloadBytes, uploadBPS, downloadBPS, nowText, nowText, serverID); err != nil {
-		return false, false, err
+		return nil, false, err
 	}
 	curr.NetworkUploadBPS = uploadBPS
 	curr.NetworkDownloadBPS = downloadBPS
@@ -421,24 +469,30 @@ func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingT
 	// authority for idempotency. It is health-report only: an Agent metric
 	// report goes through its own path and is never throttled here.
 	if !s.metricSampleDue(serverID, ts, interval) {
-		return false, false, nil
+		return nil, false, nil
 	}
-	// Atomic conditional INSERT: the sample is rate-limited by the newest
-	// existing sample instead of a separate SELECT MAX(sampled_at) + INSERT.
-	history, err := s.historyDB()
-	if err != nil {
-		return false, true, nil
-	}
-	res, err := history.ExecContext(ctx, `insert into server_metric_samples(server_id,cpu_usage_percent,memory_used_bytes,memory_total_bytes,swap_used_bytes,swap_total_bytes,disk_used_bytes,disk_total_bytes,tcp_connection_count,udp_connection_count,process_count,resource_recorded,network_upload_bps,network_download_bps,traffic_upload_bytes,traffic_download_bytes,connectivity_available,connectivity_latency_ms,sampled_at) select ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? where not exists(select 1 from server_metric_samples where server_id=? and sampled_at>?)`, serverID, cpuUsage, memoryUsed, memoryTotal, swapUsed, swapTotal, diskUsed, diskTotal, tcpConnections, udpConnections, processes, resourceHistoryEnabled, uploadBPS, downloadBPS, periodUp, periodDown, connectivityAvailable, connectivityLatency, nowText, serverID, ts.Add(-interval).Format(time.RFC3339Nano))
-	if err != nil {
-		s.recordHistoryError(err)
-		return false, true, nil
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, false, err
-	}
-	return affected == 1, true, nil
+	return &pendingMetricSample{
+		serverID:               serverID,
+		cpuUsage:               cpuUsage,
+		memoryUsed:             memoryUsed,
+		memoryTotal:            memoryTotal,
+		swapUsed:               swapUsed,
+		swapTotal:              swapTotal,
+		diskUsed:               diskUsed,
+		diskTotal:              diskTotal,
+		tcpConnections:         tcpConnections,
+		udpConnections:         udpConnections,
+		processes:              processes,
+		resourceHistoryEnabled: resourceHistoryEnabled,
+		uploadBPS:              uploadBPS,
+		downloadBPS:            downloadBPS,
+		periodUp:               periodUp,
+		periodDown:             periodDown,
+		connectivityAvailable:  connectivityAvailable,
+		connectivityLatency:    connectivityLatency,
+		nowText:                nowText,
+		cutoffText:             ts.Add(-interval).Format(time.RFC3339Nano),
+	}, true, nil
 }
 
 func sameOptionalTime(a, b *time.Time) bool {

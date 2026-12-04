@@ -66,7 +66,7 @@ func (s *Service) tickSchedules(ctx context.Context) {
 }
 
 func (s *Service) fireSchedule(ctx context.Context, schedule model.PluginSchedule, slot time.Time) string {
-	loaded, instance, err := s.loadInstance(ctx, schedule.InstanceID)
+	loaded, instance, err := s.loadInstanceMetadata(ctx, schedule.InstanceID)
 	if err != nil {
 		return SkipNotRunnable
 	}
@@ -133,7 +133,7 @@ func (s *Service) handleEvent(ctx context.Context, item store.EventOutboxItem) {
 		return
 	}
 	for _, schedule := range schedules {
-		loaded, instance, err := s.loadInstance(ctx, schedule.InstanceID)
+		loaded, instance, err := s.loadInstanceMetadata(ctx, schedule.InstanceID)
 		if err != nil || instance.AutoPaused {
 			continue
 		}

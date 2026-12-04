@@ -86,10 +86,7 @@ func (s *Server) currentRuntimeUserPackage(ctx context.Context, server model.Ser
 	if err != nil {
 		return core.RuntimeUserPackage{}, 0, err
 	}
-	policyRevision, err := s.store.TrafficPolicyRevision(ctx)
-	if err != nil {
-		return core.RuntimeUserPackage{}, 0, err
-	}
+	policyRevision := s.store.TrafficPolicyStructuralRevision()
 
 	generation := c.observeRevisions(routingRevision, policyRevision)
 	entry, err := c.cache.getOrBuild(ctx, server.ID, generation, func(buildCtx context.Context) (runtimeUserPackageValue, time.Time, error) {
@@ -104,10 +101,7 @@ func (s *Server) currentRuntimeUserPackage(ctx context.Context, server model.Ser
 		if revErr != nil {
 			return runtimeUserPackageValue{}, time.Time{}, revErr
 		}
-		currentPolicy, revErr := s.store.TrafficPolicyRevision(buildCtx)
-		if revErr != nil {
-			return runtimeUserPackageValue{}, time.Time{}, revErr
-		}
+		currentPolicy := s.store.TrafficPolicyStructuralRevision()
 		if currentRouting != routingRevision || currentPolicy != policyRevision {
 			// Still return the value to waiters that started under the old
 			// revisions; finish() will refuse to overwrite a newer generation.

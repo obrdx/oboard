@@ -63,12 +63,13 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 		return
 	}
 	data := routing.data
-	snapshot := routing.snapshot
-	planPolicies := snapshot.UserLimitPolicyMap()
+	shared := routing.runtimeProjectionInputs()
+	planPolicies := shared.userPolicies
 	access := newTrafficReportAccess(server, routing)
 	// Bounded per-request indexes: period work is keyed by (user_id,
 	// resolved_period_key) because one batch can cross a billing boundary.
 	batch := newTrafficLedgerBatch(len(req.Reports) + len(req.Streams))
+	batch.usersByID = access.userByID
 	reports := make([]model.TrafficReport, 0, len(req.Reports))
 	// Reports whose user, binding, inbound, or path is gone can never be
 	// accounted. They are answered as terminally rejected so the Agent drops
@@ -200,7 +201,7 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 			s.notifyTrafficQuotaExceeded(r.Context(), u, period)
 		}
 	}
-	accountingUsers := core.TrafficAccountingUsersForServer(server.ID, data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, snapshot.InboundUserBindings(), snapshot.ProxyPathUserBindings())
+	accountingUsers := core.TrafficAccountingUsersForServer(server.ID, data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, shared.inboundBindings, shared.pathBindings)
 	policies, err := s.trafficRuntimePolicies(r.Context(), server.ID, data.Users, accountingUsers, planPolicies)
 	if err != nil {
 		log.Printf("agent traffic sync failed stage=traffic_limit_compute server_id=%d agent=%q reports=%d streams=%d error=%v", server.ID, server.AgentID, len(req.Reports), len(req.Streams), err)
@@ -217,17 +218,22 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 		log.Printf("traffic ledger rejected %d unaccountable report(s) from agent=%s first_reason=%s", len(rejected), server.AgentID, rejected[0].Reason)
 		acceptedReports = append(append(make([]model.TrafficAcceptedReport, 0, len(acceptedReports)+len(rejected)), acceptedReports...), rejected...)
 	}
-	authorization, err := s.currentAuthorizationLease(r.Context(), server.ID)
+	authorization, authorizationJSON, err := s.currentAuthorizationLeaseWithJSON(r.Context(), server.ID)
 	if err != nil {
 		log.Printf("agent traffic sync failed stage=authorization_issue server_id=%d agent=%q reports=%d streams=%d error=%v", server.ID, server.AgentID, len(req.Reports), len(req.Streams), err)
 		fail(w, err, 500)
 		return
 	}
-	authorizationEnvelope, err := s.authorizationEnvelopeFor(*server, authorization, "")
-	if err != nil {
-		log.Printf("agent traffic sync failed stage=authorization_envelope server_id=%d agent=%q reports=%d streams=%d error=%v", server.ID, server.AgentID, len(req.Reports), len(req.Streams), err)
-		fail(w, err, 500)
-		return
+	var authorizationEnvelope model.AuthorizationEnvelope
+	if authorizationJSON != "" {
+		authorizationEnvelope = s.authorizationEnvelopeForJSON(*server, authorization, authorizationJSON, "")
+	} else {
+		authorizationEnvelope, err = s.authorizationEnvelopeFor(*server, authorization, "")
+		if err != nil {
+			log.Printf("agent traffic sync failed stage=authorization_envelope server_id=%d agent=%q reports=%d streams=%d error=%v", server.ID, server.AgentID, len(req.Reports), len(req.Streams), err)
+			fail(w, err, 500)
+			return
+		}
 	}
 	revision, _ := s.store.TrafficPolicyRevision(r.Context())
 	write(w, 200, map[string]any{
@@ -249,6 +255,7 @@ type trafficLedgerBatch struct {
 	periods       map[string]model.TrafficPeriod
 	byReportedKey map[string]model.TrafficPeriod
 	notifySeen    map[string]struct{}
+	usersByID     map[int64]model.User
 }
 
 func newTrafficLedgerBatch(hint int) *trafficLedgerBatch {
@@ -286,7 +293,13 @@ func (b *trafficLedgerBatch) periodFor(r *http.Request, s *Server, userID int64,
 	if period, ok := b.byReportedKey[cacheKey]; ok {
 		return period, nil
 	}
-	period, err := s.trafficPeriodForUser(r, userID, reportedPeriodKey, planPolicies, loc)
+	var cachedUser *model.User
+	if b.usersByID != nil {
+		if u, ok := b.usersByID[userID]; ok {
+			cachedUser = &u
+		}
+	}
+	period, err := s.trafficPeriodForUserCached(r, userID, cachedUser, reportedPeriodKey, planPolicies, loc)
 	if err != nil {
 		return model.TrafficPeriod{}, err
 	}
@@ -419,6 +432,7 @@ type trafficReportAccess struct {
 	inboundByID map[int64]model.Inbound
 	pathByID    map[int64]model.ProxyPath
 	allowed     map[accessPair]struct{}
+	accounting  routingAccountingIndex
 }
 
 // newTrafficReportAccess borrows the routing snapshot's immutable indexes. The
@@ -432,6 +446,7 @@ func newTrafficReportAccess(server *model.Server, routing *routingSnapshot) traf
 		inboundByID: routing.inboundsByID,
 		pathByID:    routing.pathsByID,
 		allowed:     routing.allowedAccessPairs(),
+		accounting:  routing.accountingLookup(),
 	}
 }
 
@@ -469,11 +484,12 @@ func (a trafficReportAccess) validateIdentityAccess(userID int64, inboundID *int
 		if *pathID <= 0 {
 			return trafficReject("invalid_report", "traffic report path_id must be positive")
 		}
-		if _, exists := a.pathByID[*pathID]; !exists {
+		path, exists := a.pathByID[*pathID]
+		if !exists {
 			return trafficReject("path_removed", "traffic report proxy path no longer exists")
 		}
-		accountingLocation = core.IsProxyPathAccountingLocation(a.server.ID, inbound.ID, *pathID, a.data.ProxyPaths, a.data.ProxyPathSteps, a.data.Inbounds)
-	} else if core.ProxyPathRequiresAccountingPathID(inbound.ID, a.data.ProxyPaths, a.data.ProxyPathSteps, a.data.Inbounds) {
+		accountingLocation = path.InboundID == inbound.ID && a.accounting.isPathLocation(a.server.ID, *pathID)
+	} else if a.accounting.requiresPathID[inbound.ID] {
 		return trafficReject("invalid_report", "traffic report must identify the transparent proxy path")
 	}
 	if !accountingLocation {
@@ -558,12 +574,20 @@ func (s *Server) finishAgentTrafficRangeItem(r *http.Request, server *model.Serv
 }
 
 func (s *Server) trafficPeriodForUser(r *http.Request, userID int64, reportedPeriodKey string, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficPeriod, error) {
-	u, err := s.store.GetUser(r.Context(), userID)
-	if err != nil {
-		return model.TrafficPeriod{}, err
-	}
+	return s.trafficPeriodForUserCached(r, userID, nil, reportedPeriodKey, planPolicies, loc)
+}
+
+func (s *Server) trafficPeriodForUserCached(r *http.Request, userID int64, cachedUser *model.User, reportedPeriodKey string, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficPeriod, error) {
 	limit, okLimit := planPolicies[userID]
 	if !okLimit {
+		u := cachedUser
+		if u == nil {
+			var err error
+			u, err = s.store.GetUser(r.Context(), userID)
+			if err != nil {
+				return model.TrafficPeriod{}, err
+			}
+		}
 		limit = defaultUserLimitPolicy(*u)
 	}
 	resolvedFromTransition := false

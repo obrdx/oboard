@@ -100,9 +100,25 @@ func (s *Server) apiV1AuditCollection(w http.ResponseWriter, r *http.Request) {
 	v2Write(w, r, 200, c, nil)
 }
 func (s *Server) effectiveAuditCollection(ctx context.Context, serverID int64) model.AuditCollectionEffective {
+	rev := s.store.SettingsRevision()
+	s.auditCollectionMu.RLock()
+	if s.auditCollectionRev == rev && s.auditCollectionCached.Mode != "" {
+		c := s.auditCollectionCached
+		s.auditCollectionMu.RUnlock()
+		return c.Effective(serverID, time.Now())
+	}
+	s.auditCollectionMu.RUnlock()
+
 	c, err := s.store.AuditCollection(ctx)
 	if err != nil {
 		c = model.AuditCollectionConfig{Mode: "light"}
+		return c.Effective(serverID, time.Now())
 	}
+	s.auditCollectionMu.Lock()
+	if s.store.SettingsRevision() == rev {
+		s.auditCollectionRev = rev
+		s.auditCollectionCached = c
+	}
+	s.auditCollectionMu.Unlock()
 	return c.Effective(serverID, time.Now())
 }

@@ -94,6 +94,10 @@ type Server struct {
 	proxyRateLive              sync.Map
 	ipData                     ipDataRuntime
 	runtimeSecurityReports     sync.Map
+	proxyDSCPShadows           sync.Map
+	auditCollectionMu          sync.RWMutex
+	auditCollectionRev         int64
+	auditCollectionCached      model.AuditCollectionConfig
 	externalCheckMu            sync.Mutex
 	externalCheckRunner        func(context.Context, json.RawMessage) (string, error)
 	proxyDSCPMu                sync.Mutex
@@ -227,8 +231,9 @@ type Server struct {
 	controllerActivityMu          sync.Mutex
 	controllerActiveRequests      int
 	controllerLastActivity        time.Time
-	subscriptionRelayMu           sync.Mutex
-	subscriptionRelayNonces       map[string]time.Time
+	subscriptionRelayMu        sync.Mutex
+	subscriptionRelayNonces    map[string]time.Time
+	subscriptionRelayLastSweep time.Time
 	backupManager                 *backup.Manager
 	backupConfigured              bool
 	backupMu                      sync.Mutex
@@ -317,6 +322,8 @@ type Server struct {
 	authClock           func() time.Time
 	agentAuthLookups    atomic.Uint64
 	agentDiagnosticRate *memoryRateLimiter
+	apiPrincipalRate    *memoryRateLimiter
+	agentLinkRate       *memoryRateLimiter
 	// auditRisk is the bounded, userID-coalescing audit risk evaluation queue.
 	auditRisk *coalescedQueue
 	// accessWorkersWake coalesces wake events for the access change and
@@ -377,7 +384,7 @@ func New(store *store.Store, sessionSecret, staticDir, basePath string, logs *ob
 	if pollerID == "" {
 		pollerID = fmt.Sprintf("controller-%d", time.Now().UnixNano())
 	}
-	s := &Server{store: store, sessionSecret: sessionSecret, staticDir: staticDir, basePath: basePath, application: application.NewService(store), capabilities: catalog, automation: automation.NewService(store, catalog), auditIntel: auditIntel, auditReviews: auditreview.New(store, auditIntel, sessionSecret), aiModelDiscoveries: newAIModelDiscoveryQueue(), aiModelDiscoveryTimeout: aiModelDiscoveryTimeout, aiTests: newAITaskQueue[airpc.AITestRequest, aiTestResult](), aiTestTimeout: aiTestTimeout, apiInFlight: map[string]int{}, allowedOrigins: parseAllowedOrigins(os.Getenv("OBOARD_CORS_ORIGINS")), dnsEndpoints: defaultDNSProviderEndpoints(), cfMeshWake: make(chan struct{}, 1), acmeCommand: acmeCommand, acmeHome: acmeHome, logs: logs, realtime: newRealtimeBroker(), activeProbes: map[int64]bool{}, agentConnectionCount: map[int64]int{}, notificationWake: make(chan struct{}, 1), periodicLogNext: map[string]time.Time{}, controllerNTPQuery: queryControllerNTP, notificationSender: sendNotification, telegramAPI: telegramBotHTTP, telegramPollerID: pollerID, certificateIssues: map[int64]bool{}, controllerUpdater: controllerupdate.NewClient(socketPath), geoIPStatus: model.GeoDatabaseStatus{Provider: "ip2region", Error: "IP 归属库不可用"}, subscriptionRelayNonces: map[string]time.Time{}, tasks: newTaskNotifier(), taskRecoveryScanMin: defaultTaskRecoveryScanMin, taskRecoveryScanMax: defaultTaskRecoveryScanMax, configurationWake: make(chan struct{}, 1), configurationDelay: defaultConfigurationReconcileDelay, agentCallbackRate: newMemoryRateLimiter(), agentAuthFailures: newMemoryRateLimiter(), unknownAgents: newTTLCache(), agentAuthBans: newTTLCache(), agentDiagnosticRate: newMemoryRateLimiter(), accessWorkersWake: make(chan struct{}, 1), accessDeadlineWake: make(chan struct{}, 1), authorizationSyncWake: make(chan struct{}, 1), authorizationSyncInFlight: map[int64]bool{}, accessSyncDatabaseSem: make(chan struct{}, accessSyncDatabaseConcurrency), runtimeUsersSyncWake: make(chan struct{}, 1), runtimeUsersSyncInFlight: map[int64]bool{}, planReconcileWake: make(chan struct{}, 1), nodeRefreshSem: make(chan struct{}, 4), nodeRefreshUsers: map[int64]bool{}, backupJobs: make(chan controllerBackupJob, 4)}
+	s := &Server{store: store, sessionSecret: sessionSecret, staticDir: staticDir, basePath: basePath, application: application.NewService(store), capabilities: catalog, automation: automation.NewService(store, catalog), auditIntel: auditIntel, auditReviews: auditreview.New(store, auditIntel, sessionSecret), aiModelDiscoveries: newAIModelDiscoveryQueue(), aiModelDiscoveryTimeout: aiModelDiscoveryTimeout, aiTests: newAITaskQueue[airpc.AITestRequest, aiTestResult](), aiTestTimeout: aiTestTimeout, apiInFlight: map[string]int{}, allowedOrigins: parseAllowedOrigins(os.Getenv("OBOARD_CORS_ORIGINS")), dnsEndpoints: defaultDNSProviderEndpoints(), cfMeshWake: make(chan struct{}, 1), acmeCommand: acmeCommand, acmeHome: acmeHome, logs: logs, realtime: newRealtimeBroker(), activeProbes: map[int64]bool{}, agentConnectionCount: map[int64]int{}, notificationWake: make(chan struct{}, 1), periodicLogNext: map[string]time.Time{}, controllerNTPQuery: queryControllerNTP, notificationSender: sendNotification, telegramAPI: telegramBotHTTP, telegramPollerID: pollerID, certificateIssues: map[int64]bool{}, controllerUpdater: controllerupdate.NewClient(socketPath), geoIPStatus: model.GeoDatabaseStatus{Provider: "ip2region", Error: "IP 归属库不可用"}, subscriptionRelayNonces: map[string]time.Time{}, tasks: newTaskNotifier(), taskRecoveryScanMin: defaultTaskRecoveryScanMin, taskRecoveryScanMax: defaultTaskRecoveryScanMax, configurationWake: make(chan struct{}, 1), configurationDelay: defaultConfigurationReconcileDelay, agentCallbackRate: newMemoryRateLimiter(), agentAuthFailures: newMemoryRateLimiter(), unknownAgents: newTTLCache(), agentAuthBans: newTTLCache(), agentDiagnosticRate: newMemoryRateLimiter(), apiPrincipalRate: newMemoryRateLimiter(), agentLinkRate: newMemoryRateLimiter(), accessWorkersWake: make(chan struct{}, 1), accessDeadlineWake: make(chan struct{}, 1), authorizationSyncWake: make(chan struct{}, 1), authorizationSyncInFlight: map[int64]bool{}, accessSyncDatabaseSem: make(chan struct{}, accessSyncDatabaseConcurrency), runtimeUsersSyncWake: make(chan struct{}, 1), runtimeUsersSyncInFlight: map[int64]bool{}, planReconcileWake: make(chan struct{}, 1), nodeRefreshSem: make(chan struct{}, 4), nodeRefreshUsers: map[int64]bool{}, backupJobs: make(chan controllerBackupJob, 4)}
 	s.subscriptionPublications = newSubscriptionPublicationCache()
 	s.auditRisk = newAuditRiskQueue(s.evaluateConnectionAuditRisks)
 	s.oauthRefreshGrace = oauthRefreshReplayGrace
@@ -398,7 +405,7 @@ func New(store *store.Store, sessionSecret, staticDir, basePath string, logs *ob
 	s.registerAutomationHandlers()
 	s.registerDeviceRetirementOperations()
 	s.restoreBasePathState(context.Background(), basePath)
-	s.upgrader = websocket.Upgrader{CheckOrigin: s.checkOrigin, ReadBufferSize: 4096, WriteBufferSize: 4096}
+	s.upgrader = websocket.Upgrader{CheckOrigin: s.checkOrigin, ReadBufferSize: 4096, WriteBufferSize: 4096, WriteBufferPool: &sync.Pool{}}
 	return s
 }
 
@@ -427,6 +434,8 @@ func (s *Server) RefreshGeoIPHistory(ctx context.Context) {
 
 func (s *Server) Close() {
 	s.closeStealthTransport()
+	s.closeMCPHandler()
+	s.purgeExpiredOAuthRefreshReplays(time.Now().Add(time.Hour))
 	if s.realtime != nil {
 		s.realtime.close()
 	}
@@ -13858,10 +13867,25 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 	if _, err := s.syncDNSInbounds(ctx, dnsServers, dnsInbounds); err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
-	inboundBindings, pathBindings, _, err := s.runtimeAccessBindings(ctx, data)
+	data, err = s.loadProxyCredentialData(ctx, data)
 	if err != nil {
 		return nil, 0, deploymentFail(500, err)
 	}
+	resolveRoutingProxyPathNames(&data)
+	inboundBindings, pathBindings, userPolicies, err := s.runtimeAccessBindings(ctx, data)
+	if err != nil {
+		return nil, 0, deploymentFail(500, err)
+	}
+	preload := &deploymentConfigPreload{
+		credentialsLoaded: true,
+		pathNamesResolved: true,
+		inboundBindings:   inboundBindings,
+		pathBindings:      pathBindings,
+		userPolicies:      userPolicies,
+		hasBindings:       true,
+	}
+	deploySettings := s.runtimeSettings(ctx)
+	deployNTPServers := timeCheckNTPServers(deploySettings)
 	version, err := s.store.NextConfigVersion(ctx)
 	if err != nil {
 		return nil, 0, deploymentFail(500, err)
@@ -13912,7 +13936,7 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 			return nil, 0, deploymentFail(500, err)
 		}
 		serverForceRefresh := forceRefresh || policy.Revision > policy.AppliedRevision
-		generated, err := s.generateServerCoreConfigWithLedger(ctx, server, data, ledger)
+		generated, err := s.generateServerCoreConfigWithPreload(ctx, server, data, ledger, true, preload)
 		if err != nil {
 			if automaticConfigurationSync(ctx) && errors.Is(err, errCertificateProvisioning) {
 				waitingForCertificate[server.ID] = true
@@ -13990,11 +14014,7 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 			}
 		}
 
-		settings, err := s.store.ListSettings(ctx)
-		if err != nil {
-			return nil, 0, deploymentFail(500, err)
-		}
-		timePlan := model.TimeCheckPlan{Version: version, CorrectionMode: server.TimeCorrectionMode, ThresholdSeconds: timeCheckThresholdSeconds, NTPServers: timeCheckNTPServers(settings), Force: true}
+		timePlan := model.TimeCheckPlan{Version: version, CorrectionMode: server.TimeCorrectionMode, ThresholdSeconds: timeCheckThresholdSeconds, NTPServers: deployNTPServers, Force: true}
 
 		payload := model.DeploymentTaskPayload{
 			Version:              version,
@@ -14958,17 +14978,34 @@ func networkInterfaceIPStack(networkInterface model.NetworkInterfaceInfo) model.
 	}
 }
 
+type deploymentConfigPreload struct {
+	credentialsLoaded bool
+	pathNamesResolved bool
+	inboundBindings   []model.InboundUser
+	pathBindings      []model.ProxyPathUser
+	userPolicies      map[int64]core.UserLimitPolicy
+	hasBindings       bool
+}
+
 func (s *Server) generateServerCoreConfigInner(ctx context.Context, server model.Server, data store.FullRoutingConfig, ledger *core.ProxyPathPortLedger, includeTrafficRuntime bool) (generatedServerCoreConfig, error) {
+	return s.generateServerCoreConfigWithPreload(ctx, server, data, ledger, includeTrafficRuntime, nil)
+}
+
+func (s *Server) generateServerCoreConfigWithPreload(ctx context.Context, server model.Server, data store.FullRoutingConfig, ledger *core.ProxyPathPortLedger, includeTrafficRuntime bool, preload *deploymentConfigPreload) (generatedServerCoreConfig, error) {
 	var err error
-	data, err = s.loadProxyCredentialData(ctx, data)
-	if err != nil {
-		return generatedServerCoreConfig{}, err
+	if preload == nil || !preload.credentialsLoaded {
+		data, err = s.loadProxyCredentialData(ctx, data)
+		if err != nil {
+			return generatedServerCoreConfig{}, err
+		}
 	}
 	data.RoutingRules, err = s.routingRulesWithInterfaceIPStacks(ctx, server.ID, data.RoutingRules)
 	if err != nil {
 		return generatedServerCoreConfig{}, err
 	}
-	resolveRoutingProxyPathNames(&data)
+	if preload == nil || !preload.pathNamesResolved {
+		resolveRoutingProxyPathNames(&data)
+	}
 	inbounds, assets, err := s.prepareCertificateInbounds(ctx, data.Inbounds, server.ID)
 	if err != nil {
 		return generatedServerCoreConfig{}, err
@@ -14979,16 +15016,15 @@ func (s *Server) generateServerCoreConfigInner(ctx context.Context, server model
 	if err != nil {
 		return generatedServerCoreConfig{}, err
 	}
-	bindings, pathBindings, userPolicies, err := s.runtimeAccessBindings(ctx, data)
-	if err != nil {
-		return generatedServerCoreConfig{}, err
-	}
-	if includeTrafficRuntime {
-		if users, listErr := s.store.ListUsers(ctx); listErr == nil && len(users) > 0 {
-			data.Users, err = s.store.LoadProxyCredentials(ctx, s.sessionSecret, users)
-			if err != nil {
-				return generatedServerCoreConfig{}, err
-			}
+	var bindings []model.InboundUser
+	var pathBindings []model.ProxyPathUser
+	var userPolicies map[int64]core.UserLimitPolicy
+	if preload != nil && preload.hasBindings {
+		bindings, pathBindings, userPolicies = preload.inboundBindings, preload.pathBindings, preload.userPolicies
+	} else {
+		bindings, pathBindings, userPolicies, err = s.runtimeAccessBindings(ctx, data)
+		if err != nil {
+			return generatedServerCoreConfig{}, err
 		}
 	}
 	accountingUsers := core.TrafficAccountingUsersForServer(server.ID, data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, bindings, pathBindings)
@@ -15092,9 +15128,22 @@ func (s *Server) queueCoreConfigRefresh(ctx context.Context, userID int64, reaso
 		return err
 	}
 	s.wakeRuntimeUsersSync()
-	bindings, pathBindings, _, err := s.runtimeAccessBindings(ctx, data)
+	data, err = s.loadProxyCredentialData(ctx, data)
 	if err != nil {
 		return err
+	}
+	resolveRoutingProxyPathNames(&data)
+	bindings, pathBindings, userPolicies, err := s.runtimeAccessBindings(ctx, data)
+	if err != nil {
+		return err
+	}
+	preload := &deploymentConfigPreload{
+		credentialsLoaded: true,
+		pathNamesResolved: true,
+		inboundBindings:   bindings,
+		pathBindings:      pathBindings,
+		userPolicies:      userPolicies,
+		hasBindings:       true,
 	}
 	ledger := core.NewProxyPathPortLedger(data.ProxyPathPortAllocations)
 	// Resolving derived forwards seeds the ledger with the ports the generated
@@ -15119,7 +15168,7 @@ func (s *Server) queueCoreConfigRefresh(ctx context.Context, userID int64, reaso
 		if err := requireReadyWARPForFocusedApply(data, server.ID); err != nil {
 			return err
 		}
-		generated, err := s.generateServerCoreConfigWithLedger(ctx, server, data, ledger)
+		generated, err := s.generateServerCoreConfigWithPreload(ctx, server, data, ledger, true, preload)
 		if err != nil {
 			return err
 		}
@@ -15258,12 +15307,6 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("subscription request rate limit exceeded"), http.StatusTooManyRequests)
 		return
 	}
-	credentials, err := s.store.LoadProxyCredentials(r.Context(), s.sessionSecret, []model.User{*user})
-	if err != nil {
-		fail(w, err, 500)
-		return
-	}
-	*user = credentials[0]
 	subscriptionUser := *user
 	resolution := core.ResolveSubscriptionFormat(model.SubscriptionFormat(r.URL.Query().Get("format")), r.UserAgent())
 	if !core.IsSupportedSubscriptionFormat(resolution.Requested) {
@@ -15272,11 +15315,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := resolution.Resolved
-	settings, err := s.store.ListSettings(r.Context())
-	if err != nil {
-		fail(w, err, 500)
-		return
-	}
+	settings := s.runtimeSettings(r.Context())
 	ageRecipient, ageEncrypted, err := resolveSubscriptionAgeRecipient(r, subscriptionUser, settings[settingSubscriptionAgePolicy], format)
 	if err != nil {
 		s.recordRejectedSubscriptionPull(r, user.ID, resolution, nil, false, err.Error())
@@ -15329,12 +15368,19 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, 500)
 		return
 	}
-	data := routing.data
-	snapshot, err := s.buildSubscriptionAccessSnapshot(r.Context(), data)
-	if err != nil {
-		fail(w, err, 500)
-		return
+	if cachedUser, ok := routing.usersByID[user.ID]; ok && cachedUser.UpdatedAt.Equal(user.UpdatedAt) {
+		*user = cachedUser
+	} else {
+		credentials, credErr := s.store.LoadProxyCredentials(r.Context(), s.sessionSecret, []model.User{*user})
+		if credErr != nil {
+			fail(w, credErr, 500)
+			return
+		}
+		*user = credentials[0]
 	}
+	subscriptionUser = *user
+	data := routing.data
+	snapshot := routing.subscriptionAccessSnapshot()
 	servers, in := append([]model.Server(nil), data.Servers...), data.Inbounds
 	effectiveNodes := snapshot.EffectiveNodeKeys(user.ID)
 	effectiveGroups := snapshot.EffectiveNodeGroups(user.ID)
@@ -15360,38 +15406,6 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	}
 	sshServerHostKeys, err := s.subscriptionSSHServerHostKeys(r.Context(), data)
 	if err != nil {
-		fail(w, err, 500)
-		return
-	}
-	opts := core.SubscriptionOptions{
-		Format:                 format,
-		ProxyPaths:             data.ProxyPaths,
-		ProxyPathSteps:         data.ProxyPathSteps,
-		RoutingRules:           data.RoutingRules,
-		ProxyPathEgressResults: data.ProxyPathEgressResults,
-		ExternalOutbounds:      data.ExternalOutbounds,
-		SSHServerHostKeys:      sshServerHostKeys,
-		EffectiveNodes:         effectiveNodes,
-		EffectiveNodeGroups:    effectiveGroups,
-		NodeOrderPolicy:        model.SubscriptionNodeOrderPolicy{},
-		NodeOrderPositions:     orderPositions,
-		GlobalNodeNames:        globalNodeNames,
-		PlanNodeNames:          planNodeNames,
-		DNSAlwaysResolve:       settingBool(settings, settingDNSAlwaysResolve, false),
-		PortLedger:             core.NewProxyPathPortLedger(data.ProxyPathPortAllocations),
-	}
-	if orderPolicy != nil {
-		opts.NodeOrderPolicy = *orderPolicy
-	}
-	oboardNodes, err := core.BuildSubscriptionNodes(subscriptionUser, servers, in, opts)
-	if err != nil {
-		s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, ageEncrypted, "subscription generation failed")
-		fail(w, err, 500)
-		return
-	}
-	selectedNodes, err := s.mergeWorkspaceOutputNodes(r.Context(), subscriptionUser, subscriptionOutput, oboardNodes)
-	if err != nil {
-		s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, ageEncrypted, "subscription profile generation failed")
 		fail(w, err, 500)
 		return
 	}
@@ -15442,7 +15456,34 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	renderOpts.TemplateDigest = templateDigest
 	renderOpts.UserAgent = r.UserAgent()
 	renderOpts.RequestedFormat = resolution.Requested
-	sub, subscriptionRevision, etag, err := s.publishSubscription(publication, selectedNodes, format, renderOpts, subscriptionOutput.ID, ageRecipient)
+	buildSelectedNodes := func() ([]core.SubscriptionNode, error) {
+		opts := core.SubscriptionOptions{
+			Format:                 format,
+			ProxyPaths:             data.ProxyPaths,
+			ProxyPathSteps:         data.ProxyPathSteps,
+			RoutingRules:           data.RoutingRules,
+			ProxyPathEgressResults: data.ProxyPathEgressResults,
+			ExternalOutbounds:      data.ExternalOutbounds,
+			SSHServerHostKeys:      sshServerHostKeys,
+			EffectiveNodes:         effectiveNodes,
+			EffectiveNodeGroups:    effectiveGroups,
+			NodeOrderPolicy:        model.SubscriptionNodeOrderPolicy{},
+			NodeOrderPositions:     orderPositions,
+			GlobalNodeNames:        globalNodeNames,
+			PlanNodeNames:          planNodeNames,
+			DNSAlwaysResolve:       settingBool(settings, settingDNSAlwaysResolve, false),
+			PortLedger:             core.NewProxyPathPortLedger(data.ProxyPathPortAllocations),
+		}
+		if orderPolicy != nil {
+			opts.NodeOrderPolicy = *orderPolicy
+		}
+		oboardNodes, buildErr := core.BuildSubscriptionNodes(subscriptionUser, servers, in, opts)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		return s.mergeWorkspaceOutputNodes(r.Context(), subscriptionUser, subscriptionOutput, oboardNodes)
+	}
+	sub, subscriptionRevision, etag, err := s.publishSubscriptionLazy(publication, buildSelectedNodes, format, renderOpts, subscriptionOutput.ID, ageRecipient)
 	if err != nil {
 		s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, ageEncrypted, "subscription generation failed")
 		fail(w, err, 500)
@@ -15535,24 +15576,25 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		recordSuccess(true)
 		return
 	}
-	body := []byte(sub)
 	if ageEncrypted {
-		body, err = encryptSubscriptionAgeArmor(sub, ageRecipient)
+		body, err := encryptSubscriptionAgeArmor(sub, ageRecipient)
 		if err != nil {
 			s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, true, "subscription encryption failed")
 			fail(w, fmt.Errorf("encrypt subscription with age: %w", err), 500)
 			return
 		}
-	}
-	if ageEncrypted {
 		w.Header().Set("Content-Type", "application/age")
 		w.Header().Set("Subscription-Encryption", "age")
 		w.Header().Add("Vary", "X-Age-Public-Key")
-	} else {
-		w.Header().Set("Content-Type", core.SubscriptionContentType(format))
+		// #nosec G705 -- subscription formats are JSON, YAML, or plain text; Content-Type and nosniff are set above.
+		if n, writeErr := w.Write(body); writeErr == nil && n == len(body) {
+			recordSuccess(false)
+		}
+		return
 	}
+	w.Header().Set("Content-Type", core.SubscriptionContentType(format))
 	// #nosec G705 -- subscription formats are JSON, YAML, or plain text; Content-Type and nosniff are set above.
-	if n, writeErr := w.Write(body); writeErr == nil && n == len(body) {
+	if n, writeErr := io.WriteString(w, sub); writeErr == nil && n == len(sub) {
 		recordSuccess(false)
 	}
 }
@@ -15760,7 +15802,6 @@ func (s *Server) agentConnect(w http.ResponseWriter, r *http.Request) {
 	s.invalidateAuthorizationLease(server.ID)
 	s.wakeAuthorizationSyncFor(accessSyncReasonReconnect, server.ID)
 	s.wakeRuntimeUsersSyncFor(accessSyncReasonReconnect, server.ID)
-	s.wakeRuntimeUsersSync()
 	defer func() {
 		s.unregisterAgentConn(server.ID, conn)
 		s.unregisterAgentLive(server.ID, controlCh)
@@ -16947,37 +16988,26 @@ func (s *Server) agentPortForwardProbes(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) portForwardForAgentReport(ctx context.Context, id int64) (*model.PortForward, error) {
-	forward, err := s.store.GetPortForward(ctx, id)
-	if err == nil {
-		return forward, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	paths, err := s.store.ListProxyPaths(ctx)
-	if err != nil {
-		return nil, err
-	}
-	steps, err := s.store.ListProxyPathSteps(ctx)
-	if err != nil {
-		return nil, err
-	}
-	servers, err := s.store.ListServers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	inbounds, err := s.store.ListInbounds(ctx)
-	if err != nil {
-		return nil, err
-	}
-	derived, err := core.DerivedPortForwardsFromProxyPaths(paths, steps, servers, inbounds)
-	if err != nil {
-		return nil, err
-	}
-	for index := range derived {
-		if derived[index].ID == id {
-			return &derived[index], nil
+	if id > 0 {
+		forward, err := s.store.GetPortForward(ctx, id)
+		if err == nil {
+			return forward, nil
 		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	routing, err := s.routingSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	derived, err := routing.derivedPortForwards()
+	if err != nil {
+		return nil, err
+	}
+	if forward, ok := derived[id]; ok {
+		copyForward := forward
+		return &copyForward, nil
 	}
 	return nil, sql.ErrNoRows
 }
@@ -17003,7 +17033,7 @@ func withAuthenticatedAgent(r *http.Request, server *model.Server) *http.Request
 
 func (s *Server) agentCallbackServer(ctx context.Context, agentID, path string) (*model.Server, error) {
 	switch path {
-	case "/api/v1/agent/authorization", "/api/v1/agent/users-snapshot":
+	case "/api/v1/agent/authorization", "/api/v1/agent/users-snapshot", "/api/v1/agent/traffic-reports", "/api/v1/agent/port-forward-traffic":
 		return s.store.GetAccessDeliveryAgent(ctx, agentID)
 	default:
 		return s.store.GetServerByAgent(ctx, agentID)

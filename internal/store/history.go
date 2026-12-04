@@ -835,11 +835,11 @@ func (s *Store) attachHistoryReader(base SQLiteOptions) error {
 	if err != nil {
 		return err
 	}
-	dsn, err := sqliteDSNWithMmap(s.historyPath, opts.BusyTimeout, resolvedReaderCacheKB(opts), mmapBytes, false)
+	dsn, err := sqliteDSNWithSync(s.historyPath, opts.BusyTimeout, resolvedReaderCacheKB(opts), mmapBytes, false, 0, true)
 	if err != nil {
 		return err
 	}
-	reader, err := sql.Open("sqlite", dsn+`&_pragma=query_only(1)`)
+	reader, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
 	}
@@ -868,7 +868,11 @@ func openHistorySQLite(path string, opts SQLiteOptions, restore bool) (*counting
 	if err != nil {
 		return nil, err
 	}
-	dsn, err := sqliteDSNWithMmap(path, opts.BusyTimeout, opts.CacheKB, mmapBytes, restore)
+	syncMode := 1
+	if restore {
+		syncMode = 0
+	}
+	dsn, err := sqliteDSNWithSync(path, opts.BusyTimeout, opts.CacheKB, mmapBytes, restore, syncMode, false)
 	if err != nil {
 		return nil, err
 	}

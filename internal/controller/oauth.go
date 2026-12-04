@@ -929,6 +929,8 @@ func (s *Server) lockOAuthRefresh(tokenHash string) func() {
 	}
 }
 
+const oauthRefreshReplayMaxEntries = 4096
+
 func (s *Server) rememberOAuthRefreshReplay(tokenHash, clientID, resource string, response map[string]any, at time.Time) {
 	if tokenHash == "" || s.oauthRefreshGrace <= 0 {
 		return
@@ -943,7 +945,30 @@ func (s *Server) rememberOAuthRefreshReplay(tokenHash, clientID, resource string
 			delete(s.oauthRefreshReplays, hash)
 		}
 	}
+	for len(s.oauthRefreshReplays) >= oauthRefreshReplayMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for hash, entry := range s.oauthRefreshReplays {
+			if oldestKey == "" || entry.expiresAt.Before(oldestExp) {
+				oldestKey, oldestExp = hash, entry.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.oauthRefreshReplays, oldestKey)
+	}
 	s.oauthRefreshReplays[tokenHash] = oauthRefreshReplay{response: maps.Clone(response), clientID: clientID, resource: resource, expiresAt: at.Add(s.oauthRefreshGrace)}
+}
+
+func (s *Server) purgeExpiredOAuthRefreshReplays(at time.Time) {
+	s.oauthRefreshMu.Lock()
+	defer s.oauthRefreshMu.Unlock()
+	for hash, entry := range s.oauthRefreshReplays {
+		if !entry.expiresAt.After(at) {
+			delete(s.oauthRefreshReplays, hash)
+		}
+	}
 }
 
 func (s *Server) oauthRefreshReplayResponse(tokenHash, clientID, resource string, at time.Time) (map[string]any, bool) {

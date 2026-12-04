@@ -119,14 +119,21 @@ func (s *Server) sendAgentControl(serverID int64, payload any) bool {
 	}
 }
 
+const remoteExecReadyMaxEntries = 256
+
+type remoteExecReadyEntry struct {
+	result model.RemoteExecTransientResult
+	timer  *time.Timer
+}
+
 type remoteExecResultHub struct {
 	mu      sync.Mutex
 	waiters map[string]chan model.RemoteExecTransientResult
-	ready   map[string]model.RemoteExecTransientResult
+	ready   map[string]remoteExecReadyEntry
 }
 
 func newRemoteExecResultHub() *remoteExecResultHub {
-	return &remoteExecResultHub{waiters: map[string]chan model.RemoteExecTransientResult{}, ready: map[string]model.RemoteExecTransientResult{}}
+	return &remoteExecResultHub{waiters: map[string]chan model.RemoteExecTransientResult{}, ready: map[string]remoteExecReadyEntry{}}
 }
 
 func (h *remoteExecResultHub) Put(result model.RemoteExecTransientResult) {
@@ -136,26 +143,48 @@ func (h *remoteExecResultHub) Put(result model.RemoteExecTransientResult) {
 		select {
 		case ch <- result:
 		default:
-			h.ready[result.RequestID] = result
+			h.storeReadyLocked(result)
 		}
 		delete(h.waiters, result.RequestID)
 		return
 	}
-	h.ready[result.RequestID] = result
-	go func() {
-		time.Sleep(60 * time.Second)
+	h.storeReadyLocked(result)
+}
+
+func (h *remoteExecResultHub) storeReadyLocked(result model.RemoteExecTransientResult) {
+	if prev, ok := h.ready[result.RequestID]; ok && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	if len(h.ready) >= remoteExecReadyMaxEntries {
+		for id, entry := range h.ready {
+			if entry.timer != nil {
+				entry.timer.Stop()
+			}
+			delete(h.ready, id)
+			break
+		}
+	}
+	requestID := result.RequestID
+	timer := time.AfterFunc(60*time.Second, func() {
 		h.mu.Lock()
-		delete(h.ready, result.RequestID)
+		if current, ok := h.ready[requestID]; ok {
+			delete(h.ready, requestID)
+			_ = current
+		}
 		h.mu.Unlock()
-	}()
+	})
+	h.ready[requestID] = remoteExecReadyEntry{result: result, timer: timer}
 }
 
 func (h *remoteExecResultHub) Wait(requestID string, timeout time.Duration) (model.RemoteExecTransientResult, bool) {
 	h.mu.Lock()
-	if result, ok := h.ready[requestID]; ok {
+	if entry, ok := h.ready[requestID]; ok {
+		if entry.timer != nil {
+			entry.timer.Stop()
+		}
 		delete(h.ready, requestID)
 		h.mu.Unlock()
-		return result, true
+		return entry.result, true
 	}
 	ch := make(chan model.RemoteExecTransientResult, 1)
 	h.waiters[requestID] = ch

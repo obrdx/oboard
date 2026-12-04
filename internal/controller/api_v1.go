@@ -249,12 +249,7 @@ func (s *Server) machinePrincipalAuth(next http.HandlerFunc, w http.ResponseWrit
 	if limit <= 0 {
 		limit = 60
 	}
-	allowed, err := s.store.AllowRate(r.Context(), security.HashSecret("api-principal:"+storedID), limit, time.Minute, 10_000)
-	if err != nil {
-		v2Error(w, r, http.StatusServiceUnavailable, "rate_limit_unavailable", "限速状态不可用")
-		return
-	}
-	if !allowed {
+	if !s.apiPrincipalRate.allow("api-principal:"+storedID, limit, time.Minute, time.Now()) {
 		v2Error(w, r, http.StatusTooManyRequests, "rate_limit_exceeded", "API 调用频率超过限制")
 		return
 	}

@@ -162,7 +162,13 @@ func (s *Store) SetSubscriptionRelayActiveIfUnset(ctx context.Context, publicURL
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if activated > 0 {
+		s.settingsRevision.Add(1)
+	}
+	return nil
 }
 
 func (s *Store) CompleteSubscriptionRelayUpdate(ctx context.Context, id int64) error {
@@ -192,7 +198,11 @@ func (s *Store) MarkSubscriptionRelayUninstalled(ctx context.Context, id int64) 
 	if err := restoreControllerDirectForActiveRelay(ctx, tx, id, ts); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsRevision.Add(1)
+	return nil
 }
 
 func restoreControllerDirectForActiveRelay(ctx context.Context, tx *sql.Tx, id int64, ts string) error {

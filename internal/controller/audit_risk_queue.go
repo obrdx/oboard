@@ -133,18 +133,22 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 	var expiryOffset int
 	var subscriptionMinute int64
 	var subscriptionEnabled bool
+	var subscriptionSynced bool
 	var maintenanceMinute int64
+	var retentionAt time.Time
 	var disabledCleaned bool
 	for {
+		doneTick := s.trackWorkerTick("audit_risk_worker")
 		now := time.Now().UTC()
 		state := s.auditSettingsState(ctx)
 		enabled := state.Enabled && state.Subscription
-		if current := now.Truncate(time.Minute).Unix(); subscriptionMinute != current || subscriptionEnabled != enabled {
-			if err := s.store.SetAccountSubscriptionCoverage(ctx, state.Enabled && state.Subscription, now); err != nil {
+		if current := now.Truncate(time.Minute).Unix(); !subscriptionSynced || subscriptionEnabled != enabled || (enabled && subscriptionMinute != current) {
+			if err := s.store.SetAccountSubscriptionCoverage(ctx, enabled, now); err != nil {
 				logConfigurationError("subscription activity coverage", err)
 			} else {
 				subscriptionMinute = current
 				subscriptionEnabled = enabled
+				subscriptionSynced = true
 			}
 		}
 		if state.Enabled {
@@ -181,20 +185,29 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 		}
 		if current := now.Truncate(time.Minute).Unix(); maintenanceMinute != current {
 			if state.Enabled || !disabledCleaned {
-				if err := s.store.CleanupAccountActivityPipeline(ctx, now); err != nil {
-					logConfigurationError("account activity retention", err)
-				} else if !state.Enabled {
+				cleanErr := s.store.CleanupAccountActivityPipeline(ctx, now)
+				if cleanErr != nil {
+					logConfigurationError("account activity retention", cleanErr)
+				}
+				var outboxErr, historyErr error
+				if !state.Enabled || retentionAt.IsZero() || now.Sub(retentionAt) >= 15*time.Minute {
+					if _, outboxErr = s.store.CleanupAccountAuditNotifications(ctx, now.Add(-7*24*time.Hour), 100); outboxErr != nil {
+						logConfigurationError("account audit outbox retention", outboxErr)
+					}
+					if historyErr = s.store.CleanupAccountAuditHistory(ctx, now.Add(-30*24*time.Hour), 100); historyErr != nil {
+						logConfigurationError("account audit history retention", historyErr)
+					}
+					if outboxErr == nil && historyErr == nil {
+						retentionAt = now
+					}
+				}
+				if !state.Enabled && cleanErr == nil && outboxErr == nil && historyErr == nil {
 					disabledCleaned = true
 				}
 			}
-			if _, err := s.store.CleanupAccountAuditNotifications(ctx, now.Add(-7*24*time.Hour), 100); err != nil {
-				logConfigurationError("account audit outbox retention", err)
-			}
-			if err := s.store.CleanupAccountAuditHistory(ctx, now.Add(-30*24*time.Hour), 100); err != nil {
-				logConfigurationError("account audit history retention", err)
-			}
 			maintenanceMinute = current
 		}
+		doneTick()
 		select {
 		case <-ctx.Done():
 			return

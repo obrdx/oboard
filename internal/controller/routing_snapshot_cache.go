@@ -62,6 +62,18 @@ type routingSnapshot struct {
 	// routing revision so activity/presence/audit hot loops stay O(1).
 	accountingOnce  sync.Once
 	accountingIndex routingAccountingIndex
+
+	// derivedPortForwardsOnce caches proxy-path-derived port forwards once per
+	// routing revision so agent port-forward reports stay O(1) instead of
+	// scanning 4 tables per item.
+	derivedPortForwardsOnce sync.Once
+	derivedPortForwardsMap  map[int64]model.PortForward
+	derivedPortForwardsErr  error
+
+	// subscriptionAccessOnce caches the saved-assignment access snapshot for
+	// subscription publication once per routing revision.
+	subscriptionAccessOnce sync.Once
+	subscriptionAccessSnap *core.EffectiveAccessSnapshot
 }
 
 type routingAccountingIndex struct {
@@ -72,6 +84,32 @@ type routingAccountingIndex struct {
 func (idx routingAccountingIndex) isPathLocation(serverID, pathID int64) bool {
 	servers := idx.pathServers[pathID]
 	return servers != nil && servers[serverID]
+}
+
+func (r *routingSnapshot) derivedPortForwards() (map[int64]model.PortForward, error) {
+	r.derivedPortForwardsOnce.Do(func() {
+		derived, err := core.DerivedPortForwardsFromProxyPaths(r.data.ProxyPaths, r.data.ProxyPathSteps, r.data.Servers, r.data.Inbounds)
+		if err != nil {
+			r.derivedPortForwardsErr = err
+			return
+		}
+		byID := make(map[int64]model.PortForward, len(derived))
+		for _, item := range derived {
+			byID[item.ID] = item
+		}
+		r.derivedPortForwardsMap = byID
+	})
+	return r.derivedPortForwardsMap, r.derivedPortForwardsErr
+}
+
+func (r *routingSnapshot) subscriptionAccessSnapshot() *core.EffectiveAccessSnapshot {
+	r.subscriptionAccessOnce.Do(func() {
+		data := r.data
+		data.ActivePlanNodes = data.SubscriptionPlanNodes
+		data.PlanBindings = data.SubscriptionPlanBindings
+		r.subscriptionAccessSnap = snapshotAt(data, r.builtAt)
+	})
+	return r.subscriptionAccessSnap
 }
 
 func (r *routingSnapshot) accountingLookup() routingAccountingIndex {

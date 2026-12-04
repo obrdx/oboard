@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -114,13 +115,17 @@ func (s *Server) newMCPHandler() http.Handler {
 	server := s.mcpSingletonServerLocked()
 	getServer := func(*http.Request) *mcp.Server { return server }
 	options := func(stateless bool) *mcp.StreamableHTTPOptions {
-		return &mcp.StreamableHTTPOptions{
+		opts := &mcp.StreamableHTTPOptions{
 			Stateless:                    stateless,
 			JSONResponse:                 true,
 			DisableLocalhostProtection:   true,
 			MaxRequestBodyBytes:          mcpMaxRequestBodyBytes,
 			PropagateRequestCancellation: true,
 		}
+		if !stateless {
+			opts.SessionTimeout = 15 * time.Minute
+		}
+		return opts
 	}
 	stateful := mcp.NewStreamableHTTPHandler(getServer, options(false))
 	stateless := mcp.NewStreamableHTTPHandler(getServer, options(true))
@@ -142,6 +147,13 @@ func (s *Server) newMCPHandler() http.Handler {
 	}, nil)(handler)
 	mcpHandlers[s] = h
 	return h
+}
+
+func (s *Server) closeMCPHandler() {
+	mcpSingletonMu.Lock()
+	delete(mcpHandlers, s)
+	delete(mcpSingletons, s)
+	mcpSingletonMu.Unlock()
 }
 
 // mcpSingletonServerLocked creates or returns the singleton MCP server for this

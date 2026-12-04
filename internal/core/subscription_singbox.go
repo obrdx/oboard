@@ -5,12 +5,8 @@ import (
 	"strings"
 )
 
-func sanitizeSingBoxSubscriptionOutbound(raw map[string]any, proxy subscriptionProxy) map[string]any {
-	// tcp_fast_open is a sing-box dial field, so it is allowed only for the
-	// types whose data path is TCP and whose sing-box dialer accepts it.
-	// QUIC-based hysteria2/tuic never carry it. AnyTLS listen may use TFO,
-	// but the sing-box AnyTLS outbound rejects it.
-	allowed := map[string][]string{
+var (
+	singBoxAllowedFields = map[string][]string{
 		"vless":     {"uuid", "flow", "packet_encoding", "tls", "transport", "network", "multiplex", "tcp_fast_open"},
 		"vmess":     {"uuid", "security", "alter_id", "tls", "transport", "network", "multiplex", "tcp_fast_open"},
 		"trojan":    {"password", "tls", "transport", "network", "multiplex", "tcp_fast_open"},
@@ -23,7 +19,15 @@ func sanitizeSingBoxSubscriptionOutbound(raw map[string]any, proxy subscriptionP
 		"mieru":     {"server_ports", "transport", "username", "password", "multiplexing", "traffic_pattern", "tcp_fast_open"},
 		"snell":     {"version", "psk", "userkey", "obfs_mode", "obfs_host", "mode", "reuse", "network", "tcp_fast_open"},
 	}
-	typeName := map[string]string{"ss": "shadowsocks", "socks5": "socks"}[proxy.Type]
+	singBoxTypeAliases = map[string]string{"ss": "shadowsocks", "socks5": "socks"}
+)
+
+func sanitizeSingBoxSubscriptionOutbound(raw map[string]any, proxy subscriptionProxy) map[string]any {
+	// tcp_fast_open is a sing-box dial field, so it is allowed only for the
+	// types whose data path is TCP and whose sing-box dialer accepts it.
+	// QUIC-based hysteria2/tuic never carry it. AnyTLS listen may use TFO,
+	// but the sing-box AnyTLS outbound rejects it.
+	typeName := singBoxTypeAliases[proxy.Type]
 	if typeName == "" {
 		typeName = proxy.Type
 	}
@@ -33,7 +37,7 @@ func sanitizeSingBoxSubscriptionOutbound(raw map[string]any, proxy subscriptionP
 		"server":      proxy.Server,
 		"server_port": proxy.Port,
 	}
-	for _, key := range allowed[proxy.Type] {
+	for _, key := range singBoxAllowedFields[proxy.Type] {
 		if key == "tcp_fast_open" {
 			if subscriptionProxyAdvertisesTFO(proxy) {
 				out[key] = true
@@ -110,15 +114,16 @@ func singBoxTransportForSubscription(transport subscriptionTransport) map[string
 }
 
 func singBoxOutbounds(proxies []subscriptionProxy) []map[string]any {
-	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
+	outbounds := make([]map[string]any, 0, len(proxies)+1)
+	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
 	for _, proxy := range proxies {
-		outbounds = append(outbounds, cloneSubscriptionValue(proxy.Native).(map[string]any))
+		outbounds = append(outbounds, proxy.Native)
 	}
 	return outbounds
 }
 
 func encodeSingBoxOutboundFragment(proxy subscriptionProxy) (string, error) {
-	data, err := json.Marshal(cloneSubscriptionValue(proxy.Native))
+	data, err := json.Marshal(proxy.Native)
 	if err != nil {
 		return "", err
 	}

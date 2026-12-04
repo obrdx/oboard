@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -87,16 +88,49 @@ const flagPayloadJSON = 0x01
 // real payload.
 const flagPad = 0x02
 
-// writeFrame writes one frame with a length-prefixed header.
+var frameWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 4096)
+		return &b
+	},
+}
+
+// writeFrame writes one frame with a length-prefixed header in a single Write
+// call so TLS produces one record per frame instead of two.
 func writeFrame(w io.Writer, f frame) error {
-	header := make([]byte, frameHeaderLen)
-	header[0] = f.frameType
-	header[1] = f.flags
-	binary.BigEndian.PutUint32(header[2:], uint32(len(f.payload)))
-	if _, err := w.Write(header); err != nil {
+	total := frameHeaderLen + len(f.payload)
+	if total <= 256 {
+		var buf [256]byte
+		buf[0] = f.frameType
+		buf[1] = f.flags
+		binary.BigEndian.PutUint32(buf[2:frameHeaderLen], uint32(len(f.payload)))
+		copy(buf[frameHeaderLen:], f.payload)
+		_, err := w.Write(buf[:total])
 		return err
 	}
-	_, err := w.Write(f.payload)
+	if total <= 64<<10 {
+		ptr := frameWritePool.Get().(*[]byte)
+		buf := *ptr
+		if cap(buf) < total {
+			buf = make([]byte, total)
+		} else {
+			buf = buf[:total]
+		}
+		buf[0] = f.frameType
+		buf[1] = f.flags
+		binary.BigEndian.PutUint32(buf[2:frameHeaderLen], uint32(len(f.payload)))
+		copy(buf[frameHeaderLen:], f.payload)
+		_, err := w.Write(buf)
+		*ptr = buf[:0]
+		frameWritePool.Put(ptr)
+		return err
+	}
+	buf := make([]byte, total)
+	buf[0] = f.frameType
+	buf[1] = f.flags
+	binary.BigEndian.PutUint32(buf[2:frameHeaderLen], uint32(len(f.payload)))
+	copy(buf[frameHeaderLen:], f.payload)
+	_, err := w.Write(buf)
 	return err
 }
 
@@ -107,8 +141,8 @@ func readFrame(r io.Reader) (frame, error) {
 }
 
 func readFrameLimited(r io.Reader, messageLimit uint32) (frame, error) {
-	header := make([]byte, frameHeaderLen)
-	if _, err := io.ReadFull(r, header); err != nil {
+	var header [frameHeaderLen]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return frame{}, err
 	}
 	length := binary.BigEndian.Uint32(header[2:])
@@ -153,12 +187,10 @@ func buildPadding(payload []byte, padLen int) ([]byte, error) {
 	if total > maxFramePayload {
 		return nil, ErrFrameTooLarge
 	}
-	out := make([]byte, 0, total)
-	var padHeader [2]byte
-	binary.BigEndian.PutUint16(padHeader[:], uint16(padLen))
-	out = append(out, padHeader[:]...)
-	out = append(out, make([]byte, padLen)...)
-	return append(out, payload...), nil
+	out := make([]byte, total)
+	binary.BigEndian.PutUint16(out[:2], uint16(padLen))
+	copy(out[2+padLen:], payload)
+	return out, nil
 }
 
 // AuthRequest is the frameTypeAuth payload.

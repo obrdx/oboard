@@ -71,8 +71,12 @@ func loadOrCreateStealthCert(certPath, keyPath string) (tls.Certificate, string,
 	return pair, pin, nil
 }
 
-// allowRateRaw is the store-backed rate limit without an HTTP response.
+// allowRateRaw is the process-local bounded rate limit for high-frequency
+// AgentLink connections without acquiring the SQLite writer lock per connection.
 func (s *Server) allowRateRaw(key string, limit int, window time.Duration) bool {
+	if s.agentLinkRate != nil {
+		return s.agentLinkRate.allow(key, limit, window, time.Now())
+	}
 	keyHash := security.HashSecret(key)
 	allowed, err := s.store.AllowRate(context.Background(), keyHash, limit, window, 10_000)
 	return err == nil && allowed
@@ -242,7 +246,6 @@ func (s *Server) handleStealthEnroll(session *agentlink.Session, auth *agentlink
 	s.invalidateAuthorizationLease(server.ID)
 	s.wakeAuthorizationSyncFor(accessSyncReasonReconnect, server.ID)
 	s.wakeRuntimeUsersSyncFor(accessSyncReasonReconnect, server.ID)
-	s.wakeRuntimeUsersSync()
 	s.enqueueRecoveryDeployment(server.ID)
 	_ = s.store.AddAudit(context.Background(), model.AuditLog{Action: "agent_enroll", Target: "server", Detail: server.Name, IP: ip})
 	log.Printf("agent enrolled (stealth transport) server=%d(%s) agent_id=%s remote=%s", server.ID, safeLogField(server.Name), safeLogField(agentID), safeLogField(ip))
@@ -275,7 +278,6 @@ func (s *Server) runStealthSession(session *agentlink.Session, server *model.Ser
 	s.invalidateAuthorizationLease(server.ID)
 	s.wakeAuthorizationSyncFor(accessSyncReasonReconnect, server.ID)
 	s.wakeRuntimeUsersSyncFor(accessSyncReasonReconnect, server.ID)
-	s.wakeRuntimeUsersSync()
 	defer func() {
 		s.unregisterAgentLive(server.ID, controlCh)
 		s.trackAgentDisconnection(server)
@@ -339,21 +341,36 @@ const stealthKeepalivePingInterval = 30 * time.Second
 // The handlers stay unchanged; the bridge replays each request through them
 // with a recorder, so auth semantics, validation, rate limits, and response
 // shapes cannot drift between the two surfaces.
-func (s *Server) stealthAgentRoutes() map[string]http.HandlerFunc {
-	return map[string]http.HandlerFunc{
-		"/api/v1/agent/assets":              s.agentManagedAssets,
-		"/api/v1/agent/authorization":       s.agentAuthorization,
-		"/api/v1/agent/users-snapshot":      s.agentUsersSnapshot,
-		"/api/v1/agent/task-results":        s.agentTaskResults,
-		"/api/v1/agent/traffic-reports":     s.agentTrafficReports,
-		"/api/v1/agent/connection-reports":  s.agentConnectionReports,
-		"/api/v1/agent/account-activity":    s.agentAccountActivity,
-		"/api/v1/agent/inbound-probes":      s.agentInboundProbes,
-		"/api/v1/agent/port-forward-probes":  s.agentPortForwardProbes,
-		"/api/v1/agent/port-forward-traffic": s.agentPortForwardTraffic,
-		"/api/v1/agent/dns-benchmarks":      s.agentDNSBenchmarks,
-		"/api/v1/agent/mtu-detections":      s.agentMTUDetections,
-		"/api/v1/agent/certificate-issues":  s.agentCertificateIssues,
+func (s *Server) stealthAgentHandler(path string) (http.HandlerFunc, bool) {
+	switch path {
+	case "/api/v1/agent/assets":
+		return s.agentManagedAssets, true
+	case "/api/v1/agent/authorization":
+		return s.agentAuthorization, true
+	case "/api/v1/agent/users-snapshot":
+		return s.agentUsersSnapshot, true
+	case "/api/v1/agent/task-results":
+		return s.agentTaskResults, true
+	case "/api/v1/agent/traffic-reports":
+		return s.agentTrafficReports, true
+	case "/api/v1/agent/connection-reports":
+		return s.agentConnectionReports, true
+	case "/api/v1/agent/account-activity":
+		return s.agentAccountActivity, true
+	case "/api/v1/agent/inbound-probes":
+		return s.agentInboundProbes, true
+	case "/api/v1/agent/port-forward-probes":
+		return s.agentPortForwardProbes, true
+	case "/api/v1/agent/port-forward-traffic":
+		return s.agentPortForwardTraffic, true
+	case "/api/v1/agent/dns-benchmarks":
+		return s.agentDNSBenchmarks, true
+	case "/api/v1/agent/mtu-detections":
+		return s.agentMTUDetections, true
+	case "/api/v1/agent/certificate-issues":
+		return s.agentCertificateIssues, true
+	default:
+		return nil, false
 	}
 }
 
@@ -411,7 +428,8 @@ func (s *Server) handleStealthDownloadRequest(req *agentlink.RequestFrame) *agen
 // through the standard HTTP handler with the session's agent identity
 // pre-authenticated.
 func (s *Server) handleStealthRequest(server *model.Server, req *agentlink.RequestFrame, remoteIP string) *agentlink.ResponseFrame {
-	current, err := s.agentCallbackServer(context.Background(), server.AgentID, strings.TrimSpace(req.Path))
+	path := strings.TrimSpace(req.Path)
+	current, err := s.agentCallbackServer(context.Background(), server.AgentID, path)
 	if err != nil || current == nil || current.ID != server.ID {
 		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityUnknown)
 		return agentIdentityFrame(req.ID, agentpresence.AuthIdentityUnknown, "invalid agent credentials")
@@ -425,19 +443,19 @@ func (s *Server) handleStealthRequest(server *model.Server, req *agentlink.Reque
 		return agentIdentityFrame(req.ID, agentpresence.AuthTokenMismatch, agentpresence.AuthReason(agentpresence.AuthTokenMismatch))
 	}
 	server = current
-	handler, ok := s.stealthAgentRoutes()[strings.TrimSpace(req.Path)]
+	handler, ok := s.stealthAgentHandler(path)
 	if !ok {
 		return &agentlink.ResponseFrame{ID: req.ID, Status: 404, Error: "not found"}
 	}
 	method := http.MethodPost
-	if strings.Contains(strings.TrimSpace(req.Path), "authorization") || strings.Contains(strings.TrimSpace(req.Path), "users-snapshot") {
+	if path == "/api/v1/agent/authorization" || path == "/api/v1/agent/users-snapshot" {
 		method = http.MethodGet
 	}
 	var body io.Reader
 	if len(req.Body) > 0 {
 		body = bytes.NewReader(req.Body)
 	}
-	httpReq, err := http.NewRequestWithContext(context.Background(), method, "http://agentlink"+strings.TrimSpace(req.Path), body)
+	httpReq, err := http.NewRequestWithContext(context.Background(), method, "http://agentlink"+path, body)
 	if err != nil {
 		return &agentlink.ResponseFrame{ID: req.ID, Status: 500, Error: err.Error()}
 	}

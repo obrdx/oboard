@@ -43,12 +43,16 @@ func (s *Server) authorizationEnvelopeFor(server model.Server, lease *model.Auth
 	if err != nil {
 		return model.AuthorizationEnvelope{}, err
 	}
+	return s.authorizationEnvelopeForJSON(server, lease, string(leaseJSON), messageType), nil
+}
+
+func (s *Server) authorizationEnvelopeForJSON(server model.Server, lease *model.AuthorizationLease, leaseJSON string, messageType string) model.AuthorizationEnvelope {
 	messageID := newAuthorizationMessageID()
-	envelope := model.AuthorizationEnvelope{Type: messageType, MessageID: messageID, ServerID: server.ID, LeaseJSON: string(leaseJSON)}
+	envelope := model.AuthorizationEnvelope{Type: messageType, MessageID: messageID, ServerID: server.ID, LeaseJSON: leaseJSON}
 	envelope.Signature = security.SignAuthorizationEnvelope(server.AgentTokenHash, security.AuthorizationEnvelopeFields{
 		ServerID: server.ID, MessageID: messageID, Revision: lease.Revision, Sequence: lease.Sequence, IssuedAt: lease.IssuedAt, ExpiresAt: lease.ExpiresAt, LeaseJSON: envelope.LeaseJSON,
 	})
-	return envelope, nil
+	return envelope
 }
 
 // authorizationRedeliveryAfter is how long an unconfirmed delivery of the
@@ -118,8 +122,26 @@ func (s *Server) StartAuthorizationSyncWorker(ctx context.Context) {
 	s.reconcileAuthorizationSync(ctx, true)
 	timer := time.NewTimer(next())
 	defer timer.Stop()
+	var boundaryTimer *time.Timer
+	stopBoundary := func() {
+		if boundaryTimer != nil {
+			if !boundaryTimer.Stop() {
+				select {
+				case <-boundaryTimer.C:
+				default:
+				}
+			}
+			boundaryTimer = nil
+		}
+	}
+	defer stopBoundary()
 	for {
-		boundary := s.authorizationBoundaryTimer(ctx)
+		stopBoundary()
+		var boundary <-chan time.Time
+		if wait, ok := s.authorizationBoundaryWait(ctx); ok {
+			boundaryTimer = time.NewTimer(wait)
+			boundary = boundaryTimer.C
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -132,6 +154,7 @@ func (s *Server) StartAuthorizationSyncWorker(ctx context.Context) {
 			s.reconcileAuthorizationSync(ctx, true)
 			timer.Reset(next())
 		case <-boundary:
+			boundaryTimer = nil
 			s.authorizationHints.countTrigger(accessSyncReasonDeadline)
 			timer.Stop()
 			s.reconcileAuthorizationSync(ctx, true)
@@ -140,24 +163,26 @@ func (s *Server) StartAuthorizationSyncWorker(ctx context.Context) {
 	}
 }
 
-// authorizationBoundaryTimer returns a channel that fires at the next
-// time-driven grant transition, or nil when nothing is scheduled within the
-// recovery window (the periodic pass covers later ones).
-func (s *Server) authorizationBoundaryTimer(ctx context.Context) <-chan time.Time {
+// authorizationBoundaryWait returns the duration until the next time-driven
+// grant transition within the next hour, or false when none is scheduled.
+func (s *Server) authorizationBoundaryWait(ctx context.Context) (time.Duration, bool) {
 	projection, err := s.authorizationProjection(ctx)
 	if err != nil {
-		return nil
+		return 0, false
 	}
 	now := time.Now().UTC()
 	next := projection.nextTransition(now)
 	if next.IsZero() {
-		return nil
+		return 0, false
 	}
 	wait := next.Sub(now) + 50*time.Millisecond
 	if wait > time.Hour {
-		return nil
+		return 0, false
 	}
-	return time.After(wait)
+	if wait < 0 {
+		wait = 0
+	}
+	return wait, true
 }
 
 // reconcileAuthorizationSync evaluates and delivers authorization for servers.
@@ -232,7 +257,7 @@ func (s *Server) syncServerAuthorization(ctx context.Context, serverID int64, fo
 	// The ledger decides whether this server needs anything at all. Loading the
 	// full server object first would pay for every stable node just to conclude
 	// that it is already confirmed.
-	state, err := s.store.AuthorizationState(ctx, serverID)
+	state, err := s.store.AuthorizationStateSummary(ctx, serverID)
 	if err != nil {
 		return
 	}
@@ -258,13 +283,13 @@ func (s *Server) syncServerAuthorization(ctx context.Context, serverID int64, fo
 		_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingUnenrolled, "", false)
 		return
 	}
-	lease, err := s.currentAuthorizationLease(ctx, serverID)
+	lease, leaseJSON, err := s.currentAuthorizationLeaseWithJSON(ctx, serverID)
 	if err != nil {
 		log.Printf("authorization sync server=%d: issue lease: %v", serverID, err)
 		_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingDeliveryFailed, err.Error(), true)
 		return
 	}
-	state, err = s.store.AuthorizationState(ctx, serverID)
+	state, err = s.store.AuthorizationStateSummary(ctx, serverID)
 	if err != nil {
 		return
 	}
@@ -300,10 +325,15 @@ func (s *Server) syncServerAuthorization(ctx context.Context, serverID int64, fo
 		_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingAgentOffline, "", true)
 		return
 	}
-	envelope, err := s.authorizationEnvelopeFor(*server, lease, model.AgentControlAuthorizationUpdate)
-	if err != nil {
-		_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingDeliveryFailed, err.Error(), true)
-		return
+	var envelope model.AuthorizationEnvelope
+	if leaseJSON != "" {
+		envelope = s.authorizationEnvelopeForJSON(*server, lease, leaseJSON, model.AgentControlAuthorizationUpdate)
+	} else {
+		envelope, err = s.authorizationEnvelopeFor(*server, lease, model.AgentControlAuthorizationUpdate)
+		if err != nil {
+			_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingDeliveryFailed, err.Error(), true)
+			return
+		}
 	}
 	if !s.sendAgentControl(serverID, envelope) {
 		_ = s.store.MarkAuthorizationPending(ctx, serverID, store.AuthorizationPendingAgentOffline, "", true)
@@ -400,7 +430,7 @@ func (s *Server) recordAuthorizationAck(ctx context.Context, server *model.Serve
 		log.Printf("record authorization confirmation server=%d: %v", server.ID, err)
 		return
 	}
-	state, err := s.store.AuthorizationState(ctx, server.ID)
+	state, err := s.store.AuthorizationStateSummary(ctx, server.ID)
 	if err != nil {
 		return
 	}
@@ -441,7 +471,7 @@ func (s *Server) recordAuthorizationApplied(ctx context.Context, server *model.S
 		log.Printf("record authorization applied server=%d: %v", server.ID, err)
 		return
 	}
-	state, err := s.store.AuthorizationState(ctx, server.ID)
+	state, err := s.store.AuthorizationStateSummary(ctx, server.ID)
 	if err != nil {
 		return
 	}
@@ -472,15 +502,20 @@ func (s *Server) agentAuthorization(w http.ResponseWriter, r *http.Request) {
 	if applied := parseAppliedAuthorizationHeaders(r); applied != nil {
 		s.recordAuthorizationApplied(r.Context(), server, applied)
 	}
-	lease, err := s.currentAuthorizationLease(r.Context(), server.ID)
+	lease, leaseJSON, err := s.currentAuthorizationLeaseWithJSON(r.Context(), server.ID)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	envelope, err := s.authorizationEnvelopeFor(*server, lease, "")
-	if err != nil {
-		fail(w, err, http.StatusInternalServerError)
-		return
+	var envelope model.AuthorizationEnvelope
+	if leaseJSON != "" {
+		envelope = s.authorizationEnvelopeForJSON(*server, lease, leaseJSON, "")
+	} else {
+		envelope, err = s.authorizationEnvelopeFor(*server, lease, "")
+		if err != nil {
+			fail(w, err, http.StatusInternalServerError)
+			return
+		}
 	}
 	if err := s.store.RecordAuthorizationDelivery(r.Context(), server.ID, lease.Revision, lease.Sequence, envelope.MessageID); err != nil {
 		log.Printf("authorization pull server=%d: record delivery: %v", server.ID, err)

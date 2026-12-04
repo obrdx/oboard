@@ -79,6 +79,11 @@ func (s *Store) markEvaluatedRoutingStale(ctx context.Context, table string, ser
 	if len(ids) == 0 {
 		return nil
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	placeholders := make([]string, 0, len(ids))
 	args := make([]any, 0, len(ids)+1)
@@ -86,12 +91,14 @@ func (s *Store) markEvaluatedRoutingStale(ctx context.Context, table string, ser
 	for _, id := range ids {
 		placeholders = append(placeholders, "?")
 		args = append(args, id)
-		if _, err := s.db.ExecContext(ctx, `insert or ignore into `+table+`(server_id,updated_at) values(?,?)`, id, ts); err != nil {
+		if _, err := tx.ExecContext(ctx, `insert or ignore into `+table+`(server_id,updated_at) values(?,?)`, id, ts); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `update `+table+` set evaluated_routing_revision=0,updated_at=? where server_id in (`+strings.Join(placeholders, ",")+`)`, args...) // #nosec G202 -- table is a fixed literal; placeholders are generated question marks.
-	return err
+	if _, err := tx.ExecContext(ctx, `update `+table+` set evaluated_routing_revision=0,updated_at=? where server_id in (`+strings.Join(placeholders, ",")+`)`, args...); err != nil { // #nosec G202 -- table is a fixed literal; placeholders are generated question marks.
+		return err
+	}
+	return tx.Commit()
 }
 
 func uniquePositiveServerIDs(serverIDs []int64) []int64 {

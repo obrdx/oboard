@@ -421,15 +421,29 @@ func (s *Service) CancelRequested(ctx context.Context, runUUID string, generatio
 
 // Sweep fails runs whose lease lapsed and prunes history past retention.
 func (s *Service) Sweep(ctx context.Context) {
+	settings := s.Settings(ctx)
+	s.settingsMu.Lock()
+	alreadySweptDisabled := !settings.Enabled && s.disabledSwept
+	if settings.Enabled {
+		s.disabledSwept = false
+	}
+	s.settingsMu.Unlock()
+	if alreadySweptDisabled {
+		return
+	}
 	expired, err := s.store.ExpirePluginRunLeases(ctx, s.now())
 	if err == nil {
 		for _, run := range expired {
 			s.recordOutcome(ctx, run)
 		}
 	}
-	settings := s.Settings(ctx)
 	now := s.now()
-	_ = s.store.PrunePluginHistory(ctx, now.AddDate(0, 0, -settings.LogRetentionDays), now.AddDate(0, 0, -settings.RunRetentionDays))
+	pruneErr := s.store.PrunePluginHistory(ctx, now.AddDate(0, 0, -settings.LogRetentionDays), now.AddDate(0, 0, -settings.RunRetentionDays))
+	if !settings.Enabled && err == nil && pruneErr == nil && len(expired) == 0 {
+		s.settingsMu.Lock()
+		s.disabledSwept = true
+		s.settingsMu.Unlock()
+	}
 }
 
 // instanceSecretValues decrypts an instance's secrets for redaction only.
