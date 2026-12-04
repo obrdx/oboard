@@ -4,9 +4,24 @@ import { MotionDialogPanel } from '../ui/motion'
 
 export type TransportMode = 'singbox' | 'port_forward' | 'tunnel'
 export type TunnelKind = 'ssh' | 'wireguard'
-export type GeneratedChainProtocol = 'shadowsocks' | 'vless' | 'mieru' | 'socks'
+export type GeneratedChainProtocol = 'oproto' | 'shadowsocks' | 'vless' | 'mieru' | 'socks'
+export type OProtoUDPMode = 'auto' | 'native' | 'uot' | 'off'
+export type OProtoQuicMode = 'allow' | 'reject_on_uot' | 'reject'
 export type BranchCopyMode = 'none' | 'all' | 'single'
 export type AddressFamily = 'auto' | 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only'
+
+export const OPROTO_UDP_OPTIONS: Array<{ value: OProtoUDPMode; label: string; shortLabel: string }> = [
+  { value: 'auto', label: '自动（原生 UDP，异常回退 UoT）', shortLabel: '自动' },
+  { value: 'native', label: '仅原生 UDP', shortLabel: '仅原生 UDP' },
+  { value: 'uot', label: '强制 UoT（TCP 承载）', shortLabel: 'UoT' },
+  { value: 'off', label: '关闭 UDP', shortLabel: '关闭 UDP' },
+]
+
+export const OPROTO_QUIC_OPTIONS: Array<{ value: OProtoQuicMode; label: string; shortLabel: string }> = [
+  { value: 'allow', label: '允许 QUIC（默认）', shortLabel: '允许 QUIC' },
+  { value: 'reject_on_uot', label: '回退 UoT 时拒绝 QUIC', shortLabel: 'UoT 拒 QUIC' },
+  { value: 'reject', label: '始终拒绝 QUIC', shortLabel: '拒绝 QUIC' },
+]
 
 export const ADDRESS_FAMILY_OPTIONS: Array<{ value: AddressFamily; label: string }> = [
   { value: 'auto', label: '默认（跟随服务器）' },
@@ -27,6 +42,8 @@ export type ProxyPathReuseRequest = {
   chain_method?: string
   reality_handshake_server?: string
   reality_handshake_port?: number
+  oproto_udp?: OProtoUDPMode
+  oproto_quic_mode?: OProtoQuicMode
   transport_mode: TransportMode
   tunnel_type?: TunnelKind
   ssh_port?: number
@@ -134,6 +151,8 @@ export function TransportDialog({
   const [chainMethod, setChainMethod] = useState<string>(() => stringOr(existing.chain_method, DEFAULT_CHAIN_METHOD))
   const [realityServer, setRealityServer] = useState<string>(() => stringOr(existing.reality_handshake_server, DEFAULT_REALITY_SERVER))
   const [realityPort, setRealityPort] = useState<string>(() => String(numberOr(existing.reality_handshake_port, DEFAULT_REALITY_PORT)))
+  const [oprotoUDP, setOProtoUDP] = useState<OProtoUDPMode>(() => oprotoUDPOr(existing.oproto_udp))
+  const [oprotoQuicMode, setOProtoQuicMode] = useState<OProtoQuicMode>(() => oprotoQuicModeOr(existing.oproto_quic_mode))
   const [tunnelKind, setTunnelKind] = useState<TunnelKind>(() => existing.type === 'wireguard' ? 'wireguard' : 'ssh')
   const [sshPort, setSSHPort] = useState<string>(() => {
     const stored = numberOr(existing.ssh_port, 0)
@@ -163,7 +182,8 @@ export function TransportDialog({
   const keepaliveValue = Number(keepalive)
   const realityPortValue = Number(realityPort)
   const needsSSHPort = mode === 'tunnel' && tunnelKind === 'ssh'
-  const showRealitySettings = targetKind === 'generated' && chainProtocol === 'vless'
+  const showRealitySettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'vless'
+  const showOProtoSettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'oproto'
   const sshPortInvalid = needsSSHPort && (!Number.isInteger(sshPortValue) || sshPortValue < 1 || sshPortValue > 65535)
   const keepaliveInvalid = mode === 'tunnel' && tunnelKind === 'wireguard' && (!Number.isInteger(keepaliveValue) || keepaliveValue < 0 || keepaliveValue > 65535)
   const realityInvalid = showRealitySettings && (realityServer.trim() === '' || !Number.isInteger(realityPortValue) || realityPortValue < 1 || realityPortValue > 65535)
@@ -180,6 +200,8 @@ export function TransportDialog({
       chainMethod,
       realityServer,
       realityPort: realityPortValue,
+      oprotoUDP,
+      oprotoQuicMode,
       mode,
       tunnelKind,
       sshPort: sshPortValue,
@@ -188,7 +210,7 @@ export function TransportDialog({
       copyMode: targetKind === 'existing' ? copyMode : 'none',
       branchPathID,
     })
-  }, [reuseEnabled, target.targetServerID, sources, targetKind, targetInboundID, chainProtocol, chainMethod, realityServer, realityPortValue, mode, tunnelKind, sshPortValue, keepaliveValue, addressFamily, copyMode, branchPathID])
+  }, [reuseEnabled, target.targetServerID, sources, targetKind, targetInboundID, chainProtocol, chainMethod, realityServer, realityPortValue, oprotoUDP, oprotoQuicMode, mode, tunnelKind, sshPortValue, keepaliveValue, addressFamily, copyMode, branchPathID])
 
   const requestKey = JSON.stringify(reuseRequest)
   const currentPreview = previewKey === requestKey ? preview : null
@@ -258,7 +280,7 @@ export function TransportDialog({
     setSaving(true)
     setSaveError('')
     try {
-      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily, interconnect: mode === 'singbox' ? existing.interconnect : undefined })
+      const configJSON = buildTransportConfig({ targetKind, chainProtocol, chainMethod, realityServer, realityPort: realityPortValue, oprotoUDP, oprotoQuicMode, mode, tunnelKind, sshPort: sshPortValue, keepalive: keepaliveValue, addressFamily, interconnect: mode === 'singbox' ? existing.interconnect : undefined })
       await onSubmit({
         transport_mode: mode,
         processing_role: false,
@@ -278,9 +300,9 @@ export function TransportDialog({
 
   const modeOptions = (
     [
-      { value: 'singbox' as const, label: 'sing-box 出站链', hint: '由当前服务器建立协议出站，连接所选系统服务或已有入口。', icon: <Workflow size={14} /> },
-      { value: 'port_forward' as const, label: '透明端口转发', hint: target.importedOnly ? '导入节点不能作为端口转发目标。' : '原样传递客户端密文，只能位于链路开头。', icon: <ArrowLeftRight size={14} />, disabled: target.importedOnly },
-      { value: 'tunnel' as const, label: 'SSH / WireGuard 隧道', hint: target.importedOnly ? '导入节点不能作为隧道端点。' : '通过服务器间专用隧道连接所选入口。', icon: <Shield size={14} />, disabled: target.importedOnly },
+      { value: 'singbox' as const, label: 'sing-box 出站链', hint: '由当前服务器发起协议出站，连接所选系统服务或已有入口。', icon: <Workflow size={14} /> },
+      { value: 'port_forward' as const, label: '透明端口转发', hint: target.importedOnly ? '导入节点不支持透明端口转发。' : '原样转发客户端密文至下一跳，仅可用于链路开头。', icon: <ArrowLeftRight size={14} />, disabled: target.importedOnly },
+      { value: 'tunnel' as const, label: 'SSH / WireGuard 隧道', hint: target.importedOnly ? '导入节点不能作为隧道端点。' : '通过服务器间加密隧道连接所选入口。', icon: <Shield size={14} />, disabled: target.importedOnly },
     ] satisfies Array<{ value: TransportMode; label: string; hint: string; icon: React.ReactNode; disabled?: boolean }>
   ).filter(option => allowed.includes(option.value))
 
@@ -308,11 +330,26 @@ export function TransportDialog({
         )}
 
         {!target.importedOnly && targetOptions.length > 0 && <div className="transport-target-groups">
-          <TargetGroup title="系统生成入口" options={generatedOptions} selected={selectedTarget} onChoose={chooseTarget} />
-          <TargetGroup title="已有入口" options={existingOptions} selected={selectedTarget} onChoose={chooseTarget} />
+          <TargetGroup title="系统生成入口" hint="按协议自动维护共享隐藏入站，同服务器多条路径共用端口" options={generatedOptions} selected={selectedTarget} onChoose={chooseTarget} />
+          <TargetGroup title="已有入口" hint="直接复用目标服务器上已启用的多用户入站" options={existingOptions} selected={selectedTarget} onChoose={chooseTarget} />
         </div>}
 
-        <div className={`transport-mode-settings${showRealitySettings && !target.importedOnly ? ' has-two-rows' : ''}`}>
+        <div className={`transport-mode-settings${(showRealitySettings || showOProtoSettings) && mode === 'tunnel' && !target.importedOnly ? ' has-two-rows' : ''}`}>
+          {showOProtoSettings && <div className="transport-settings-row transport-oproto-settings">
+            <label className="transport-field">
+              <span>UDP 承载</span>
+              <select value={oprotoUDP} onChange={event => setOProtoUDP(event.target.value as OProtoUDPMode)}>
+                {OPROTO_UDP_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            <label className="transport-field">
+              <span>QUIC 策略</span>
+              <select value={oprotoQuicMode} disabled={oprotoUDP === 'off'} onChange={event => setOProtoQuicMode(event.target.value as OProtoQuicMode)}>
+                {OPROTO_QUIC_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            <small className="muted">OProto 在节点间复用持久链路并支持 0-RTT 开流；原生 UDP 不通时自动回退 UoT，并按策略处理 QUIC。</small>
+          </div>}
           {showRealitySettings && <div className="transport-settings-row transport-reality-settings">
             <label className="transport-field"><span>Reality 握手域名</span><input value={realityServer} onChange={event => setRealityServer(event.target.value)} aria-invalid={realityInvalid} /></label>
             <label className="transport-field"><span>握手端口</span><input type="number" min={1} max={65535} value={realityPort} onChange={event => setRealityPort(event.target.value)} aria-invalid={realityInvalid} /></label>
@@ -349,7 +386,7 @@ export function TransportDialog({
         {addressFamily !== 'auto' && <small className="muted">连接地址族：{ADDRESS_FAMILY_OPTIONS.find(option => option.value === addressFamily)?.label}（在上一节点右键“后续连接地址族”中修改）</small>}
         <div className="transport-preview">
           <span>本次变更</span>
-          <strong>{describeSelection(target, mode, selectedTarget, tunnelKind, sshPortValue, addressFamily, currentPreview)}</strong>
+          <strong>{describeSelection(target, mode, selectedTarget, oprotoUDP, oprotoQuicMode, tunnelKind, sshPortValue, addressFamily, currentPreview)}</strong>
           {reuseEnabled && <div className="transport-preview-status" aria-live="polite">
             {previewLoading ? <small className="muted">正在检查拓扑...</small> : previewError ? <small className="transport-field-error">{previewError}</small> : currentPreview?.valid ? <small className="muted">拓扑检查通过</small> : null}
             {!previewAvailable && <small role="alert">暂时无法检查拓扑，请关闭后重试。</small>}
@@ -363,20 +400,30 @@ export function TransportDialog({
   )
 }
 
-function TargetGroup({ title, options, selected, onChoose }: { title: string; options: ProxyPathReuseTargetOption[]; selected?: ProxyPathReuseTargetOption; onChoose: (option: ProxyPathReuseTargetOption) => void }) {
+function TargetGroup({ title, hint, options, selected, onChoose }: { title: string; hint?: string; options: ProxyPathReuseTargetOption[]; selected?: ProxyPathReuseTargetOption; onChoose: (option: ProxyPathReuseTargetOption) => void }) {
   if (!options.length) return null
-  return <section className="transport-target-group"><h3>{title}</h3><div>{options.map(option => {
-    const active = selected ? targetOptionKey(selected) === targetOptionKey(option) : false
-    return <button key={targetOptionKey(option)} type="button" className={active ? 'is-active' : ''} disabled={!option.eligible} onClick={() => onChoose(option)} title={option.reason || option.label}>
-      <span className="transport-target-main"><strong>{option.label}</strong>{option.port ? <code>:{option.port}</code> : null}</span>
-      <span className="transport-target-meta">{option.visibility === 'system_hidden' ? <><EyeOff size={12} /> 系统隐藏</> : <><Eye size={12} /> 普通入口</>}<small>复用 {option.active_reuse_count || 0}</small></span>
-    </button>
-  })}</div></section>
+  return <section className="transport-target-group">
+    <div className="transport-target-group-head">
+      <h3>{title}</h3>
+      {hint ? <small className="muted">{hint}</small> : null}
+    </div>
+    <div>{options.map(option => {
+      const active = selected ? targetOptionKey(selected) === targetOptionKey(option) : false
+      return <button key={targetOptionKey(option)} type="button" className={active ? 'is-active' : ''} disabled={!option.eligible} onClick={() => onChoose(option)} title={option.reason || option.label}>
+        <span className="transport-target-main"><strong>{option.label}</strong>{option.port ? <code>:{option.port}</code> : null}</span>
+        <span className="transport-target-meta">
+          <span className="transport-target-vis">{option.visibility === 'system_hidden' ? <><EyeOff size={12} aria-hidden /><span>系统隐藏</span></> : <><Eye size={12} aria-hidden /><span>普通入口</span></>}</span>
+          <small>复用 {option.active_reuse_count || 0}</small>
+        </span>
+      </button>
+    })}</div>
+  </section>
 }
 
 export function buildProxyPathReuseRequest(input: {
   sources: ProxyPathReuseSource[]; targetServerID: number; targetKind: 'generated' | 'existing'; targetInboundID: number
   chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number
+  oprotoUDP?: OProtoUDPMode; oprotoQuicMode?: OProtoQuicMode
   mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily?: AddressFamily; copyMode: BranchCopyMode; branchPathID: number
 }): ProxyPathReuseRequest {
   const request: ProxyPathReuseRequest = {
@@ -394,6 +441,10 @@ export function buildProxyPathReuseRequest(input: {
       request.reality_handshake_server = input.realityServer.trim()
       request.reality_handshake_port = input.realityPort
     }
+    if (input.chainProtocol === 'oproto') {
+      if (input.oprotoUDP) request.oproto_udp = input.oprotoUDP
+      if (input.oprotoQuicMode) request.oproto_quic_mode = input.oprotoQuicMode
+    }
   }
   if (input.mode === 'tunnel') {
     request.tunnel_type = input.tunnelKind
@@ -405,7 +456,7 @@ export function buildProxyPathReuseRequest(input: {
   return request
 }
 
-function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily; interconnect?: any }) {
+function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; chainProtocol: GeneratedChainProtocol; chainMethod: string; realityServer: string; realityPort: number; oprotoUDP: OProtoUDPMode; oprotoQuicMode: OProtoQuicMode; mode: TransportMode; tunnelKind: TunnelKind; sshPort: number; keepalive: number; addressFamily: AddressFamily; interconnect?: any }) {
   const config: Record<string, any> = {}
   if (input.addressFamily !== 'auto') config.address_family = input.addressFamily
   if (input.mode === 'port_forward') return JSON.stringify(config)
@@ -419,6 +470,10 @@ function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; cha
       config.reality_handshake_server = input.realityServer.trim()
       config.reality_handshake_port = input.realityPort
     }
+    if (input.chainProtocol === 'oproto') {
+      config.oproto_udp = input.oprotoUDP
+      config.oproto_quic_mode = input.oprotoQuicMode
+    }
   }
   if (input.mode === 'tunnel') {
     config.type = input.tunnelKind
@@ -428,8 +483,14 @@ function buildTransportConfig(input: { targetKind: 'generated' | 'existing'; cha
   return JSON.stringify(config)
 }
 
-function describeSelection(target: TransportDialogTarget, mode: TransportMode, selected: ProxyPathReuseTargetOption | undefined, tunnelKind: TunnelKind, sshPort: number, addressFamily: AddressFamily, preview: ProxyPathReusePreview | null) {
-  const service = selected?.kind === 'existing' ? `复用 ${selected.label}` : selected?.label || '系统生成入口'
+function describeSelection(target: TransportDialogTarget, mode: TransportMode, selected: ProxyPathReuseTargetOption | undefined, oprotoUDP: OProtoUDPMode, oprotoQuicMode: OProtoQuicMode, tunnelKind: TunnelKind, sshPort: number, addressFamily: AddressFamily, preview: ProxyPathReusePreview | null) {
+  let service = selected?.kind === 'existing' ? `复用 ${selected.label}` : selected?.label || '系统生成入口'
+  if (mode !== 'port_forward' && selected?.kind === 'generated' && selected.protocol === 'oproto') {
+    const extras: string[] = []
+    if (oprotoUDP !== 'auto') extras.push(OPROTO_UDP_OPTIONS.find(option => option.value === oprotoUDP)?.shortLabel || oprotoUDP)
+    if (oprotoUDP !== 'off' && oprotoQuicMode !== 'allow') extras.push(OPROTO_QUIC_OPTIONS.find(option => option.value === oprotoQuicMode)?.shortLabel || oprotoQuicMode)
+    if (extras.length) service = `${service}（${extras.join(' / ')}）`
+  }
   const transport = mode === 'port_forward' ? '透明端口转发' : mode === 'tunnel' ? `${tunnelKind === 'wireguard' ? 'WireGuard' : `SSH${sshPort > 0 ? ` :${sshPort}` : ''}`} 隧道` : 'sing-box 出站链'
   const count = preview?.result_path_count ? ` · 生成 ${preview.result_path_count} 条路径` : ''
   const family = addressFamily === 'auto' ? '' : ` · ${ADDRESS_FAMILY_OPTIONS.find(option => option.value === addressFamily)?.label}`
@@ -448,7 +509,15 @@ function targetOptionKey(option: ProxyPathReuseTargetOption) {
 }
 
 function generatedProtocol(value: any): GeneratedChainProtocol {
-	return value === 'vless' || value === 'mieru' || value === 'socks' ? value : 'shadowsocks'
+  return value === 'oproto' || value === 'vless' || value === 'mieru' || value === 'socks' ? value : 'shadowsocks'
+}
+
+function oprotoUDPOr(value: any): OProtoUDPMode {
+  return OPROTO_UDP_OPTIONS.some(option => option.value === value) ? value : 'auto'
+}
+
+function oprotoQuicModeOr(value: any): OProtoQuicMode {
+  return OPROTO_QUIC_OPTIONS.some(option => option.value === value) ? value : 'allow'
 }
 
 function parseConfig(raw?: string): Record<string, any> {

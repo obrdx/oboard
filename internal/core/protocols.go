@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,8 @@ func AdapterFor(protocol model.Protocol) (Adapter, error) {
 		return snellAdapter{}, nil
 	case model.ProtocolSocks:
 		return socksAdapter{}, nil
+	case model.ProtocolOProto:
+		return oprotoAdapter{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol %q", protocol)
 	}
@@ -955,6 +958,9 @@ func applyServerNetworkPolicy(item map[string]any, server model.Server, protocol
 	if protocol == model.ProtocolSS && (server.UDPInboundMode == model.UDPInboundBlock || server.UDPInboundMode == model.UDPInboundUoT) {
 		item["network"] = "tcp"
 	}
+	if protocol == model.ProtocolOProto && (server.UDPInboundMode == model.UDPInboundBlock || server.UDPInboundMode == model.UDPInboundUoT) {
+		item["native_udp"] = false
+	}
 }
 
 func externalUsableOnServer(v model.ExternalOutbound, serverID int64) bool {
@@ -1346,6 +1352,9 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 				if tunnelPort > 0 {
 					item["server_port"] = tunnelPort
 				}
+				if tunnel.Type == model.TunnelTypeSSH && item["type"] == "oproto" && item["udp"] == "auto" {
+					item["udp"] = "uot"
+				}
 			}
 			delete(item, "detour")
 			if previousTag != "" {
@@ -1722,6 +1731,26 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 			item, err = adapter.SubscriptionNode(user, inbound, targetServer)
 			if err != nil {
 				return nil, err
+			}
+			if inbound.Protocol == model.ProtocolOProto {
+				chainCfg, err := proxyPathStepChainConfig(step)
+				if err != nil {
+					return nil, err
+				}
+				udpMode := chainCfg.OProtoUDP
+				if udpMode == "" || udpMode == "auto" {
+					if targetServer.UDPInboundMode == model.UDPInboundBlock || targetServer.UDPInboundMode == model.UDPInboundUoT {
+						udpMode = "uot"
+					} else {
+						udpMode = "auto"
+					}
+				}
+				item["udp"] = udpMode
+				if chainCfg.OProtoQuicMode != "" && chainCfg.OProtoQuicMode != "allow" {
+					item["quic_mode"] = chainCfg.OProtoQuicMode
+				} else {
+					delete(item, "quic_mode")
+				}
 			}
 		}
 		item["tag"] = outboundTag
@@ -3589,6 +3618,8 @@ func AuthCapabilities(inbound model.Inbound) InboundAuthCapabilities {
 
 	case model.ProtocolSocks:
 		return InboundAuthCapabilities{MultiUser: true, RoutingAuthUser: true, HasServerCredential: false, HasUserCredential: true}
+	case model.ProtocolOProto:
+		return InboundAuthCapabilities{MultiUser: true, RoutingAuthUser: true, HasServerCredential: false, HasUserCredential: true}
 	case model.ProtocolSSH:
 		return InboundAuthCapabilities{MultiUser: true, RoutingAuthUser: true, HasServerCredential: false, HasUserCredential: true}
 	case model.ProtocolSS:
@@ -4284,6 +4315,162 @@ func (a socksAdapter) SubscriptionNode(user model.User, inbound model.Inbound, s
 		delete(node, "udp_over_tcp")
 	}
 	return node, nil
+}
+
+type oprotoAdapter struct{}
+
+func (oprotoAdapter) Protocol() model.Protocol { return model.ProtocolOProto }
+
+func (oprotoAdapter) ValidateInbound(v model.Inbound) error {
+	if err := ValidateListenIP(v.ListenIP); err != nil {
+		return err
+	}
+	if err := ValidatePort(v.Port); err != nil {
+		return err
+	}
+	extra := parseExtra(v.ConfigJSON)
+	if strings.TrimSpace(stringValue(extra, "chain_seed", "")) == "" {
+		return errors.New("oproto inbound requires chain_seed")
+	}
+	return nil
+}
+
+func (oprotoAdapter) ValidateOutbound(v model.Outbound) error {
+	if strings.TrimSpace(v.TargetAddress) == "" {
+		return errors.New("target_address required")
+	}
+	if err := ValidatePort(v.TargetPort); err != nil {
+		return err
+	}
+	extra := parseExtra(v.ConfigJSON)
+	if len(strings.TrimSpace(stringValue(extra, "credential", ""))) != 98 {
+		return errors.New("oproto outbound requires a 98-character PSK credential")
+	}
+	return nil
+}
+
+func oprotoChainCredential(chainSeed string, user model.User) (string, error) {
+	chainSeed = strings.TrimSpace(chainSeed)
+	if chainSeed == "" {
+		return "", errors.New("oproto chain_seed required")
+	}
+	userMaterial := user.Username + ":" + user.ProxyPassword + ":" + user.ProxyUUID
+	first := sha256.Sum256([]byte("oboard-chain-oproto-v1-cred:" + chainSeed + ":" + userMaterial))
+	identities := sha256.Sum256([]byte("oboard-chain-oproto-v1-ids:" + chainSeed + ":" + userMaterial))
+	grantSum := sha256.Sum256([]byte("oboard-chain-oproto-v1-grant:" + chainSeed + ":" + userMaterial))
+	var handle [8]byte
+	var key [16]byte
+	var clientID [16]byte
+	var serverID [16]byte
+	copy(handle[:], first[0:8])
+	copy(key[:], first[8:24])
+	copy(clientID[:], identities[0:16])
+	copy(serverID[:], identities[16:32])
+	if handle == ([8]byte{}) {
+		handle[0] = 1
+	}
+	if key == ([16]byte{}) {
+		key[0] = 1
+	}
+	if clientID == ([16]byte{}) {
+		clientID[0] = 1
+	}
+	if serverID == ([16]byte{}) {
+		serverID[0] = 1
+	}
+	route := binary.BigEndian.Uint64(first[24:32]) | 1
+	grant := binary.BigEndian.Uint64(grantSum[0:8]) | 1
+	wire := make([]byte, 0, 73)
+	wire = append(wire, 1)
+	wire = append(wire, handle[:]...)
+	wire = append(wire, key[:]...)
+	wire = append(wire, clientID[:]...)
+	wire = append(wire, serverID[:]...)
+	wire = binary.BigEndian.AppendUint64(wire, route)
+	wire = binary.BigEndian.AppendUint64(wire, grant)
+	return base64.RawURLEncoding.EncodeToString(wire), nil
+}
+
+func (a oprotoAdapter) Inbound(v model.Inbound, users []model.User) (map[string]any, error) {
+	if err := a.ValidateInbound(v); err != nil {
+		return nil, err
+	}
+	if len(users) == 0 {
+		return nil, errors.New("oproto inbound requires at least one peer")
+	}
+	extra := parseExtra(v.ConfigJSON)
+	chainSeed := strings.TrimSpace(stringValue(extra, "chain_seed", ""))
+	peers := make([]map[string]any, 0, len(users))
+	for _, user := range users {
+		cred, err := oprotoChainCredential(chainSeed, user)
+		if err != nil {
+			return nil, err
+		}
+		peers = append(peers, map[string]any{
+			"credential":    cred,
+			"targets":       []string{"*:*"},
+			"allow_private": true,
+			"route_tag":     protocolAuthUsername(model.ProtocolOProto, user),
+		})
+	}
+	return map[string]any{
+		"type":        "oproto",
+		"tag":         tag("in", v.ID),
+		"transport":   "tcp",
+		"listen":      v.ListenIP,
+		"listen_port": v.Port,
+		"native_udp":  true,
+		"tcp_peers":   peers,
+	}, nil
+}
+
+func (a oprotoAdapter) Outbound(v model.Outbound, _ *model.User) (map[string]any, error) {
+	if err := a.ValidateOutbound(v); err != nil {
+		return nil, err
+	}
+	extra := parseExtra(v.ConfigJSON)
+	udpMode, err := NormalizeProxyPathOProtoUDP(stringValue(extra, "udp", "auto"))
+	if err != nil {
+		return nil, err
+	}
+	item := map[string]any{
+		"type":        "oproto",
+		"tag":         tag("out", v.ID),
+		"server":      v.TargetAddress,
+		"server_port": v.TargetPort,
+		"transport":   "tcp",
+		"credential":  strings.TrimSpace(stringValue(extra, "credential", "")),
+		"udp":         udpMode,
+	}
+	if qm := strings.TrimSpace(stringValue(extra, "quic_mode", "")); qm != "" && qm != "allow" {
+		item["quic_mode"] = qm
+	}
+	applyAllowed(item, extra, "mux", "max_links", "shaping", "domain_resolver", "network_strategy", "fallback_delay")
+	return item, nil
+}
+
+func (a oprotoAdapter) SubscriptionNode(user model.User, inbound model.Inbound, server model.Server) (map[string]any, error) {
+	if err := a.ValidateInbound(inbound); err != nil {
+		return nil, err
+	}
+	extra := parseExtra(inbound.ConfigJSON)
+	cred, err := oprotoChainCredential(strings.TrimSpace(stringValue(extra, "chain_seed", "")), user)
+	if err != nil {
+		return nil, err
+	}
+	udpMode := "auto"
+	if server.UDPInboundMode == model.UDPInboundBlock || server.UDPInboundMode == model.UDPInboundUoT {
+		udpMode = "uot"
+	}
+	return map[string]any{
+		"type":        "oproto",
+		"tag":         inbound.Name,
+		"server":      server.EntryAddress,
+		"server_port": InboundSubscriptionPort(inbound),
+		"transport":   "tcp",
+		"credential":  cred,
+		"udp":         udpMode,
+	}, nil
 }
 
 // Snell panel version semantics:

@@ -94,6 +94,7 @@ var protocolTransportCapabilities = map[model.Protocol]TransportCapability{
 	model.ProtocolMieru:  {GenericMux: GenericMuxNone, NativeMux: NativeMuxMieruLevel, TFO: TFOTransportTCP},
 	model.ProtocolSnell:  {GenericMux: GenericMuxNone, NativeMux: NativeMuxSnellReuse, TFO: TFOTCP},
 	model.ProtocolSocks:  {GenericMux: GenericMuxNone, NativeMux: NativeMuxNone, TFO: TFOTCP},
+	model.ProtocolOProto: {GenericMux: GenericMuxNone, NativeMux: NativeMuxNone, TFO: TFOUnsupported},
 	model.ProtocolHTTP:   {GenericMux: GenericMuxNone, NativeMux: NativeMuxNone, TFO: TFOTCP},
 	model.ProtocolWireGuard: {GenericMux: GenericMuxNone, NativeMux: NativeMuxWireGuard, TFO: TFOUnsupported},
 	model.ProtocolSSH:    {GenericMux: GenericMuxNone, NativeMux: NativeMuxSSH, TFO: TFOUnsupported},

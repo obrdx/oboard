@@ -365,6 +365,91 @@ func TestGeneratedProxyPathSocks5ServiceUsesAuthenticationAndTCPUDP(t *testing.T
 	}
 }
 
+func TestGeneratedProxyPathOProtoServiceSharesListenerAndAppliesUDPQuicPolicy(t *testing.T) {
+	serverA := model.Server{ID: 1, Name: "A", ChainSecret: "chain-a", PublicIPv4: "203.0.113.1", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
+	serverB := model.Server{ID: 2, Name: "B", ChainSecret: "chain-b", PublicIPv4: "203.0.113.2", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 31000, PortRangeEnd: 31100}
+	root := model.Inbound{ID: 10, ServerID: serverA.ID, Name: "entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, ConfigJSON: `{}`, Enabled: true}
+	paths := []model.ProxyPath{
+		{ID: 10, Name: "oproto-auto", InboundID: root.ID, Secret: "path-oproto-1", Enabled: true},
+		{ID: 20, Name: "oproto-uot", InboundID: root.ID, Secret: "path-oproto-2", Enabled: true},
+	}
+	bID := serverB.ID
+	steps := []model.ProxyPathStep{
+		{ID: 11, PathID: paths[0].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`},
+		{ID: 21, PathID: paths[1].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto","oproto_udp":"uot","oproto_quic_mode":"reject_on_uot"}`},
+	}
+	opts := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root}, ProxyPaths: paths, ProxyPathSteps: steps}
+	services, err := buildProxyPathChainServices(paths, steps, opts.Servers, opts.Inbounds, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := services[proxyPathChainServiceKey{ServerID: serverB.ID, Protocol: model.ProtocolOProto, Profile: "v1"}]
+	if len(services) != 1 || service == nil || service.Inbound.Protocol != model.ProtocolOProto || len(service.Users) != 2 {
+		t.Fatalf("OProto shared services = %#v", services)
+	}
+
+	configA := mustServerConfig(t, serverA, opts.Inbounds, nil, opts)
+	out1 := findOutbound(configA, proxyPathStepTag(paths[0].ID, 1))
+	out2 := findOutbound(configA, proxyPathStepTag(paths[1].ID, 1))
+	cred1 := stringValue(out1, "credential", "")
+	cred2 := stringValue(out2, "credential", "")
+	if out1["type"] != "oproto" || out1["transport"] != "tcp" || out1["udp"] != "auto" || out1["quic_mode"] != nil || len(cred1) != 98 {
+		t.Fatalf("OProto default outbound = %#v", out1)
+	}
+	if out2["type"] != "oproto" || out2["transport"] != "tcp" || out2["udp"] != "uot" || out2["quic_mode"] != "reject_on_uot" || len(cred2) != 98 || cred2 == cred1 {
+		t.Fatalf("OProto custom outbound = %#v", out2)
+	}
+
+	configB := parseSingBoxConfig(t, mustServerConfig(t, serverB, opts.Inbounds, nil, opts))
+	var generated map[string]any
+	for _, inbound := range configB.Inbounds {
+		if inbound["tag"] == service.Tag {
+			generated = inbound
+			break
+		}
+	}
+	peers, ok := generated["tcp_peers"].([]any)
+	if generated["type"] != "oproto" || generated["transport"] != "tcp" || generated["native_udp"] != true || !ok || len(peers) != 2 {
+		t.Fatalf("OProto shared inbound = %#v", generated)
+	}
+	peerCreds := map[string]string{}
+	for _, rawPeer := range peers {
+		peer := rawPeer.(map[string]any)
+		if peer["allow_private"] != true || len(stringList(peer["targets"])) != 1 {
+			t.Fatalf("OProto peer policy = %#v", peer)
+		}
+		peerCreds[stringValue(peer, "route_tag", "")] = stringValue(peer, "credential", "")
+	}
+	if peerCreds[proxyPathInternalUser(paths[0], steps[0]).Username] != cred1 || peerCreds[proxyPathInternalUser(paths[1], steps[1]).Username] != cred2 {
+		t.Fatalf("OProto peer credentials mismatch: peers=%#v cred1=%s cred2=%s", peerCreds, cred1, cred2)
+	}
+
+	// Server B in UDPInboundUoT disables native_udp and switches auto sender to uot.
+	serverBUoT := serverB
+	serverBUoT.UDPInboundMode = model.UDPInboundUoT
+	optsUoT := ConfigOptions{Servers: []model.Server{serverA, serverBUoT}, Inbounds: []model.Inbound{root}, ProxyPaths: paths[:1], ProxyPathSteps: steps[:1]}
+	cfgAUoT := mustServerConfig(t, serverA, optsUoT.Inbounds, nil, optsUoT)
+	if got := findOutbound(cfgAUoT, proxyPathStepTag(paths[0].ID, 1))["udp"]; got != "uot" {
+		t.Fatalf("OProto outbound udp against UDPInboundUoT server = %v, want uot", got)
+	}
+	cfgBUoT := parseSingBoxConfig(t, mustServerConfig(t, serverBUoT, optsUoT.Inbounds, nil, optsUoT))
+	for _, inbound := range cfgBUoT.Inbounds {
+		if inbound["tag"] == service.Tag && inbound["native_udp"] != false {
+			t.Fatalf("OProto inbound native_udp under UDPInboundUoT = %v, want false", inbound["native_udp"])
+		}
+	}
+
+	// SSH tunnel + OProto auto switches outbound udp to uot for TCP-only SSH forward.
+	sshStep := steps[0]
+	sshStep.TransportMode = model.ProxyPathTransportTunnel
+	sshStep.ConfigJSON = `{"chain_protocol":"oproto","type":"ssh","ssh_port":2222}`
+	optsSSH := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root}, ProxyPaths: paths[:1], ProxyPathSteps: []model.ProxyPathStep{sshStep}}
+	cfgASSH := mustServerConfig(t, serverA, optsSSH.Inbounds, nil, optsSSH)
+	if got := findOutbound(cfgASSH, proxyPathStepTag(paths[0].ID, 1))["udp"]; got != "uot" {
+		t.Fatalf("OProto over SSH tunnel udp = %v, want uot", got)
+	}
+}
+
 func TestExplicitProxyPathInboundOverridesSharedShadowsocksDefault(t *testing.T) {
 	serverA := model.Server{ID: 1, Name: "A", ChainSecret: "chain-a", PublicIPv4: "203.0.113.1", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100}
 	serverB := model.Server{ID: 2, Name: "B", ChainSecret: "chain-b", PublicIPv4: "203.0.113.2", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 31000, PortRangeEnd: 31100}

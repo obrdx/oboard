@@ -190,6 +190,51 @@ describe('TransportDialog preview', () => {
     expect(container.querySelector('.transport-mode-settings')).toBe(settings)
     expect(settings?.textContent).toBe('')
   })
+
+  it('configures generated OProto UDP and QUIC policies cleanly', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    act(() => root.render(
+      <TransportDialog
+        target={{
+          sourceLabel: '沪日',
+          targetLabel: 'Softbank',
+          editing: true,
+          staticTargetOptions: [
+            { kind: 'generated', protocol: 'oproto', label: 'OProto', visibility: 'system_hidden', active_reuse_count: 2, eligible: true },
+            { kind: 'generated', protocol: 'shadowsocks', chain_method: '2022-blake3-aes-128-gcm', label: 'SS 2022-128', visibility: 'system_hidden', active_reuse_count: 9, eligible: true },
+          ],
+        }}
+        currentMode="singbox"
+        chainMethods={[]}
+        onCancel={() => {}}
+        onSubmit={onSubmit}
+      />,
+    ))
+
+    const oprotoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.transport-target-group button'))
+      .find(node => node.textContent?.includes('OProto'))!
+    expect(oprotoBtn).toBeTruthy()
+    act(() => oprotoBtn.click())
+
+    const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('.transport-oproto-settings select'))
+    expect(selects).toHaveLength(2)
+    act(() => {
+      selects[0].value = 'uot'
+      selects[0].dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => {
+      selects[1].value = 'reject_on_uot'
+      selects[1].dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.querySelector('.transport-preview strong')?.textContent).toContain('OProto（UoT / UoT 拒 QUIC）')
+
+    await act(async () => button('确定').click())
+    expect(JSON.parse(onSubmit.mock.calls[0][0].config_json)).toMatchObject({
+      chain_protocol: 'oproto',
+      oproto_udp: 'uot',
+      oproto_quic_mode: 'reject_on_uot',
+    })
+  })
 })
 
 const previewResult: ProxyPathReusePreview = {

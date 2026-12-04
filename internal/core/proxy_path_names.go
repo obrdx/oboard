@@ -474,6 +474,8 @@ func proxyProtocolName(protocol model.Protocol) string {
 		return "Mieru"
 	case model.ProtocolSocks:
 		return "SOCKS"
+	case model.ProtocolOProto:
+		return "OProto"
 	case model.ProtocolSSH:
 		return "SSH"
 	default:

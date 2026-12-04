@@ -947,3 +947,241 @@ func oprotoTestInjectCA(t *testing.T, raw string, ca []byte, nativeRequired bool
 	}
 	return string(output)
 }
+
+func TestProxyPathGeneratedOProtoChainRealKernel(t *testing.T) {
+	kernel := os.Getenv("OBOARD_TEST_OPROTO_KERNEL")
+	if kernel == "" {
+		t.Skip("set OBOARD_TEST_OPROTO_KERNEL to the built oboard-sb binary")
+	}
+
+	// Start real TCP and UDP echo targets on loopback.
+	tcpTarget := oprotoTestListen(t, "127.0.0.1:0")
+	go func() {
+		for {
+			c, err := tcpTarget.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	udpTarget, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udpTarget.Close() })
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := udpTarget.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = udpTarget.WriteTo(buf[:n], addr)
+		}
+	}()
+
+	freePort := func() int {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		return p
+	}
+	entryPort := freePort()
+	bPort := freePort()
+	cPort := freePort()
+
+	serverA := model.Server{ID: 1, Name: "EdgeA", ChainSecret: "secret-a", PublicIPv4: "127.0.0.1", ListenIP: "127.0.0.1", IPStack: model.IPStackIPv4Only, PortRangeStart: 40000, PortRangeEnd: 40100}
+	serverB := model.Server{ID: 2, Name: "RelayB", ChainSecret: "secret-b", PublicIPv4: "127.0.0.1", ListenIP: "127.0.0.1", IPStack: model.IPStackIPv4Only, PortRangeStart: bPort, PortRangeEnd: bPort}
+	serverC := model.Server{ID: 3, Name: "ExitC", ChainSecret: "secret-c", PublicIPv4: "127.0.0.1", ListenIP: "127.0.0.1", IPStack: model.IPStackIPv4Only, PortRangeStart: cPort, PortRangeEnd: cPort}
+	entry := model.Inbound{ID: 10, ServerID: serverA.ID, Name: "socks-entry", Protocol: model.ProtocolSocks, ListenIP: "127.0.0.1", Port: entryPort, ConfigJSON: `{}`, Enabled: true}
+	user := model.User{
+		ID:            1,
+		Username:      "alice",
+		ProxyUsername: "alice",
+		ProxyPassword: "alice-password",
+		ProxyUUID:     "11111111-1111-4111-8111-111111111111",
+		Status:        "active",
+		ProxyCredentials: []model.ProxyCredential{
+			{ID: "cred-101", UserID: 1, InboundID: entry.ID, PathID: 101, Protocol: model.ProtocolSocks, Status: "active", Username: "alice__oboard_path_101", Password: "alice-password-101", UUID: "11111111-1111-4111-8111-111111111101"},
+			{ID: "cred-102", UserID: 1, InboundID: entry.ID, PathID: 102, Protocol: model.ProtocolSocks, Status: "active", Username: "alice__oboard_path_102", Password: "alice-password-102", UUID: "11111111-1111-4111-8111-111111111102"},
+		},
+	}
+
+	bID, cID := serverB.ID, serverC.ID
+	paths := []model.ProxyPath{
+		{ID: 101, Name: "A-B-direct", InboundID: entry.ID, Secret: "path-101-secret", Enabled: true},
+		{ID: 102, Name: "A-B-C-direct", InboundID: entry.ID, Secret: "path-102-secret", Enabled: true},
+	}
+	steps := []model.ProxyPathStep{
+		// Path 101: A -> B (OProto auto) -> direct
+		{ID: 1001, PathID: 101, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`},
+		// Path 102: A -> B (shared OProto listener, UoT mode) -> C (OProto auto) -> direct
+		{ID: 1002, PathID: 102, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto","oproto_udp":"uot"}`},
+		{ID: 1003, PathID: 102, Position: 2, NodeType: model.ProxyPathStepServerInbound, ServerID: &cID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"oproto"}`},
+	}
+	opts := core.ConfigOptions{
+		Servers:        []model.Server{serverA, serverB, serverC},
+		Inbounds:       []model.Inbound{entry},
+		ProxyPaths:     paths,
+		ProxyPathSteps: steps,
+		InboundUsers:   []model.InboundUser{{InboundID: entry.ID, UserID: user.ID, Enabled: true}},
+		ProxyPathUsers: []model.ProxyPathUser{
+			{ProxyPathID: 101, InboundID: entry.ID, UserID: user.ID, Enabled: true},
+			{ProxyPathID: 102, InboundID: entry.ID, UserID: user.ID, Enabled: true},
+		},
+		DisableRuntimeUsers: true,
+	}
+
+	gen := func(srv model.Server) string {
+		t.Helper()
+		raw, err := core.GenerateServerConfigWithOptions(srv, opts.Inbounds, nil, nil, []model.User{user}, opts)
+		if err != nil {
+			t.Fatalf("GenerateServerConfigWithOptions(%s): %v", srv.Name, err)
+		}
+		var cfg core.SingBoxConfig
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.ValidateGeneratedSingBoxConfig(cfg); err != nil {
+			t.Fatalf("ValidateGeneratedSingBoxConfig(%s): %v", srv.Name, err)
+		}
+		cfg.OBoard = nil
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+
+	cfgC := gen(serverC)
+	cfgB := gen(serverB)
+	cfgA := gen(serverA)
+
+	stopC := oprotoTestKernel(t, kernel, cfgC, fmt.Sprintf("127.0.0.1:%d", cPort))
+	defer stopC()
+	stopB := oprotoTestKernel(t, kernel, cfgB, fmt.Sprintf("127.0.0.1:%d", bPort))
+	defer stopB()
+	stopA := oprotoTestKernel(t, kernel, cfgA, fmt.Sprintf("127.0.0.1:%d", entryPort))
+	defer stopA()
+
+	// Find branch usernames emitted on Server A's SOCKS5 inbound so we can dial both paths!
+	var parsedA struct {
+		Inbounds []struct {
+			Tag   string `json:"tag"`
+			Users []struct {
+				Username string `json:"username"`
+				Password string `json:"password"`
+			} `json:"users"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(cfgA), &parsedA); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsedA.Inbounds) != 1 || len(parsedA.Inbounds[0].Users) != 2 {
+		t.Fatalf("expected 2 branch SOCKS5 users on Server A, got %+v", parsedA.Inbounds)
+	}
+
+	socks5TCP := func(username, password, payload string) {
+		t.Helper()
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", entryPort), 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		// Method negotiation: username/password (0x02)
+		if _, err := c.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+			t.Fatal(err)
+		}
+		resp := make([]byte, 2)
+		if _, err := io.ReadFull(c, resp); err != nil || resp[0] != 0x05 || resp[1] != 0x02 {
+			t.Fatalf("socks5 method reply = %x %v", resp, err)
+		}
+		auth := append([]byte{0x01, byte(len(username))}, []byte(username)...)
+		auth = append(auth, byte(len(password)))
+		auth = append(auth, []byte(password)...)
+		if _, err := c.Write(auth); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, resp); err != nil || resp[1] != 0x00 {
+			t.Fatalf("socks5 auth reply = %x %v", resp, err)
+		}
+		addr := tcpTarget.Addr().(*net.TCPAddr)
+		req := []byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, byte(addr.Port >> 8), byte(addr.Port)}
+		if _, err := c.Write(req); err != nil {
+			t.Fatal(err)
+		}
+		connectResp := make([]byte, 10)
+		if _, err := io.ReadFull(c, connectResp); err != nil || connectResp[1] != 0x00 {
+			t.Fatalf("socks5 connect reply = %x %v", connectResp, err)
+		}
+		if _, err := io.WriteString(c, payload); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(c, got); err != nil || string(got) != payload {
+			t.Fatalf("socks5 TCP echo for %s = %q (%v), want %q", username, got, err, payload)
+		}
+	}
+
+	socks5UDP := func(username, password, payload string) {
+		t.Helper()
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", entryPort), 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+			t.Fatal(err)
+		}
+		resp := make([]byte, 2)
+		if _, err := io.ReadFull(c, resp); err != nil || resp[1] != 0x02 {
+			t.Fatalf("socks5 udp method reply = %x %v", resp, err)
+		}
+		auth := append([]byte{0x01, byte(len(username))}, []byte(username)...)
+		auth = append(auth, byte(len(password)))
+		auth = append(auth, []byte(password)...)
+		if _, err := c.Write(auth); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, resp); err != nil || resp[1] != 0x00 {
+			t.Fatalf("socks5 udp auth reply = %x %v", resp, err)
+		}
+		// UDP ASSOCIATE (0x03)
+		if _, err := c.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+		assocResp := make([]byte, 10)
+		if _, err := io.ReadFull(c, assocResp); err != nil || assocResp[1] != 0x00 {
+			t.Fatalf("socks5 udp associate reply = %x %v", assocResp, err)
+		}
+		relayPort := int(binary.BigEndian.Uint16(assocResp[8:10]))
+		udpConn, err := net.DialTimeout("udp4", fmt.Sprintf("127.0.0.1:%d", relayPort), 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udpConn.Close()
+		_ = udpConn.SetDeadline(time.Now().Add(5 * time.Second))
+		dst := udpTarget.LocalAddr().(*net.UDPAddr)
+		pkt := []byte{0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(dst.Port >> 8), byte(dst.Port)}
+		pkt = append(pkt, []byte(payload)...)
+		if _, err := udpConn.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 2048)
+		n, err := udpConn.Read(buf)
+		if err != nil || n <= 10 || string(buf[10:n]) != payload {
+			t.Fatalf("socks5 UDP echo for %s = %q (%v), want %q", username, string(buf[min(10, n):n]), err, payload)
+		}
+	}
+
+	for _, u := range parsedA.Inbounds[0].Users {
+		socks5TCP(u.Username, u.Password, "oproto-chain-tcp-"+u.Username)
+		socks5UDP(u.Username, u.Password, "oproto-chain-udp-"+u.Username)
+	}
+}

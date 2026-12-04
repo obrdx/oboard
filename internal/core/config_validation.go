@@ -520,12 +520,27 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 				v.addf("%s direct OProto entry requires an IPv4 loopback listener", path)
 			}
 		case "oproto":
-			v.validateManagedOProto(path, inbound)
+			v.validateOProto(path, inbound)
 			peers := mapList(inbound["tcp_peers"])
-			if len(peers) != 1 {
+			managed := inbound["managed"] != nil || strings.HasPrefix(tag, "oproto-")
+			if managed && len(peers) != 1 {
 				v.addf("%s requires one OProto peer", path)
-			} else if stringFromAny(peers[0]["target"]) == "" && len(stringList(peers[0]["targets"])) == 0 {
-				v.addf("%s OProto peer requires target or targets", path)
+			} else if len(peers) == 0 {
+				v.addf("%s requires at least one OProto peer", path)
+			} else {
+				seenCreds := map[string]bool{}
+				for idx, peer := range peers {
+					cred := stringFromAny(peer["credential"])
+					if len(cred) != 98 {
+						v.addf("%s.tcp_peers[%d] requires an OProto credential", path, idx)
+					} else if seenCreds[cred] {
+						v.addf("%s.tcp_peers[%d] duplicates OProto credential", path, idx)
+					}
+					seenCreds[cred] = true
+					if stringFromAny(peer["target"]) == "" && len(stringList(peer["targets"])) == 0 {
+						v.addf("%s.tcp_peers[%d] OProto peer requires target or targets", path, idx)
+					}
+				}
 			}
 		case "vless":
 			v.validateVLESSInbound(path, inbound)
@@ -613,7 +628,7 @@ func (v *configValidator) validateRemoteAdapter(path, typ string, item map[strin
 	}
 	switch typ {
 	case "oproto":
-		v.validateManagedOProto(path, item)
+		v.validateOProto(path, item)
 		if len(stringFromAny(item["credential"])) != 98 {
 			v.addf("%s requires an OProto credential", path)
 		}
@@ -1154,11 +1169,19 @@ func transportType(item map[string]any) string {
 	return strings.ToLower(strings.TrimSpace(stringFromAny(transport["type"])))
 }
 
-func (v *configValidator) validateManagedOProto(path string, item map[string]any) {
-	authority, _ := item["managed"].(map[string]any)
-	if stringFromAny(item["transport"]) != "tcp" ||
-		!strings.HasPrefix(stringFromAny(authority["url"]), "https://") || stringFromAny(authority["token"]) == "" {
-		v.addf("%s requires native TCP and a managed OProto authority", path)
+func (v *configValidator) validateOProto(path string, item map[string]any) {
+	if stringFromAny(item["transport"]) != "tcp" {
+		v.addf("%s requires native TCP transport", path)
+	}
+	tag := stringFromAny(item["tag"])
+	if item["managed"] != nil || strings.HasPrefix(tag, "oproto-") {
+		authority, _ := item["managed"].(map[string]any)
+		if !strings.HasPrefix(stringFromAny(authority["url"]), "https://") || stringFromAny(authority["token"]) == "" {
+			v.addf("%s requires a managed OProto authority", path)
+		}
+	}
+	if udp := stringFromAny(item["udp"]); udp != "" && udp != "auto" && udp != "native" && udp != "uot" && udp != "off" {
+		v.addf("%s invalid OProto udp mode %q", path, udp)
 	}
 	if qm := stringFromAny(item["quic_mode"]); qm != "" && qm != "allow" && qm != "reject_on_uot" && qm != "reject" {
 		v.addf("%s invalid OProto quic_mode %q", path, qm)

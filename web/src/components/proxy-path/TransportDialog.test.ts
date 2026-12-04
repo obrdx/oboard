@@ -58,4 +58,34 @@ describe('buildProxyPathReuseRequest', () => {
       branch_path_id: 42,
     })
   })
+
+  it('encodes generated OProto UDP and QUIC options', () => {
+    expect(buildProxyPathReuseRequest({
+      sources: [{ inbound_id: 10 }],
+      targetServerID: 20,
+      targetKind: 'generated',
+      targetInboundID: 0,
+      chainProtocol: 'oproto',
+      chainMethod: '2022-blake3-aes-128-gcm',
+      realityServer: 'cdn.icloud-content.com',
+      realityPort: 443,
+      oprotoUDP: 'uot',
+      oprotoQuicMode: 'reject_on_uot',
+      mode: 'singbox',
+      tunnelKind: 'ssh',
+      sshPort: 0,
+      keepalive: 25,
+      copyMode: 'none',
+      branchPathID: 0,
+    })).toEqual({
+      sources: [{ inbound_id: 10 }],
+      target_server_id: 20,
+      target_kind: 'generated',
+      chain_protocol: 'oproto',
+      oproto_udp: 'uot',
+      oproto_quic_mode: 'reject_on_uot',
+      transport_mode: 'singbox',
+      copy_mode: 'none',
+    })
+  })
 })

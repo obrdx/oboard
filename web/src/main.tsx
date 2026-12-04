@@ -15740,6 +15740,7 @@ function proxyPathReusableTargetOptions(data: any, serverID: number): ProxyPathR
     if (key) generatedCounts.set(key, (generatedCounts.get(key) || 0) + 1)
   }
   const generated: ProxyPathReuseTargetOption[] = [
+    { kind: 'generated', protocol: 'oproto', label: 'OProto', visibility: 'system_hidden', active_reuse_count: generatedCounts.get('oproto') || 0, eligible: true },
     { kind: 'generated', protocol: 'shadowsocks', chain_method: '2022-blake3-aes-128-gcm', label: 'SS 2022-128', visibility: 'system_hidden', active_reuse_count: generatedCounts.get('shadowsocks:2022-blake3-aes-128-gcm') || 0, eligible: true },
     { kind: 'generated', protocol: 'shadowsocks', chain_method: '2022-blake3-aes-256-gcm', label: 'SS 2022-256', visibility: 'system_hidden', active_reuse_count: generatedCounts.get('shadowsocks:2022-blake3-aes-256-gcm') || 0, eligible: true },
     { kind: 'generated', protocol: 'shadowsocks', chain_method: '2022-blake3-chacha20-poly1305', label: 'SS 2022-ChaCha20', visibility: 'system_hidden', active_reuse_count: generatedCounts.get('shadowsocks:2022-blake3-chacha20-poly1305') || 0, eligible: true },
@@ -15772,6 +15773,7 @@ function proxyPathTransportPresentation(step: Pick<ProxyPathStep, 'node_type' | 
 	if (step.inbound_id) return { kind: 'singbox' as const, title: '已有入口链式代理' }
 	const config = parseConfig(step.config_json || '{}') || {}
 	const protocol = String(config.chain_protocol || 'shadowsocks')
+	if (protocol === 'oproto') return { kind: 'singbox' as const, title: '共享 OProto 链式代理' }
 	if (protocol === 'vless') return { kind: 'singbox' as const, title: '共享 VLESS Reality 链式代理' }
 	if (protocol === 'mieru') return { kind: 'singbox' as const, title: '共享 Mieru TCP 链式代理' }
 	if (protocol === 'socks') return { kind: 'singbox' as const, title: '共享 SOCKS5H 链式代理' }

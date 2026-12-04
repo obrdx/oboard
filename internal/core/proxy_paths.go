@@ -638,6 +638,36 @@ type ProxyPathChainConfig struct {
 	Method                 string
 	RealityHandshakeServer string
 	RealityHandshakePort   int
+	OProtoUDP              string
+	OProtoQuicMode         string
+}
+
+func NormalizeProxyPathOProtoUDP(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto":
+		return "auto", nil
+	case "native":
+		return "native", nil
+	case "uot":
+		return "uot", nil
+	case "off":
+		return "off", nil
+	default:
+		return "", fmt.Errorf("unsupported proxy path OProto UDP mode %q", mode)
+	}
+}
+
+func NormalizeProxyPathOProtoQuicMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "allow":
+		return "allow", nil
+	case "reject_on_uot":
+		return "reject_on_uot", nil
+	case "reject":
+		return "reject", nil
+	default:
+		return "", fmt.Errorf("unsupported proxy path OProto QUIC mode %q", mode)
+	}
 }
 
 func ValidateProxyPathChainMethod(method string) error {
@@ -753,6 +783,10 @@ func ValidateProxyPathStepInboundBinding(step model.ProxyPathStep, inbound model
 		if chainProtocol != string(model.ProtocolSocks) {
 			return fmt.Errorf("已绑定 SOCKS5 入口，chain_protocol 必须是 socks")
 		}
+	case model.ProtocolOProto:
+		if chainProtocol != string(model.ProtocolOProto) {
+			return fmt.Errorf("已绑定 OProto 入口，chain_protocol 必须是 oproto")
+		}
 	}
 	return nil
 }
@@ -792,6 +826,17 @@ func ParseProxyPathChainConfig(raw string) (ProxyPathChainConfig, error) {
 			return ProxyPathChainConfig{}, fmt.Errorf("Reality handshake port: %w", err)
 		}
 	case model.ProtocolMieru, model.ProtocolSocks:
+	case model.ProtocolOProto:
+		udpMode, err := NormalizeProxyPathOProtoUDP(stringValue(cfg, "oproto_udp", ""))
+		if err != nil {
+			return ProxyPathChainConfig{}, err
+		}
+		quicMode, err := NormalizeProxyPathOProtoQuicMode(stringValue(cfg, "oproto_quic_mode", ""))
+		if err != nil {
+			return ProxyPathChainConfig{}, err
+		}
+		out.OProtoUDP = udpMode
+		out.OProtoQuicMode = quicMode
 	default:
 		return ProxyPathChainConfig{}, fmt.Errorf("unsupported generated proxy path protocol %q", protocol)
 	}
@@ -810,6 +855,8 @@ func (c ProxyPathChainConfig) profile() string {
 		return "tcp"
 	case model.ProtocolSocks:
 		return "socks5"
+	case model.ProtocolOProto:
+		return "v1"
 	default:
 		return c.Method
 	}
@@ -917,7 +964,7 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 			}
 		}
 		portProtocol := model.ForwardProtocolTCP
-		if key.Protocol == model.ProtocolSS || key.Protocol == model.ProtocolSocks {
+		if key.Protocol == model.ProtocolSS || key.Protocol == model.ProtocolSocks || key.Protocol == model.ProtocolOProto {
 			portProtocol = model.ForwardProtocolTCPUDP
 		}
 		port := ledger.resolve(PortRequirement{
@@ -1019,6 +1066,8 @@ func proxyPathChainServiceLabel(key proxyPathChainServiceKey) string {
 		return "Mieru TCP"
 	case model.ProtocolSocks:
 		return "SOCKS5H"
+	case model.ProtocolOProto:
+		return "OProto"
 	default:
 		return key.Profile
 	}
@@ -1071,6 +1120,9 @@ func proxyPathChainServiceConfigJSON(server model.Server, key proxyPathChainServ
 		cfg = map[string]any{"transport": "TCP", "multiplexing": "MULTIPLEXING_DEFAULT", "user_hint_is_mandatory": true}
 	case model.ProtocolSocks:
 		cfg = map[string]any{}
+	case model.ProtocolOProto:
+		seed := sha256.Sum256([]byte("oboard-chain-oproto-seed:" + proxyPathServerChainSeed(server) + ":" + key.InterconnectScope + ":" + key.Profile))
+		cfg = map[string]any{"chain_seed": hex.EncodeToString(seed[:])}
 	case model.ProtocolVLESS:
 		privateSeed := sha256.Sum256([]byte("oboard-chain-vless-private:" + proxyPathServerChainSeed(server) + ":" + key.Profile))
 		privateKey, err := ecdh.X25519().NewPrivateKey(privateSeed[:])
@@ -2068,6 +2120,8 @@ func transparentForwardProtocol(inbound model.Inbound) model.ForwardProtocol {
 		default:
 			return model.ForwardProtocolTCPUDP
 		}
+	case model.ProtocolOProto:
+		return model.ForwardProtocolTCPUDP
 	case model.ProtocolMieru:
 		if MieruInboundTransport(inbound) == "UDP" {
 			return model.ForwardProtocolUDP
@@ -2157,6 +2211,8 @@ func proxyPathRuntimeProfile(config ProxyPathChainConfig) string {
 		return "TCP"
 	case model.ProtocolSocks:
 		return "SOCKS5H"
+	case model.ProtocolOProto:
+		return "OProto v1"
 	default:
 		return ""
 	}
@@ -2168,6 +2224,8 @@ func proxyPathRuntimeNetwork(inbound model.Inbound) model.ForwardProtocol {
 		return model.ForwardProtocolUDP
 	case model.ProtocolSS, model.ProtocolSocks:
 		return transparentForwardProtocol(inbound)
+	case model.ProtocolOProto:
+		return model.ForwardProtocolTCPUDP
 	case model.ProtocolMieru:
 		if MieruInboundTransport(inbound) == "UDP" {
 			return model.ForwardProtocolUDP

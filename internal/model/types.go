@@ -38,6 +38,10 @@ const (
 	ProtocolSS     Protocol = "shadowsocks"
 	ProtocolMieru  Protocol = "mieru"
 	ProtocolSocks  Protocol = "socks"
+	// ProtocolOProto is OBoard's native inter-server chain protocol (v1). It is
+	// only used for generated shared-chain listeners/outbounds between managed
+	// servers and never enters user-facing inbounds or user subscriptions.
+	ProtocolOProto Protocol = "oproto"
 	// ProtocolSnell is the Surge-owned Snell protocol. sing-box upstream
 	// implements Snell v4/v6 outbounds and v5/v6 inbounds (the v5 inbound
 	// accepts v4 clients, so a panel-level v4 server entry maps to the v5

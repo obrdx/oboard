@@ -11634,8 +11634,11 @@ func normalizedProxyPathChainFields(cfg map[string]any) (map[string]any, error) 
 		managed["reality_handshake_server"] = chain.RealityHandshakeServer
 		managed["reality_handshake_port"] = chain.RealityHandshakePort
 	case model.ProtocolMieru, model.ProtocolSocks:
+	case model.ProtocolOProto:
+		managed["oproto_udp"] = chain.OProtoUDP
+		managed["oproto_quic_mode"] = chain.OProtoQuicMode
 	default:
-		return nil, errors.New("链路协议必须是 shadowsocks、vless、mieru 或 socks")
+		return nil, errors.New("链路协议必须是 oproto、shadowsocks、vless、mieru 或 socks")
 	}
 	return managed, nil
 }

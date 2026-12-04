@@ -8,6 +8,6 @@ export function proxyPathGeneratedReuseCountKey(config: Record<string, unknown>)
   if (protocol === 'vless') {
     return `vless:${String(config.reality_handshake_server || DEFAULT_REALITY_SERVER).toLowerCase()}:${Number(config.reality_handshake_port || DEFAULT_REALITY_PORT)}`
   }
-  if (protocol === 'mieru' || protocol === 'socks') return protocol
+  if (protocol === 'oproto' || protocol === 'mieru' || protocol === 'socks') return protocol
   return null
 }

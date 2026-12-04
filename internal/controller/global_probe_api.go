@@ -589,6 +589,8 @@ type globalProbeHopSettings struct {
 	ChainMethod            string `json:"chain_method,omitempty"`
 	RealityHandshakeServer string `json:"reality_handshake_server,omitempty"`
 	RealityHandshakePort   int    `json:"reality_handshake_port,omitempty"`
+	OProtoUDP              string `json:"oproto_udp,omitempty"`
+	OProtoQuicMode         string `json:"oproto_quic_mode,omitempty"`
 	TransportMode          string `json:"transport_mode,omitempty"`
 	TunnelType             string `json:"tunnel_type,omitempty"`
 	SSHPort                int    `json:"ssh_port,omitempty"`
@@ -638,7 +640,7 @@ func mergeGlobalHopSettings(defaults, override globalProbeHopSettings, serverID 
 	if override.TargetInboundID != 0 {
 		out.TargetInboundID = override.TargetInboundID
 	}
-	for _, pair := range []struct{ dst, src *string }{{&out.ChainProtocol, &override.ChainProtocol}, {&out.ChainMethod, &override.ChainMethod}, {&out.RealityHandshakeServer, &override.RealityHandshakeServer}, {&out.TransportMode, &override.TransportMode}, {&out.TunnelType, &override.TunnelType}, {&out.AddressFamily, &override.AddressFamily}} {
+	for _, pair := range []struct{ dst, src *string }{{&out.ChainProtocol, &override.ChainProtocol}, {&out.ChainMethod, &override.ChainMethod}, {&out.RealityHandshakeServer, &override.RealityHandshakeServer}, {&out.OProtoUDP, &override.OProtoUDP}, {&out.OProtoQuicMode, &override.OProtoQuicMode}, {&out.TransportMode, &override.TransportMode}, {&out.TunnelType, &override.TunnelType}, {&out.AddressFamily, &override.AddressFamily}} {
 		if *pair.src != "" {
 			*pair.dst = *pair.src
 		}
@@ -744,6 +746,12 @@ func (s *Server) globalProbePathDraft(ctx context.Context, p application.Princip
 			}
 			if settings.RealityHandshakePort != 0 {
 				step["reality_handshake_port"] = settings.RealityHandshakePort
+			}
+			if settings.OProtoUDP != "" {
+				step["oproto_udp"] = settings.OProtoUDP
+			}
+			if settings.OProtoQuicMode != "" {
+				step["oproto_quic_mode"] = settings.OProtoQuicMode
 			}
 		default:
 			problem = errors.New("目标类型必须是 generated 或 existing")

@@ -110,7 +110,7 @@ func TestProxyPathReusePreviewFiltersTargetsAndDefaultsToNoBranchCopy(t *testing
 			}
 		}
 	}
-	if generated != 6 || existing != 1 {
+	if generated != 7 || existing != 1 {
 		t.Fatalf("target groups generated=%d existing=%d targets=%#v", generated, existing, targets)
 	}
 	branches := preview["branch_options"].([]proxyPathReuseBranchOption)
@@ -309,6 +309,62 @@ func TestGeneratedVLESSPreviewCountsSelectedHandshakeProfile(t *testing.T) {
 		}
 	}
 	t.Fatal("generated VLESS target missing")
+}
+
+func TestProxyPathReuseOProtoGeneratesSharedListenerAndNormalizesOptions(t *testing.T) {
+	fixture := newProxyPathReuseFixture(t)
+	ctx := context.Background()
+	request := proxyPathReuseRequest{
+		Sources:        []proxyPathReuseSource{{InboundID: fixture.secondRoot.ID}},
+		TargetServerID: fixture.servers["B"].ID,
+		TargetKind:     "generated",
+		ChainProtocol:  model.ProtocolOProto,
+		OProtoUDP:      "uot",
+		OProtoQuicMode: "reject_on_uot",
+		TransportMode:  model.ProxyPathTransportSingBox,
+		CopyMode:       "none",
+	}
+	plan, err := fixture.server.applyProxyPathReuseOperation(ctx, request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ResultPathCount != 1 {
+		t.Fatalf("result path count = %d, want 1", plan.ResultPathCount)
+	}
+	steps, err := fixture.server.store.ListProxyPathSteps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundStep := false
+	for _, step := range steps {
+		if step.PathID == plan.Writes[0].Path.ID {
+			cfg, err := core.ParseProxyPathChainConfig(step.ConfigJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Protocol != model.ProtocolOProto || cfg.OProtoUDP != "uot" || cfg.OProtoQuicMode != "reject_on_uot" {
+				t.Fatalf("stored OProto step config = %+v (raw=%s)", cfg, step.ConfigJSON)
+			}
+			foundStep = true
+		}
+	}
+	if !foundStep {
+		t.Fatal("created OProto step not found")
+	}
+	preview, err := fixture.server.buildProxyPathReusePreview(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := preview["target_options"].([]proxyPathReuseTargetOption)
+	for _, option := range targets {
+		if option.Kind == "generated" && option.Protocol == model.ProtocolOProto {
+			if option.ActiveReuseCount != 1 {
+				t.Fatalf("OProto reuse count = %d, want 1", option.ActiveReuseCount)
+			}
+			return
+		}
+	}
+	t.Fatal("generated OProto target missing")
 }
 
 func TestProxyPathReuseRequestJSONDefaults(t *testing.T) {

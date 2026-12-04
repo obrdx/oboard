@@ -30,6 +30,8 @@ type proxyPathReuseRequest struct {
 	ChainMethod            string                           `json:"chain_method,omitempty"`
 	RealityHandshakeServer string                           `json:"reality_handshake_server,omitempty"`
 	RealityHandshakePort   int                              `json:"reality_handshake_port,omitempty"`
+	OProtoUDP              string                           `json:"oproto_udp,omitempty"`
+	OProtoQuicMode         string                           `json:"oproto_quic_mode,omitempty"`
 	TransportMode          model.ProxyPathStepTransportMode `json:"transport_mode,omitempty"`
 	TunnelType             model.TunnelType                 `json:"tunnel_type,omitempty"`
 	SSHPort                int                              `json:"ssh_port,omitempty"`
@@ -247,6 +249,7 @@ func proxyPathReuseTargets(data store.FullRoutingConfig, request proxyPathReuseR
 		}
 	}
 	generated := []proxyPathReuseTargetOption{
+		{Kind: "generated", Protocol: model.ProtocolOProto, Label: "OProto", Visibility: "system_hidden", Eligible: true},
 		{Kind: "generated", Protocol: model.ProtocolSS, ChainMethod: core.DefaultProxyPathChainMethod, Label: "SS 2022-128", Visibility: "system_hidden", Eligible: true},
 		{Kind: "generated", Protocol: model.ProtocolSS, ChainMethod: "2022-blake3-aes-256-gcm", Label: "SS 2022-256", Visibility: "system_hidden", Eligible: true},
 		{Kind: "generated", Protocol: model.ProtocolSS, ChainMethod: "2022-blake3-chacha20-poly1305", Label: "SS 2022-ChaCha20", Visibility: "system_hidden", Eligible: true},
@@ -503,6 +506,18 @@ func normalizeProxyPathReuseRequest(request *proxyPathReuseRequest) error {
 	if request.RealityHandshakePort == 0 {
 		request.RealityHandshakePort = core.DefaultProxyPathRealityHandshakePort
 	}
+	if request.ChainProtocol == model.ProtocolOProto {
+		udpMode, err := core.NormalizeProxyPathOProtoUDP(request.OProtoUDP)
+		if err != nil {
+			return err
+		}
+		quicMode, err := core.NormalizeProxyPathOProtoQuicMode(request.OProtoQuicMode)
+		if err != nil {
+			return err
+		}
+		request.OProtoUDP = udpMode
+		request.OProtoQuicMode = quicMode
+	}
 	if request.TransportMode == "" {
 		request.TransportMode = model.ProxyPathTransportSingBox
 	}
@@ -659,6 +674,13 @@ func proxyPathReuseTargetStep(request proxyPathReuseRequest, targetInbound *mode
 		case model.ProtocolVLESS:
 			cfg["reality_handshake_server"] = request.RealityHandshakeServer
 			cfg["reality_handshake_port"] = request.RealityHandshakePort
+		case model.ProtocolOProto:
+			if request.OProtoUDP != "" {
+				cfg["oproto_udp"] = request.OProtoUDP
+			}
+			if request.OProtoQuicMode != "" {
+				cfg["oproto_quic_mode"] = request.OProtoQuicMode
+			}
 		}
 	}
 	if request.TransportMode == model.ProxyPathTransportTunnel {

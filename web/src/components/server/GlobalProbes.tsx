@@ -38,7 +38,7 @@ const serverStatusText: Record<string, string> = { ok: "完成", failed: "失败
 const tierText: Record<Tier, string> = { excellent: "优", good: "良", fair: "一般" }
 const tierHint: Record<Tier, string> = { excellent: "接近最优", good: "快于直连", fair: "慢于直连" }
 const familyText: Record<string, string> = { auto: "自动", ipv4: "IPv4", ipv6: "IPv6" }
-const protocolText: Record<string, string> = { shadowsocks: "Shadowsocks", vless: "VLESS Reality", mieru: "Mieru", socks: "SOCKS5" }
+const protocolText: Record<string, string> = { oproto: "OProto", shadowsocks: "Shadowsocks", vless: "VLESS Reality", mieru: "Mieru", socks: "SOCKS5" }
 const date = (value?: string) => value ? new Date(value).toLocaleString() : "—"
 const ms = (value?: number) => value === undefined || value === null ? "—" : `${Math.round(value * 10) / 10} ms`
 const loss = (value?: number) => value === undefined ? "—" : `${Math.round(value * 10) / 10}%`
