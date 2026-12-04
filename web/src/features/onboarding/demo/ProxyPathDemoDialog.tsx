@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, m, motionValue, useMotionValue, useReducedMotion } from 'motion/react'
-import { Check, ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { Dialog } from '../../../components/ui/dialog'
 import { DemoAborted, DemoTimeline } from './engine'
 import { DemoStage, type DemoCamera } from './DemoStage'
@@ -9,25 +9,45 @@ import type { Camera, DemoScene } from './scene'
 import './demo.css'
 
 const CHAPTER_GAP_MS = 1200
-const SPEEDS = [1, 1.5] as const
+const SPEEDS = [0.75, 1, 1.5] as const
 
-export function ProxyPathDemoDialog({ isOpen = true, onClose, onTry, onFinished, chapters = proxyPathChapters }: {
+export function ProxyPathDemoDialog({ isOpen = true, onClose, onTry, onFinished, chapters = proxyPathChapters, initialChapter }: {
   isOpen?: boolean
   onClose: () => void
   onTry?: () => void
   onFinished?: () => void
   chapters?: DemoChapter[]
+  initialChapter?: string
 }) {
-  return <Dialog isOpen={isOpen} onClose={onClose} title="代理链路演示" size="xl" className="pd-dialog-host">
-    <div className="pd-host"><ProxyPathDemo chapters={chapters} onFinished={onFinished} onTry={() => { onClose(); onTry?.() }} /></div>
+  return <Dialog isOpen={isOpen} onClose={onClose} title="代理拓扑与链路编排" size="xl" className="pd-dialog-host">
+    <div className="pd-host"><ProxyPathDemo chapters={chapters} initialChapter={initialChapter} onFinished={onFinished} onTry={() => { onClose(); onTry?.() }} /></div>
   </Dialog>
 }
 
-export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoChapter[]; onTry: () => void; onFinished?: () => void }) {
+export function ProxyPathDemo({
+  chapters,
+  initialChapter,
+  onTry,
+  onFinished,
+  onNextTour,
+  nextTourTitle,
+}: {
+  chapters: DemoChapter[]
+  initialChapter?: string
+  onTry: () => void
+  onFinished?: () => void
+  onNextTour?: () => void
+  nextTourTitle?: string
+}) {
   const reducedMotion = Boolean(useReducedMotion())
-  const [chapter, setChapter] = useState(0)
+  const resolveStartIndex = () => {
+    if (!initialChapter) return 0
+    const idx = chapters.findIndex(item => item.id === initialChapter)
+    return idx >= 0 ? idx : 0
+  }
+  const [chapter, setChapter] = useState<number>(resolveStartIndex)
   const [run, setRun] = useState(0)
-  const [scene, setScene] = useState<DemoScene>(() => chapters[0].start())
+  const [scene, setScene] = useState<DemoScene>(() => chapters[resolveStartIndex()].start())
   const [caption, setCaption] = useState('')
   const [playing, setPlaying] = useState(true)
   const [speed, setSpeed] = useState<number>(1)
@@ -38,7 +58,7 @@ export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoC
   const cursorY = useMotionValue(0)
   // Each chapter run gets its own camera, so the layer fading out keeps its
   // framing while the next chapter sets up a different one.
-  const [camera, setCamera] = useState<DemoCamera>(() => makeCamera(chapters[0].start().camera))
+  const [camera, setCamera] = useState<DemoCamera>(() => makeCamera(chapters[resolveStartIndex()].start().camera))
   const progress = useMotionValue(0)
   const timelineRef = useRef<DemoTimeline | null>(null)
   const playingRef = useRef(playing)
@@ -161,6 +181,9 @@ export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoC
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault()
       goTo(chapter - 1)
+    } else if ((event.key === 'r' || event.key === 'R') && target.tagName !== 'INPUT') {
+      event.preventDefault()
+      goTo(chapter)
     }
   }
 
@@ -191,10 +214,11 @@ export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoC
           {finished && <m.div key="finished" className="pd-finished" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
             <m.div className="pd-finished-card" initial={reducedMotion ? false : { scale: 0.94, y: 8 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 420, damping: 30 }}>
               <span className="pd-finished-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><m.path d="M5 12.5l4.5 4.5L19 7.5" initial={reducedMotion ? false : { pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.45, delay: 0.12 }} /></svg></span>
-              <strong>演示结束</strong>
-              <p>入口、中转、出口与分流规则的配置方法已演示完毕，可前往「代理拓扑」进行实际配置。</p>
+              <strong>本篇演示完成</strong>
+              <p>入口、中转、传递方式、出口更换与分流规则的配置方法已演示完毕，可前往「代理拓扑」实际编排。</p>
               <div className="pd-finished-actions">
                 <button type="button" className="ghost" onClick={restart}><RotateCcw size={15} />重新播放</button>
+                {onNextTour && nextTourTitle && <button type="button" className="ghost" onClick={onNextTour}>下一篇：{nextTourTitle}<ArrowRight size={14} /></button>}
                 <button type="button" onClick={onTry}>前往代理拓扑</button>
               </div>
             </m.div>
@@ -203,6 +227,7 @@ export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoC
       </div>
 
       <div className="pd-caption" aria-live="polite">
+        <span className="pd-caption-tag">画布演示</span>
         <AnimatePresence mode="wait" initial={false}>
           <m.p key={caption || current.title} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} transition={{ duration: 0.16 }}>
             {caption || current.summary}
@@ -216,7 +241,7 @@ export function ProxyPathDemo({ chapters, onTry, onFinished }: { chapters: DemoC
           {playing && !finished ? <Pause size={16} /> : <Play size={16} />}
         </button>
         <button type="button" className="ghost icon-button" onClick={() => goTo(chapter + 1)} disabled={chapter === chapters.length - 1} aria-label="下一章" title="下一章 (→)"><ChevronRight size={16} /></button>
-        <button type="button" className="ghost icon-button" onClick={() => goTo(chapter)} aria-label="重播本章" title="重播本章"><RotateCcw size={15} /></button>
+        <button type="button" className="ghost icon-button" onClick={() => goTo(chapter)} aria-label="重播本章" title="重播本章 (R)"><RotateCcw size={15} /></button>
         <span className="pd-controls-spacer" />
         <span className="pd-chapter-label">{chapter + 1} / {chapters.length}</span>
         <div className="pd-speed" role="group" aria-label="播放速度">

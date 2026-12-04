@@ -94,11 +94,34 @@ func TestOnboardingGuidesFreshPanelAndGatesCompletion(t *testing.T) {
 		t.Fatalf("skipped item lost: %#v", completed["items"])
 	}
 
-	tours := request(t, h, http.MethodPost, "/api/v1/ui/onboarding/tours", token, map[string]any{"key": "proxy_path", "status": "completed"}, http.StatusOK)
-	if tours["tours"].(map[string]any)["proxy_path"] != "completed" {
-		t.Fatalf("tour progress = %#v", tours)
+	for _, key := range []string{"architecture", "proxy_path", "access_subscription", "network_ops"} {
+		tours := request(t, h, http.MethodPost, "/api/v1/ui/onboarding/tours", token, map[string]any{"key": key, "status": "completed"}, http.StatusOK)
+		if tours["tours"].(map[string]any)[key] != "completed" {
+			t.Fatalf("tour %s progress = %#v", key, tours)
+		}
 	}
 	request(t, h, http.MethodPost, "/api/v1/ui/onboarding/tours", token, map[string]any{"key": "unknown", "status": "completed"}, http.StatusBadRequest)
+
+	if completed["recommended_total"].(float64) != 8 || completed["recommended_done"].(float64) != 0 {
+		t.Fatalf("recommended counts = %v / %v", completed["recommended_done"], completed["recommended_total"])
+	}
+	var controllerDetail map[string]any
+	var defaultsDetail map[string]any
+	for _, raw := range completed["items"].([]any) {
+		item := raw.(map[string]any)
+		switch item["key"] {
+		case "controller_url":
+			controllerDetail = item["detail"].(map[string]any)
+		case "node_defaults":
+			defaultsDetail = item["detail"].(map[string]any)
+		}
+	}
+	if controllerDetail == nil || controllerDetail["reverse_proxy"] == nil {
+		t.Fatalf("controller_url detail missing reverse_proxy: %#v", controllerDetail)
+	}
+	if defaultsDetail == nil || defaultsDetail["bbr_qdisc"] != "fq" || defaultsDetail["mtu_mode"] != "detect" || defaultsDetail["tcp_tuning_enabled"] != true {
+		t.Fatalf("node_defaults detail = %#v", defaultsDetail)
+	}
 
 	// Guide progress is presentation state and must never look like a
 	// configuration change to the deployment coordinator.

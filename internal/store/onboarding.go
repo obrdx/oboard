@@ -12,6 +12,7 @@ type OnboardingSignals struct {
 	Servers              int
 	OnlineServers        int
 	EnabledInbounds      int
+	EnabledProxyPaths    int
 	Users                int
 	PlansWithNodes       int
 	ActivePlanBindings   int
@@ -27,6 +28,7 @@ func (s *Store) OnboardingSignals(ctx context.Context, userID int64) (Onboarding
 		(select count(*) from servers),
 		(select count(*) from servers where status='online'),
 		(select count(*) from inbounds where enabled=1),
+		(select count(*) from proxy_paths where enabled=1),
 		(select count(*) from users),
 		(select count(distinct p.id) from subscription_plans p join subscription_plan_revision_nodes n on n.revision_id=p.current_revision_id where p.enabled=1),
 		(select count(*) from user_plan_bindings where enabled=1 and status in ('active','pending')),
@@ -34,7 +36,7 @@ func (s *Store) OnboardingSignals(ctx context.Context, userID int64) (Onboarding
 		(select count(*) from dns_credentials),
 		(select (exists(select 1 from user_authentication where user_id=? and totp_enabled=1) or exists(select 1 from passkey_credentials where user_id=?)))`,
 		userID, userID,
-	).Scan(&out.Servers, &out.OnlineServers, &out.EnabledInbounds, &out.Users, &out.PlansWithNodes, &out.ActivePlanBindings, &out.NotificationChannels, &out.DNSCredentials, &secondFactor)
+	).Scan(&out.Servers, &out.OnlineServers, &out.EnabledInbounds, &out.EnabledProxyPaths, &out.Users, &out.PlansWithNodes, &out.ActivePlanBindings, &out.NotificationChannels, &out.DNSCredentials, &secondFactor)
 	out.SecondFactor = secondFactor != 0
 	return out, err
 }

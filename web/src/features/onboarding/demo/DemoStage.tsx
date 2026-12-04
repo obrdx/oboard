@@ -356,7 +356,12 @@ function DemoNodeCard({ node, motion, emphasis, activeSide, matching, edges, red
           </div>
           {node.rows?.map(row => <div key={row.label} className="pd-node-row"><span>{row.label}</span><strong className={row.mono ? 'is-mono' : ''}>{row.region && <RegionFlag code={row.region} size={12} />}{row.value}</strong></div>)}
           {node.chips && <div className="pd-node-chips">{node.chips.map(chip => <span key={chip}>{chip}</span>)}</div>}
-          {node.rules && <div className="pd-node-rules">{node.rules.map(rule => <div key={rule.name} className="pd-node-rule"><span>{rule.name}</span><small>{rule.action}</small><i className="pd-handle is-rule" /></div>)}</div>}
+          {node.rules && <div className="pd-node-rules">{node.rules.map(rule => <div key={rule.name} className="pd-node-rule">
+            <span>{rule.name}</span>
+            <small>{rule.action}</small>
+            <i className="pd-handle is-rule" />
+            {matching && <m.span className="pd-rule-egress" initial={reducedMotion ? { opacity: 0 } : { opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={popSpring}>命中 → {rule.action}出海</m.span>}
+          </div>)}</div>}
           {node.footer && <div className="pd-node-footer">{node.footer}</div>}
           {node.meta && <div className="pd-node-meta">{node.meta}</div>}
         </>}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ var onboardingItems = []onboardingItemSpec{
 	{key: "retention", level: "recommended", skippable: true, confirmable: true},
 }
 
-var onboardingTourKeys = []string{"proxy_path"}
+var onboardingTourKeys = []string{"architecture", "proxy_path", "access_subscription", "network_ops"}
 
 type onboardingItem struct {
 	Key    string         `json:"key"`
@@ -77,15 +78,17 @@ type onboardingItem struct {
 }
 
 type onboardingView struct {
-	State          onboardingState   `json:"state"`
-	Mode           string            `json:"mode"`
-	ShowWelcome    bool              `json:"show_welcome"`
-	Items          []onboardingItem  `json:"items"`
-	RequiredTotal  int               `json:"required_total"`
-	RequiredDone   int               `json:"required_done"`
-	CanComplete    bool              `json:"can_complete"`
-	Tours          map[string]string `json:"tours"`
-	BootstrapAdmin bool              `json:"bootstrap_admin"`
+	State            onboardingState   `json:"state"`
+	Mode             string            `json:"mode"`
+	ShowWelcome      bool              `json:"show_welcome"`
+	Items            []onboardingItem  `json:"items"`
+	RequiredTotal    int               `json:"required_total"`
+	RequiredDone     int               `json:"required_done"`
+	RecommendedTotal int               `json:"recommended_total"`
+	RecommendedDone  int               `json:"recommended_done"`
+	CanComplete      bool              `json:"can_complete"`
+	Tours            map[string]string `json:"tours"`
+	BootstrapAdmin   bool              `json:"bootstrap_admin"`
 }
 
 func (s *Server) loadOnboardingState(ctx context.Context) (onboardingState, bool, error) {
@@ -118,7 +121,7 @@ func onboardingFresh(signals store.OnboardingSignals) bool {
 	return signals.Servers == 0 && signals.EnabledInbounds == 0 && signals.Users <= 1
 }
 
-func (s *Server) onboardingView(ctx context.Context, user *model.User) (onboardingView, error) {
+func (s *Server) onboardingView(ctx context.Context, user *model.User, reverseProxy map[string]any) (onboardingView, error) {
 	state, stored, err := s.loadOnboardingState(ctx)
 	if err != nil {
 		return onboardingView{}, err
@@ -149,6 +152,29 @@ func (s *Server) onboardingView(ctx context.Context, user *model.User) (onboardi
 	controllerURL := strings.TrimSpace(settings["controller_url"])
 	agentLink := s.publicStealthSettings(settings)
 	_, _, agentLinkActive := s.StealthTransportInfo()
+	backupEnabled := settingEnabledValue(settings[controllerBackupEnabledSetting])
+	bbrQdisc := strings.TrimSpace(settings["server_default_bbr_qdisc"])
+	if bbrQdisc == "" {
+		bbrQdisc = "fq"
+	}
+	cakeBandwidth, _ := strconv.Atoi(strings.TrimSpace(settings[settingServerDefaultCakeBandwidth]))
+	if bbrQdisc != "cake" || cakeBandwidth < 0 {
+		cakeBandwidth = 0
+	}
+	tcpTuningRaw := strings.TrimSpace(settings["server_default_tcp_tuning_enabled"])
+	tcpTuningEnabled := tcpTuningRaw == "" || settingEnabledValue(tcpTuningRaw)
+	timeMode := strings.TrimSpace(settings["server_default_time_correction_mode"])
+	if timeMode == "" {
+		timeMode = "auto"
+	}
+	mtuMode := strings.TrimSpace(settings[settingServerDefaultMTUMode])
+	if mtuMode == "" {
+		mtuMode = "detect"
+	}
+	downloadSource := strings.TrimSpace(settings[resourceDownloadSourceSetting])
+	if downloadSource == "" {
+		downloadSource = "controller"
+	}
 	done := map[string]bool{
 		// Only the bootstrap account starts from a generated password; other
 		// administrators and established panels have nothing to rotate.
@@ -161,16 +187,52 @@ func (s *Server) onboardingView(ctx context.Context, user *model.User) (onboardi
 		"access":          signals.PlansWithNodes > 0 && signals.ActivePlanBindings > 0,
 		"subscription":    slices.Contains(state.Confirmed, "subscription"),
 		"two_factor":      signals.SecondFactor,
-		"backup":          settingEnabledValue(settings[controllerBackupEnabledSetting]),
+		"backup":          backupEnabled,
 		"notifications":   signals.NotificationChannels > 0,
 		"dns_credentials": signals.DNSCredentials > 0,
 	}
+	controllerURLDetail := map[string]any{
+		"url":   controllerURL,
+		"https": strings.HasPrefix(strings.ToLower(controllerURL), "https://"),
+	}
+	if reverseProxy != nil {
+		controllerURLDetail["reverse_proxy"] = reverseProxy
+	}
 	details := map[string]map[string]any{
-		"controller_url": {"url": controllerURL, "https": strings.HasPrefix(strings.ToLower(controllerURL), "https://")},
+		"controller_url": controllerURLDetail,
 		"agent_link":     agentLink,
-		"server":         {"servers": signals.Servers, "online": signals.OnlineServers},
-		"entry":          {"inbounds": signals.EnabledInbounds},
-		"access":         {"plans": signals.PlansWithNodes, "bindings": signals.ActivePlanBindings},
+		"node_defaults": {
+			"bbr_qdisc":            bbrQdisc,
+			"cake_bandwidth_mbit":  cakeBandwidth,
+			"tcp_tuning_enabled":   tcpTuningEnabled,
+			"time_correction_mode": timeMode,
+			"mtu_mode":             mtuMode,
+		},
+		"server":          {"servers": signals.Servers, "online": signals.OnlineServers},
+		"entry":           {"inbounds": signals.EnabledInbounds, "proxy_paths": signals.EnabledProxyPaths},
+		"access":          {"plans": signals.PlansWithNodes, "bindings": signals.ActivePlanBindings, "users": signals.Users},
+		"two_factor":      {"enabled": signals.SecondFactor},
+		"backup":          {"enabled": backupEnabled},
+		"notifications":   {"channels": signals.NotificationChannels},
+		"dns_credentials": {"credentials": signals.DNSCredentials},
+		"updates": {
+			"controller_auto_update": settingEnabledValue(settings[controllerAutoUpdateSetting]),
+			"agent_auto_update":      settingEnabledValue(settings[agentAutoUpdateSetting]),
+			"download_source":        downloadSource,
+		},
+		"audit": {
+			"enabled":              settingEnabledValue(settings["audit_enabled"]),
+			"subscription_enabled": settingEnabledValue(settings["subscription_audit_enabled"]),
+			"connection_enabled":   settingEnabledValue(settings["connection_audit_enabled"]),
+		},
+		"security": {
+			"registration_enabled":    settingEnabledValue(settings["registration_enabled"]),
+			"remote_terminal_enabled": settingEnabledValue(settings[settingRemoteTerminalEnabled]),
+		},
+		"retention": {
+			"monitoring_days": store.ServerMonitoringRetentionDays(settings),
+			"audit_days":      store.ConnectionAuditRetentionDays(settings),
+		},
 	}
 	view := onboardingView{State: state, Mode: mode, Tours: tours, BootstrapAdmin: bootstrap}
 	if view.State.Skipped == nil {
@@ -196,6 +258,11 @@ func (s *Server) onboardingView(ctx context.Context, user *model.User) (onboardi
 			}
 			if status == "pending" {
 				view.CanComplete = false
+			}
+		} else {
+			view.RecommendedTotal++
+			if status == "done" {
+				view.RecommendedDone++
 			}
 		}
 	}
@@ -244,7 +311,7 @@ func (s *Server) onboarding(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	view, err := s.onboardingView(r.Context(), user)
+	view, err := s.onboardingView(r.Context(), user, s.reverseProxyStatus(r))
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
@@ -299,7 +366,7 @@ func (s *Server) applyOnboardingAction(ctx context.Context, user *model.User, ac
 	case "complete":
 		// Completion is checked against the same derived checklist the
 		// guide shows, so it cannot be completed with a required item open.
-		view, err := s.onboardingView(ctx, user)
+		view, err := s.onboardingView(ctx, user, nil)
 		if err != nil {
 			return http.StatusInternalServerError, err
 		}

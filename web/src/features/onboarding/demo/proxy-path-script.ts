@@ -315,7 +315,7 @@ export const proxyPathChapters: DemoChapter[] = [
       runtime.caption('释放后需为该跳选择传递方式。')
       await runtime.timeline.wait(900)
       const notes = [
-        'sing-box 出站链：由东京-01 通过代理协议连接香港-02，适用于大多数场景。',
+        'sing-box 出站链：由东京-01 通过代理协议连接香港-02，适用于大多数场景（连线后还可右键开启 CF Mesh 互联）。',
         '透明端口转发：原样传递客户端密文，仅可用于链路开头。',
         'SSH / WireGuard 隧道：通过服务器之间的专用隧道传输。',
       ]

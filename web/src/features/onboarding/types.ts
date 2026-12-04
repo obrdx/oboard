@@ -2,6 +2,8 @@ export type OnboardingStatus = 'pending' | 'in_progress' | 'completed' | 'dismis
 export type OnboardingItemStatus = 'done' | 'pending' | 'skipped'
 export type OnboardingMode = 'fresh' | 'established' | 'tracked'
 
+export type OnboardingTourKey = 'architecture' | 'proxy_path' | 'access_subscription' | 'network_ops'
+
 export type OnboardingItemKey =
   | 'password' | 'controller_url' | 'agent_link' | 'node_defaults' | 'server' | 'entry' | 'access' | 'subscription'
   | 'two_factor' | 'backup' | 'notifications' | 'dns_credentials' | 'updates' | 'audit' | 'security' | 'retention'
@@ -11,6 +13,18 @@ export type OnboardingItem = {
   level: 'required' | 'recommended'
   status: OnboardingItemStatus
   detail?: Record<string, any>
+}
+
+export type ReverseProxyDiagnostic = {
+  peer_ip?: string
+  peer_trusted?: boolean
+  client_ip?: string
+  https?: boolean
+  direct_tls?: boolean
+  forwarded_for_present?: boolean
+  forwarded_real_ip_present?: boolean
+  forwarded_proto?: string
+  suggested_cidr?: string
 }
 
 export type OnboardingView = {
@@ -27,6 +41,8 @@ export type OnboardingView = {
   items: OnboardingItem[]
   required_total: number
   required_done: number
+  recommended_total?: number
+  recommended_done?: number
   can_complete: boolean
   tours: Record<string, 'started' | 'completed'>
   bootstrap_admin: boolean
