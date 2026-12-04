@@ -8,6 +8,8 @@ import type { Server } from '../proxy-path/types'
 import {
   meshActivationLabel,
   meshFailureLabel,
+  parseCFMeshPeerLatencyResult,
+  unwrapInterconnectOperation,
   type CFMeshPeerLatencyResult,
   type InterconnectNetwork,
   type ServerMeshMember,
@@ -252,10 +254,11 @@ export function BatchMeshActivateDialog({
     if (!networkID || selectedIDs.length === 0 || submitting) return
     setSubmitting(true)
     try {
-      const res = await client.requestV2('/interconnect/servers/batch-activate', {
+      const raw = await client.requestV2('/interconnect/servers/batch-activate', {
         method: 'POST',
         body: JSON.stringify({ network_id: networkID, server_ids: selectedIDs }),
       })
+      const res = unwrapInterconnectOperation(raw)
       const items: BatchItemResult[] = Array.isArray(res?.results) ? res.results : []
       setResults(items)
       notify(`已提交 ${res?.succeeded || 0} 台激活，失败 ${res?.failed || 0} 台`, res?.failed ? 'warning' : 'success')
@@ -270,10 +273,11 @@ export function BatchMeshActivateDialog({
   const retryOne = async (serverID: number) => {
     setRetryingID(serverID)
     try {
-      const res = await client.requestV2(`/interconnect/servers/${serverID}/retry`, {
+      const raw = await client.requestV2(`/interconnect/servers/${serverID}/retry`, {
         method: 'POST',
         body: '{}',
       })
+      const res = unwrapInterconnectOperation(raw)
       setResults(prev => prev ? prev.map(item => item.server_id === serverID ? { server_id: serverID, ok: true, operation_id: res?.operation?.id } : item) : prev)
       notify(`服务器 ${serverByID[serverID]?.name || serverID} 已重新发起激活`, 'success')
       onDone?.()
@@ -292,7 +296,7 @@ export function BatchMeshActivateDialog({
     if (!networkID || retryableFailedIDs.length === 0 || retryingFailedBatch) return
     setRetryingFailedBatch(true)
     try {
-      const res = await client.requestV2('/interconnect/servers/batch-activate', {
+      const raw = await client.requestV2('/interconnect/servers/batch-activate', {
         method: 'POST',
         body: JSON.stringify({
           network_id: networkID,
@@ -300,6 +304,7 @@ export function BatchMeshActivateDialog({
           retry_failed_only: true,
         }),
       })
+      const res = unwrapInterconnectOperation(raw)
       const updatedItems: BatchItemResult[] = Array.isArray(res?.results) ? res.results : []
       const byID = new Map(updatedItems.map(item => [item.server_id, item]))
       setResults(prev => prev ? prev.map(item => byID.get(item.server_id) || item) : updatedItems)
@@ -322,7 +327,7 @@ export function BatchMeshActivateDialog({
     setTestingLatency(true)
     setLatencyError('')
     try {
-      const res = await client.requestV2('/interconnect/links/latency', {
+      const raw = await client.requestV2('/interconnect/links/latency', {
         method: 'POST',
         body: JSON.stringify({
           source_server_id: latencySourceID,
@@ -331,7 +336,7 @@ export function BatchMeshActivateDialog({
           bidirectional: latencyBidirectional,
         }),
       })
-      setLatencyResult(res as CFMeshPeerLatencyResult)
+      setLatencyResult(parseCFMeshPeerLatencyResult(raw))
     } catch (err: any) {
       const msg = err?.message || '测试 CF Mesh 节点延迟失败'
       setLatencyError(msg)

@@ -116,19 +116,23 @@ it('retries only retryable failed nodes after a partial batch activation failure
         const req = JSON.parse(init.body)
         if (!req.retry_failed_only) {
           return {
-            succeeded: 1,
-            failed: 2,
-            results: [
-              { server_id: 1, ok: true, operation_id: 'mop_1' },
-              { server_id: 2, ok: false, failure_code: 'apt_busy', retryable: true, error: 'APT 锁忙' },
-              { server_id: 3, ok: false, failure_code: 'apt_signature_failed', retryable: false, error: '签名失败' },
-            ],
+            operations: [{
+              succeeded: 1,
+              failed: 2,
+              results: [
+                { server_id: 1, ok: true, operation_id: 'mop_1' },
+                { server_id: 2, ok: false, failure_code: 'apt_busy', retryable: true, error: 'APT 锁忙' },
+                { server_id: 3, ok: false, failure_code: 'apt_signature_failed', retryable: false, error: '签名失败' },
+              ],
+            }],
           }
         }
         return {
-          succeeded: 1,
-          failed: 0,
-          results: [{ server_id: 2, ok: true, operation_id: 'mop_2_retry' }],
+          operations: [{
+            succeeded: 1,
+            failed: 0,
+            results: [{ server_id: 2, ok: true, operation_id: 'mop_2_retry' }],
+          }],
         }
       }
       return {}
@@ -262,44 +266,46 @@ it('tests bidirectional latency between two active CF Mesh servers from the late
       }
       if (path === '/interconnect/links/latency') {
         return {
-          network_id: 1,
-          network_name: '主网络',
-          forward: {
-            source_server_id: 1,
-            source_server_name: 'Tokyo-A',
-            source_mesh_ip: '100.96.0.10',
-            target_server_id: 2,
-            target_server_name: 'Singapore-B',
-            target_mesh_ip: '100.96.0.20',
-            mode: 'icmp',
-            ok: true,
-            sample_count: 4,
-            success_count: 4,
-            loss_rate: 0,
-            min_latency_ms: 22,
-            avg_latency_ms: 24,
-            max_latency_ms: 27,
-            jitter_ms: 2,
-            samples_ms: [22, 24, 23, 27],
-          },
-          reverse: {
-            source_server_id: 2,
-            source_server_name: 'Singapore-B',
-            source_mesh_ip: '100.96.0.20',
-            target_server_id: 1,
-            target_server_name: 'Tokyo-A',
-            target_mesh_ip: '100.96.0.10',
-            mode: 'icmp',
-            ok: true,
-            sample_count: 4,
-            success_count: 4,
-            loss_rate: 0,
-            min_latency_ms: 23,
-            avg_latency_ms: 25,
-            max_latency_ms: 28,
-            jitter_ms: 1,
-            samples_ms: [23, 25, 24, 28],
-          },
+          operations: [{
+            network_id: 1,
+            network_name: '主网络',
+            forward: {
+              source_server_id: 1,
+              source_server_name: 'Tokyo-A',
+              source_mesh_ip: '100.96.0.10',
+              target_server_id: 2,
+              target_server_name: 'Singapore-B',
+              target_mesh_ip: '100.96.0.20',
+              mode: 'icmp',
+              ok: true,
+              sample_count: 4,
+              success_count: 4,
+              loss_rate: 0,
+              min_latency_ms: 22,
+              avg_latency_ms: 24,
+              max_latency_ms: 27,
+              jitter_ms: 2,
+              samples_ms: [22, 24, 23, 27],
+            },
+            reverse: {
+              source_server_id: 2,
+              source_server_name: 'Singapore-B',
+              source_mesh_ip: '100.96.0.20',
+              target_server_id: 1,
+              target_server_name: 'Tokyo-A',
+              target_mesh_ip: '100.96.0.10',
+              mode: 'icmp',
+              ok: true,
+              sample_count: 4,
+              success_count: 4,
+              loss_rate: 0,
+              min_latency_ms: 23,
+              avg_latency_ms: 25,
+              max_latency_ms: 28,
+              jitter_ms: 1,
+              samples_ms: [23, 25, 24, 28],
+            },
+          }],
         }
       }
       return {}
@@ -342,4 +348,46 @@ it('tests bidirectional latency between two active CF Mesh servers from the late
   expect(document.body.textContent).toContain('25 ms')
   expect(document.body.textContent).toContain('22 / 27 ms')
   expect(document.body.textContent).toContain('0%（4/4）')
+})
+
+it('shows an error instead of crashing when latency response envelope is malformed', async () => {
+  const client = {
+    requestV2: vi.fn(async (path: string) => {
+      if (path === '/interconnect/servers') {
+        return {
+          networks: [{ id: 1, name: '主网络', organization: 'my-org' }],
+          members: [
+            { server_id: 1, network_id: 1, activation_state: 'active', mesh_ip: '100.96.0.10', online: true },
+            { server_id: 2, network_id: 1, activation_state: 'active', mesh_ip: '100.96.0.20', online: true },
+          ],
+          server_installer_ready: { 1: true, 2: true },
+        }
+      }
+      return { operations: [] }
+    }),
+  }
+  const servers = [
+    { id: 1, name: 'Tokyo-A', status: 'online', region_code: 'JP' },
+    { id: 2, name: 'Singapore-B', status: 'online', region_code: 'SG' },
+  ] as Server[]
+  const notify = vi.fn()
+
+  await act(async () => {
+    root.render(
+      <BatchMeshActivateDialog
+        servers={servers}
+        client={client}
+        notify={notify}
+        onClose={vi.fn()}
+      />,
+    )
+  })
+
+  const latencyTab = [...document.body.querySelectorAll('[role="tab"]')].find(btn => btn.textContent?.includes('节点延迟测试')) as HTMLButtonElement
+  await act(async () => { latencyTab.click() })
+  const startBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('开始测试延迟')) as HTMLButtonElement
+  await act(async () => { startBtn.click() })
+
+  expect(document.body.textContent).toContain('延迟测试结果格式异常')
+  expect(notify).toHaveBeenCalledWith('延迟测试结果格式异常，请稍后重试', 'error')
 })

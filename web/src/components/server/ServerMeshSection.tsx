@@ -8,6 +8,7 @@ import {
   meshFailureLabel,
   meshPeerVerificationLabel,
   meshStageLabel,
+  parseCFMeshPeerLatencyResult,
   type CFMeshPeerLatencyResult,
   type InterconnectNetwork,
   type MeshOperation,
@@ -160,7 +161,7 @@ export function ServerMeshSection({
     setTestingLatency(true)
     setLatencyError('')
     try {
-      const res = await client.requestV2('/interconnect/links/latency', {
+      const raw = await client.requestV2('/interconnect/links/latency', {
         method: 'POST',
         body: JSON.stringify({
           source_server_id: serverId,
@@ -169,7 +170,7 @@ export function ServerMeshSection({
           bidirectional: latencyBidirectional,
         }),
       })
-      setLatencyResult(res as CFMeshPeerLatencyResult)
+      setLatencyResult(parseCFMeshPeerLatencyResult(raw))
     } catch (err: any) {
       const msg = err?.message || '测试 CF Mesh 对端延迟失败'
       setLatencyError(msg)

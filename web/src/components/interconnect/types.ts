@@ -159,6 +159,28 @@ export type CFMeshPeerLatencyResult = {
   reverse?: CFMeshPeerLatencyLeg | null
 }
 
+export function unwrapInterconnectOperation<T = any>(res: any): T | undefined {
+  if (res && typeof res === 'object' && Array.isArray(res.operations)) {
+    return res.operations[0] as T | undefined
+  }
+  return res as T | undefined
+}
+
+export function parseCFMeshPeerLatencyResult(res: any): CFMeshPeerLatencyResult {
+  const payload = unwrapInterconnectOperation<Partial<CFMeshPeerLatencyResult>>(res)
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    !payload.forward ||
+    typeof payload.forward !== 'object' ||
+    typeof payload.forward.source_server_id !== 'number' ||
+    typeof payload.forward.target_server_id !== 'number'
+  ) {
+    throw new Error('延迟测试结果格式异常，请稍后重试')
+  }
+  return payload as CFMeshPeerLatencyResult
+}
+
 export type MeshStepReference = {
   path_id: number
   path_name: string
