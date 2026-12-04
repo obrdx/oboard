@@ -114,7 +114,7 @@ func (s *Server) addMCPCapabilityWriteTool(server *mcp.Server, descriptor capabi
 		if err := json.Unmarshal(encoded, &input); err != nil {
 			return mcpPlainFailureResult("", err.Error()), nil
 		}
-		if len(input.CapabilityInput) == 0 || strings.TrimSpace(input.Reason) == "" || strings.TrimSpace(input.IdempotencyKey) == "" {
+		if input.CapabilityInput == nil || strings.TrimSpace(input.Reason) == "" || strings.TrimSpace(input.IdempotencyKey) == "" {
 			return mcpPlainFailureResult("", "capability_input, reason, and idempotency_key are required"), nil
 		}
 		decision := s.authorizeCapability(ctx, descriptor, input.CapabilityInput)

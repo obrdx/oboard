@@ -300,3 +300,29 @@ func TestMCPCapabilityToolAndResourceCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPZeroArgWriteToolAcceptsEmptyCapabilityInput(t *testing.T) {
+	_, _, session, _, closeServer := newMCPTestEnvironment(t, "", []string{"oboard:read", "oboard:operate", "offline_access"})
+	defer closeServer()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: mcpCapabilityToolName("controller_update.check"),
+		Arguments: map[string]any{
+			"capability_input": map[string]any{},
+			"reason":           "verify zero-arg write capability accepts empty object",
+			"idempotency_key":  "zero-arg-write-check-1234",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	for _, content := range result.Content {
+		if item, ok := content.(*mcp.TextContent); ok {
+			text += item.Text
+		}
+	}
+	if strings.Contains(text, "capability_input, reason, and idempotency_key are required") {
+		t.Fatalf("zero-arg write capability rejected empty capability_input object: %s", text)
+	}
+}
