@@ -1,9 +1,17 @@
-.dialog.pd-dialog-host { width: min(1120px, 100%); max-width: none; max-height: min(92vh, 880px); overflow-y: auto; }
+.dialog.pd-dialog-host {
+  width: min(1120px, 100%);
+  max-width: none;
+  max-height: min(92vh, 880px);
+  max-height: min(92dvh, 880px);
+}
+.dialog.pd-dialog-host .dialog-chrome-body {
+  scrollbar-gutter: stable;
+}
 
 .pd-host { container-type: inline-size; min-width: 0; }
 .pd-player {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: 212px minmax(0, 1fr);
   align-items: start;
   gap: 16px;
   min-width: 0;
@@ -14,6 +22,9 @@
   display: grid;
   align-content: start;
   gap: 4px;
+  max-height: 580px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -523,7 +534,7 @@
 .pd-finished-mark svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .pd-finished-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
 
-.pd-caption { min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card); }
+.pd-caption { min-height: 56px; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card); }
 .pd-caption-tag { flex: none; height: 22px; display: inline-flex; align-items: center; padding: 0 8px; color: var(--text-primary); border-radius: var(--radius-full); background: var(--bg-control); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .pd-caption p { margin: 0; color: var(--text-primary); font-size: 13.5px; line-height: 1.5; }
 

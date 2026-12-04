@@ -82,7 +82,13 @@ export function SetupGuide({
   const [error, setError] = useState('')
   const [justCompleted, setJustCompleted] = useState(false)
   const tabsRef = useRef<HTMLDivElement>(null)
+  const detailStageRef = useRef<HTMLDivElement>(null)
   const [tabPill, setTabPill] = useState<{ left: number; width: number } | null>(null)
+
+  useEffect(() => {
+    const stage = detailStageRef.current
+    if (stage && typeof stage.scrollTo === 'function') stage.scrollTo({ top: 0 })
+  }, [active])
 
   useLayoutEffect(() => {
     const container = tabsRef.current
@@ -325,7 +331,7 @@ export function SetupGuide({
                 })}
               </nav>
 
-              <div className="onboarding-detail-stage">
+              <div ref={detailStageRef} className="onboarding-detail-stage">
                 <AnimatePresence mode="wait" initial={false}>
                   <StepDetail
                     key={activeItem.key}
