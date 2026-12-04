@@ -6019,15 +6019,23 @@ func scrubSensitiveJSON(raw string) string {
 	return string(b)
 }
 
+func isSensitiveDiagnosticKey(lower string) bool {
+	if lower == "allow_private" {
+		return false
+	}
+	return strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "private") || lower == "config" || lower == "config_json" ||
+		strings.Contains(lower, "authorization") || strings.Contains(lower, "key_path") || strings.Contains(lower, "uuid") ||
+		lower == "key" || lower == "psk" || lower == "share_uri" ||
+		lower == "credential" || strings.HasSuffix(lower, "_credential") || strings.HasSuffix(lower, "_credentials")
+}
+
 func scrubSensitiveValue(v any) {
 	switch node := v.(type) {
 	case map[string]any:
 		for key, child := range node {
 			lower := strings.ToLower(key)
-			if strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
-				strings.Contains(lower, "private") || lower == "config" || lower == "config_json" ||
-				strings.Contains(lower, "authorization") || strings.Contains(lower, "key_path") || strings.Contains(lower, "uuid") ||
-				lower == "key" || lower == "psk" {
+			if isSensitiveDiagnosticKey(lower) {
 				node[key] = "<redacted>"
 				continue
 			}
