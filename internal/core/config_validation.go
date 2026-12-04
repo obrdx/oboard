@@ -709,6 +709,18 @@ func (v *configValidator) validateRemoteAdapter(path, typ string, item map[strin
 				v.addf("%s socks4 does not support remote_dns", path)
 			}
 		}
+		if raw, exists := item["network"]; exists && raw != nil {
+			network, ok := raw.(string)
+			if !ok {
+				v.addf("%s network must be a string", path)
+			} else {
+				switch strings.ToLower(strings.TrimSpace(network)) {
+				case "", "tcp", "udp":
+				default:
+					v.addf("%s invalid socks network %q", path, network)
+				}
+			}
+		}
 	case "http":
 		// Credentials are optional; the renderer emits only the closed field set.
 		if raw, ok := item["tls"]; ok {

@@ -1596,9 +1596,21 @@ func (s *Server) validateTopologyWriteCandidate(ctx context.Context, request top
 	if !ok {
 		return nil, errors.New("candidate proxy path did not produce a deployment plan")
 	}
+	warnings := append([]string(nil), plan.Warnings...)
+	inboundByID := make(map[int64]model.Inbound, len(data.Inbounds))
+	for _, in := range data.Inbounds {
+		inboundByID[in.ID] = in
+	}
+	externalByID := make(map[int64]model.ExternalOutbound, len(data.ExternalOutbounds))
+	for _, ext := range data.ExternalOutbounds {
+		externalByID[ext.ID] = ext
+	}
+	if warning := core.ProxyPathUDPWarning(steps, inboundByID, externalByID); warning != "" {
+		warnings = append(warnings, warning)
+	}
 	result := map[string]any{
 		"inbound_id": path.InboundID, "step_count": len(steps), "full_deployment_required": true,
-		"affected_servers": proxyPathPlanServerIDs(plan), "warnings": plan.Warnings,
+		"affected_servers": proxyPathPlanServerIDs(plan), "warnings": warnings,
 	}
 	if request.RoutingRule != nil {
 		rule := *request.RoutingRule

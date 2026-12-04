@@ -10178,6 +10178,17 @@ func (s *Server) proxyPaths(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			published := publicProxyPathPlan(plan)
+			inboundByID := make(map[int64]model.Inbound, len(inbounds))
+			for _, in := range inbounds {
+				inboundByID[in.ID] = in
+			}
+			externalByID := make(map[int64]model.ExternalOutbound, len(externals))
+			for _, ext := range externals {
+				externalByID[ext.ID] = ext
+			}
+			if warning := core.ProxyPathUDPWarning(pathSteps, inboundByID, externalByID); warning != "" {
+				published.Warnings = append(published.Warnings, warning)
+			}
 			published.Readiness = s.pathReadiness(r.Context(), item, plan, servers, inbounds)
 			write(w, 200, map[string]any{"plan": published})
 			return

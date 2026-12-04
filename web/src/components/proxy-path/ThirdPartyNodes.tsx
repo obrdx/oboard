@@ -43,6 +43,7 @@ export type ThirdPartyNodeDraft = {
   username: string
   password: string
   remote_dns: boolean
+  udp_enabled: boolean
   method: string
   server_name: string
   insecure: boolean
@@ -57,7 +58,19 @@ export type ThirdPartyNodeDraft = {
 export const SHADOWSOCKS_METHODS = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305', 'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305']
 
 export function newThirdPartyNodeDraft(serverID: number): ThirdPartyNodeDraft {
-  return { mode: 'form', scope: 'global', server_id: serverID, expose_to_users: false, content: '', name: '', protocol: 'socks', address: '', port: 1080, username: '', password: '', remote_dns: true, method: '2022-blake3-aes-128-gcm', server_name: '', insecure: false, private_key: '', wg_address: '', public_key: '', pre_shared_key: '', reserved: '', mtu: undefined }
+  return { mode: 'form', scope: 'global', server_id: serverID, expose_to_users: false, content: '', name: '', protocol: 'socks', address: '', port: 1080, username: '', password: '', remote_dns: true, udp_enabled: true, method: '2022-blake3-aes-128-gcm', server_name: '', insecure: false, private_key: '', wg_address: '', public_key: '', pre_shared_key: '', reserved: '', mtu: undefined }
+}
+
+export function externalOutboundSocksUDPEnabled(node: Pick<ExternalOutbound, 'protocol' | 'config_json'>) {
+  if (node.protocol !== 'socks') return false
+  try {
+    const cfg = JSON.parse(node.config_json || '{}')
+    const version = String(cfg?.version || '5').trim()
+    if (version === '4' || version === '4a') return false
+    return String(cfg?.network || '').trim().toLowerCase() !== 'tcp'
+  } catch {
+    return true
+  }
 }
 
 export function externalOutboundSocksRemoteDNS(node: Pick<ExternalOutbound, 'protocol' | 'config_json'>) {
@@ -134,6 +147,7 @@ export function thirdPartyFormPayload(draft: ThirdPartyNodeDraft) {
   if (draft.protocol === 'socks') {
     config.version = '5'
     config.remote_dns = draft.remote_dns
+    if (!draft.udp_enabled) config.network = 'tcp'
   }
   if (draft.protocol === 'http' || draft.protocol === 'https') {
     protocol = 'http'
@@ -273,7 +287,7 @@ export function ThirdPartyNodesDialog({
             <span className="graph-palette-kind imported"><RegionFlag code={checks[node.id]?.region_code || node.effective_region_code || node.region_code} size={20} /></span>
             <span className="graph-palette-copy">
               <strong>{node.name || `第三方节点 ${node.id}`}</strong>
-              <small>{externalProtocolLabel(node)} · {hostPort(node.target_address, node.target_port)} · {scope}{node.enabled === false ? ' · 已禁用' : ''}</small>
+              <small>{externalProtocolLabel(node)}{node.protocol === 'socks' && !externalOutboundSocksUDPEnabled(node) ? ' · 仅 TCP' : ''} · {hostPort(node.target_address, node.target_port)} · {scope}{node.enabled === false ? ' · 已禁用' : ''}</small>
               <CheckBadge check={checks[node.id]} busy={isChecking} />
             </span>
             <div className="graph-palette-actions">
@@ -335,7 +349,7 @@ export function describeImportContent(content: string): { summary: string; unkno
 }
 
 function advancedSummary(draft: ThirdPartyNodeDraft) {
-  if (draft.protocol === 'socks') return draft.remote_dns ? '远端 DNS（SOCKS5H）' : '本地 DNS（SOCKS5）'
+  if (draft.protocol === 'socks') return [draft.remote_dns ? '远端 DNS（SOCKS5H）' : '本地 DNS（SOCKS5）', !draft.udp_enabled && '仅 TCP'].filter(Boolean).join(' · ')
   if (draft.protocol === 'https') return [draft.server_name.trim() && 'SNI', draft.insecure && '跳过证书校验'].filter(Boolean).join(' · ')
   if (draft.protocol === 'wireguard') return [draft.pre_shared_key.trim() && '预共享密钥', draft.reserved.trim() && 'Reserved', draft.mtu && `MTU ${draft.mtu}`].filter(Boolean).join(' · ')
   return ''
@@ -419,12 +433,20 @@ export function AddThirdPartyNodeDialog({ draft, setDraft, servers, submitting, 
           {hasAdvanced && <details className="third-party-advanced">
             <summary><span>高级设置</span><small>{advanced || '可选'}</small><ChevronDown aria-hidden="true" /></summary>
             <div className="third-party-advanced-body">
-              {draft.protocol === 'socks' ? <FormField label="DNS 解析方式" hint="默认使用远端 DNS（SOCKS5H），将域名交给远端 SOCKS5 代理在出口侧解析；仅在第三方代理不支持域名目标时切回本地 DNS（需新版内核）。">
-                <Select variant="segmented" value={String(draft.remote_dns)} onChange={e => update({ remote_dns: e.target.value === 'true' })} aria-label="DNS 解析方式">
-                  <option value="true">远端 DNS（SOCKS5H）</option>
-                  <option value="false">本地 DNS（SOCKS5）</option>
-                </Select>
-              </FormField> : draft.protocol === 'https' ? <div className="third-party-grid">
+              {draft.protocol === 'socks' ? <>
+                <FormField label="DNS 解析方式" hint="默认使用远端 DNS（SOCKS5H），将域名交给远端 SOCKS5 代理在出口侧解析；仅在第三方代理不支持域名目标时切回本地 DNS（需新版内核）。">
+                  <Select variant="segmented" value={String(draft.remote_dns)} onChange={e => update({ remote_dns: e.target.value === 'true' })} aria-label="DNS 解析方式">
+                    <option value="true">远端 DNS（SOCKS5H）</option>
+                    <option value="false">本地 DNS（SOCKS5）</option>
+                  </Select>
+                </FormField>
+                <FormField label="UDP 转发" hint="若下游 SOCKS5 代理不支持 UDP ASSOCIATE（常见报错 code=7，如部分本地代理客户端），请切换为仅 TCP；关联链路与订阅将自动关闭 UDP 转发。">
+                  <Select variant="segmented" value={String(draft.udp_enabled)} onChange={e => update({ udp_enabled: e.target.value === 'true' })} aria-label="UDP 转发">
+                    <option value="true">支持（默认）</option>
+                    <option value="false">仅 TCP（不支持 UDP）</option>
+                  </Select>
+                </FormField>
+              </> : draft.protocol === 'https' ? <div className="third-party-grid">
                 <FormField label="TLS 服务器名称（SNI）" hint="留空时使用节点域名。"><input value={draft.server_name} onChange={e => update({ server_name: e.target.value })} placeholder={draft.address || 'proxy.example.com'} spellCheck={false} /></FormField>
                 <FormField label="证书校验" hint="仅在节点使用自签证书时跳过。"><Select variant="segmented" value={String(draft.insecure)} onChange={e => update({ insecure: e.target.value === 'true' })} aria-label="证书校验"><option value="false">校验</option><option value="true">跳过</option></Select></FormField>
               </div> : <>

@@ -6,12 +6,12 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 	switch proxy.Type {
 	case "vless":
 		out["user_id"] = proxy.UUID
-		out["udp_relay"] = true
+		out["udp_relay"] = !proxy.UDPDisabled
 		setNonEmpty(out, "flow", proxy.Flow)
 		out["transport"] = egernTransportMap(proxy)
 	case "hysteria2":
 		out["auth"] = proxy.Password
-		out["udp_relay"] = true
+		out["udp_relay"] = !proxy.UDPDisabled
 		setNonEmpty(out, "sni", proxy.TLS.ServerName)
 		if proxy.TLS.Insecure {
 			out["skip_tls_verify"] = true
@@ -25,7 +25,7 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		}
 	case "anytls":
 		out["password"] = proxy.Password
-		out["udp_relay"] = true
+		out["udp_relay"] = !proxy.UDPDisabled
 		setNonEmpty(out, "sni", proxy.TLS.ServerName)
 		if proxy.TLS.Insecure {
 			out["skip_tls_verify"] = true
@@ -41,11 +41,11 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		}
 		out["method"] = method
 		out["password"] = proxy.Password
-		out["udp_relay"] = !proxy.UoT
+		out["udp_relay"] = !proxy.UoT && !proxy.UDPDisabled
 	case "socks5":
 		setNonEmpty(out, "username", proxy.Username)
 		setNonEmpty(out, "password", proxy.Password)
-		out["udp_relay"] = true
+		out["udp_relay"] = !proxy.UDPDisabled
 	case "ssh":
 		out["username"] = proxy.Username
 		out["password"] = proxy.Password
@@ -56,7 +56,7 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		// nodes authenticate with the PSK alone.
 		setNonEmpty(out, "userkey", proxy.UserKey)
 		out["version"] = proxy.Version
-		out["udp_relay"] = true
+		out["udp_relay"] = !proxy.UDPDisabled
 		if proxy.Reuse {
 			out["reuse"] = true
 		}

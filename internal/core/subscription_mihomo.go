@@ -35,6 +35,9 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 	switch proxy.Type {
 	case "vless":
 		out["uuid"] = proxy.UUID
+		if proxy.UDPDisabled {
+			out["udp"] = false
+		}
 		setNonEmpty(out, "flow", proxy.Flow)
 		setNonEmpty(out, "packet-encoding", proxy.PacketEncoding)
 		applyYAMLTransportMap(out, proxy.Transport)
@@ -43,17 +46,20 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 		out["uuid"] = proxy.UUID
 		out["alterId"] = proxy.AlterID
 		out["cipher"] = defaultString(proxy.Security, "auto")
+		if proxy.UDPDisabled {
+			out["udp"] = false
+		}
 		applyYAMLTransportMap(out, proxy.Transport)
 		applyYAMLTLSMap(out, proxy.TLS, "servername")
 	case "trojan":
 		out["password"] = proxy.Password
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		applyYAMLTransportMap(out, proxy.Transport)
 		applyYAMLTLSMap(out, proxy.TLS, "sni")
 	case "tuic":
 		out["uuid"] = proxy.UUID
 		out["password"] = proxy.Password
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		applyYAMLTLSMap(out, proxy.TLS, "sni")
 		if value := stringFromAny(proxy.Native["congestion_control"]); value != "" {
 			out["congestion-controller"] = value
@@ -65,7 +71,7 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 			out["password"] = proxy.Password
 		}
 		applyYAMLTLSMap(out, proxy.TLS, "sni")
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		setNonEmpty(out, "ports", hoppingPorts(proxy))
 		setNonEmpty(out, "hop-interval", proxy.HopInterval)
 		setNonEmpty(out, "obfs", proxy.ObfsType)
@@ -87,21 +93,21 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 		}
 	case "anytls":
 		out["password"] = proxy.Password
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		applyYAMLTLSMap(out, proxy.TLS, "sni")
 	case "ss":
 		out["type"] = "ss"
 		out["cipher"] = proxy.Method
 		out["password"] = proxy.Password
-		out["udp"] = true
-		if proxy.UoT {
+		out["udp"] = !proxy.UDPDisabled
+		if proxy.UoT && !proxy.UDPDisabled {
 			out["udp-over-tcp"] = true
 			out["udp-over-tcp-version"] = shadowsocksUoTVersion
 		}
 	case "socks5":
 		setNonEmpty(out, "username", proxy.Username)
 		setNonEmpty(out, "password", proxy.Password)
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 	case "ssh":
 		if format == model.SubscriptionFormatStash {
 			out["user"] = proxy.Username
@@ -124,7 +130,7 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 		out["transport"] = strings.ToUpper(proxy.Network)
 		out["username"] = proxy.Username
 		out["password"] = proxy.Password
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		if format == model.SubscriptionFormatShadowrocket {
 			out["user-hint-is-mandatory"] = true
 		}
@@ -139,7 +145,7 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 		// nodes authenticate with the PSK alone.
 		setNonEmpty(out, "userkey", proxy.UserKey)
 		out["version"] = proxy.Version
-		out["udp"] = true
+		out["udp"] = !proxy.UDPDisabled
 		if proxy.Reuse {
 			out["reuse"] = true
 		}

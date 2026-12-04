@@ -70,6 +70,13 @@ func sanitizeSingBoxSubscriptionOutbound(raw map[string]any, proxy subscriptionP
 	if proxy.Type == "ss" {
 		forceShadowsocksUoTVersion(out)
 	}
+	if proxy.UDPDisabled {
+		switch proxy.Type {
+		case "vless", "vmess", "trojan", "hysteria2", "ss", "socks5", "snell":
+			out["network"] = "tcp"
+			delete(out, "udp_over_tcp")
+		}
+	}
 	if proxy.Type == "ssh" {
 		out["user"] = proxy.Username
 		out["password"] = proxy.Password

@@ -53,6 +53,7 @@ type subscriptionProxy struct {
 	Multiplexing   string
 	TrafficPattern string
 	TCPFastOpen    bool
+	UDPDisabled    bool
 	Native         map[string]any
 }
 
@@ -116,6 +117,16 @@ func normalizeSubscriptionNode(node SubscriptionNode) (subscriptionProxy, error)
 		Multiplexing:   stringFromAny(raw["multiplexing"]),
 		TrafficPattern: stringFromAny(raw["traffic_pattern"]),
 		TCPFastOpen:    boolValue(raw["tcp_fast_open"]),
+		UDPDisabled:    node.UDPDisabled,
+	}
+	if !proxy.UDPDisabled && strings.EqualFold(strings.TrimSpace(stringFromAny(raw["network"])), "tcp") {
+		switch proxy.Type {
+		case "ss", "snell", "socks5", "hysteria2", "anytls":
+			proxy.UDPDisabled = true
+		}
+	}
+	if proxy.UDPDisabled {
+		proxy.UoT = false
 	}
 	if proxy.Name == "" {
 		proxy.Name = stringFromAny(raw["tag"])

@@ -1356,6 +1356,9 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 					item["udp"] = "uot"
 				}
 			}
+			if ok, _ := ProxyPathDownstreamSupportsUDP(steps, step.Position, inboundByID, externalByID); !ok {
+				applyTCPOnlyOutbound(item)
+			}
 			delete(item, "detour")
 			if previousTag != "" {
 				item["detour"] = previousTag
@@ -2642,6 +2645,9 @@ func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path 
 		item, err := proxyPathStepOutbound(path, first, server, serverByID, inboundByID, externalByID, nil, baseTag, chainServices, opts.PortLedger, opts.ServerMeshMembers)
 		if err != nil {
 			return "", nil, nil, err
+		}
+		if ok, _ := ProxyPathDownstreamSupportsUDP(steps, first.Position, inboundByID, externalByID); !ok {
+			applyTCPOnlyOutbound(item)
 		}
 		generated = append(generated, item)
 		pathOutbounds = append(pathOutbounds, item)

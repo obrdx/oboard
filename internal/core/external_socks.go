@@ -14,12 +14,14 @@ import (
 // Default SOCKS5h (remote DNS) omits remote_dns and works on all kernels.
 const KernelCapabilitySocks5DNSMode = "socks5_dns_mode_v1"
 
-// SocksExternalConfig holds the validated version and DNS resolution mode of an
-// imported SOCKS third-party node.
+// SocksExternalConfig holds the validated version, DNS resolution mode, and
+// optional L4 network filter ("tcp" for TCP-only SOCKS5 servers that reject
+// UDP ASSOCIATE) of an imported SOCKS third-party node.
 type SocksExternalConfig struct {
 	Version      string
 	RemoteDNS    bool
 	HasRemoteDNS bool
+	Network      string
 }
 
 // ParseSocksExternalConfig validates a SOCKS external outbound's config_json.
@@ -53,6 +55,22 @@ func ParseSocksExternalConfig(raw string) (SocksExternalConfig, error) {
 		}
 		out.RemoteDNS = remoteDNS
 		out.HasRemoteDNS = true
+	}
+	if rawNetwork, exists := cfg["network"]; exists && rawNetwork != nil {
+		rawStr, ok := rawNetwork.(string)
+		if !ok {
+			return SocksExternalConfig{}, errors.New("network 必须是字符串（tcp 或 udp）")
+		}
+		network := strings.ToLower(strings.TrimSpace(rawStr))
+		switch network {
+		case "", "tcp", "udp":
+			if network == "udp" && (version == "4" || version == "4a") {
+				return SocksExternalConfig{}, errors.New("SOCKS4/4a 不支持 UDP 转发，请改用 SOCKS5 或设置 network=tcp")
+			}
+			out.Network = network
+		default:
+			return SocksExternalConfig{}, errors.New("network 必须是 tcp 或 udp（留空表示 TCP+UDP）")
+		}
 	}
 	if err := validateTransportOptions(model.ProtocolSocks, cfg, transportSideOutbound); err != nil {
 		return SocksExternalConfig{}, err
@@ -99,6 +117,13 @@ func socksExternalOutboundToSingBox(v model.ExternalOutbound, server model.Serve
 		"version":     cfg.Version,
 	}
 	applyAllowed(item, extra, "username", "password", "network", "udp_over_tcp", "tcp_fast_open", "domain_resolver", "network_strategy", "fallback_delay")
+	if cfg.Version == "4" || cfg.Version == "4a" {
+		item["network"] = "tcp"
+		delete(item, "udp_over_tcp")
+	} else if cfg.Network == "tcp" {
+		item["network"] = "tcp"
+		delete(item, "udp_over_tcp")
+	}
 	if cfg.Version != "4" && !cfg.RemoteDNS {
 		item["remote_dns"] = false
 	}

@@ -13993,17 +13993,31 @@ export function ImportedNodeConfigDialog({ node, data, client, load, onClose }: 
             } catch { /* user is editing raw JSON */ }
             const socksVersion = String(parsedSocks?.version || '5').trim()
             const socksRemoteDNS = socksVersion !== '4' && (typeof parsedSocks?.remote_dns === 'boolean' ? parsedSocks.remote_dns : true)
-            return socksVersion !== '4' ? <FormField label="DNS 解析方式" hint="默认远端 DNS（SOCKS5H），由远端 SOCKS5 代理在出口侧解析域名；切回本地 DNS 需服务器内核支持 socks5_dns_mode_v1。">
-              <Select aria-label="DNS 解析方式" variant="segmented" value={String(socksRemoteDNS)} onChange={e => {
-                const next = { ...(parsedSocks || {}), version: socksVersion || '5', remote_dns: e.target.value === 'true' }
-                update({ config_json: JSON.stringify(next, null, 2) })
-              }}>
-                <option value="true">远端 DNS（SOCKS5H）</option>
-                <option value="false">本地 DNS（SOCKS5）</option>
-              </Select>
-            </FormField> : null
+            const socksUDPEnabled = socksVersion === '5' && String(parsedSocks?.network || '').trim().toLowerCase() !== 'tcp'
+            return <>
+              {socksVersion !== '4' && <FormField label="DNS 解析方式" hint="默认远端 DNS（SOCKS5H），由远端 SOCKS5 代理在出口侧解析域名；切回本地 DNS 需服务器内核支持 socks5_dns_mode_v1。">
+                <Select aria-label="DNS 解析方式" variant="segmented" value={String(socksRemoteDNS)} onChange={e => {
+                  const next = { ...(parsedSocks || {}), version: socksVersion || '5', remote_dns: e.target.value === 'true' }
+                  update({ config_json: JSON.stringify(next, null, 2) })
+                }}>
+                  <option value="true">远端 DNS（SOCKS5H）</option>
+                  <option value="false">本地 DNS（SOCKS5）</option>
+                </Select>
+              </FormField>}
+              {socksVersion === '5' && <FormField label="UDP 转发" hint="若下游 SOCKS5 代理不支持 UDP ASSOCIATE（常见报错 code=7，如部分本地代理客户端），请切换为仅 TCP；关联链路与订阅将自动关闭 UDP 转发。">
+                <Select aria-label="UDP 转发" variant="segmented" value={String(socksUDPEnabled)} onChange={e => {
+                  const next: Record<string, unknown> = { ...(parsedSocks || {}), version: socksVersion || '5' }
+                  if (e.target.value === 'false') next.network = 'tcp'
+                  else delete next.network
+                  update({ config_json: JSON.stringify(next, null, 2) })
+                }}>
+                  <option value="true">支持（默认）</option>
+                  <option value="false">仅 TCP（不支持 UDP）</option>
+                </Select>
+              </FormField>}
+            </>
           })()}
-          <FormField label="协议配置（JSON）" hint={draft.protocol === 'http' ? 'HTTP CONNECT 使用 http 协议；HTTPS 通过 tls.enabled 开启。可修改用户名、密码、TLS 等配置。' : draft.protocol === 'wireguard' ? '可修改 private_key、address、peer_public_key、pre_shared_key、reserved、mtu、persistent_keepalive_interval、allowed_ips；对端地址和端口在上方填写。' : draft.protocol === 'socks' ? '可修改 version（5 / 4a / 4）、remote_dns（默认 true 为 SOCKS5H 远端 DNS，false 为本地 DNS）、username、password 等参数。' : '可修改认证信息及协议参数；保存前会校验配置。'}>
+          <FormField label="协议配置（JSON）" hint={draft.protocol === 'http' ? 'HTTP CONNECT 使用 http 协议；HTTPS 通过 tls.enabled 开启。可修改用户名、密码、TLS 等配置。' : draft.protocol === 'wireguard' ? '可修改 private_key、address、peer_public_key、pre_shared_key、reserved、mtu、persistent_keepalive_interval、allowed_ips；对端地址和端口在上方填写。' : draft.protocol === 'socks' ? '可修改 version（5 / 4a / 4）、remote_dns（默认 true 为 SOCKS5H 远端 DNS，false 为本地 DNS）、network（留空表示 TCP+UDP，设为 "tcp" 表示仅 TCP 不支持 UDP）、username、password 等参数。' : '可修改认证信息及协议参数；保存前会校验配置。'}>
             <textarea aria-label="协议配置（JSON）" className="imported-node-config-input" spellCheck={false} rows={7} value={draft.config_json} onChange={e => update({ config_json: e.target.value })} />
           </FormField>
           <FormField label="状态"><Select aria-label="状态" variant="segmented" value={String(draft.enabled)} onChange={e => update({ enabled: e.target.value === 'true' })}><option value="true">启用</option><option value="false">禁用</option></Select></FormField>

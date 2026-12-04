@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeImportContent, externalProtocolChainOnly, externalProtocolLabel, newThirdPartyNodeDraft, thirdPartyFormIssue, thirdPartyFormPayload } from './ThirdPartyNodes'
+import { describeImportContent, externalOutboundSocksUDPEnabled, externalProtocolChainOnly, externalProtocolLabel, newThirdPartyNodeDraft, thirdPartyFormIssue, thirdPartyFormPayload } from './ThirdPartyNodes'
 
 describe('third-party node form', () => {
   it('maps HTTPS to an http outbound with TLS and never exposes it to subscriptions', () => {
@@ -22,6 +22,11 @@ describe('third-party node form', () => {
     expect(socksLocal.name).toBe('SOCKS5 203.0.113.6')
     expect(JSON.parse(socksLocal.config_json)).toEqual({ version: '5', remote_dns: false })
     expect(externalProtocolLabel({ protocol: 'socks', config_json: socksLocal.config_json })).toBe('SOCKS5')
+    expect(externalOutboundSocksUDPEnabled({ protocol: 'socks', config_json: socksLocal.config_json })).toBe(true)
+
+    const socksTCPOnly = thirdPartyFormPayload({ ...newThirdPartyNodeDraft(0), address: '127.0.0.1', port: 11080, udp_enabled: false })
+    expect(JSON.parse(socksTCPOnly.config_json)).toEqual({ version: '5', remote_dns: true, network: 'tcp' })
+    expect(externalOutboundSocksUDPEnabled({ protocol: 'socks', config_json: socksTCPOnly.config_json })).toBe(false)
     const ss = { ...newThirdPartyNodeDraft(0), protocol: 'shadowsocks' as const, address: 'ss.example.com', port: 8388 }
     expect(thirdPartyFormIssue(ss)).toContain('密码')
     expect(JSON.parse(thirdPartyFormPayload({ ...ss, password: 'secret' }).config_json)).toEqual({ method: '2022-blake3-aes-128-gcm', password: 'secret' })

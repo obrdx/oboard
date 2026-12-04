@@ -71,7 +71,7 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 		}
 	case "ss":
 		parts = append(parts, fmt.Sprintf("%s=ss,%s,%d", name, host, proxy.Port), "encrypt-method="+proxy.Method, "password="+quoteConf(proxy.Password))
-		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UoT))
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UoT && !proxy.UDPDisabled))
 	case "socks5":
 		parts = append(parts, fmt.Sprintf("%s=socks5,%s,%d", name, host, proxy.Port))
 		if proxy.Username != "" {
@@ -80,7 +80,7 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 		if proxy.Password != "" {
 			parts = append(parts, "password="+quoteConf(proxy.Password))
 		}
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "hysteria2":
 		parts = append(parts, fmt.Sprintf("%s=hysteria2,%s,%d", name, host, proxy.Port), "password="+quoteConf(proxy.Password))
 		appendHoppingLineFields(&parts, proxy, ";")
@@ -95,11 +95,11 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 		if proxy.DownMbps > 0 {
 			parts = append(parts, "download-bandwidth="+strconv.Itoa(proxy.DownMbps))
 		}
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "anytls":
 		parts = append(parts, fmt.Sprintf("%s=anytls,%s,%d", name, host, proxy.Port), "password="+quoteConf(proxy.Password))
 		appendSurgeTLSFields(&parts, proxy.TLS)
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "ssh":
 		parts = append(parts, fmt.Sprintf("%s=ssh,%s,%d", name, host, proxy.Port), "username="+quoteConf(proxy.Username), "password="+quoteConf(proxy.Password), "server-fingerprint="+quoteConf(strings.Join(proxy.HostKeys, ",")))
 	case "snell":
@@ -111,7 +111,7 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 			if proxy.Mode != "" && proxy.Mode != "default" {
 				parts = append(parts, "mode="+proxy.Mode)
 			}
-			parts = append(parts, "udp-relay=true")
+			parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 		} else {
 			if proxy.ObfsType != "" {
 				parts = append(parts, "obfs="+proxy.ObfsType)
@@ -119,7 +119,7 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 					parts = append(parts, "obfs-host="+quoteConf(proxy.ObfsHost))
 				}
 			}
-			parts = append(parts, "udp-relay=true")
+			parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 		}
 	default:
 		return "", fmt.Errorf("Surge does not support subscription proxy type %q", proxy.Type)
@@ -139,7 +139,7 @@ func renderSurfboardLine(proxy subscriptionProxy) (string, error) {
 		if proxy.Password != "" {
 			parts = append(parts, quoteConf(proxy.Password))
 		}
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 		return strings.Join(parts, ","), nil
 	}
 	return renderSurgeLine(proxy, model.SubscriptionFormatSurfboard)
@@ -157,7 +157,7 @@ func renderLoonLine(proxy subscriptionProxy) (string, error) {
 		if proxy.Flow != "" {
 			parts = append(parts, "flow="+proxy.Flow)
 		}
-		parts = append(parts, "udp=true")
+		parts = append(parts, "udp="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "hysteria2":
 		parts = append(parts, fmt.Sprintf("%s=Hysteria2,%s,%d,%s", name, host, proxy.Port, quoteConf(proxy.Password)))
 		if ports := hoppingPorts(proxy); ports != "" {
@@ -170,17 +170,17 @@ func renderLoonLine(proxy subscriptionProxy) (string, error) {
 		if proxy.ObfsPassword != "" {
 			parts = append(parts, "salamander-password="+quoteConf(proxy.ObfsPassword))
 		}
-		parts = append(parts, "udp=true")
+		parts = append(parts, "udp="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "anytls":
 		parts = append(parts, fmt.Sprintf("%s=anytls,%s,%d,%s", name, host, proxy.Port, quoteConf(proxy.Password)))
 		appendLoonTLS(&parts, proxy)
-		parts = append(parts, "udp=true")
+		parts = append(parts, "udp="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "ss":
 		parts = append(parts, fmt.Sprintf("%s=shadowsocks,%s,%d,%s,%s", name, host, proxy.Port, proxy.Method, quoteConf(proxy.Password)))
-		if proxy.UoT {
+		if proxy.UoT && !proxy.UDPDisabled {
 			parts = append(parts, "udp-over-tcp=true")
 		} else {
-			parts = append(parts, "udp=true")
+			parts = append(parts, "udp="+strconv.FormatBool(!proxy.UDPDisabled))
 		}
 	case "socks5":
 		parts = append(parts, fmt.Sprintf("%s=socks5,%s,%d", name, host, proxy.Port))
@@ -254,14 +254,14 @@ func renderQXLine(proxy subscriptionProxy) (string, error) {
 			parts = append(parts, "vless-flow="+proxy.Flow)
 		}
 		appendQXTLS(&parts, proxy.TLS)
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "anytls":
 		parts = append(parts, "anytls="+hostPort, "password="+escapeConf(proxy.Password), "over-tls=true")
 		appendQXTLS(&parts, proxy.TLS)
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	case "ss":
-		parts = append(parts, "shadowsocks="+hostPort, "method="+proxy.Method, "password="+escapeConf(proxy.Password), "udp-relay=true")
-		if proxy.UoT {
+		parts = append(parts, "shadowsocks="+hostPort, "method="+proxy.Method, "password="+escapeConf(proxy.Password), "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
+		if proxy.UoT && !proxy.UDPDisabled {
 			parts = append(parts, "udp-over-tcp=sp.v"+strconv.Itoa(shadowsocksUoTVersion))
 		}
 	case "socks5":
@@ -272,7 +272,7 @@ func renderQXLine(proxy subscriptionProxy) (string, error) {
 		if proxy.Password != "" {
 			parts = append(parts, "password="+escapeConf(proxy.Password))
 		}
-		parts = append(parts, "udp-relay=true")
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	default:
 		return "", fmt.Errorf("Quantumult X does not support subscription proxy type %q", proxy.Type)
 	}

@@ -256,11 +256,11 @@ func renderSurgeMacTarget(proxies []subscriptionProxy, opts SurgeMacOptions) (st
 					Type:   "socks",
 					Listen: "127.0.0.1",
 					Port:   port,
-					UDP:    true,
+					UDP:    !proxy.UDPDisabled,
 					Proxy:  proxyName,
 				})
 				merged.Addresses = appendUniqueIPs(merged.Addresses, surgeMacAddresses(proxy)...)
-				lines = append(lines, renderSurgeMacLocalSOCKS(name, port))
+				lines = append(lines, renderSurgeMacLocalSOCKS(name, port, !proxy.UDPDisabled))
 				usedNames[name] = true
 				continue
 			}
@@ -269,7 +269,7 @@ func renderSurgeMacTarget(proxies []subscriptionProxy, opts SurgeMacOptions) (st
 			if err != nil {
 				return "", err
 			}
-			lines = append(lines, renderSurgeMacExternal(name, opts.Exec, port, encoded, surgeMacAddresses(proxy)))
+			lines = append(lines, renderSurgeMacExternal(name, opts.Exec, port, encoded, surgeMacAddresses(proxy), !proxy.UDPDisabled))
 			usedNames[name] = true
 		}
 	}
@@ -280,7 +280,7 @@ func renderSurgeMacTarget(proxies []subscriptionProxy, opts SurgeMacOptions) (st
 			return "", err
 		}
 		coreName := uniqueSurgeMacName(opts.MergeName, usedNames)
-		lines = append(lines, renderSurgeMacExternal(coreName, opts.Exec, corePort, encoded, merged.Addresses))
+		lines = append(lines, renderSurgeMacExternal(coreName, opts.Exec, corePort, encoded, merged.Addresses, true))
 	}
 	if len(lines) == 0 {
 		return "", nil
@@ -359,14 +359,14 @@ func renameSubscriptionProxyMap(proxy map[string]any, name string) map[string]an
 	return out
 }
 
-func renderSurgeMacLocalSOCKS(name string, port int) string {
+func renderSurgeMacLocalSOCKS(name string, port int, udp bool) string {
 	return strings.Join([]string{
 		fmt.Sprintf("%s=socks5,127.0.0.1,%d", name, port),
-		"udp-relay=true",
+		"udp-relay=" + strconv.FormatBool(udp),
 	}, ",")
 }
 
-func renderSurgeMacExternal(name, exec string, port int, encoded string, addresses []string) string {
+func renderSurgeMacExternal(name, exec string, port int, encoded string, addresses []string, udp bool) string {
 	parts := []string{
 		fmt.Sprintf("%s=external", name),
 		"exec=" + quoteConf(exec),
@@ -377,7 +377,7 @@ func renderSurgeMacExternal(name, exec string, port int, encoded string, address
 	if len(addresses) > 0 {
 		parts = append(parts, "addresses="+strings.Join(addresses, ","))
 	}
-	parts = append(parts, "udp-relay=true")
+	parts = append(parts, "udp-relay="+strconv.FormatBool(udp))
 	return strings.Join(parts, ",")
 }
 

@@ -95,7 +95,7 @@ func canonicalShareURI(proxy subscriptionProxy) (string, error) {
 			userInfo = base64.RawURLEncoding.EncodeToString([]byte(proxy.Method + ":" + proxy.Password))
 		}
 		query := url.Values{}
-		if proxy.UoT {
+		if proxy.UoT && !proxy.UDPDisabled {
 			query.Set("uot", "1")
 		}
 		appendURITFO(query, proxy)
@@ -119,7 +119,11 @@ func canonicalShareURI(proxy subscriptionProxy) (string, error) {
 		if proxy.Reuse {
 			params = append(params, "reuse=1")
 		}
-		params = append(params, "udp=1")
+		if proxy.UDPDisabled {
+			params = append(params, "udp=0")
+		} else {
+			params = append(params, "udp=1")
+		}
 		if proxy.ObfsType != "" {
 			params = append(params, "obfs="+escapeURIComponent(proxy.ObfsType))
 		}

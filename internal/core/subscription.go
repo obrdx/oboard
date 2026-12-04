@@ -68,6 +68,7 @@ type SubscriptionNode struct {
 
 	ManualPosition *int           `json:"manual_position,omitempty"`
 	ServerID       int64          `json:"server_id"`
+	UDPDisabled    bool           `json:"udp_disabled,omitempty"`
 	Inbound        model.Inbound  `json:"-"`
 	Server         model.Server   `json:"-"`
 	Raw            map[string]any `json:"raw"`
@@ -115,6 +116,18 @@ func BuildSubscriptionCandidates(user model.User, servers []model.Server, inboun
 	serverByID := map[int64]model.Server{}
 	for _, server := range servers {
 		serverByID[server.ID] = server
+	}
+	inboundByID := map[int64]model.Inbound{}
+	for _, in := range inbounds {
+		inboundByID[in.ID] = in
+	}
+	externalByID := map[int64]model.ExternalOutbound{}
+	for _, ext := range opts.ExternalOutbounds {
+		externalByID[ext.ID] = ext
+	}
+	stepsByPath := map[int64][]model.ProxyPathStep{}
+	for _, step := range opts.ProxyPathSteps {
+		stepsByPath[step.PathID] = append(stepsByPath[step.PathID], step)
 	}
 	defaultGroup := "default"
 	hiddenFamilyTargets := subscriptionHiddenFamilyTargets(opts)
@@ -241,7 +254,11 @@ func BuildSubscriptionCandidates(user model.User, servers []model.Server, inboun
 			group := nodeGroupFor(opts.EffectiveNodeGroups, NodeKeyOf(model.AssignableNodeProxyPath, path.ID), defaultGroup)
 			raw["oboard_group"] = group
 			topo := topologies[NodeKeyOf(model.AssignableNodeProxyPath, path.ID)]
-			nodes = append(nodes, newSubscriptionNode(topo, model.AssignableNodeProxyPath, path.ID, branchName, group, opts.NodeOrderPositions, inbound, server, raw))
+			subNode := newSubscriptionNode(topo, model.AssignableNodeProxyPath, path.ID, branchName, group, opts.NodeOrderPositions, inbound, server, raw)
+			if ok, _ := ProxyPathSupportsUDP(stepsByPath[path.ID], inboundByID, externalByID); !ok {
+				subNode.UDPDisabled = true
+			}
+			nodes = append(nodes, subNode)
 			nameRefs = append(nameRefs, subscriptionNodeNameRef{index: len(nodes) - 1, kind: subscriptionNodeNameProxyPath, resourceID: path.ID, serverID: server.ID, regionCode: path.EffectiveExitRegionCode})
 		}
 	}
@@ -264,7 +281,11 @@ func BuildSubscriptionCandidates(user model.User, servers []model.Server, inboun
 		group := nodeGroupFor(opts.EffectiveNodeGroups, NodeKeyOf(model.AssignableNodeExternalOutbound, external.ID), defaultGroup)
 		raw["oboard_group"] = group
 		topo := topologies[NodeKeyOf(model.AssignableNodeExternalOutbound, external.ID)]
-		nodes = append(nodes, newSubscriptionNode(topo, model.AssignableNodeExternalOutbound, external.ID, name, group, opts.NodeOrderPositions, model.Inbound{}, model.Server{}, raw))
+		subNode := newSubscriptionNode(topo, model.AssignableNodeExternalOutbound, external.ID, name, group, opts.NodeOrderPositions, model.Inbound{}, model.Server{}, raw)
+		if ok, _ := ExternalOutboundSupportsUDP(external); !ok {
+			subNode.UDPDisabled = true
+		}
+		nodes = append(nodes, subNode)
 		nameRefs = append(nameRefs, subscriptionNodeNameRef{index: len(nodes) - 1, kind: subscriptionNodeNameExternal, resourceID: external.ID, regionCode: external.EffectiveRegionCode})
 	}
 	resolveSubscriptionProxyPathNames(nodes, servers, inbounds, opts)
