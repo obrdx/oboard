@@ -3,10 +3,9 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SignalRing } from './SignalRing'
 import { SignalEmptyState } from './SignalEmptyState'
 
-describe('Signal Brand Elements', () => {
+describe('SignalEmptyState', () => {
   let container: HTMLDivElement
   let root: Root
 
@@ -20,18 +19,6 @@ describe('Signal Brand Elements', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
-  })
-
-  it('renders SignalRing with accessible label and terracotta accent segment', async () => {
-    await act(async () => {
-      root.render(<SignalRing size={20} ariaLabel="Oboard 标识" />)
-    })
-    const svg = container.querySelector('svg.signal-ring')
-    expect(svg).not.toBeNull()
-    expect(svg?.getAttribute('width')).toBe('20')
-    expect(svg?.getAttribute('aria-label')).toBe('Oboard 标识')
-    expect(container.querySelector('.signal-ring-base')).not.toBeNull()
-    expect(container.querySelector('.signal-ring-accent')).not.toBeNull()
   })
 
   it('renders SignalEmptyState with geometric diagram, title, description, and action button', async () => {

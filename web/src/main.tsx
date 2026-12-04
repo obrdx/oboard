@@ -13,7 +13,6 @@ import { connectivityLatencyLabel, serverMonitoring, type LatencyChartStyle } fr
 import { ServerTile, ServerRow, ServerListHeader } from './components/server/fleet/ServerTile'
 import { FleetSummary, FleetSearch, RegionFilter, FilterPopover, ViewToggle, fleetStats, serverNeedsAttention, type FleetView } from './components/server/fleet/FleetToolbar'
 import { buildNeedsUpdate, compactBuildLabel, cpuCoresLabel, serverDeliveryStatus } from './components/server/fleet/fleet-format'
-import { SignalRing } from './components/ui/SignalRing'
 import { SignalEmptyState } from './components/ui/SignalEmptyState'
 import { lazyDialog, lazySurface } from './components/ui/lazy-surface'
 import { useMobileNavigation } from './hooks/use-mobile-navigation'
@@ -2371,9 +2370,8 @@ export function App() {
           >
             <div className="brand">
               <img className="brand-mark" src={logo} alt="OBoard" width={34} height={34} />
-              <div className="brand-text" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="brand-text">
                 <h1>OBoard</h1>
-                <SignalRing size={16} ariaLabel="OBoard 信号工作台标记" />
               </div>
               {!isMobile && (
                 <button
