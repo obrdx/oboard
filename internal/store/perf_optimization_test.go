@@ -357,6 +357,71 @@ func TestMaintenancePrunesTrafficAndCompactsPayloads(t *testing.T) {
 	}
 }
 
+func TestAttachServerMonitoringDisplaysInvalidatesOnlyUpdatedServer(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "mon-iso.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s1 := &model.Server{Name: "iso-1", ListenIP: "0.0.0.0", Status: model.ServerOnline, LatencyProbeEnabled: true}
+	s2 := &model.Server{Name: "iso-2", ListenIP: "0.0.0.0", Status: model.ServerOnline, LatencyProbeEnabled: true}
+	if err := s.CreateServer(ctx, s1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateServer(ctx, s2); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, srv := range []*model.Server{s1, s2} {
+		if err := s.SaveLatencyProbeResults(ctx, srv.ID, model.LatencyProbeResultReport{
+			ReportID: fmt.Sprintf("rep-init-%d", srv.ID), ResourceVersion: "v1", CheckedAt: now,
+			Items: []model.LatencyProbeResult{{
+				ProbeID: "public-cloudflare", Kind: "public", Mode: "tcp", Host: "1.1.1.1", IP: "1.1.1.1", Port: 443,
+				Available: true, LatencyMS: 10, SampleCount: 3, SuccessCount: 3, CheckedAt: now,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// First call warms both servers.
+	if err := s.AttachServerMonitoringDisplays(ctx, []model.Server{*s1, *s2}); err != nil {
+		t.Fatal(err)
+	}
+	// Fully warm call must perform zero history queries (only 1 core task lookup).
+	beforeWarm := s.SQLStatementCount()
+	if err := s.AttachServerMonitoringDisplays(ctx, []model.Server{*s1, *s2}); err != nil {
+		t.Fatal(err)
+	}
+	if delta := s.SQLStatementCount() - beforeWarm; delta != 1 {
+		t.Fatalf("warm AttachServerMonitoringDisplays SQL statements = %d, want 1", delta)
+	}
+	// Writing a new probe for s1 must keep s2 cached!
+	if err := s.SaveLatencyProbeResults(ctx, s1.ID, model.LatencyProbeResultReport{
+		ReportID: "rep-next-1", ResourceVersion: "v1", CheckedAt: now.Add(time.Minute),
+		Items: []model.LatencyProbeResult{{
+			ProbeID: "public-cloudflare", Kind: "public", Mode: "tcp", Host: "1.1.1.1", IP: "1.1.1.1", Port: 443,
+			Available: true, LatencyMS: 12, SampleCount: 3, SuccessCount: 3, CheckedAt: now.Add(time.Minute),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeS2 := s.SQLStatementCount()
+	if err := s.AttachServerMonitoringDisplays(ctx, []model.Server{*s2}); err != nil {
+		t.Fatal(err)
+	}
+	if delta := s.SQLStatementCount() - beforeS2; delta != 1 {
+		t.Fatalf("s2 should remain cached after s1 probe write: SQL statements = %d, want 1", delta)
+	}
+	items := []model.Server{*s1}
+	if err := s.AttachServerMonitoringDisplays(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items[0].MonitoringDisplay.Series) != 1 || len(items[0].MonitoringDisplay.Series[0].Samples) != 2 {
+		t.Fatalf("s1 should see newly inserted sample: %+v", items[0].MonitoringDisplay)
+	}
+}
+
 func BenchmarkAttachServerMonitoringDisplays(b *testing.B) {
 	s, err := Open(filepath.Join(b.TempDir(), "bench-mon.sqlite"))
 	if err != nil {
