@@ -63,8 +63,10 @@ type serverUpdateChanges struct {
 	RuntimeUsersEnabled      *bool                     `json:"runtime_users_enabled,omitempty"`
 	StealthEnabled           *bool                     `json:"stealth_enabled,omitempty"`
 	BBRQdisc                 *string                   `json:"bbr_qdisc,omitempty"`
+	ClearBBRQdisc            *bool                     `json:"clear_bbr_qdisc,omitempty"`
 	BBRCakeBandwidthMbit     *int                      `json:"bbr_cake_bandwidth_mbit,omitempty"`
 	TCPTuning                *string                   `json:"tcp_tuning,omitempty"`
+	ClearTCPTuning           *bool                     `json:"clear_tcp_tuning,omitempty"`
 }
 
 type serverUpdateOperation struct {
@@ -293,8 +295,13 @@ func applyServerUpdateChanges(next *model.Server, changes serverUpdateChanges) [
 	set("runtime_users_enabled", changes.RuntimeUsersEnabled != nil, func() {})
 	set("stealth_enabled", changes.StealthEnabled != nil, func() { next.StealthEnabled = *changes.StealthEnabled })
 	set("bbr_qdisc", changes.BBRQdisc != nil, func() { next.BBRQdisc = *changes.BBRQdisc })
+	set("clear_bbr_qdisc", changes.ClearBBRQdisc != nil && *changes.ClearBBRQdisc, func() {
+		next.BBRQdisc = ""
+		next.BBRCakeBandwidthMbit = 0
+	})
 	set("bbr_cake_bandwidth_mbit", changes.BBRCakeBandwidthMbit != nil, func() { next.BBRCakeBandwidthMbit = *changes.BBRCakeBandwidthMbit })
 	set("tcp_tuning", changes.TCPTuning != nil, func() { next.TCPTuning = *changes.TCPTuning })
+	set("clear_tcp_tuning", changes.ClearTCPTuning != nil && *changes.ClearTCPTuning, func() { next.TCPTuning = "" })
 	return changed
 }
 

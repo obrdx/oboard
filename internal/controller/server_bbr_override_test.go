@@ -43,6 +43,17 @@ func TestServersUpdateStoresBBROverride(t *testing.T) {
 	if stored.BBRQdisc != "fq_pie" || stored.BBRCakeBandwidthMbit != 0 {
 		t.Fatalf("non-cake override kept a bandwidth: %q/%d", stored.BBRQdisc, stored.BBRCakeBandwidthMbit)
 	}
+	update, _ = json.Marshal(map[string]any{"server_id": server.ID, "changes": map[string]any{"bbr_qdisc": "cake", "bbr_cake_bandwidth_mbit": 500}})
+	applyAutomationChangeset(t, srv, principal, "bbr-override-cake-again", automation.OperationRequest{Capability: "servers.update", Input: update})
+	update, _ = json.Marshal(map[string]any{"server_id": server.ID, "changes": map[string]any{"clear_bbr_qdisc": true}})
+	applyAutomationChangeset(t, srv, principal, "bbr-override-clear", automation.OperationRequest{Capability: "servers.update", Input: update})
+	stored, err = db.GetServer(ctx, server.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BBRQdisc != "" || stored.BBRCakeBandwidthMbit != 0 {
+		t.Fatalf("clear_bbr_qdisc did not reset override: %q/%d", stored.BBRQdisc, stored.BBRCakeBandwidthMbit)
+	}
 }
 
 // TestServersUpdateStoresTCPTuningOverride verifies that MCP servers.update
@@ -68,6 +79,15 @@ func TestServersUpdateStoresTCPTuningOverride(t *testing.T) {
 	}
 	if stored.TCPTuning != "off" {
 		t.Fatalf("override not stored: %q", stored.TCPTuning)
+	}
+	update, _ = json.Marshal(map[string]any{"server_id": server.ID, "changes": map[string]any{"clear_tcp_tuning": true}})
+	applyAutomationChangeset(t, srv, principal, "tcp-tuning-clear", automation.OperationRequest{Capability: "servers.update", Input: update})
+	cleared, err := db.GetServer(ctx, server.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.TCPTuning != "" {
+		t.Fatalf("clear_tcp_tuning did not reset override: %q", cleared.TCPTuning)
 	}
 	if serverAgentInstallTCPTuning(*stored, true) {
 		t.Fatal("off override must disable TCP tuning while the panel switch is on")

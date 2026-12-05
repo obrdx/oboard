@@ -3,6 +3,7 @@ package capability
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -295,6 +296,70 @@ func TestProbeDDNSPrefixMCPSchemas(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), "interface_prefix") {
 			t.Fatalf("%s lacks prefix schema", name)
+		}
+	}
+}
+
+func TestDefaultCatalogSchemasHaveNoEmptyEnumValues(t *testing.T) {
+	catalog := NewCatalog()
+	for name, item := range catalog.items {
+		for label, raw := range map[string]json.RawMessage{"input": item.InputSchema, "output": item.OutputSchema} {
+			var doc any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatalf("%s %s schema invalid JSON: %v", name, label, err)
+			}
+			assertSchemaEnumsValid(t, name+"."+label, doc)
+		}
+	}
+	save, ok := catalog.Get("probe_monitors.save")
+	if !ok {
+		t.Fatal("probe_monitors.save missing")
+	}
+	var saveSchema struct {
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(save.InputSchema, &saveSchema); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(saveSchema.Required, "mode") {
+		t.Fatalf("probe_monitors.save must not require mode when ip_quality omits it: %#v", saveSchema.Required)
+	}
+}
+
+func assertSchemaEnumsValid(t *testing.T, path string, node any) {
+	t.Helper()
+	switch typed := node.(type) {
+	case map[string]any:
+		if rawEnum, ok := typed["enum"]; ok {
+			values, isList := rawEnum.([]any)
+			if !isList || len(values) == 0 {
+				t.Errorf("%s has empty or non-array enum: %#v", path, rawEnum)
+			} else {
+				for i, entry := range values {
+					if str, ok := entry.(string); ok && str == "" {
+						t.Errorf("%s.enum[%d] is an empty string; Gemini API rejects empty enum entries: %#v", path, i, values)
+					}
+				}
+				if def, hasDefault := typed["default"]; hasDefault {
+					matched := false
+					for _, entry := range values {
+						if entry == def {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						t.Errorf("%s.default (%#v) is not listed in enum %#v", path, def, values)
+					}
+				}
+			}
+		}
+		for key, child := range typed {
+			assertSchemaEnumsValid(t, path+"."+key, child)
+		}
+	case []any:
+		for i, child := range typed {
+			assertSchemaEnumsValid(t, path+"["+strconv.Itoa(i)+"]", child)
 		}
 	}
 }

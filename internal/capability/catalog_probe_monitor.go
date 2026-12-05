@@ -4,7 +4,7 @@ import "github.com/OboardProject/oboard/internal/mcpauth"
 
 func probeMonitorDescriptors(id, text, boolean map[string]any) []Descriptor {
 	integer := map[string]any{"type": "integer"}
-	fields := map[string]any{"id": integer, "server_id": id, "revision": integer, "name": map[string]any{"type": "string", "maxLength": 60}, "kind": map[string]any{"type": "string", "enum": []string{"route", "ip_quality"}}, "target": map[string]any{"type": "string", "maxLength": 253}, "mode": map[string]any{"type": "string", "enum": []string{"", "icmp", "tcp"}}, "port": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535}, "interval_seconds": map[string]any{"type": "integer", "minimum": 300, "maximum": 604800}, "enabled": boolean}
+	fields := map[string]any{"id": integer, "server_id": id, "revision": integer, "name": map[string]any{"type": "string", "maxLength": 60}, "kind": map[string]any{"type": "string", "enum": []string{"route", "ip_quality"}}, "target": map[string]any{"type": "string", "maxLength": 253, "description": "路由监控（kind=route）必填目标 IP 或域名；IP 质量监控（kind=ip_quality）可省略以检测服务器自身公网 IP"}, "mode": map[string]any{"type": "string", "enum": []string{"icmp", "tcp"}, "description": "路由监控（kind=route）必填 icmp 或 tcp；IP 质量监控（kind=ip_quality）省略"}, "port": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535, "description": "kind=route 且 mode=tcp 时必填 1-65535；其他情况可省略"}, "interval_seconds": map[string]any{"type": "integer", "minimum": 300, "maximum": 604800}, "enabled": boolean}
 	probe := closedObject(map[string]any{"address": text, "rtt_ms": map[string]any{"type": "number"}, "timeout": boolean})
 	geo := closedObject(map[string]any{"address": text, "asn": text, "owner": text, "isp": text, "country": text, "province": text, "city": text, "prefix": text, "router": map[string]any{"type": "object", "maxProperties": 16, "additionalProperties": stringArray(0, 16)}, "source": text})
 	hop := closedObject(map[string]any{"hop": integer, "addresses": stringArray(0, 3), "probes": arrayOf(probe), "geography": arrayOf(geo)})
@@ -16,6 +16,7 @@ func probeMonitorDescriptors(id, text, boolean map[string]any) []Descriptor {
 	for k, v := range fields {
 		outputFields[k] = v
 	}
+	outputFields["mode"] = text
 	outputFields["checked_at"] = text
 	outputFields["status"] = text
 	outputFields["error"] = text
@@ -34,7 +35,7 @@ func probeMonitorDescriptors(id, text, boolean map[string]any) []Descriptor {
 			input = schemaObject(map[string]any{"id": id, "server_id": id, "before": integer}, "id", "server_id")
 			output = schemaObject(map[string]any{"versions": arrayOf(version)}, "versions")
 		case "save":
-			input = schemaObject(fields, "server_id", "kind", "target", "mode", "port", "interval_seconds", "enabled")
+			input = schemaObject(fields, "server_id", "kind", "interval_seconds", "enabled")
 		default:
 			input = schemaObject(map[string]any{"id": id, "server_id": id, "revision": id}, "id", "server_id", "revision")
 		}
@@ -69,13 +70,14 @@ func probeDDNSDescriptors(id, text, boolean map[string]any) []Descriptor {
 		"interface_name":    map[string]any{"type": "string", "maxLength": 64},
 		"interface_prefix":  map[string]any{"type": "string", "maxLength": 80},
 		"interface_address": map[string]any{"type": "string", "maxLength": 80},
-		"address_family":    map[string]any{"type": "string", "enum": []string{"", "ipv4", "ipv6"}},
+		"address_family":    map[string]any{"type": "string", "enum": []string{"ipv4", "ipv6"}, "description": "可选：限定网卡地址族；省略则不限定"},
 		"exclude_private":   boolean,
 	}
 	outputFields := map[string]any{}
 	for k, v := range fields {
 		outputFields[k] = v
 	}
+	outputFields["address_family"] = text
 	outputFields["status"] = text
 	outputFields["error"] = text
 	outputFields["current_address"] = text

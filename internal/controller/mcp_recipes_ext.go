@@ -234,11 +234,12 @@ func (s *Server) prepareRoutingRuleRecipe(ctx context.Context, principal applica
 		return &mcpPreparedRecipe{Status: "ready", Intent: "routing.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "delete_routing_rule", "routing_rule_id": ruleID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
 	}
 	if ruleID > 0 {
+		updateFields := append(append([]string(nil), routingRuleRecipeFields...), "clear_dns_resolver")
 		changes := map[string]any{}
 		if nested, ok := input.Params["changes"].(map[string]any); ok {
-			copyRecipeFields(changes, nested, routingRuleRecipeFields)
+			copyRecipeFields(changes, nested, updateFields)
 		}
-		copyRecipeFields(changes, input.Params, routingRuleRecipeFields)
+		copyRecipeFields(changes, input.Params, updateFields)
 		if len(changes) == 0 {
 			return recipeNeedInput("routing.manage", "changes", "未识别到要修改的分流规则设置"), nil
 		}

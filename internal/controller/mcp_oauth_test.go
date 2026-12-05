@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -226,6 +227,60 @@ func TestMCPOperateGrantListsOnlyFinalTools(t *testing.T) {
 		}
 		if schema.Type != "object" {
 			t.Errorf("tool %q input schema is not an object: %s", name, schemaJSON)
+		}
+		var inputDoc any
+		if err := json.Unmarshal(schemaJSON, &inputDoc); err != nil {
+			t.Fatal(err)
+		}
+		assertMCPToolSchemaEnumsValid(t, name+".inputSchema", inputDoc)
+		if tool.OutputSchema != nil {
+			outJSON, err := json.Marshal(tool.OutputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outDoc any
+			if err := json.Unmarshal(outJSON, &outDoc); err != nil {
+				t.Fatal(err)
+			}
+			assertMCPToolSchemaEnumsValid(t, name+".outputSchema", outDoc)
+		}
+	}
+}
+
+func assertMCPToolSchemaEnumsValid(t *testing.T, path string, node any) {
+	t.Helper()
+	switch typed := node.(type) {
+	case map[string]any:
+		if rawEnum, ok := typed["enum"]; ok {
+			values, isList := rawEnum.([]any)
+			if !isList || len(values) == 0 {
+				t.Errorf("%s has empty or non-array enum: %#v", path, rawEnum)
+			} else {
+				for i, entry := range values {
+					if str, ok := entry.(string); ok && str == "" {
+						t.Errorf("%s.enum[%d] is empty string: %#v", path, i, values)
+					}
+				}
+				if def, hasDefault := typed["default"]; hasDefault {
+					matched := false
+					for _, entry := range values {
+						if entry == def {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						t.Errorf("%s.default (%#v) is not in enum %#v", path, def, values)
+					}
+				}
+			}
+		}
+		for key, child := range typed {
+			assertMCPToolSchemaEnumsValid(t, path+"."+key, child)
+		}
+	case []any:
+		for i, child := range typed {
+			assertMCPToolSchemaEnumsValid(t, fmt.Sprintf("%s[%d]", path, i), child)
 		}
 	}
 }

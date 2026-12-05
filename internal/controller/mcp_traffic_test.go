@@ -57,11 +57,20 @@ func TestOutboundAndRoutingRuleCapabilities(t *testing.T) {
 	if rule.Action != model.RouteActionSourcePrefix || rule.SourcePrefix != "2001:db8:66::/64" || rule.Priority != 100 {
 		t.Fatalf("unexpected rule: %#v", rule)
 	}
-	updateInput, _ := json.Marshal(map[string]any{"routing_rule_id": rule.ID, "changes": map[string]any{"priority": 200}})
+	updateInput, _ := json.Marshal(map[string]any{"routing_rule_id": rule.ID, "changes": map[string]any{"priority": 200, "dns_resolver": "remote-primary"}})
 	applyAutomationChangeset(t, server, principal, "routing-update", automation.OperationRequest{Capability: "routing_rules.update", Input: updateInput})
 	updated, err := db.GetRoutingRule(ctx, rule.ID)
-	if err != nil || updated.Priority != 200 {
+	if err != nil || updated.Priority != 200 || updated.DNSResolver != "remote-primary" {
 		t.Fatalf("rule not updated: %#v err=%v", updated, err)
+	}
+	clearDNSInput, _ := json.Marshal(map[string]any{"routing_rule_id": rule.ID, "changes": map[string]any{"clear_dns_resolver": true}})
+	applyAutomationChangeset(t, server, principal, "routing-clear-dns", automation.OperationRequest{Capability: "routing_rules.update", Input: clearDNSInput})
+	updated, err = db.GetRoutingRule(ctx, rule.ID)
+	if err != nil || updated.DNSResolver != "" {
+		t.Fatalf("clear_dns_resolver did not reset dns_resolver: %#v err=%v", updated, err)
+	}
+	if _, _, err := server.routingRuleAutomationCandidate(ctx, principal, json.RawMessage(`{"routing_rule":{"server_id":1,"name":"bad","action":"direct","clear_dns_resolver":true}}`), "routing_rules.create"); err == nil {
+		t.Fatal("routing_rules.create accepted update-only clear_dns_resolver")
 	}
 	listed, err := server.application.Query(ctx, principal, "routing_rules.list", json.RawMessage(`{}`))
 	if err != nil {

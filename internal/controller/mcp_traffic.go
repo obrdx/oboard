@@ -289,7 +289,7 @@ var routingRuleAutomationFields = map[string]bool{
 	"target_proxy_path_id": true, "family_split_template_id": true,
 	"family_dns_strategy": true, "sync_source_rule_id": true, "sync_enabled": true,
 	"interface_name": true, "source_prefix": true, "enabled": true, "scope": true, "proxy_path_id": true,
-	"stage_step_id": true, "sort_position": true, "match_source": true, "rule_set_id": true, "dns_resolver": true,
+	"stage_step_id": true, "sort_position": true, "match_source": true, "rule_set_id": true, "dns_resolver": true, "clear_dns_resolver": true,
 }
 
 func (s *Server) registerRoutingRuleOperations() {
@@ -502,6 +502,9 @@ func (s *Server) routingRuleAutomationCandidate(ctx context.Context, principal a
 		if err != nil {
 			return model.RoutingRule{}, nil, err
 		}
+		if _, ok := fields["clear_dns_resolver"]; ok {
+			return model.RoutingRule{}, nil, errors.New("clear_dns_resolver is update-only")
+		}
 		if _, serverOK := fields["server_id"]; !serverOK {
 			if _, pathOK := fields["proxy_path_id"]; !pathOK {
 				return model.RoutingRule{}, nil, errors.New("routing_rule.server_id or proxy_path_id is required")
@@ -551,7 +554,16 @@ func (s *Server) routingRuleAutomationCandidate(ctx context.Context, principal a
 		if err := json.Unmarshal(request.Changes, &patch); err != nil {
 			return model.RoutingRule{}, nil, err
 		}
+		var clearDNSResolver bool
+		if rawClear, ok := fields["clear_dns_resolver"]; ok {
+			if err := json.Unmarshal(rawClear, &clearDNSResolver); err != nil {
+				return model.RoutingRule{}, nil, errors.New("clear_dns_resolver must be a boolean")
+			}
+		}
 		merged := mergeRoutingRulePatch(*current, patch, fields)
+		if clearDNSResolver {
+			merged.DNSResolver = ""
+		}
 		merged.ID = current.ID
 		changed := make([]string, 0, len(fields))
 		for field := range fields {

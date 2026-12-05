@@ -4637,6 +4637,8 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			TrafficUsedBytes         *int64                    `json:"traffic_used_bytes"`
 			AuthorizationFastLane    *bool                     `json:"authorization_fast_lane"`
 			RuntimeUsersEnabled      *bool                     `json:"runtime_users_enabled"`
+			ClearBBRQdisc            *bool                     `json:"clear_bbr_qdisc"`
+			ClearTCPTuning           *bool                     `json:"clear_tcp_tuning"`
 		}
 		var raw json.RawMessage
 		if !decode(w, r, &raw) {
@@ -4805,6 +4807,13 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.LatencyProbeMaxTargets != nil {
 			v.LatencyProbeMaxTargets = *input.LatencyProbeMaxTargets
+		}
+		if input.ClearBBRQdisc != nil && *input.ClearBBRQdisc {
+			v.BBRQdisc = ""
+			v.BBRCakeBandwidthMbit = 0
+		}
+		if input.ClearTCPTuning != nil && *input.ClearTCPTuning {
+			v.TCPTuning = ""
 		}
 		// Automatic region is Agent telemetry. Panel edits may select auto or a
 		// manual region, but cannot replace the last detected value.

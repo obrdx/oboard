@@ -49,8 +49,8 @@ func nodeOperationsDescriptors(positiveID, stringValue, boolValue map[string]any
 	})
 	filter := closedObject(map[string]any{
 		"user_ids": idArray(0, 10000), "group_ids": idArray(0, 1000), "plan_ids": idArray(0, 1000),
-		"user_status":         map[string]any{"type": "string", "enum": []string{"", "active", "disabled"}},
-		"subscription_status": map[string]any{"type": "string", "enum": []string{"", "active", "inactive"}},
+		"user_status":         map[string]any{"type": "string", "enum": []string{"active", "disabled"}, "description": "可选：按用户状态筛选；省略则不限"},
+		"subscription_status": map[string]any{"type": "string", "enum": []string{"active", "inactive"}, "description": "可选：按订阅状态筛选；省略则不限"},
 		"telegram_bound":      map[string]any{"type": "boolean"},
 	})
 	broadcast := closedObject(map[string]any{

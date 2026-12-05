@@ -71,10 +71,17 @@ func TestProbeMonitorAutomationAndBoundary(t *testing.T) {
 	}
 	raw := json.RawMessage(fmt.Sprintf(`{"server_id":%d,"name":"route","kind":"route","target":"1.1.1.1","mode":"icmp","port":0,"interval_seconds":900,"enabled":true}`, server.ID))
 	applyAutomationChangeset(t, app, p, "probe-create", automation.OperationRequest{Capability: "probe_monitors.save", Input: raw})
+	ipQualityRaw := json.RawMessage(fmt.Sprintf(`{"server_id":%d,"kind":"ip_quality","interval_seconds":3600,"enabled":true}`, server.ID))
+	applyAutomationChangeset(t, app, p, "probe-create-ip-quality", automation.OperationRequest{Capability: "probe_monitors.save", Input: ipQualityRaw})
 	tasks, err := db.ListProbeMonitors(ctx)
-	if err != nil || len(tasks) != 1 {
+	if err != nil || len(tasks) != 2 {
 		t.Fatalf("tasks=%v err=%v", tasks, err)
 	}
+	allVisible, err := app.queryProbeMonitors(ctx, p, "probe_monitors.list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCapabilityOutputSchema(t, app, "probe_monitors.list", allVisible)
 	task := tasks[0]
 	restricted := p
 	restricted.ResourceFilter, _ = json.Marshal(application.ResourceFilter{Servers: &application.ResourceSelection{Mode: "selected", IDs: []int64{server.ID + 1}}})
@@ -92,7 +99,7 @@ func TestProbeMonitorAutomationAndBoundary(t *testing.T) {
 	applyAutomationChangeset(t, app, p, "probe-run", automation.OperationRequest{Capability: "probe_monitors.run", Input: raw})
 	applyAutomationChangeset(t, app, p, "probe-delete", automation.OperationRequest{Capability: "probe_monitors.delete", Input: raw})
 	tasks, err = db.ListProbeMonitors(ctx)
-	if err != nil || len(tasks) != 0 {
+	if err != nil || len(tasks) != 1 {
 		t.Fatalf("deleted tasks=%v err=%v", tasks, err)
 	}
 }
