@@ -12,30 +12,32 @@ import (
 )
 
 type monitoringDisplayCacheKey struct {
-	serverID int64
-	taskID   int64
-	taskName string
-	region   string
-	maxID    int64
-	rev      uint64
+	serverID  int64
+	taskID    int64
+	taskName  string
+	region    string
+	serverVer uint64
+	rev       uint64
 }
 
 func (s *Store) invalidateMonitoringDisplay(serverIDs ...int64) {
 	if s == nil {
 		return
 	}
-	s.monitoringDisplayVersion.Add(1)
 	s.monitoringDisplayMu.Lock()
 	defer s.monitoringDisplayMu.Unlock()
-	if len(s.monitoringDisplayCache) == 0 {
+	if len(serverIDs) == 0 {
+		s.monitoringDisplayVersion.Add(1)
+		clear(s.monitoringDisplayCache)
+		clear(s.monitoringDisplayServerVer)
 		return
 	}
-	if len(serverIDs) == 0 {
-		clear(s.monitoringDisplayCache)
-		return
+	if s.monitoringDisplayServerVer == nil {
+		s.monitoringDisplayServerVer = make(map[int64]uint64, len(serverIDs))
 	}
 	drop := make(map[int64]struct{}, len(serverIDs))
 	for _, id := range serverIDs {
+		s.monitoringDisplayServerVer[id]++
 		drop[id] = struct{}{}
 	}
 	for k := range s.monitoringDisplayCache {
@@ -114,14 +116,6 @@ func (s *Store) AttachServerMonitoringDisplays(ctx context.Context, servers []mo
 	if len(enabledServers) == 0 {
 		return nil
 	}
-	history, err := s.historyDB()
-	if err != nil {
-		return err
-	}
-	var maxID int64
-	if err := history.QueryRowContext(ctx, `select coalesce(max(id),0) from server_latency_probe_results`).Scan(&maxID); err != nil {
-		return err
-	}
 	rev := s.monitoringDisplayVersion.Load()
 
 	cacheKeys := make(map[int64]monitoringDisplayCacheKey, len(enabledServers))
@@ -130,12 +124,12 @@ func (s *Store) AttachServerMonitoringDisplays(ctx context.Context, servers []mo
 	for _, srv := range enabledServers {
 		region, _ := core.EffectiveServerRegion(*srv)
 		key := monitoringDisplayCacheKey{
-			serverID: srv.ID,
-			taskID:   srv.MonitoringTargetTaskID,
-			taskName: srv.MonitoringDisplay.Name,
-			region:   region,
-			maxID:    maxID,
-			rev:      rev,
+			serverID:  srv.ID,
+			taskID:    srv.MonitoringTargetTaskID,
+			taskName:  srv.MonitoringDisplay.Name,
+			region:    region,
+			serverVer: s.monitoringDisplayServerVer[srv.ID],
+			rev:       rev,
 		}
 		cacheKeys[srv.ID] = key
 		if cached, ok := s.monitoringDisplayCache[key]; ok {
@@ -147,6 +141,10 @@ func (s *Store) AttachServerMonitoringDisplays(ctx context.Context, servers []mo
 	s.monitoringDisplayMu.RUnlock()
 	if len(missing) == 0 {
 		return nil
+	}
+	history, err := s.historyDB()
+	if err != nil {
+		return err
 	}
 
 	// Query each uncached server via an indexed top-N subquery combined with
@@ -317,8 +315,12 @@ func (s *Store) AttachServerMonitoringDisplays(ctx context.Context, servers []mo
 	} else if len(s.monitoringDisplayCache) > 512 {
 		clear(s.monitoringDisplayCache)
 	}
+	currentRev := s.monitoringDisplayVersion.Load()
 	for _, srv := range missing {
 		key := cacheKeys[srv.ID]
+		if currentRev != key.rev || s.monitoringDisplayServerVer[srv.ID] != key.serverVer {
+			continue
+		}
 		// Remove older cached entries for the same server so cache stays bounded.
 		for k := range s.monitoringDisplayCache {
 			if k.serverID == srv.ID && k != key {

@@ -213,7 +213,11 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 		{
 			name: "latency probe result retention",
 			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
-				return s.deleteLatencyRetentionBatches(ctx, `delete from server_latency_probe_results where rowid in (select rowid from server_latency_probe_results where checked_at < ? order by checked_at limit ?)`, cutoff)
+				deleted, hitLimit, err := s.deleteLatencyRetentionBatches(ctx, `delete from server_latency_probe_results where rowid in (select rowid from server_latency_probe_results where checked_at < ? order by checked_at limit ?)`, cutoff)
+				if deleted > 0 {
+					s.invalidateMonitoringDisplay()
+				}
+				return deleted, hitLimit, err
 			},
 			cutoff:  at.Add(-monitoringRetention),
 			count:   &result.LatencyProbeResultsDeleted,
@@ -405,13 +409,22 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 	if drained >= maintenanceHourlyDirtyDrainLimit {
 		result.NeedsCatchUp = true
 	}
-	if _, err := s.db.ExecContext(ctx, `pragma optimize`); err != nil {
-		return result, fmt.Errorf("optimize SQLite database: %w", err)
-	}
-	if s.HistoryAvailable() {
-		if _, err := s.history.ExecContext(ctx, `pragma optimize`); err != nil {
-			logHistoryMaintenanceError("optimize SQLite history database", err)
+	// Throttle PRAGMA optimize and page-cache shrink to at most once every 30
+	// minutes so 30-second catch-up passes do not spam PRAGMAs or evict warm
+	// SQLite reader page caches on every tick.
+	nowUnix := at.UnixNano()
+	lastOpt := s.lastOptimizeAt.Load()
+	runOptimizeAndShrink := lastOpt == 0 || nowUnix-lastOpt >= int64(30*time.Minute)
+	if runOptimizeAndShrink {
+		if _, err := s.db.ExecContext(ctx, `pragma optimize`); err != nil {
+			return result, fmt.Errorf("optimize SQLite database: %w", err)
 		}
+		if s.HistoryAvailable() {
+			if _, err := s.history.ExecContext(ctx, `pragma optimize`); err != nil {
+				logHistoryMaintenanceError("optimize SQLite history database", err)
+			}
+		}
+		s.lastOptimizeAt.Store(nowUnix)
 	}
 	// Return a bounded slice of the pages the deletes above freed to the
 	// filesystem. This is a no-op when the database is not in incremental
@@ -449,7 +462,9 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 	if err := s.recordMaintenanceResult(ctx, at, result); err != nil {
 		return result, fmt.Errorf("record maintenance result: %w", err)
 	}
-	s.shrinkSQLiteMemory(ctx)
+	if runOptimizeAndShrink {
+		s.shrinkSQLiteMemory(ctx)
+	}
 	return result, nil
 }
 

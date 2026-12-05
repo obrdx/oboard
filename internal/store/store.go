@@ -84,6 +84,7 @@ type Store struct {
 	// scanned the table, in Unix nanoseconds. The sweep used to run once per
 	// user per traffic report even though a lease stays valid for 24 hours.
 	leaseExpirySweepAt atomic.Int64
+	lastOptimizeAt     atomic.Int64
 	ruleSetPreResolveMu sync.Mutex
 	ruleSetPreResolve   map[int64]ruleSetPreResolveCacheEntry
 }
