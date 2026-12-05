@@ -635,3 +635,44 @@ func TestControllerUpdateRunRecordsRollbackEvenOnTargetBuild(t *testing.T) {
 		t.Fatalf("rollback run = %#v err=%v", latest, err)
 	}
 }
+
+func TestStaleRollingStateDoesNotTriggerAutoRollForNewTargetBuild(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "controller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := db.SetSettings(ctx, map[string]string{
+		agentAutoUpdateSetting: "false",
+		"controller_url":       "https://controller.example",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	floor := int64(10)
+	if err := db.SaveAgentFleetState(ctx, store.AgentFleetState{
+		TargetBuild:         "20261205090000",
+		Rolling:             true,
+		Paused:              true,
+		ManualRollTaskFloor: &floor,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldBuild := version.AgentBuild
+	version.AgentBuild = "20261205100000"
+	t.Cleanup(func() { version.AgentBuild = oldBuild })
+	server := &model.Server{Name: "node-1", Status: model.ServerOnline, AgentID: "agent-1", AgentBuild: "20261205090000"}
+	if err := db.CreateServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(db, "test-secret", "")
+	s.stealthTransport.Store(&stealthTransport{addr: "agent.example.com:24443", pin: strings.Repeat("a", 64)})
+	got := s.agentUpdates.Fill(ctx, false)
+	if got.Created != 0 {
+		t.Fatalf("stale rolling state for previous build created %d tasks with auto-update disabled, want 0", got.Created)
+	}
+	active, err := db.CountActiveAgentUpdates(ctx)
+	if err != nil || active != 0 {
+		t.Fatalf("active agent updates = %d err=%v, want 0", active, err)
+	}
+}

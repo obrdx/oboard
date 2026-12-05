@@ -258,7 +258,7 @@ func (c *agentUpdateCoordinator) Fill(ctx context.Context, manual bool) agentFle
 	if err != nil {
 		return empty
 	}
-	if !manual && !state.Rolling {
+	if !manual && !(state.Rolling && state.TargetBuild == targetBuild) {
 		if !settingBool(settings, agentAutoUpdateSetting, false) {
 			return empty
 		}
