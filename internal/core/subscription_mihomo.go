@@ -141,15 +141,19 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 	case "snell":
 		out["type"] = "snell"
 		out["psk"] = proxy.PSK
-		// Only imported multi-user nodes carry a userkey; OBoard's own Snell
-		// nodes authenticate with the PSK alone.
-		setNonEmpty(out, "userkey", proxy.UserKey)
 		out["version"] = proxy.Version
 		out["udp"] = !proxy.UDPDisabled
 		if proxy.Reuse {
 			out["reuse"] = true
 		}
-		if proxy.ObfsType != "" {
+		if proxy.Version == SnellVersionV6 {
+			// Mihomo accepts userkey and mode only on Snell v6, and rejects
+			// simple-obfs (http/tls) on v6. OBoard's own Snell nodes omit userkey.
+			setNonEmpty(out, "userkey", proxy.UserKey)
+			if proxy.Mode != "" && proxy.Mode != "default" {
+				out["mode"] = proxy.Mode
+			}
+		} else if proxy.ObfsType != "" {
 			opts := map[string]any{"mode": proxy.ObfsType}
 			if proxy.ObfsHost != "" {
 				opts["host"] = proxy.ObfsHost

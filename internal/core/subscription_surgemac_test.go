@@ -139,7 +139,15 @@ func TestSurgeMacPerNodeStartsOneExternalEach(t *testing.T) {
 }
 
 func TestSurgeMacAlwaysKeepsVLESSNative(t *testing.T) {
-	nodes := []SubscriptionNode{subscriptionFormatFixtureNodes()[0], subscriptionFormatFixtureNodes()[5], subscriptionFormatFixtureNodes()[7]}
+	standardSnellV6 := SubscriptionNode{
+		Name: "Snell v6 Standard", Group: "备用", Raw: map[string]any{
+			"type": "snell", "tag": "Snell v6 Standard", "server": "snell6.example.com", "server_port": 7177,
+			"version": 6, "psk": "snell-v6-standard-psk", "mode": "unshaped", "reuse": true,
+		},
+	}
+	// subscriptionFormatFixtureNodes()[7] is an imported multi-user Snell v6 node carrying userkey,
+	// which Mihomo still filters out; always mode must fall back to native Surge instead of dropping it.
+	nodes := []SubscriptionNode{subscriptionFormatFixtureNodes()[0], subscriptionFormatFixtureNodes()[5], standardSnellV6, subscriptionFormatFixtureNodes()[7]}
 	output, err := renderSubscriptionTargetWithOptions(nodes, model.SubscriptionFormatSurgeMac, SubscriptionRenderOptions{
 		SurgeMac: SurgeMacOptions{Mode: SurgeMacMihomoAlways, Merge: true, LocalPort: 53000},
 	})
@@ -149,11 +157,23 @@ func TestSurgeMacAlwaysKeepsVLESSNative(t *testing.T) {
 	if !strings.Contains(output, "VLESS IPv6=vless,") || strings.Contains(output, "VLESS IPv6=socks5,") || !strings.Contains(output, "Mieru=socks5,127.0.0.1,53001") {
 		t.Fatalf("always mode must keep vless native and bridge mieru:\n%s", output)
 	}
+	if !strings.Contains(output, "Snell v6 Standard=socks5,127.0.0.1,53002") {
+		t.Fatalf("standard snell v6 should bridge via Mihomo in always mode:\n%s", output)
+	}
+	config := decodeSurgeMacExternalConfig(t, output, "Mihomo-Core")
+	proxies := anySlice(config["proxies"])
+	if len(proxies) != 2 {
+		t.Fatalf("expected 2 bridged proxies (mieru + standard snell v6), got %#v", proxies)
+	}
+	bridgedSnell := asMap(proxies[1])
+	if bridgedSnell["type"] != "snell" || intFromAny(bridgedSnell["version"]) != 6 || bridgedSnell["mode"] != "unshaped" || bridgedSnell["reuse"] != true {
+		t.Fatalf("unexpected bridged snell v6 config: %#v", bridgedSnell)
+	}
 	if !strings.Contains(output, "Snell v6=snell,") {
-		t.Fatalf("snell v6 should stay native because Mihomo cannot produce it:\n%s", output)
+		t.Fatalf("imported userkey snell v6 should fall back to native Surge:\n%s", output)
 	}
 	if strings.Contains(output, "Snell v6=socks5,") {
-		t.Fatalf("snell v6 was incorrectly sent to Mihomo:\n%s", output)
+		t.Fatalf("imported userkey snell v6 was incorrectly sent to Mihomo:\n%s", output)
 	}
 }
 

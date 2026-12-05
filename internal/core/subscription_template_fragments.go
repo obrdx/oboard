@@ -68,7 +68,7 @@ func buildSubscriptionTemplateFragments(proxies []subscriptionProxy, format mode
 		}
 		fragments.values[MarkerProxiesYAML] = yamlListOrEmpty(yamlProxies)
 	case model.SubscriptionFormatSurgeMac:
-		lines, err := renderSurgeMacTarget(proxies, opts.SurgeMac)
+		lines, err := renderSurgeMacTarget(proxies, opts)
 		if err != nil {
 			return fragments, err
 		}

@@ -46,18 +46,42 @@ func subscriptionCapability(format model.SubscriptionFormat, proxy subscriptionP
 	return SubscriptionCapability{Route: SubscriptionRouteUnsupported}
 }
 
-func surgeMacRouteWithOpts(proxy subscriptionProxy, opts SubscriptionRenderOptions) (bool, bool) {
-	native, viaMihomo := surgeMacRoute(proxy, opts.SurgeMac)
-	if viaMihomo {
-		// Mihomo bridge also needs to pass feature gating for Mihomo target
-		caps := ResolveTargetCapabilities(model.SubscriptionFormatMihomo, opts.UserAgent)
+func mihomoSupportsProxy(proxy subscriptionProxy, userAgent string) bool {
+	if !subscriptionTargetSupports(model.SubscriptionFormatMihomo, proxy) {
+		return false
+	}
+	if proxy.Type == "snell" {
+		caps := ResolveTargetCapabilities(model.SubscriptionFormatMihomo, userAgent)
 		for _, feature := range RequiredFeaturesForProxy(proxy) {
 			if !IsFeatureSupported(caps, feature) {
-				return native, false
+				return false
 			}
 		}
 	}
-	return native, viaMihomo
+	return true
+}
+
+func surgeMacRouteWithOpts(proxy subscriptionProxy, opts SubscriptionRenderOptions) (bool, bool) {
+	surgeOpts := withNormalizedSurgeMacOptions(opts.SurgeMac)
+	nativeOK := surgeNativeSupports(proxy)
+	if proxy.Type == "vless" {
+		return nativeOK, false
+	}
+	mihomoOK := mihomoSupportsProxy(proxy, opts.UserAgent)
+	switch surgeOpts.Mode {
+	case SurgeMacMihomoOff:
+		return nativeOK, false
+	case SurgeMacMihomoAlways:
+		if mihomoOK {
+			return false, true
+		}
+		return nativeOK, false
+	default:
+		if nativeOK {
+			return true, false
+		}
+		return false, mihomoOK
+	}
 }
 
 func subscriptionTargetSupports(format model.SubscriptionFormat, proxy subscriptionProxy) bool {
@@ -182,7 +206,7 @@ func qxSupports(proxy subscriptionProxy) bool {
 //
 //   - Surge and Surge Mac: native Snell v1-v6, both v4 and v6 nodes.
 //   - Surfboard: Snell v1-v5 only, so v6 nodes are filtered.
-//   - Mihomo: Snell v1-v5 only, v6 filtered.
+//   - Mihomo: Snell v1-v6 (v6 since Mihomo v1.19.34), both v4 and v6 nodes.
 //   - sing-box: v4 and v6 outbounds, both rendered.
 //   - Stash: all Snell nodes are filtered.
 //   - Egern: Snell v1-v5, v6 filtered.
@@ -201,7 +225,7 @@ func snellFormatSupports(format model.SubscriptionFormat, proxy subscriptionProx
 	case model.SubscriptionFormatSurfboard:
 		return proxy.Version == SnellVersionV4
 	case model.SubscriptionFormatMihomo:
-		return proxy.Version == SnellVersionV4
+		return true
 	case model.SubscriptionFormatSingBox:
 		return true
 	case model.SubscriptionFormatEgern:

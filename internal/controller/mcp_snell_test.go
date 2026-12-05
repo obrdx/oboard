@@ -140,3 +140,40 @@ func TestSnellShapingCheckRecommendsOverRESTAndMCP(t *testing.T) {
 		t.Fatalf("MCP check: %#v", result)
 	}
 }
+
+func TestSnellV6InboundFormValidationHasNoMihomoIncompatibilityWarning(t *testing.T) {
+	db := openControllerAutomationTestStore(t)
+	srv := newTestServer(db, "test-secret", "")
+	ctx := context.Background()
+	admin := &model.User{Username: "snell-v6-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "44444444-4444-4444-8444-444444444444", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	server := &model.Server{Name: "edge", PublicIPv4: "203.0.113.10", Status: model.ServerOnline}
+	if err := db.CreateServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	principal := userAutomationPrincipal(t, db, admin.ID)
+	payload, _ := json.Marshal(map[string]any{
+		"inbound": map[string]any{
+			"server_id":   server.ID,
+			"name":        "edge-snell-v6",
+			"kind":        "snell-v6",
+			"port":        7177,
+			"config_json": `{"version":6,"mode":"unshaped","reuse":true}`,
+			"enabled":     true,
+		},
+	})
+	_, _, warnings, formErrs, _, err := srv.validateInboundCreateForm(ctx, principal, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(formErrs) != 0 {
+		t.Fatalf("unexpected form validation errors: %#v", formErrs)
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "subscription_client_incompatible") {
+			t.Fatalf("snell-v6 inbound unexpectedly warned about Mihomo incompatibility: %#v", warnings)
+		}
+	}
+}

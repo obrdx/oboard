@@ -17,14 +17,14 @@ func specialProtocolContractNodes() []SubscriptionNode {
 		{
 			Name: "Snell v4", Group: "备用", Raw: map[string]any{
 				"type": "snell", "server": "snell.example.com", "server_port": 6160,
-				"version": 4, "psk": "snell-v4-psk", "userkey": "snell-v4-userkey", "obfs_mode": "http", "obfs_host": "bing.com",
+				"version": 4, "psk": "snell-v4-psk", "obfs_mode": "http", "obfs_host": "bing.com",
 				"reuse": true, "tcp_fast_open": true,
 			},
 		},
 		{
 			Name: "Snell v6", Group: "备用", Raw: map[string]any{
 				"type": "snell", "server": "snell6.example.com", "server_port": 7177,
-				"version": 6, "psk": "snell-v6-psk", "userkey": "snell-v6-userkey", "mode": "unshaped", "reuse": true,
+				"version": 6, "psk": "snell-v6-psk", "mode": "unshaped", "reuse": true,
 				"tcp_fast_open": true,
 			},
 		},
@@ -121,8 +121,43 @@ func TestProtocolFragmentGoldenSSHSnellMieru(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(mihomoSnell, "type: snell") || !strings.Contains(mihomoSnell, "version: 4") || !strings.Contains(mihomoSnell, "psk: snell-v4-psk") || !strings.Contains(mihomoSnell, "obfs-opts:") {
+	if !strings.Contains(mihomoSnell, "type: snell") || !strings.Contains(mihomoSnell, "version: 4") || !strings.Contains(mihomoSnell, "psk: snell-v4-psk") || !strings.Contains(mihomoSnell, "obfs-opts:") || strings.Contains(mihomoSnell, "mode: unshaped") || strings.Contains(mihomoSnell, "userkey:") {
 		t.Fatalf("mihomo Snell v4 fragment = %s", mihomoSnell)
+	}
+
+	mihomoSnellV6, err := encodeProtocolFragment(snellV6, model.SubscriptionFormatMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mihomoV6Map map[string]any
+	if err := yaml.Unmarshal([]byte(mihomoSnellV6), &mihomoV6Map); err != nil {
+		t.Fatal(err)
+	}
+	if mihomoV6Map["type"] != "snell" || mihomoV6Map["version"] != 6 || mihomoV6Map["psk"] != "snell-v6-psk" || mihomoV6Map["mode"] != "unshaped" || mihomoV6Map["reuse"] != true || mihomoV6Map["udp"] != true || mihomoV6Map["tfo"] != true {
+		t.Fatalf("mihomo Snell v6 fragment = %#v\n%s", mihomoV6Map, mihomoSnellV6)
+	}
+	if _, hasObfs := mihomoV6Map["obfs-opts"]; hasObfs {
+		t.Fatalf("mihomo Snell v6 unexpectedly emitted obfs-opts: %#v", mihomoV6Map)
+	}
+	if _, hasUserKey := mihomoV6Map["userkey"]; hasUserKey {
+		t.Fatalf("mihomo Snell v6 unexpectedly emitted userkey: %#v", mihomoV6Map)
+	}
+
+	snellV6Default, err := normalizeSubscriptionNode(SubscriptionNode{
+		Name: "Snell v6 default", Group: "备用", Raw: map[string]any{
+			"type": "snell", "server": "snell6.example.com", "server_port": 7177,
+			"version": 6, "psk": "snell-v6-psk", "mode": "default",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mihomoSnellV6Default, err := encodeProtocolFragment(snellV6Default, model.SubscriptionFormatMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(mihomoSnellV6Default, "mode:") {
+		t.Fatalf("mihomo Snell v6 default mode should omit mode:\n%s", mihomoSnellV6Default)
 	}
 
 	surgeV4, err := encodeProtocolFragment(snellV4, model.SubscriptionFormatSurge)
@@ -189,7 +224,7 @@ func TestSpecialProtocolCapabilityMatrixIsFrozen(t *testing.T) {
 		want   []string
 		deny   []string
 	}{
-		{format: model.SubscriptionFormatMihomo, want: []string{"SSH Managed", "Mieru Multiport"}, deny: []string{"Snell v4", "Snell v6"}},
+		{format: model.SubscriptionFormatMihomo, want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 		{format: model.SubscriptionFormatSurge, want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
 		{format: model.SubscriptionFormatShadowrocket, want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 		{format: model.SubscriptionFormatSingBox, want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
@@ -233,6 +268,38 @@ func TestSurgeMacAutoKeepsNativeAndMihomoBridge(t *testing.T) {
 	}
 	if !strings.Contains(preview.Content, "Mieru Multiport=socks5,127.0.0.1,") {
 		t.Fatalf("mieru should ride Mihomo bridge:\n%s", preview.Content)
+	}
+}
+
+func TestMihomoFiltersImportedSnellUserKeyNodes(t *testing.T) {
+	imported := []SubscriptionNode{
+		{Name: "Imported Snell v4", Group: "Imported", Raw: map[string]any{
+			"type": "snell", "server": "snell4.example.com", "server_port": 6160,
+			"version": 4, "psk": "imported-v4-psk", "userkey": "imported-v4-userkey",
+		}},
+		{Name: "Imported Snell v6", Group: "Imported", Raw: map[string]any{
+			"type": "snell", "server": "snell6.example.com", "server_port": 7177,
+			"version": 6, "psk": "imported-v6-psk", "userkey": "imported-v6-userkey", "mode": "unshaped",
+		}},
+	}
+	mihomoPreview, err := PreviewSubscriptionNodes(imported, model.SubscriptionFormatMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mihomoPreview.Nodes) != 0 || mihomoPreview.FilteredCount != 2 {
+		t.Fatalf("expected Mihomo to filter imported userkey nodes: nodes=%d filtered=%#v", len(mihomoPreview.Nodes), mihomoPreview.FilteredNodes)
+	}
+	for _, f := range mihomoPreview.FilteredNodes {
+		if f.Reason != "unsupported_feature" || f.Feature != string(FeatureSnellMultiUserUserKey) {
+			t.Fatalf("unexpected filter diagnostic: %#v", f)
+		}
+	}
+	singBoxPreview, err := PreviewSubscriptionNodes(imported, model.SubscriptionFormatSingBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(singBoxPreview.Nodes) != 2 {
+		t.Fatalf("expected sing-box to keep imported userkey nodes, got %d", len(singBoxPreview.Nodes))
 	}
 }
 

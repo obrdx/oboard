@@ -35,10 +35,11 @@ type SubscriptionTargetCapabilities struct {
 	Features map[ProtocolFeature]CapabilityState
 }
 
-// mihomoSnellUserKeyThreshold is the first Mihomo version that supports
-// snell_multi_user_userkey. 99.99.99 means currently none, i.e. baseline
-// is unsupported. When Mihomo releases support, only this constant needs
-// to change and no renderer needs to be rewritten.
+// mihomoSnellUserKeyThreshold is the first stable Mihomo version that supports
+// snell_multi_user_userkey (v6 optional ClientID). 99.99.99 means no stable
+// release yet (Mihomo v1.19.34 added Snell v6 without userkey; optional v6
+// userkey landed post-v1.19.34 on Alpha). OBoard's own Snell nodes use
+// independent PSKs without userkey, so this only gates imported multi-user nodes.
 const mihomoSnellUserKeyThreshold = "99.99.99"
 
 // mihomoVersionPattern extracts a version like 1.19.30 from a UA such as
@@ -116,7 +117,7 @@ func ResolveTargetCapabilities(format model.SubscriptionFormat, userAgent string
 	case model.SubscriptionFormatMihomo:
 		caps.Features[FeatureSnell] = CapabilitySupported
 		caps.Features[FeatureSnellV4] = CapabilitySupported
-		caps.Features[FeatureSnellV6] = CapabilityUnsupported
+		caps.Features[FeatureSnellV6] = CapabilitySupported
 		caps.Features[FeatureSnellReuse] = CapabilitySupported
 		version := extractMihomoVersion(userAgent)
 		if version != "" && versionGTE(version, mihomoSnellUserKeyThreshold) {

@@ -14979,7 +14979,7 @@ function SnellPresetFields({ config, updateConfig, version, snellProfiles, check
   </div>
   return <div className={`preset-fields${snellPresetActive ? ' is-preset' : ''}`}>
     <div className="form-section-title"><Key size={14} aria-hidden="true" />Snell v6 设置</div>
-    <div className="access-note compact"><strong>v6 说明</strong><span>v6 不支持混淆；订阅输出仅 Surge / sing-box 支持，mihomo 等客户端暂不支持 v6。</span></div>
+    <div className="access-note compact"><strong>v6 说明</strong><span>v6 不支持混淆；订阅输出支持 Mihomo（v1.19.34+）、Surge、sing-box 与 Shadowrocket。</span></div>
     {profiles.length > 0 && <FormField label="套用参数预设" hint="多个服务器入口可共享同一套参数；修改预设后需重新部署"><Select value={currentID || ''} onChange={event => applyProfile(Number(event.target.value))}><option value="">不使用预设</option>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}{p.usage_count > 0 ? `（${p.usage_count} 个入口）` : ''}</option>)}</Select></FormField>}
     <FormField label="传输模式" className={snellFieldClass} hint={snellHint || undefined}><Select value={String(config.mode || 'default')} onChange={event => updateConfig({ mode: event.target.value, shaping: event.target.value === 'default' ? config.shaping : undefined })}><option value="default">默认</option><option value="unshaped">无整形</option></Select></FormField>
     {String(config.mode || 'default') === 'default' && <SnellShapingFields value={config.shaping} onChange={shaping => updateConfig({ shaping })} check={checkShaping} row={({ label, hint, children }) => <FormField label={label} className={snellFieldClass} hint={snellPresetActive ? `${hint}${snellHint}` : hint}>{children}</FormField>} />}
@@ -20701,7 +20701,7 @@ const inboundPresets: InboundPreset[] = [
   { id: 'ss-2022-256', protocol: 'shadowsocks', label: 'SS 2022-256', description: 'Shadowsocks 2022（BLAKE3 + AES-256-GCM），多用户，抗重放', defaultPort: 8388 },
   { id: 'mieru-basic', protocol: 'mieru', label: 'Mieru', description: '多用户，免证书；可监听多个端口，TCP 或 UDP 传输', defaultPort: 25250 },
   { id: 'snell-v4', protocol: 'snell', label: 'Snell v4', description: 'Snell v4：PSK 认证，可选 HTTP 混淆，Surge 各版本可用', defaultPort: 6160 },
-  { id: 'snell-v6', protocol: 'snell', label: 'Snell v6', description: 'Snell v6：PSK 至少 12 字节，不支持混淆（Surge iOS 5.20+ / Mac 6.7+）', defaultPort: 7177 },
+  { id: 'snell-v6', protocol: 'snell', label: 'Snell v6', description: 'Snell v6：PSK 至少 12 字节，不支持混淆（Mihomo v1.19.34+ / Surge iOS 5.20+ / Mac 6.7+）', defaultPort: 7177 },
   { id: 'socks5-auth', protocol: 'socks', label: 'SOCKS5', description: '每个用户独立的用户名密码，支持 TCP 与 UDP，无加密', defaultPort: 1080 },
   { id: 'ssh-restricted', protocol: 'ssh', label: 'SSH 受限代理', description: '使用代理密码认证，仅允许本地 / 动态端口转发，不提供 shell', defaultPort: 2222 },
 ]

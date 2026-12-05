@@ -209,8 +209,8 @@ func surgeMacRoute(proxy subscriptionProxy, opts SurgeMacOptions) (native bool, 
 	}
 }
 
-func renderSurgeMacTarget(proxies []subscriptionProxy, opts SurgeMacOptions) (string, error) {
-	opts = withNormalizedSurgeMacOptions(opts)
+func renderSurgeMacTarget(proxies []subscriptionProxy, renderOpts SubscriptionRenderOptions) (string, error) {
+	opts := withNormalizedSurgeMacOptions(renderOpts.SurgeMac)
 	if err := validateSurgeMacMihomoExec(opts.Exec); err != nil {
 		return "", err
 	}
@@ -227,7 +227,7 @@ func renderSurgeMacTarget(proxies []subscriptionProxy, opts SurgeMacOptions) (st
 		}
 	}
 	for _, proxy := range proxies {
-		native, viaMihomo := surgeMacRoute(proxy, opts)
+		native, viaMihomo := surgeMacRouteWithOpts(proxy, renderOpts)
 		switch {
 		case native:
 			line, err := renderSurgeLine(proxy, model.SubscriptionFormatSurgeMac)

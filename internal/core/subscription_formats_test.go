@@ -778,6 +778,59 @@ func TestSubscriptionContentTypesMatchNativeTargets(t *testing.T) {
 	}
 }
 
+func TestMihomoSnellV6SubscriptionEncoding(t *testing.T) {
+	nodes := []SubscriptionNode{
+		{
+			Name: "Snell v6 Default", Group: "Snell", Raw: map[string]any{
+				"type": "snell", "server": "snell6-default.example.com", "server_port": 7177,
+				"version": 6, "psk": "snell-v6-default-psk", "mode": "default", "reuse": true, "tcp_fast_open": true,
+			},
+		},
+		{
+			Name: "Snell v6 Unshaped TCP", Group: "Snell", UDPDisabled: true, Raw: map[string]any{
+				"type": "snell", "server": "snell6-unshaped.example.com", "server_port": 7178,
+				"version": 6, "psk": "snell-v6-unshaped-psk", "mode": "unshaped",
+			},
+		},
+	}
+	output, err := renderSubscriptionTarget(nodes, model.SubscriptionFormatMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(output), &doc); err != nil {
+		t.Fatalf("invalid Mihomo YAML: %v\n%s", err, output)
+	}
+	if len(doc.Proxies) != 2 {
+		t.Fatalf("expected 2 Snell v6 proxies in Mihomo output, got %d:\n%s", len(doc.Proxies), output)
+	}
+	first := doc.Proxies[0]
+	if first["name"] != "Snell v6 Default" || first["type"] != "snell" || first["version"] != 6 || first["psk"] != "snell-v6-default-psk" || first["udp"] != true || first["reuse"] != true || first["tfo"] != true {
+		t.Fatalf("unexpected default Snell v6 proxy: %#v", first)
+	}
+	if _, hasMode := first["mode"]; hasMode {
+		t.Fatalf("default mode should be omitted: %#v", first)
+	}
+	if _, hasObfs := first["obfs-opts"]; hasObfs {
+		t.Fatalf("v6 must not emit obfs-opts: %#v", first)
+	}
+	if _, hasUserKey := first["userkey"]; hasUserKey {
+		t.Fatalf("standard node must not emit userkey: %#v", first)
+	}
+	second := doc.Proxies[1]
+	if second["name"] != "Snell v6 Unshaped TCP" || second["type"] != "snell" || second["version"] != 6 || second["psk"] != "snell-v6-unshaped-psk" || second["mode"] != "unshaped" || second["udp"] != false {
+		t.Fatalf("unexpected unshaped Snell v6 proxy: %#v", second)
+	}
+	if _, hasReuse := second["reuse"]; hasReuse {
+		t.Fatalf("reuse=false should be omitted: %#v", second)
+	}
+	if _, hasTFO := second["tfo"]; hasTFO {
+		t.Fatalf("tfo=false should be omitted: %#v", second)
+	}
+}
+
 func countRenderedSubscriptionProxies(t *testing.T, format model.SubscriptionFormat, output string) int {
 	t.Helper()
 	switch format {
