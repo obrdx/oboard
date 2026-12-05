@@ -89,7 +89,7 @@ export function AuditCenter({ client, isAdmin, enabled, settings, renderLogs }: 
   const limit = 50
   const path = view === 'operations' ? `/audit-logs?limit=${limit}&offset=${offset}` : `/audit/${view}?limit=${limit}&offset=${offset}${view === 'events' ? '&status=pending' : ''}${userID ? `&user_id=${encodeURIComponent(userID)}` : ''}`
   useCoalescedReadRequest(`${path}&revision=${revision}`, signal => client.request(path, { signal }), {
-    onStart: () => { setLoading(true); setError(''); setPage(null) },
+    onStart: () => { setLoading(true); setError('') },
     onSuccess: (response: AuditPage) => setPage(response),
     onError: () => setError('加载失败，请检查权限或稍后重试'),
     onSettled: () => setLoading(false),

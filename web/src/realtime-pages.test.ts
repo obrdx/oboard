@@ -26,4 +26,13 @@ describe('realtime page invalidation', () => {
   it('ignores transport readiness without a reconnect', () => {
     expect(realtimeInvalidatedPages({ type: 'ready', sequence: 1 }, 'servers', ['dashboard']).size).toBe(0)
   })
+
+  it('does not trigger full page reloads for streaming server_metrics or dashboard audit presence', () => {
+    expect(realtimeInvalidatedPages({ type: 'invalidate', sequence: 11, resources: ['server_metrics'] }, 'servers', ['dashboard', 'servers']).size).toBe(0)
+    const auditPages = realtimeInvalidatedPages({ type: 'invalidate', sequence: 12, resources: ['audit'] }, 'dashboard', ['dashboard', 'audit'])
+    expect([...auditPages]).toEqual(['audit'])
+    expect(realtimeInvalidatedPages({ type: 'invalidate', sequence: 13, resources: ['agent-updates'] }, 'settings', ['settings']).has('settings')).toBe(true)
+    expect([...realtimeInvalidatedPages({ type: 'invalidate', sequence: 14, resources: ['plugins'] }, 'plugins', []).values()].sort()).toEqual(['plugin-runs', 'plugins'])
+    expect(realtimeInvalidatedPages({ type: 'invalidate', sequence: 15, resources: ['tasks'] }, 'tasks', []).has('tasks')).toBe(true)
+  })
 })

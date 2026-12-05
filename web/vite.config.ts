@@ -1,20 +1,24 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { brotliCompress as brotliCompressCb, constants as zlibConstants, gzip as gzipCb } from 'node:zlib'
+
+const brotliCompress = promisify(brotliCompressCb)
+const gzip = promisify(gzipCb)
 
 const PRECOMPRESS_MIN_BYTES = 1024
 const PRECOMPRESS_EXTENSIONS = new Set(['.js', '.mjs', '.css', '.svg', '.json', '.wasm'])
 
-function walkFiles(dir: string): string[] {
+async function walkFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true })
   const results: string[] = []
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry)
-    const st = statSync(full)
-    if (st.isDirectory()) {
-      results.push(...walkFiles(full))
-    } else if (st.isFile()) {
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      results.push(...await walkFiles(full))
+    } else if (entry.isFile()) {
       results.push(full)
     }
   }
@@ -29,26 +33,31 @@ function precompressAssetsPlugin(): Plugin {
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir)
     },
-    closeBundle() {
-      for (const file of walkFiles(outDir)) {
-        const ext = path.extname(file).toLowerCase()
-        if (!PRECOMPRESS_EXTENSIONS.has(ext)) continue
-        const raw = readFileSync(file)
-        if (raw.length < PRECOMPRESS_MIN_BYTES) continue
-        const br = brotliCompressSync(raw, {
-          params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-            [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-          },
-        })
-        if (br.length < raw.length) {
-          writeFileSync(`${file}.br`, br)
-        }
-        const gz = gzipSync(raw, { level: 9 })
-        if (gz.length < raw.length) {
-          writeFileSync(`${file}.gz`, gz)
+    async closeBundle() {
+      const files = (await walkFiles(outDir)).filter(file => PRECOMPRESS_EXTENSIONS.has(path.extname(file).toLowerCase()))
+      const concurrency = 6
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < files.length) {
+          const file = files[cursor++]
+          const raw = await readFile(file)
+          if (raw.length < PRECOMPRESS_MIN_BYTES) continue
+          const [br, gz] = await Promise.all([
+            brotliCompress(raw, {
+              params: {
+                [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+                [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+              },
+            }),
+            gzip(raw, { level: 9 }),
+          ])
+          const writes: Promise<void>[] = []
+          if (br.length < raw.length) writes.push(writeFile(`${file}.br`, br))
+          if (gz.length < raw.length) writes.push(writeFile(`${file}.gz`, gz))
+          if (writes.length) await Promise.all(writes)
         }
       }
+      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
     },
   }
 }

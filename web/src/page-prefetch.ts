@@ -21,6 +21,7 @@ export class PagePrefetchScheduler {
   private queue: PrefetchJob[] = []
   private active = new Set<string>()
   private running = 0
+  private generation = 0
   private maxConcurrency: number
   private enabled = true
   private paused = false
@@ -90,6 +91,7 @@ export class PagePrefetchScheduler {
   }
 
   clear() {
+    this.generation++
     this.queue = []
     this.running = 0
     this.active.clear()
@@ -103,6 +105,7 @@ export class PagePrefetchScheduler {
   // tab, fresh cache, dirty) are skipped at dequeue time.
   pump() {
     if (!this.enabled) return
+    const gen = this.generation
     while (this.running < this.maxConcurrency && this.queue.length > 0) {
       const index = this.queue.findIndex(job => job.priority === 'high' || !this.paused)
       if (index < 0) return
@@ -111,8 +114,9 @@ export class PagePrefetchScheduler {
       this.active.add(job.page)
       this.running++
       void job.run().finally(() => {
+        if (this.generation !== gen) return
         this.active.delete(job.page)
-        this.running--
+        this.running = Math.max(0, this.running - 1)
         this.pump()
       })
     }

@@ -67,6 +67,7 @@ index idx_forward_probe_server on port_forward_probe_results
 index idx_global_probe_runs_created on global_probe_runs
 index idx_imported_nodes_source_fingerprint on imported_nodes
 index idx_imported_nodes_user_group on imported_nodes
+index idx_inbound_probe_created on inbound_probe_results
 index idx_inbound_probe_inbound on inbound_probe_results
 index idx_interconnect_networks_name_nocase on interconnect_networks
 index idx_latency_legacy_server_time on latency_legacy_archive
@@ -113,6 +114,7 @@ index idx_plan_revision_rules_revision on subscription_plan_revision_rules
 index idx_plugin_audit_created on plugin_audit_events
 index idx_plugin_audit_instance on plugin_audit_events
 index idx_plugin_instances_name on plugin_instances
+index idx_plugin_runs_finished on plugin_runs
 index idx_plugin_runs_installation on plugin_runs
 index idx_plugin_runs_instance on plugin_runs
 index idx_plugin_runs_queue on plugin_runs
@@ -167,6 +169,7 @@ index idx_tasks_status_updated on agent_tasks
 index idx_telegram_action_tokens_expiry on telegram_action_tokens
 index idx_telegram_binding_codes_expiry on telegram_binding_codes
 index idx_telegram_bindings_user on telegram_bindings
+index idx_tool_call_audits_created on tool_call_audits
 index idx_traffic_counter_streams_lookup on traffic_counter_streams
 index idx_traffic_counter_streams_user on traffic_counter_streams
 index idx_traffic_leases_server on traffic_leases
@@ -175,12 +178,16 @@ index idx_traffic_leases_valid_until on traffic_leases
 index idx_traffic_period_transitions_target on traffic_period_transitions
 index idx_traffic_periods_user on traffic_periods
 index idx_traffic_periods_user_started on traffic_periods
+index idx_traffic_reconciliation_created on traffic_reconciliation_events
 index idx_traffic_reconciliation_open on traffic_reconciliation_events
+index idx_traffic_reconciliation_open_id on traffic_reconciliation_events
+index idx_traffic_reports_created on traffic_reports
 index idx_traffic_reports_inbound on traffic_reports
 index idx_traffic_reports_path on traffic_reports
 index idx_traffic_reports_range on traffic_reports
 index idx_traffic_reports_user_period on traffic_reports
 index idx_traffic_server on traffic_stats
+index idx_traffic_stats_created on traffic_stats
 index idx_traffic_stats_inbound on traffic_stats
 index idx_traffic_tail_streams_lookup on traffic_tail_streams
 index idx_tunnels_source on tunnels
@@ -2955,9 +2962,6 @@ trigger configuration_operations_superseded on configuration_sync_states
 trigger configuration_operations_sync_result on configuration_sync_states
 trigger proxy_credentials_user_delete on users
 trigger proxy_credentials_user_rotation on users
-trigger routing_rev_access_changes_delete on access_changes
-trigger routing_rev_access_changes_insert on access_changes
-trigger routing_rev_access_changes_update on access_changes
 trigger routing_rev_dns_lists_delete on dns_lists
 trigger routing_rev_dns_lists_insert on dns_lists
 trigger routing_rev_dns_lists_update on dns_lists

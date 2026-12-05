@@ -81,7 +81,7 @@ export function ServerActionMenu({ server, role = 'viewer', onAction }: { server
   const menuRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState({ top: 0, left: 0 })
   const sheet = useSheetLayout(open)
-  const groups = serverActionGroups(server, role)
+  const groups = open ? serverActionGroups(server, role) : []
   const name = server.name || `服务器 #${server.id}`
 
   const place = () => {

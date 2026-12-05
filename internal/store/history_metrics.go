@@ -41,8 +41,24 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 		return 0, err
 	}
 	at = at.UTC()
-	start := at.Add(-metricAggregateRecomputeWindow).Truncate(time.Hour).Format(time.RFC3339Nano)
-	end := at.Truncate(time.Hour).Format(time.RFC3339Nano)
+	endTime := at.Truncate(time.Hour)
+	floorTime := at.Add(-metricAggregateRecomputeWindow).Truncate(time.Hour)
+	startTime := floorTime
+	var latestBucket sql.NullString
+	if err := history.QueryRowContext(ctx, `select max(bucket_start) from server_metric_hourly`).Scan(&latestBucket); err == nil && latestBucket.Valid && latestBucket.String != "" {
+		if parsed := parseTime(latestBucket.String); !parsed.IsZero() {
+			candidate := parsed.UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+			recentFloor := endTime.Add(-3 * time.Hour)
+			if candidate.After(recentFloor) {
+				candidate = recentFloor
+			}
+			if candidate.After(floorTime) {
+				startTime = candidate
+			}
+		}
+	}
+	start := startTime.Format(time.RFC3339Nano)
+	end := endTime.Format(time.RFC3339Nano)
 	query := `with scoped as (
 		select server_id,
 			strftime('%Y-%m-%dT%H:00:00Z',sampled_at) as bucket_start,

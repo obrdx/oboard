@@ -44,12 +44,57 @@ func (d *countingDB) ExecContext(ctx context.Context, query string, args ...any)
 	return result, err
 }
 
+type readSnapshotTx struct {
+	db *countingDB
+	tx *sql.Tx
+}
+
+type readSnapshotTxKey struct{}
+
+func contextReadTx(ctx context.Context, d *countingDB) *sql.Tx {
+	if ctx == nil || d == nil {
+		return nil
+	}
+	entry, ok := ctx.Value(readSnapshotTxKey{}).(readSnapshotTx)
+	if !ok || entry.db != d {
+		return nil
+	}
+	return entry.tx
+}
+
+// WithReadSnapshot runs fn inside one read-only SQLite transaction so every
+// query on the core database observes the same MVCC snapshot even under
+// concurrent writes.
+func (s *Store) WithReadSnapshot(ctx context.Context, fn func(context.Context) error) error {
+	if s == nil || s.db == nil {
+		return fn(ctx)
+	}
+	if contextReadTx(ctx, s.db) != nil {
+		return fn(ctx)
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	txCtx := context.WithValue(ctx, readSnapshotTxKey{}, readSnapshotTx{db: s.db, tx: tx})
+	if err := fn(txCtx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (d *countingDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	d.stmts.Add(1)
 	if target := d.historyTarget(query); target != nil {
 		return target.QueryContext(ctx, query, args...)
 	}
 	started := time.Now()
+	if tx := contextReadTx(ctx, d); tx != nil {
+		result, err := tx.QueryContext(ctx, query, args...)
+		d.metrics.observe(d.role, query, time.Since(started), err)
+		return result, err
+	}
 	result, err := d.readDB().QueryContext(ctx, query, args...)
 	d.metrics.observe(d.role, query, time.Since(started), err)
 	return result, err
@@ -61,6 +106,11 @@ func (d *countingDB) QueryRowContext(ctx context.Context, query string, args ...
 		return target.QueryRowContext(ctx, query, args...)
 	}
 	started := time.Now()
+	if tx := contextReadTx(ctx, d); tx != nil {
+		result := tx.QueryRowContext(ctx, query, args...)
+		d.metrics.observe(d.role, query, time.Since(started), result.Err())
+		return result
+	}
 	result := d.readDB().QueryRowContext(ctx, query, args...)
 	d.metrics.observe(d.role, query, time.Since(started), result.Err())
 	return result

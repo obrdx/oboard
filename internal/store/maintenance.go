@@ -82,7 +82,19 @@ const (
 	MaxConnectionAuditRetentionDays     = 30
 )
 
-const historicalTaskRetention = 30 * 24 * time.Hour
+const (
+	historicalTaskRetention          = 30 * 24 * time.Hour
+	trafficReportRetention           = 14 * 24 * time.Hour
+	trafficStatsRetention            = 45 * 24 * time.Hour
+	trafficReconciliationRetention   = 30 * 24 * time.Hour
+	toolCallAuditRetention           = 90 * 24 * time.Hour
+	agentTaskPayloadCompactionAge    = 7 * 24 * time.Hour
+	accessChangePayloadCompactionAge = 14 * 24 * time.Hour
+	accessChangeRetention            = 90 * 24 * time.Hour
+
+	largeTableMaintenanceBatchSize  = 500
+	largeTableMaintenanceMaxBatches = 20
+)
 
 type MaintenanceResult struct {
 	SLAProjectionBucketsDeleted   int64
@@ -104,6 +116,13 @@ type MaintenanceResult struct {
 	InboundProbesDeleted          int64
 	PortForwardProbesDeleted      int64
 	NotificationDeliveriesDeleted int64
+	TrafficReportsDeleted         int64
+	TrafficStatsDeleted           int64
+	TrafficReconciliationDeleted  int64
+	ToolCallAuditsDeleted         int64
+	AgentTaskPayloadsCompacted    int64
+	AccessChangePayloadsCompacted int64
+	AccessChangesDeleted          int64
 	HourlyDirtyDrained            int
 	HourlyBackfillAdvanced        int
 	RollupBudgetExhausted         bool
@@ -264,6 +283,56 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 			query:  `delete from notification_deliveries where id in (select id from notification_deliveries where status in ('sent','failed') and created_at < ? order by created_at limit ?)`,
 			cutoff: at.Add(-historicalTaskRetention),
 			count:  &result.NotificationDeliveriesDeleted,
+		},
+		{
+			name: "traffic report retention",
+			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+				return s.deleteIndexedMaintenanceBatches(ctx, "idx_traffic_reports_created", `delete from traffic_reports where rowid in (select rowid from traffic_reports where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+			},
+			cutoff: at.Add(-trafficReportRetention),
+			count:  &result.TrafficReportsDeleted,
+		},
+		{
+			name: "traffic stats retention",
+			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+				return s.deleteIndexedMaintenanceBatches(ctx, "idx_traffic_stats_created", `delete from traffic_stats where id in (select id from traffic_stats where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+			},
+			cutoff: at.Add(-trafficStatsRetention),
+			count:  &result.TrafficStatsDeleted,
+		},
+		{
+			name: "traffic reconciliation retention",
+			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+				return s.deleteIndexedMaintenanceBatches(ctx, "idx_traffic_reconciliation_created", `delete from traffic_reconciliation_events where id in (select id from traffic_reconciliation_events where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+			},
+			cutoff: at.Add(-trafficReconciliationRetention),
+			count:  &result.TrafficReconciliationDeleted,
+		},
+		{
+			name: "tool call audit retention",
+			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+				return s.deleteIndexedMaintenanceBatches(ctx, "idx_tool_call_audits_created", `delete from tool_call_audits where id in (select id from tool_call_audits where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+			},
+			cutoff: at.Add(-toolCallAuditRetention),
+			count:  &result.ToolCallAuditsDeleted,
+		},
+		{
+			name:   "agent task payload compaction",
+			custom: s.compactHistoricalAgentTaskPayloads,
+			cutoff: at.Add(-agentTaskPayloadCompactionAge),
+			count:  &result.AgentTaskPayloadsCompacted,
+		},
+		{
+			name:   "access change projection compaction",
+			custom: s.compactTerminalAccessChangeProjections,
+			cutoff: at.Add(-accessChangePayloadCompactionAge),
+			count:  &result.AccessChangePayloadsCompacted,
+		},
+		{
+			name:   "access change retention",
+			query:  `delete from access_changes where id in (select id from access_changes where status in ('finalized','failed','cancelled') and updated_at < ? order by id limit ?)`,
+			cutoff: at.Add(-accessChangeRetention),
+			count:  &result.AccessChangesDeleted,
 		},
 	}
 	for _, job := range jobs {
@@ -426,16 +495,33 @@ func shrinkSQLitePool(ctx context.Context, pool *sql.DB) {
 // truncating checkpoint is attempted only after the passive pass still leaves
 // the log above the threshold; a busy reader is not an error.
 func (s *Store) CheckpointWAL(ctx context.Context) (MaintenanceResult, error) {
+	return s.CheckpointWALIfNeeded(ctx, 0)
+}
+
+// CheckpointWALIfNeeded runs passive (and when needed, truncating) WAL
+// checkpoints only for databases whose on-disk WAL file is at least
+// minWALBytes. Passing 0 checkpoints unconditionally.
+func (s *Store) CheckpointWALIfNeeded(ctx context.Context, minWALBytes int64) (MaintenanceResult, error) {
 	result := MaintenanceResult{}
-	if err := s.recordWALCheckpoint(ctx, &result); err != nil {
-		return result, err
+	if minWALBytes <= 0 || s.walBytesAtLeast(s.path, minWALBytes) {
+		if err := s.recordWALCheckpoint(ctx, &result); err != nil {
+			return result, err
+		}
 	}
-	if s.history != nil {
+	if s.history != nil && (minWALBytes <= 0 || s.walBytesAtLeast(s.historyPath, minWALBytes)) {
 		if err := s.recordHistoryWALCheckpoint(ctx, &result); err != nil {
 			s.recordHistoryError(err)
 		}
 	}
 	return result, nil
+}
+
+func (s *Store) walBytesAtLeast(path string, minBytes int64) bool {
+	fsPath := sqliteFilesystemPath(path)
+	if fsPath == "" {
+		return true
+	}
+	return fileSizeOrZero(fsPath+"-wal") >= minBytes
 }
 
 func (s *Store) recordWALCheckpoint(ctx context.Context, result *MaintenanceResult) error {
@@ -721,6 +807,140 @@ func formatInt64SQLList(ids []int64) string {
 		builder.WriteString(strconv.FormatInt(id, 10))
 	}
 	return builder.String()
+}
+
+func (s *Store) deleteIndexedMaintenanceBatches(ctx context.Context, indexName, query string, cutoff time.Time, batchSize, maxBatches int) (int64, bool, error) {
+	present, err := s.indexExistsIn(ctx, s.db, indexName)
+	if err != nil || !present {
+		return 0, false, err
+	}
+	if batchSize <= 0 {
+		batchSize = maintenanceBatchSize
+	}
+	if maxBatches <= 0 {
+		maxBatches = maintenanceMaxBatches
+	}
+	var deleted int64
+	cutoffText := cutoff.UTC().Format(time.RFC3339Nano)
+	for batch := 0; batch < maxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return deleted, true, err
+		}
+		res, err := s.db.ExecContext(ctx, query, cutoffText, batchSize)
+		if err != nil {
+			return deleted, deleted > 0, err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return deleted, deleted > 0, err
+		}
+		deleted += rows
+		if rows < int64(batchSize) {
+			return deleted, false, nil
+		}
+		if (batch+1)%maintenanceCheckpointEveryBatches == 0 {
+			if _, err := s.CheckpointWAL(ctx); err != nil {
+				return deleted, true, err
+			}
+		}
+	}
+	return deleted, true, nil
+}
+
+func (s *Store) compactHistoricalAgentTaskPayloads(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	present, err := s.indexExistsIn(ctx, s.db, "idx_agent_tasks_status_completed")
+	if err != nil || !present {
+		return 0, false, err
+	}
+	cutoffText := cutoff.UTC().Format(time.RFC3339Nano)
+	rows, err := s.db.QueryContext(ctx, `select max(id) from agent_tasks where type in ('apply_deployment','apply_core_config') group by server_id, type`)
+	if err != nil {
+		return 0, false, err
+	}
+	keepIDs := make([]int64, 0, 64)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, false, err
+		}
+		keepIDs = append(keepIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, false, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	notKeep := ""
+	if len(keepIDs) > 0 {
+		notKeep = "and id not in (" + formatInt64SQLList(keepIDs) + ")"
+	}
+	query := `update agent_tasks set payload_json='{}' where id in (
+		select id from agent_tasks
+		where status in ('succeeded','failed','rollback_failed')
+			and completed_at is not null and completed_at < ?
+			and type in ('apply_deployment','apply_core_config')
+			and length(payload_json) > 2
+			` + notKeep + `
+		order by completed_at
+		limit ?
+	)`
+	var compacted int64
+	for batch := 0; batch < largeTableMaintenanceMaxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return compacted, true, err
+		}
+		res, err := s.db.ExecContext(ctx, query, cutoffText, largeTableMaintenanceBatchSize)
+		if err != nil {
+			return compacted, compacted > 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return compacted, compacted > 0, err
+		}
+		compacted += n
+		if n < int64(largeTableMaintenanceBatchSize) {
+			return compacted, false, nil
+		}
+		if (batch+1)%maintenanceCheckpointEveryBatches == 0 {
+			if _, err := s.CheckpointWAL(ctx); err != nil {
+				return compacted, true, err
+			}
+		}
+	}
+	return compacted, true, nil
+}
+
+func (s *Store) compactTerminalAccessChangeProjections(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	cutoffText := cutoff.UTC().Format(time.RFC3339Nano)
+	query := `update access_changes set prepare_projection_json='{}', finalize_projection_json='{}' where id in (
+		select id from access_changes
+		where status in ('finalized','failed','cancelled')
+			and updated_at < ?
+			and (length(prepare_projection_json) > 2 or length(finalize_projection_json) > 2)
+		order by id
+		limit ?
+	)`
+	var compacted int64
+	for batch := 0; batch < largeTableMaintenanceMaxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return compacted, true, err
+		}
+		res, err := s.db.ExecContext(ctx, query, cutoffText, maintenanceBatchSize)
+		if err != nil {
+			return compacted, compacted > 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return compacted, compacted > 0, err
+		}
+		compacted += n
+		if n < int64(maintenanceBatchSize) {
+			return compacted, false, nil
+		}
+	}
+	return compacted, true, nil
 }
 
 func logHistoryMaintenanceError(operation string, err error) {

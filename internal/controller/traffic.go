@@ -124,10 +124,13 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 				kind, ok := s.legalTrafficTail(r.Context(), server.ID, stream.UserID, stream.StreamID, rejection.Reason)
 				if ok && kind == trafficTailActiveCheckpoint {
 					if err := access.validateStreamAllowInactive(stream); err == nil {
-						streams = append(streams, stream)
 						if period, periodErr := batch.periodFor(r, s, stream.UserID, stream.PeriodKey, planPolicies, loc); periodErr == nil {
+							if strings.TrimSpace(period.PeriodKey) != "" {
+								stream.PeriodKey = period.PeriodKey
+							}
 							batch.rememberPeriod(period)
 						}
+						streams = append(streams, stream)
 						continue
 					}
 				}
@@ -143,10 +146,13 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 			fail(w, err, trafficReportFailureStatus(err))
 			return
 		}
-		streams = append(streams, stream)
 		if period, periodErr := batch.periodFor(r, s, stream.UserID, stream.PeriodKey, planPolicies, loc); periodErr == nil {
+			if strings.TrimSpace(period.PeriodKey) != "" {
+				stream.PeriodKey = period.PeriodKey
+			}
 			batch.rememberPeriod(period)
 		}
+		streams = append(streams, stream)
 	}
 	if skippedStreams > 0 {
 		// A skipped observation drains once the Agent prunes it. A sustained

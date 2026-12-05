@@ -2483,7 +2483,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 				out["users"] = users
 				out["user_groups"] = groups
 				out["user_group_members"] = members
-				out["settings"] = s.publicSettings(ctx, settings)
+				out["settings"] = s.publicSettingsValues(ctx, settings)
 				out["reverse_proxy_status"] = s.reverseProxyStatus(r)
 				return nil
 			}); err != nil {
@@ -2730,7 +2730,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = timing.run("servers", addServerSnapshot)
 		}
-		if err == nil && serverSnapshotLoaded {
+		if err == nil && serverSnapshotLoaded && len(serverSnapshot) > 0 {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
 				states, _ := loadConfigSyncStates()
@@ -2810,7 +2810,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = s.store.AttachServerMonitoringDisplays(ctx, serverSnapshot)
 		}
-		if err == nil && serverSnapshotLoaded {
+		if err == nil && serverSnapshotLoaded && len(serverSnapshot) > 0 {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
 				states, _ := loadConfigSyncStates()
@@ -2845,7 +2845,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 			err = addSettings()
 		}
 		if err == nil {
-			if overview, meshErr := s.interconnectServersOverview(ctx, application.Principal{Role: role, Scopes: []string{"*"}}); meshErr == nil {
+			if overview, meshErr := s.interconnectServersOverviewWithServers(ctx, application.Principal{Role: role, Scopes: []string{"*"}}, serverSnapshot, serverSnapshotLoaded); meshErr == nil {
 				out["interconnect_networks"] = overview["networks"]
 				out["server_mesh_members"] = overview["members"]
 				out["mesh_link_probes"] = overview["probes"]
@@ -2880,7 +2880,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if err == nil {
-			if overview, meshErr := s.interconnectServersOverview(ctx, application.Principal{Role: role, Scopes: []string{"*"}}); meshErr == nil {
+			if overview, meshErr := s.interconnectServersOverviewWithServers(ctx, application.Principal{Role: role, Scopes: []string{"*"}}, serverSnapshot, serverSnapshotLoaded); meshErr == nil {
 				out["interconnect_networks"] = overview["networks"]
 				out["server_mesh_members"] = overview["members"]
 				out["mesh_link_probes"] = overview["probes"]

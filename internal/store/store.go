@@ -58,6 +58,10 @@ type Store struct {
 	latencyIngestSlowUntil         atomic.Int64
 	latencyHistoryVersion          uint64
 	latencyHistory                 map[int64]latencyHistoryRevision
+	monitoringDisplayMu            sync.RWMutex
+	monitoringDisplayVersion       atomic.Uint64
+	monitoringDisplayServerVer     map[int64]uint64
+	monitoringDisplayCache         map[monitoringDisplayCacheKey]*model.ServerMonitoringDisplay
 	// settingsRevision is a process-local monotonic counter bumped on every
 	// settings write. The Controller caches ListSettings behind it so hot
 	// paths (health reports, audit gates) avoid a per-message settings query.
@@ -421,6 +425,7 @@ func sqliteDSNWithSync(path string, busyTimeout time.Duration, cacheKB int, mmap
 	// so the budget stays fixed regardless of page size.
 	pragmas.Add("_pragma", fmt.Sprintf("cache_size(-%d)", cacheKB))
 	pragmas.Add("_pragma", fmt.Sprintf("mmap_size(%d)", mmapBytes))
+	pragmas.Add("_pragma", "temp_store(MEMORY)")
 	pragmas.Add("_pragma", "foreign_keys(1)")
 	if readOnly {
 		pragmas.Add("_pragma", "query_only(1)")

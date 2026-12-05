@@ -2,6 +2,8 @@ import { useErrorToast } from "../ui/use-error-toast"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ListTree, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { Dialog } from "../ui/dialog"
+import { useRegisterPageRefresh } from "../../page-refresh-context"
+import { makeUUID } from "../../shared/browser-utils"
 import { FormField } from "../ui/form-field"
 import { Select } from "../ui/select"
 import "./vpngate.css"
@@ -94,12 +96,13 @@ export function VPNGatePage({ client, servers, canManage, notify }: { client: Cl
     finally { if (!signal?.aborted) setLoading(false) }
   }, [request])
   useEffect(() => { const abort = new AbortController(); void refresh(abort.signal); const timer = window.setInterval(() => { if (!document.hidden) void refresh(abort.signal) }, 15000); return () => { abort.abort(); window.clearInterval(timer) } }, [refresh])
+  useRegisterPageRefresh(() => refresh())
 
   const mutate = async (action: "save" | "delete" | "reselect", input: any, success: string) => {
     if (busyRef.current) return
     busyRef.current = true; setBusy(true); setError("")
     try {
-      await request("/vpngate", { method: "POST", body: JSON.stringify({ action, request_id: crypto.randomUUID(), input }) })
+      await request("/vpngate", { method: "POST", body: JSON.stringify({ action, request_id: makeUUID(), input }) })
       notify?.(success, "success"); setEditing(null); setDeleting(null)
       await refresh()
     } catch (e: any) { setError(e.message || "操作失败") }

@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +10,58 @@ import (
 	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
+
+type monitoringDisplayCacheKey struct {
+	serverID int64
+	taskID   int64
+	taskName string
+	region   string
+	maxID    int64
+	rev      uint64
+}
+
+func (s *Store) invalidateMonitoringDisplay(serverIDs ...int64) {
+	if s == nil {
+		return
+	}
+	s.monitoringDisplayVersion.Add(1)
+	s.monitoringDisplayMu.Lock()
+	defer s.monitoringDisplayMu.Unlock()
+	if len(s.monitoringDisplayCache) == 0 {
+		return
+	}
+	if len(serverIDs) == 0 {
+		clear(s.monitoringDisplayCache)
+		return
+	}
+	drop := make(map[int64]struct{}, len(serverIDs))
+	for _, id := range serverIDs {
+		drop[id] = struct{}{}
+	}
+	for k := range s.monitoringDisplayCache {
+		if _, ok := drop[k.serverID]; ok {
+			delete(s.monitoringDisplayCache, k)
+		}
+	}
+}
+
+func cloneMonitoringDisplay(src *model.ServerMonitoringDisplay) *model.ServerMonitoringDisplay {
+	if src == nil {
+		return nil
+	}
+	dst := &model.ServerMonitoringDisplay{
+		Name:    src.Name,
+		Enabled: src.Enabled,
+		Series:  make([]model.ServerMonitoringSeries, len(src.Series)),
+	}
+	for i, series := range src.Series {
+		copied := series
+		copied.Samples = make([]model.ServerMonitoringSample, len(series.Samples))
+		copy(copied.Samples, series.Samples)
+		dst.Series[i] = copied
+	}
+	return dst
+}
 
 // AttachServerMonitoringDisplays reads the selected target's latest 20 probe
 // rounds. It is separate from runtime server reads and never changes SLA state.
@@ -53,84 +105,229 @@ func (s *Store) AttachServerMonitoringDisplays(ctx context.Context, servers []mo
 		return err
 	}
 
-	values := []string{}
-	args := []any{}
-	for _, server := range servers {
-		if !server.MonitoringDisplay.Enabled {
-			continue
+	enabledServers := make([]*model.Server, 0, len(servers))
+	for i := range servers {
+		if servers[i].MonitoringDisplay.Enabled {
+			enabledServers = append(enabledServers, &servers[i])
 		}
-		values = append(values, "(?,?)")
-		args = append(args, server.ID, server.MonitoringTargetTaskID)
 	}
-	if len(values) == 0 {
+	if len(enabledServers) == 0 {
 		return nil
 	}
-	// Each target of the selected task is its own series (for example the IPv4
-	// and the IPv6 address of a carrier preset), bounded to the server's latest
-	// 20 rounds of that task.
 	history, err := s.historyDB()
 	if err != nil {
 		return err
 	}
-	rows, err = history.QueryContext(ctx, `with targets(server_id,task_id) as (values `+strings.Join(values, ",")+`)
-	select t.server_id,r.probe_id,max(r.kind),max(r.province),max(r.carrier),r.checked_at,max(r.available),
-	  sum(case when r.available=1 then r.latency_ms * max(1,r.success_count) else 0 end) * 1.0 / nullif(sum(case when r.available=1 then max(1,r.success_count) else 0 end),0),
-	  sum(max(1,r.sample_count,r.success_count)),
-	  sum(case when r.sample_count=0 and r.success_count=0 then r.available else min(max(0,r.success_count),max(1,r.sample_count,r.success_count)) end)
-	from targets t join server_latency_probe_results r on r.server_id=t.server_id
-	where ((t.task_id=0 and r.kind='public') or (t.task_id>0 and r.kind<>'public' and r.task_id=t.task_id))
-	and r.checked_at in (
-	  select distinct p.checked_at from server_latency_probe_results p
-	  where p.server_id=t.server_id and ((t.task_id=0 and p.kind='public') or (t.task_id>0 and p.kind<>'public' and p.task_id=t.task_id))
-	  order by p.checked_at desc limit 20
-	)
-	group by t.server_id,r.probe_id,r.checked_at order by t.server_id,r.probe_id,r.checked_at`, args...)
+	var maxID int64
+	if err := history.QueryRowContext(ctx, `select coalesce(max(id),0) from server_latency_probe_results`).Scan(&maxID); err != nil {
+		return err
+	}
+	rev := s.monitoringDisplayVersion.Load()
+
+	cacheKeys := make(map[int64]monitoringDisplayCacheKey, len(enabledServers))
+	missing := make([]*model.Server, 0, len(enabledServers))
+	s.monitoringDisplayMu.RLock()
+	for _, srv := range enabledServers {
+		region, _ := core.EffectiveServerRegion(*srv)
+		key := monitoringDisplayCacheKey{
+			serverID: srv.ID,
+			taskID:   srv.MonitoringTargetTaskID,
+			taskName: srv.MonitoringDisplay.Name,
+			region:   region,
+			maxID:    maxID,
+			rev:      rev,
+		}
+		cacheKeys[srv.ID] = key
+		if cached, ok := s.monitoringDisplayCache[key]; ok {
+			srv.MonitoringDisplay = cloneMonitoringDisplay(cached)
+		} else {
+			missing = append(missing, srv)
+		}
+	}
+	s.monitoringDisplayMu.RUnlock()
+	if len(missing) == 0 {
+		return nil
+	}
+
+	// Query each uncached server via an indexed top-N subquery combined with
+	// UNION ALL instead of a correlated IN (SELECT DISTINCT ...) across the
+	// entire latency table.
+	parts := make([]string, 0, len(missing))
+	args := make([]any, 0, len(missing)*2)
+	for _, srv := range missing {
+		if srv.MonitoringTargetTaskID == 0 {
+			parts = append(parts, `select * from (select server_id,probe_id,kind,province,carrier,checked_at,available,latency_ms,sample_count,success_count from server_latency_probe_results where server_id=? and kind='public' order by checked_at desc, id desc limit 80)`)
+			args = append(args, srv.ID)
+		} else {
+			parts = append(parts, `select * from (select server_id,probe_id,kind,province,carrier,checked_at,available,latency_ms,sample_count,success_count from server_latency_probe_results where server_id=? and task_id=? and kind<>'public' order by checked_at desc, id desc limit 240)`)
+			args = append(args, srv.ID, srv.MonitoringTargetTaskID)
+		}
+	}
+	rows, err = history.QueryContext(ctx, strings.Join(parts, ` union all `), args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type seriesKey struct {
-		serverID int64
-		probeID  string
+
+	type rawPointAgg struct {
+		kind         string
+		province     string
+		carrier      string
+		checkedAt    time.Time
+		available    bool
+		weightedSum  int64
+		weightTotal  int64
+		sampleCount  int
+		successCount int
 	}
-	index := map[seriesKey]int{}
+	type serverMonitoringAcc struct {
+		rounds map[string]time.Time
+		series map[string]map[string]*rawPointAgg
+	}
+	perServer := make(map[int64]*serverMonitoringAcc, len(missing))
 	for rows.Next() {
 		var serverID int64
 		var probeID, kind, province, carrier, checked string
-		var available int
-		var latency sql.NullFloat64
-		var sample model.ServerMonitoringSample
-		if err := rows.Scan(&serverID, &probeID, &kind, &province, &carrier, &checked, &available, &latency, &sample.SampleCount, &sample.SuccessCount); err != nil {
+		var available, latencyMS, sampleCount, successCount int
+		if err := rows.Scan(&serverID, &probeID, &kind, &province, &carrier, &checked, &available, &latencyMS, &sampleCount, &successCount); err != nil {
 			return err
 		}
-		sample.CheckedAt, err = time.Parse(time.RFC3339Nano, checked)
+		checkedAt, err := time.Parse(time.RFC3339Nano, checked)
 		if err != nil {
 			return err
 		}
-		sample.Available = available != 0
-		if latency.Valid {
-			sample.LatencyMS = &latency.Float64
-		}
-		server := byID[serverID]
-		key := seriesKey{serverID, probeID}
-		position, ok := index[key]
-		if !ok {
-			if len(server.MonitoringDisplay.Series) >= maxMonitoringSeries {
-				continue
+		acc := perServer[serverID]
+		if acc == nil {
+			acc = &serverMonitoringAcc{
+				rounds: make(map[string]time.Time, 24),
+				series: make(map[string]map[string]*rawPointAgg, 4),
 			}
-			position = len(server.MonitoringDisplay.Series)
-			index[key] = position
-			server.MonitoringDisplay.Series = append(server.MonitoringDisplay.Series, monitoringSeries(*server, probeID, kind, province, carrier))
+			perServer[serverID] = acc
 		}
-		series := &server.MonitoringDisplay.Series[position]
-		series.Samples = append(series.Samples, sample)
+		acc.rounds[checked] = checkedAt
+		byTime := acc.series[probeID]
+		if byTime == nil {
+			byTime = make(map[string]*rawPointAgg, 24)
+			acc.series[probeID] = byTime
+		}
+		agg := byTime[checked]
+		if agg == nil {
+			agg = &rawPointAgg{checkedAt: checkedAt}
+			byTime[checked] = agg
+		}
+		if kind > agg.kind {
+			agg.kind = kind
+		}
+		if province > agg.province {
+			agg.province = province
+		}
+		if carrier > agg.carrier {
+			agg.carrier = carrier
+		}
+		if available != 0 {
+			agg.available = true
+			weight := int64(successCount)
+			if weight < 1 {
+				weight = 1
+			}
+			agg.weightedSum += int64(latencyMS) * weight
+			agg.weightTotal += weight
+		}
+		denom := max(1, sampleCount, successCount)
+		agg.sampleCount += denom
+		if sampleCount == 0 && successCount == 0 {
+			agg.successCount += available
+		} else {
+			clamped := successCount
+			if clamped < 0 {
+				clamped = 0
+			}
+			if clamped > denom {
+				clamped = denom
+			}
+			agg.successCount += clamped
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for i := range servers {
-		labelMonitoringSeries(servers[i].MonitoringDisplay)
+
+	for _, srv := range missing {
+		acc := perServer[srv.ID]
+		if acc == nil {
+			continue
+		}
+		roundKeys := make([]string, 0, len(acc.rounds))
+		for k := range acc.rounds {
+			roundKeys = append(roundKeys, k)
+		}
+		sort.Slice(roundKeys, func(i, j int) bool { return roundKeys[i] > roundKeys[j] })
+		if len(roundKeys) > 20 {
+			roundKeys = roundKeys[:20]
+		}
+		allowedRounds := make(map[string]struct{}, len(roundKeys))
+		for _, k := range roundKeys {
+			allowedRounds[k] = struct{}{}
+		}
+		probeIDs := make([]string, 0, len(acc.series))
+		for probeID := range acc.series {
+			probeIDs = append(probeIDs, probeID)
+		}
+		sort.Strings(probeIDs)
+		for _, probeID := range probeIDs {
+			byTime := acc.series[probeID]
+			times := make([]string, 0, len(byTime))
+			for k := range byTime {
+				if _, ok := allowedRounds[k]; ok {
+					times = append(times, k)
+				}
+			}
+			if len(times) == 0 {
+				continue
+			}
+			if len(srv.MonitoringDisplay.Series) >= maxMonitoringSeries {
+				break
+			}
+			sort.Strings(times)
+			first := byTime[times[0]]
+			series := monitoringSeries(*srv, probeID, first.kind, first.province, first.carrier)
+			series.Samples = make([]model.ServerMonitoringSample, 0, len(times))
+			for _, k := range times {
+				agg := byTime[k]
+				sample := model.ServerMonitoringSample{
+					Available:    agg.available,
+					SampleCount:  int64(agg.sampleCount),
+					SuccessCount: int64(agg.successCount),
+					CheckedAt:    agg.checkedAt,
+				}
+				if agg.weightTotal > 0 {
+					v := float64(agg.weightedSum) / float64(agg.weightTotal)
+					sample.LatencyMS = &v
+				}
+				series.Samples = append(series.Samples, sample)
+			}
+			srv.MonitoringDisplay.Series = append(srv.MonitoringDisplay.Series, series)
+		}
+		labelMonitoringSeries(srv.MonitoringDisplay)
 	}
+
+	s.monitoringDisplayMu.Lock()
+	if s.monitoringDisplayCache == nil {
+		s.monitoringDisplayCache = make(map[monitoringDisplayCacheKey]*model.ServerMonitoringDisplay, len(enabledServers))
+	} else if len(s.monitoringDisplayCache) > 512 {
+		clear(s.monitoringDisplayCache)
+	}
+	for _, srv := range missing {
+		key := cacheKeys[srv.ID]
+		// Remove older cached entries for the same server so cache stays bounded.
+		for k := range s.monitoringDisplayCache {
+			if k.serverID == srv.ID && k != key {
+				delete(s.monitoringDisplayCache, k)
+			}
+		}
+		s.monitoringDisplayCache[key] = cloneMonitoringDisplay(srv.MonitoringDisplay)
+	}
+	s.monitoringDisplayMu.Unlock()
 	return nil
 }
 

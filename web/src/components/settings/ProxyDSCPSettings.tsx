@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { Settings2, X } from 'lucide-react'
 import { SettingsGroup, SettingsSwitchRow } from './SettingsLayout'
+import { makeUUID } from '../../shared/browser-utils'
 import { MotionDialogPanel } from '../ui/motion'
 import { Switch } from '../ui/switch'
 import { FieldHelp } from '../ui/form-field'
@@ -77,7 +78,7 @@ function ServerDialog({ client, global, notify, onClose }: { client: Client; glo
     await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
       while (cursor < targets.length) {
         const row = targets[cursor++]
-        try { await client.requestV2('/servers/' + row.id + '/proxy-dscp', { method: 'POST', body: JSON.stringify({ ...(enabled === undefined ? { retry: true } : { enabled }), request_id: crypto.randomUUID() }) }) }
+        try { await client.requestV2('/servers/' + row.id + '/proxy-dscp', { method: 'POST', body: JSON.stringify({ ...(enabled === undefined ? { retry: true } : { enabled }), request_id: makeUUID() }) }) }
         catch (e: any) { failures++; errors.set(row.id, e?.message || '保存失败，请重试') }
       }
     }))

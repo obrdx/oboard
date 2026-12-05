@@ -160,7 +160,7 @@ func (s *Session) RejectAuth(reason string) {
 // envelope; onRequest receives every RPC request. The session ends when
 // either callback returns an error or the connection drops.
 func (s *Session) Run(onMessage func(map[string]json.RawMessage) error, onRequest func(*RequestFrame) *ResponseFrame) error {
-	rpcSem := make(chan struct{}, 4)
+	rpcSem := make(chan struct{}, 16)
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 		f, err := readFrame(s.reader())
@@ -206,28 +206,36 @@ func (s *Session) Run(onMessage func(map[string]json.RawMessage) error, onReques
 			}
 			var req RequestFrame
 			if err := json.Unmarshal(requestPayload, &req); err == nil {
+				reqCopy := req
 				select {
 				case rpcSem <- struct{}{}:
+					go func() {
+						defer func() { <-rpcSem }()
+						var resp *ResponseFrame
+						if onRequest != nil {
+							resp = onRequest(&reqCopy)
+						}
+						if resp == nil {
+							resp = &ResponseFrame{ID: reqCopy.ID, Status: 404, Error: "not handled"}
+						}
+						encoded, marshalErr := json.Marshal(resp)
+						if marshalErr == nil {
+							if writeErr := s.writePadded(frame{frameType: frameTypeResponse, flags: flagPayloadJSON}, encoded); writeErr != nil {
+								s.shutdown(writeErr)
+							}
+						}
+					}()
 				case <-s.closed:
-					return ErrClosed
-				}
-				reqCopy := req
-				go func() {
-					defer func() { <-rpcSem }()
-					var resp *ResponseFrame
-					if onRequest != nil {
-						resp = onRequest(&reqCopy)
-					}
-					if resp == nil {
-						resp = &ResponseFrame{ID: reqCopy.ID, Status: 404, Error: "not handled"}
-					}
-					encoded, marshalErr := json.Marshal(resp)
-					if marshalErr == nil {
+					return s.closedErr()
+				default:
+					resp := &ResponseFrame{ID: reqCopy.ID, Status: 503, Error: "agentlink rpc concurrency limit reached"}
+					if encoded, marshalErr := json.Marshal(resp); marshalErr == nil {
 						if writeErr := s.writePadded(frame{frameType: frameTypeResponse, flags: flagPayloadJSON}, encoded); writeErr != nil {
 							s.shutdown(writeErr)
+							return writeErr
 						}
 					}
-				}()
+				}
 			}
 		case frameTypeData:
 			// Data frames on the server side arrive in the download handler

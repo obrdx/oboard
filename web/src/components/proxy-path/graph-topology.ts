@@ -43,7 +43,12 @@ export function buildSharedProxyPathTopology(paths: ProxyPath[], steps: ProxyPat
   const stepsByPath = new Map<number, ProxyPathStep[]>()
   steps.forEach(step => {
     if (!visiblePathByID.has(step.path_id)) return
-    stepsByPath.set(step.path_id, [...(stepsByPath.get(step.path_id) || []), step])
+    let list = stepsByPath.get(step.path_id)
+    if (!list) {
+      list = []
+      stepsByPath.set(step.path_id, list)
+    }
+    list.push(step)
   })
   stepsByPath.forEach(pathSteps => pathSteps.sort((left, right) => (left.position - right.position) || (left.id - right.id)))
 
@@ -54,7 +59,12 @@ export function buildSharedProxyPathTopology(paths: ProxyPath[], steps: ProxyPat
       let prefix = `entry:${path.inbound_id}`
       ;(stepsByPath.get(path.id) || []).forEach(step => {
         prefix += `\u001f${graphStepSignature(step)}`
-        groupsByPrefix.set(prefix, [...(groupsByPrefix.get(prefix) || []), step])
+        let list = groupsByPrefix.get(prefix)
+        if (!list) {
+          list = []
+          groupsByPrefix.set(prefix, list)
+        }
+        list.push(step)
       })
     })
 
@@ -99,7 +109,12 @@ export function graphExpandedPathIDsByStep(paths: ProxyPath[], steps: ProxyPathS
   const stepsByPath = new Map<number, ProxyPathStep[]>()
   steps.forEach(step => {
     if (!visiblePathByID.has(step.path_id)) return
-    stepsByPath.set(step.path_id, [...(stepsByPath.get(step.path_id) || []), step])
+    let list = stepsByPath.get(step.path_id)
+    if (!list) {
+      list = []
+      stepsByPath.set(step.path_id, list)
+    }
+    list.push(step)
   })
   stepsByPath.forEach(pathSteps => pathSteps.sort((left, right) => left.position - right.position || left.id - right.id))
 

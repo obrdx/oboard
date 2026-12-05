@@ -34,14 +34,30 @@ import (
 const compressionThreshold = 1024
 
 // compressiblePaths are the prefixes this middleware may compress. Everything
-// else is passed through untouched, including the Agent and subscription wires.
+// else is passed through untouched, including the Agent, relay, download, and
+// subscription wires.
 func compressiblePath(path string) bool {
 	if strings.HasPrefix(path, "/api/") {
-		return strings.HasPrefix(path, "/api/v1/ui/")
+		if path == "/api/v1/agent" || strings.HasPrefix(path, "/api/v1/agent/") {
+			return false
+		}
+		if path == "/api/v1/subscriptions" || strings.HasPrefix(path, "/api/v1/subscriptions/") {
+			return false
+		}
+		if path == "/api/v1/subscription-relay" || strings.HasPrefix(path, "/api/v1/subscription-relay/") {
+			return false
+		}
+		if strings.HasPrefix(path, "/api/v1/mcp/terminal/") {
+			return false
+		}
+		return strings.HasPrefix(path, "/api/v1/")
 	}
 	// "/s" and "/s/..." are the short subscription routes, served to the same
 	// third-party clients as the long ones.
 	if path == "/s" || strings.HasPrefix(path, "/s/") {
+		return false
+	}
+	if path == "/downloads" || strings.HasPrefix(path, "/downloads/") {
 		return false
 	}
 	// The SPA and its assets.
@@ -136,7 +152,8 @@ func (w *compressingWriter) WriteHeader(status int) {
 	}
 	w.status = status
 	w.wroteHeader = true
-	if w.ResponseWriter.Header().Get("Content-Encoding") != "" {
+	ct := strings.ToLower(strings.TrimSpace(w.ResponseWriter.Header().Get("Content-Type")))
+	if w.ResponseWriter.Header().Get("Content-Encoding") != "" || strings.HasPrefix(ct, "text/event-stream") {
 		w.decided = true
 		w.ResponseWriter.WriteHeader(status)
 		return

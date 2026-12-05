@@ -297,7 +297,7 @@ func (s *Server) runStealthSession(session *agentlink.Session, server *model.Ser
 		return session.WriteMessage(s.withControllerTime(payload))
 	}
 	_ = writeAgentJSON(hello)
-	reads := make(chan agentSocketRead, 8)
+	reads := make(chan agentSocketRead, 64)
 	sessionDone := make(chan error, 1)
 	sessionDownload := func(req *agentlink.RequestFrame) *agentlink.ResponseFrame {
 		if strings.TrimSpace(req.Path) == "/download" {

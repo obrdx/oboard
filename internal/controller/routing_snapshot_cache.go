@@ -291,7 +291,26 @@ var (
 )
 
 func (s *Server) buildRoutingSnapshotLocked(ctx context.Context, revision uint64) (*routingSnapshot, error) {
-	return loadConsistentRoutingSnapshot(ctx, revision, s.store.RoutingCacheRevision, s.readRoutingSnapshot)
+	// Read revision and all routing tables inside a single read-only SQLite
+	// WAL transaction so MVCC snapshot isolation returns a consistent view on
+	// the first attempt without failing under concurrent writes.
+	var entry *routingSnapshot
+	err := s.store.WithReadSnapshot(ctx, func(txCtx context.Context) error {
+		snapRevision, err := s.store.RoutingCacheRevision(txCtx)
+		if err != nil {
+			return err
+		}
+		built, err := s.readRoutingSnapshot(txCtx, snapRevision)
+		if err != nil {
+			return err
+		}
+		entry = built
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 func loadConsistentRoutingSnapshot(ctx context.Context, revision uint64, readRevision func(context.Context) (uint64, error), read func(context.Context, uint64) (*routingSnapshot, error)) (*routingSnapshot, error) {

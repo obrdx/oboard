@@ -2,6 +2,7 @@ import { useErrorToast } from "../../components/ui/use-error-toast"
 import './plugins.css'
 import React, { useCallback, useEffect, useState } from 'react'
 import { Code2, Cpu, GitBranch, PackagePlus, RefreshCw, Settings2 } from 'lucide-react'
+import { copyText } from '../../shared/browser-utils'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Dialog } from '../../components/ui/dialog'
@@ -224,7 +225,7 @@ function RuntimeCard({ runtime, isAdmin, busy, notify, onToggle, onSettings }: {
     </div>}
     <Dialog isOpen={commandOpen} onClose={() => setCommandOpen(false)} title="安装插件运行环境" size="lg"
       footer={<><Button variant="ghost" onClick={() => setCommandOpen(false)}>关闭</Button><Button onClick={async () => {
-        try { await navigator.clipboard.writeText(runtime.install_command || ''); notify('已复制安装命令', 'success') } catch { notify('复制失败，请手动选择命令', 'warning') }
+        const copied = await copyText(runtime.install_command || ''); notify(copied ? '已复制安装命令' : '复制失败，请手动选择命令', copied ? 'success' : 'warning')
       }}>复制命令</Button></>}>
       <p className="plugin-env-help">在主控主机上以 root 执行。安装不会自动开启插件执行。</p>
       <pre className="plugin-pre">{runtime.install_command || '暂无安装命令，请刷新后重试。'}</pre>

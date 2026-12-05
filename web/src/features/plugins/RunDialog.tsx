@@ -20,6 +20,10 @@ export function RunDialog({ id, request, canCancel, onClose, notify }: { id: num
     let cancelled = false
     lastSeq.current = 0
     const load = async () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!cancelled) timer = setTimeout(load, 2500)
+        return
+      }
       try {
         const [next, page] = await Promise.all([api.getRun(request, id), api.runLogs(request, id, lastSeq.current)])
         if (cancelled) return

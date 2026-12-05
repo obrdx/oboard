@@ -1,5 +1,6 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { makeUUID } from "../../shared/browser-utils"
 import { createPortal } from "react-dom"
 import { Activity, ArrowRight, ChevronRight, Globe, Loader2, Plus, Route as RouteIcon, Search, ShieldAlert, Sparkles, Square, Trash2, Waypoints } from "lucide-react"
 import { useRegisterPageRefresh } from "../../page-refresh-context"
@@ -98,26 +99,26 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
     try { await action() } catch (e: any) { setError(e.message || "操作失败，请重试") } finally { busyRef.current = false; setBusy(false) }
   }
   const start = (input: ProbeRequest) => guard(async () => {
-    const result = await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "run", request_id: crypto.randomUUID(), input }) })
+    const result = await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "run", request_id: makeUUID(), input }) })
     setCreating(false)
     notify?.("拨测已开始，结果会陆续显示。", "success")
     await refresh()
     if (result?.id) setDetailID(result.id)
   })
   const cancel = (run: GlobalProbeRun) => guard(async () => {
-    await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "cancel", request_id: crypto.randomUUID(), input: { id: run.id } }) })
+    await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "cancel", request_id: makeUUID(), input: { id: run.id } }) })
     notify?.("已取消拨测，已完成的结果会保留。", "success")
     await refresh()
   })
   const remove = (run: GlobalProbeRun) => guard(async () => {
-    await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "delete", request_id: crypto.randomUUID(), input: { id: run.id } }) })
+    await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "delete", request_id: makeUUID(), input: { id: run.id } }) })
     setDeleting(null)
     if (detailID === run.id) setDetailID(null)
     notify?.("已删除拨测结果。", "success")
     await refresh()
   })
   const clearAll = () => guard(async () => {
-    const result = await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "clear", request_id: crypto.randomUUID(), input: {} }) })
+    const result = await request("/global-probes", { method: "POST", body: JSON.stringify({ action: "clear", request_id: makeUUID(), input: {} }) })
     setClearing(false)
     if (detailID !== null && runs.some(run => run.id === detailID && run.status !== "running")) setDetailID(null)
     const deleted = typeof result?.deleted === "number" ? result.deleted : 0
@@ -360,6 +361,10 @@ function RunDetail({ id, request, serverByID, canManage, serverName, notify, onC
     const abort = new AbortController()
     let timer = 0
     const load = async () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        if (!abort.signal.aborted) timer = window.setTimeout(() => void load(), 2500)
+        return
+      }
       try {
         const result = await request(`/global-probes/${id}`, { signal: abort.signal })
         if (abort.signal.aborted) return
@@ -641,7 +646,7 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
   const create = async () => {
     setBusy(true)
     try {
-      await request(`/global-probes/${run.id}/paths/${rank}/create`, { method: "POST", body: JSON.stringify({ ...selection, request_id: crypto.randomUUID() }) })
+      await request(`/global-probes/${run.id}/paths/${rank}/create`, { method: "POST", body: JSON.stringify({ ...selection, request_id: makeUUID() }) })
       notify?.("代理路径已创建，部署后生效。", "success")
       onClose()
     } catch (e: any) { setPreviewError(e.message || "创建失败，请重试") } finally { setBusy(false) }

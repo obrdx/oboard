@@ -131,7 +131,19 @@ function HealthCard({ health }: { health?: Health }) {
   </section>
 }
 
-export function DatabaseSettingsPanel({ client, notify, data }: { client: APIClient; notify: (message: string) => void; data: any }) {
+export function DatabaseSettingsPanel({
+  client,
+  notify,
+  data,
+  activeSection,
+  onSaved,
+}: {
+  client: APIClient
+  notify: (message: string, tone?: 'success' | 'error' | 'info' | 'warning') => void
+  data: any
+  activeSection?: string
+  onSaved?: (settings: Record<string, unknown>) => void
+}) {
   const diagnostics: Diagnostics = data?.settings?.storage_diagnostics || {}
   const settings = data?.settings || {}
   const [hourlyDays, setHourlyDays] = useState(Number(settings.server_metric_hourly_retention_days || 90))
@@ -148,26 +160,30 @@ export function DatabaseSettingsPanel({ client, notify, data }: { client: APICli
   const save = async () => {
     setSaving(true)
     try {
-      await client.request('/settings', {
+      const response = await client.request('/settings', {
         method: 'POST',
         body: JSON.stringify({
           server_metric_hourly_retention_days: hourlyDays,
           server_metric_daily_retention_days: dailyDays,
           latency_rollup_retention_days: latencyDays,
         }),
-      })
-      notify('数据库保留策略已保存')
+      }) as { settings?: Record<string, unknown> }
+      if (response?.settings) onSaved?.(response.settings)
+      notify('数据库保留策略已保存', 'success')
     } catch (error) {
-      notify(error instanceof Error ? error.message : '保存失败')
+      notify(error instanceof Error ? error.message : '保存失败', 'error')
     } finally {
       setSaving(false)
     }
   }
 
   const performance = diagnostics.performance || []
- const ledger = performance.find(item => item.role === 'core')?.traffic_ledger
+  const ledger = performance.find(item => item.role === 'core')?.traffic_ledger
   const tables = diagnostics.tables || []
+  const showOverview = !activeSection || activeSection === 'overview'
+  const showRetention = !activeSection || activeSection === 'retention'
   return <div className="database-settings">
+    {showOverview && <>
     <section className="settings-card">
       <div className="settings-card-head">
         <div className="settings-heading"><h3>数据库概览</h3><p>核心业务与历史数据分别使用独立的 SQLite 文件和 WAL。</p></div>
@@ -206,7 +222,8 @@ export function DatabaseSettingsPanel({ client, notify, data }: { client: APICli
         <p className="muted">失败 {ledger.failures} · 超时 {ledger.timeouts} · 取消 {ledger.canceled}。结果计数为处理观测，失败批次全部回滚。获取连接耗时不等于 SQLite 内部锁等待；低样本量的 P99 仅供观察。</p>
       </> : <p className="muted">尚无流量账本事务样本。</p>}
     </section>}
-    <section className="settings-card">
+    </>}
+    {showRetention && <section className="settings-card">
       <div className="settings-card-head"><div className="settings-heading"><h3>保留策略</h3><p>原始数据先聚合、校验游标后再清理；聚合失败时保留原始记录。</p></div><CheckCircle2 size={18} /></div>
       <div className="settings-form">
         <div className="form-field"><span>资源原始数据（天）</span><input type="number" min={1} max={30} value={Number(settings.server_monitoring_retention_days || 7)} readOnly /><small>沿用现有监控保留设置。</small></div>
@@ -216,6 +233,6 @@ export function DatabaseSettingsPanel({ client, notify, data }: { client: APICli
         <div className="form-field"><span>连接审计原始数据（天）</span><input type="number" min={1} max={30} value={Number(settings.connection_audit_retention_days || 2)} readOnly /><small>小时汇总至少保留 30 天。</small></div>
       </div>
       <div className="settings-actions"><button type="button" onClick={() => void save()} disabled={saving}>{saving ? '保存中…' : '保存保留策略'}</button></div>
-    </section>
+    </section>}
   </div>
 }

@@ -188,33 +188,63 @@ func computeServerPeerVerificationState(serverID int64, activationState string, 
 }
 
 func (s *Server) interconnectServersOverview(ctx context.Context, p application.Principal) (map[string]any, error) {
-	data, err := s.store.FullRoutingConfigData(ctx)
+	return s.interconnectServersOverviewWithServers(ctx, p, nil, false)
+}
+
+func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p application.Principal, preloadedServers []model.Server, hasPreloaded bool) (map[string]any, error) {
+	rawNetworks, err := s.store.ListInterconnectNetworks(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ops, _ := s.store.ListActiveMeshOperations(ctx)
-	activeOpByServer := map[int64]model.MeshOperation{}
-	for _, op := range ops {
-		if _, exists := activeOpByServer[op.ServerID]; !exists {
-			activeOpByServer[op.ServerID] = op
-		}
+	rawMembers, err := s.store.ListServerMeshMembers(ctx)
+	if err != nil {
+		return nil, err
 	}
-	probes, _ := s.store.ListLatestMeshLinkProbes(ctx)
-	allRefs := collectServerMeshReferences(data, 0)
-	refCounts := map[int64]int{}
-	for _, ref := range allRefs {
-		if ref.SourceServerID > 0 {
-			refCounts[ref.SourceServerID]++
+	var (
+		servers      []model.Server
+		refCounts    = map[int64]int{}
+		activeOpByServer = map[int64]model.MeshOperation{}
+		probes       []model.MeshLinkProbe
+	)
+	if len(rawMembers) == 0 {
+		if hasPreloaded {
+			servers = preloadedServers
+		} else {
+			servers, err = s.store.ListServers(ctx)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if ref.TargetServerID > 0 && ref.TargetServerID != ref.SourceServerID {
-			refCounts[ref.TargetServerID]++
+	} else {
+		snap, snapErr := s.routingSnapshot(ctx)
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		servers = snap.data.Servers
+		rawNetworks = snap.data.InterconnectNetworks
+		rawMembers = snap.data.ServerMeshMembers
+		ops, _ := s.store.ListActiveMeshOperations(ctx)
+		for _, op := range ops {
+			if _, exists := activeOpByServer[op.ServerID]; !exists {
+				activeOpByServer[op.ServerID] = op
+			}
+		}
+		probes, _ = s.store.ListLatestMeshLinkProbes(ctx)
+		allRefs := collectServerMeshReferences(snap.data, 0)
+		for _, ref := range allRefs {
+			if ref.SourceServerID > 0 {
+				refCounts[ref.SourceServerID]++
+			}
+			if ref.TargetServerID > 0 && ref.TargetServerID != ref.SourceServerID {
+				refCounts[ref.TargetServerID]++
+			}
 		}
 	}
 	installerReadyByServer := map[int64]bool{}
 	installerStealthByServer := map[int64]bool{}
 	cfMeshReadyByServer := map[int64]bool{}
 	cfMeshLatencyReadyByServer := map[int64]bool{}
-	for _, srv := range data.Servers {
+	for _, srv := range servers {
 		if !p.AllowsInt64("server_ids", srv.ID) {
 			continue
 		}
@@ -229,8 +259,8 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 			filteredProbes = append(filteredProbes, pr)
 		}
 	}
-	members := make([]model.ServerMeshMember, 0, len(data.ServerMeshMembers))
-	for _, m := range data.ServerMeshMembers {
+	members := make([]model.ServerMeshMember, 0, len(rawMembers))
+	for _, m := range rawMembers {
 		if !p.AllowsInt64("server_ids", m.ServerID) {
 			continue
 		}
@@ -243,8 +273,8 @@ func (s *Server) interconnectServersOverview(ctx context.Context, p application.
 		}
 		members = append(members, m)
 	}
-	networks := make([]model.InterconnectNetwork, len(data.InterconnectNetworks))
-	for i, n := range data.InterconnectNetworks {
+	networks := make([]model.InterconnectNetwork, len(rawNetworks))
+	for i, n := range rawNetworks {
 		n.TokenEncrypted = ""
 		networks[i] = n
 	}

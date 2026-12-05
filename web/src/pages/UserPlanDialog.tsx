@@ -74,12 +74,13 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
   const submissionBusy = React.useRef(false)
   const readSequence = React.useRef(0)
   const searchSequence = React.useRef(0)
+  const searchTimerRef = React.useRef<number | null>(null)
   const draft = React.useRef({ planID, startsAt, expiresAt })
   draft.current = { planID, startsAt, expiresAt }
   const exceptionDraft = React.useRef(exForm)
   exceptionDraft.current = exForm
 
-  const reload = async () => {
+  const reload = async (syncParent = false) => {
     const read = ++readSequence.current
     try {
       const [nres, xres] = await Promise.all([
@@ -103,7 +104,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       }))
       if (read !== readSequence.current) return
       setExceptionNames(names)
-      await onRefresh?.()
+      if (syncParent) await onRefresh?.()
     } catch (e: any) {
       if (read === readSequence.current) setMessage(e?.message || String(e))
     }
@@ -131,7 +132,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
         await partial(resources)
         return
       }
-      await reloadRef.current()
+      await reloadRef.current(true)
     },
   }), [])
 
@@ -157,8 +158,12 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
     setExpiresAt(toLocalInputValue(binding?.expires_at))
   }, [binding?.plan_id, binding?.starts_at, binding?.expires_at])
 
+  React.useEffect(() => () => {
+    if (searchTimerRef.current !== null) window.clearTimeout(searchTimerRef.current)
+  }, [])
+
   React.useEffect(() => {
-    if (isOpen && changeSnapshot?.change_id === changeID) void reload()
+    if (isOpen && changeSnapshot?.change_id === changeID) void reload(true)
   }, [isOpen, changeID, changeSnapshot?.status])
 
   const applyAssignment = async (remove = false) => {
@@ -219,15 +224,28 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       : draftDirty.current ? '已保存提交的内容；当前还有未保存的修改。' : '已保存套餐分配')
   }
 
-  const searchNodes = async (query: string) => {
-    const read = ++searchSequence.current
+  const searchNodes = (query: string) => {
     setSearchQuery(query)
-    if (!query.trim()) { setSearchResults([]); return }
-    try {
-      const params = new URLSearchParams({ query, page: '1', page_size: '50' })
-      const res = await client.request<{ nodes: CatalogNode[] }>('/assignable-nodes?' + params.toString())
-      if (read === searchSequence.current) setSearchResults(res.nodes || [])
-    } catch { if (read === searchSequence.current) setSearchResults([]) }
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    const read = ++searchSequence.current
+    const trimmed = query.trim()
+    if (!trimmed) {
+      setSearchResults([])
+      return
+    }
+    searchTimerRef.current = window.setTimeout(async () => {
+      searchTimerRef.current = null
+      try {
+        const params = new URLSearchParams({ query: trimmed, page: '1', page_size: '50' })
+        const res = await client.request<{ nodes: CatalogNode[] }>('/assignable-nodes?' + params.toString())
+        if (read === searchSequence.current) setSearchResults(res.nodes || [])
+      } catch {
+        if (read === searchSequence.current) setSearchResults([])
+      }
+    }, 250)
   }
 
   const createException = async () => {
@@ -253,7 +271,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       }
       if (res.access_change_id) setChangeID(res.access_change_id)
       setMessage('已保存节点授权')
-      await reload()
+      await reload(true)
     } catch (e: any) {
       setMessage('创建失败：' + (e?.message || String(e)))
     } finally {
@@ -267,7 +285,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       const res = await client.request<any>(`/user-node-exceptions/${ex.id}`, { method: 'DELETE' })
       if (res.access_change_id) setChangeID(res.access_change_id)
       setMessage(res.revoking ? `正在撤销（变更 #${res.access_change_id}）` : '已删除例外')
-      await reload()
+      await reload(true)
     } catch (e: any) {
       setMessage('撤销失败：' + (e?.message || String(e)))
     }

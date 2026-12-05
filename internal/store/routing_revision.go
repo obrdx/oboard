@@ -60,7 +60,6 @@ var configurationRevisionTables = []string{
 // invalidate the cache.
 var routingRevisionTables = []string{
 	"snell_listener_runtime",
-	"access_changes",
 	"servers",
 	"inbounds",
 	"outbounds",
@@ -139,6 +138,11 @@ func routingRevisionTriggerStatements() []string {
 		`drop trigger if exists routing_rev_probe_ddns_records_delete`,
 		`create trigger routing_rev_probe_ddns_records_update after update on probe_ddns_records when old.domain<>new.domain begin update routing_cache_revision set revision=revision+1 where id=1; end`,
 		`create trigger routing_rev_probe_ddns_records_delete after delete on probe_ddns_records begin update routing_cache_revision set revision=revision+1 where id=1; end`,
+		// access_changes rows are orchestration metadata and are never read by
+		// FullRoutingConfigData or the effective access snapshot.
+		`drop trigger if exists routing_rev_access_changes_insert`,
+		`drop trigger if exists routing_rev_access_changes_update`,
+		`drop trigger if exists routing_rev_access_changes_delete`,
 	)
 	return out
 }

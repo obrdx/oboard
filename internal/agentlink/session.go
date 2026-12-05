@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -102,7 +103,7 @@ func (s *Session) RequestWithHeaders(ctx context.Context, path string, body any,
 		return nil, ctx.Err()
 	case resp, ok := <-ch:
 		if !ok || resp == nil {
-			return nil, ErrClosed
+			return nil, s.closedErr()
 		}
 		if out != nil && len(resp.Body) > 0 {
 			if err := json.Unmarshal(resp.Body, out); err != nil {
@@ -111,8 +112,16 @@ func (s *Session) RequestWithHeaders(ctx context.Context, path string, body any,
 		}
 		return resp, nil
 	case <-s.closed:
-		return nil, ErrClosed
+		return nil, s.closedErr()
 	}
+}
+
+func (s *Session) closedErr() error {
+	err := s.writeErrValue()
+	if err == nil || errors.Is(err, ErrClosed) {
+		return ErrClosed
+	}
+	return fmt.Errorf("%w: %v", ErrClosed, err)
 }
 
 // WriteFrame sends a raw frame.
@@ -122,7 +131,14 @@ func (s *Session) WriteFrame(f frame) error {
 	if err := s.writeErrValue(); err != nil {
 		return err
 	}
-	if err := s.conn.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil {
+	timeout := 20 * time.Second
+	if extra := time.Duration(len(f.payload)/(64<<10)) * time.Second; extra > 0 {
+		timeout += extra
+		if timeout > 120*time.Second {
+			timeout = 120 * time.Second
+		}
+	}
+	if err := s.conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	if err := writeFrame(s.conn, f); err != nil {

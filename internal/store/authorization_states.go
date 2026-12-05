@@ -110,11 +110,20 @@ func (s *Store) EvaluateAuthorizationDesired(ctx context.Context, serverID int64
 	}
 	out := AuthorizationDesiredEvaluation{State: current}
 	if current.DesiredDigest == digest && current.DesiredRevision > 0 {
-		if current.EvaluatedRoutingRevision == routingRevision {
+		clearStalePending := current.Confirmed() && current.PendingReason != ""
+		if current.EvaluatedRoutingRevision == routingRevision && !clearStalePending {
 			return out, nil
 		}
-		if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
-			return AuthorizationDesiredEvaluation{}, err
+		if clearStalePending {
+			if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,pending_reason='',last_error='',updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return AuthorizationDesiredEvaluation{}, err
+			}
+			out.State.PendingReason = ""
+			out.State.LastError = ""
+		} else {
+			if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return AuthorizationDesiredEvaluation{}, err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return AuthorizationDesiredEvaluation{}, err
@@ -287,9 +296,17 @@ func (s *Store) EvaluateAuthorizationDesiredWithSequence(ctx context.Context, se
 		if out.State.PendingReason == "" {
 			out.State.PendingReason = AuthorizationPendingDelivering
 		}
-	} else if current.EvaluatedRoutingRevision != routingRevision {
-		if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
-			return AuthorizationDesiredEvaluation{}, 0, err
+	} else if current.EvaluatedRoutingRevision != routingRevision || (current.Confirmed() && current.PendingReason != "") {
+		if current.Confirmed() && current.PendingReason != "" {
+			if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,pending_reason='',last_error='',updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return AuthorizationDesiredEvaluation{}, 0, err
+			}
+			out.State.PendingReason = ""
+			out.State.LastError = ""
+		} else {
+			if _, err := tx.ExecContext(ctx, `update authorization_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return AuthorizationDesiredEvaluation{}, 0, err
+			}
 		}
 		out.State.EvaluatedRoutingRevision = routingRevision
 	}
@@ -331,10 +348,11 @@ func (s *Store) RestateAuthorizationConfirmation(ctx context.Context, serverID, 
 	// Steady-state heartbeats repeat the already-confirmed watermark. Check
 	// through the reader pool first so an unchanged report never acquires the
 	// single SQLite writer lock.
-	var confirmedRev, confirmedSeq int64
-	var confirmedBoot string
-	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_sequence,confirmed_boot_id from authorization_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedSeq, &confirmedBoot); err == nil {
-		if (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence)) {
+	var desiredRev, confirmedRev, confirmedSeq int64
+	var confirmedBoot, pendingReason string
+	if err := s.db.QueryRowContext(ctx, `select desired_revision,confirmed_revision,confirmed_sequence,confirmed_boot_id,pending_reason from authorization_states where server_id=?`, serverID).Scan(&desiredRev, &confirmedRev, &confirmedSeq, &confirmedBoot, &pendingReason); err == nil {
+		stalePending := desiredRev <= revision && pendingReason != ""
+		if !stalePending && (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence)) {
 			return false, nil
 		}
 	}
@@ -358,9 +376,11 @@ func (s *Store) RecordAuthorizationConfirmation(ctx context.Context, serverID, r
 	if serverID <= 0 || revision <= 0 {
 		return false, nil
 	}
-	var confirmedRev, confirmedSeq int64
-	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_sequence from authorization_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedSeq); err == nil {
-		if confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence) {
+	var desiredRev, confirmedRev, confirmedSeq int64
+	var pendingReason string
+	if err := s.db.QueryRowContext(ctx, `select desired_revision,confirmed_revision,confirmed_sequence,pending_reason from authorization_states where server_id=?`, serverID).Scan(&desiredRev, &confirmedRev, &confirmedSeq, &pendingReason); err == nil {
+		stalePending := desiredRev <= revision && pendingReason != ""
+		if !stalePending && (confirmedRev > revision || (confirmedRev == revision && confirmedSeq >= sequence)) {
 			return false, nil
 		}
 	}
@@ -373,7 +393,8 @@ func (s *Store) RecordAuthorizationConfirmation(ctx context.Context, serverID, r
 	if _, err := tx.ExecContext(ctx, `insert or ignore into authorization_states(server_id,updated_at) values(?,?)`, serverID, ts); err != nil {
 		return false, err
 	}
-	result, err := tx.ExecContext(ctx, `update authorization_states set confirmed_revision=?,confirmed_sequence=?,confirmed_digest=?,confirmed_boot_id=?,confirmed_at=?,pending_reason=case when desired_revision<=? then '' else pending_reason end,last_error=case when desired_revision<=? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and confirmed_sequence<?))`, revision, sequence, strings.TrimSpace(digest), strings.TrimSpace(bootID), ts, revision, revision, ts, serverID, revision, revision, sequence)
+	trimmedDigest, trimmedBoot := strings.TrimSpace(digest), strings.TrimSpace(bootID)
+	result, err := tx.ExecContext(ctx, `update authorization_states set confirmed_revision=max(confirmed_revision,?),confirmed_sequence=case when confirmed_revision<? then ? when confirmed_revision=? and confirmed_sequence<? then ? else confirmed_sequence end,confirmed_digest=case when confirmed_revision<? or (confirmed_revision=? and confirmed_sequence<?) then ? else confirmed_digest end,confirmed_boot_id=case when confirmed_revision<? or (confirmed_revision=? and confirmed_sequence<?) then ? else confirmed_boot_id end,confirmed_at=case when confirmed_revision<? or (confirmed_revision=? and confirmed_sequence<?) then ? else confirmed_at end,pending_reason=case when desired_revision<=? then '' else pending_reason end,last_error=case when desired_revision<=? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and confirmed_sequence<?) or (desired_revision<=? and pending_reason<>''))`, revision, revision, sequence, revision, sequence, sequence, revision, revision, sequence, trimmedDigest, revision, revision, sequence, trimmedBoot, revision, revision, sequence, ts, revision, revision, ts, serverID, revision, revision, sequence, revision)
 	if err != nil {
 		return false, err
 	}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useCoalescedReadRequest } from './request-coalesce'
 import { applyAuditChange, prepareAuditChange, type AuditClient } from './audit-changes'
+import { makeUUID } from './shared/browser-utils'
 
 type Scale = { start: number; full: number }
 type Threshold = { start: number; full: number; unit: string }
@@ -36,7 +37,7 @@ export function AuditPolicySettings({ client }: { client: AuditClient }) {
       if ((grouping.ipv4_prefix_bits !== config.source.ipv4_prefix_bits || grouping.ipv6_prefix_bits !== config.source.ipv6_prefix_bits) && grouping.epoch <= config.source.epoch) throw new Error('修改前缀长度时请同时递增来源代次')
       const reason = '调整账号判定及来源规则；来源分组变更后历史比较为未知，重新积累至少七天，不拼接旧代次；不改变采集、授权或配额'
       const input: PolicyConfig = { revision: config.revision, policy: config.policy, resources: config.resources, source_grouping: config.source_grouping }
-      const result = await prepareAuditChange(client, 'audit.policy.update', input, reason, crypto.randomUUID())
+      const result = await prepareAuditChange(client, 'audit.policy.update', input, reason, makeUUID())
       setPrepared({ id: result.id, reason })
     } catch (e) { setError(e instanceof Error ? e.message : '校验失败') } finally { setBusy(false) }
   }

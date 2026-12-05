@@ -494,6 +494,10 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!disposed) timer = setTimeout(poll, 3000)
+        return
+      }
       const generation = nodeSaveGenerationRef.current.get(selectedID)
       try {
         const [fresh, recent] = await Promise.all([

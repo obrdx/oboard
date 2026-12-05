@@ -129,7 +129,7 @@ func TestTrafficLedgerRollbackMetricsAndReplay(t *testing.T) {
 }
 
 func TestTrafficLedgerConnectionWaitDeadline(t *testing.T) {
-	s, ctx, _, server := openTrafficLedgerFixture(t)
+	s, ctx, user, server := openTrafficLedgerFixture(t)
 	defer s.Close()
 	held, err := s.db.Conn(ctx)
 	if err != nil {
@@ -138,7 +138,13 @@ func TestTrafficLedgerConnectionWaitDeadline(t *testing.T) {
 	defer held.Close()
 	timed, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if _, err := s.CommitTrafficLedger(timed, TrafficLedgerCommit{ServerID: server.ID}); !errors.Is(err, context.DeadlineExceeded) {
+	commit := TrafficLedgerCommit{
+		ServerID: server.ID,
+		Streams: []model.TrafficStreamObservation{{
+			Source: "core", StreamID: "wait-stream", CounterEpoch: "epoch-1", PeriodKey: "2026-08", UserID: user.ID,
+		}},
+	}
+	if _, err := s.CommitTrafficLedger(timed, commit); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline=%v", err)
 	}
 	perf := s.databaseMetrics.snapshot("core", 0, 0, 0, 0).TrafficLedger

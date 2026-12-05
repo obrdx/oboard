@@ -453,10 +453,10 @@ func HistoryPathFor(corePath string) string {
 
 func historySQLiteOptions(base SQLiteOptions) SQLiteOptions {
 	opts := base
-	opts.MaxOpenConns = 2
-	opts.MaxIdleConns = 1
+	opts.MaxOpenConns = 4
+	opts.MaxIdleConns = 2
 	opts.CacheKB = historyCacheKB
-	opts.ReaderCacheKB = minSQLiteCacheKB
+	opts.ReaderCacheKB = defaultSQLiteReaderCacheKB
 	return opts
 }
 

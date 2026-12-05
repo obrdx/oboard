@@ -80,19 +80,18 @@ func (s *Store) GetStorageDiagnostics(ctx context.Context) (StorageDiagnostics, 
 		}
 	}
 
-	dbPath := sqliteFilesystemPath(s.path)
-	if dbPath != "" && !sqliteMemoryDatabase(s.path) {
-		out.DBBytes = fileSizeOrZero(dbPath)
-		out.WALBytes = fileSizeOrZero(dbPath + "-wal")
-		out.SHMBytes = fileSizeOrZero(dbPath + "-shm")
-	}
-
-	if pageCount, pageSize, freelist, err := s.DatabasePageStats(ctx); err == nil {
-		out.PageCount = pageCount
-		out.PageSize = pageSize
-		out.FreelistCount = freelist
-		dbBytes := pageCount * pageSize
-		if pageCount > 0 && dbBytes > 512<<20 && float64(freelist)/float64(pageCount) > 0.25 {
+	out.HistoryAvailable = s.HistoryAvailable()
+	out.Core = s.databaseHealth(ctx, "core", s.path, s.db, 0, out.LastMaintenanceAt, out.LastMaintenanceSummary)
+	out.Core.Checkpoint = databaseCheckpointSummary(settings)
+	out.DBBytes = out.Core.DBBytes
+	out.WALBytes = out.Core.WALBytes
+	out.SHMBytes = out.Core.SHMBytes
+	if out.Core.PageCount > 0 && out.Core.PageSize > 0 {
+		out.PageCount = out.Core.PageCount
+		out.PageSize = out.Core.PageSize
+		out.FreelistCount = out.Core.FreelistCount
+		dbBytes := out.PageCount * out.PageSize
+		if dbBytes > 512<<20 && float64(out.FreelistCount)/float64(out.PageCount) > 0.25 {
 			out.MaintenanceHint = "建议进行数据库维护"
 		}
 	}
@@ -116,9 +115,6 @@ func (s *Store) GetStorageDiagnostics(ctx context.Context) (StorageDiagnostics, 
 			out.MaintenanceHint = "增量 vacuum 转换待显式维护"
 		}
 	}
-	out.HistoryAvailable = s.HistoryAvailable()
-	out.Core = s.databaseHealth(ctx, "core", s.path, s.db, 0, out.LastMaintenanceAt, out.LastMaintenanceSummary)
-	out.Core.Checkpoint = databaseCheckpointSummary(settings)
 	historyMaintenanceAt := strings.TrimSpace(settings[DatabaseHistoryLastMaintenanceAtSetting])
 	historyMaintenance := maintenanceSnapshot(settings[DatabaseHistoryLastMaintenanceSummarySetting])
 	out.History = s.databaseHealth(ctx, "history", s.historyPath, s.history, s.historySchemaVersion, historyMaintenanceAt, historyMaintenance)
@@ -195,8 +191,15 @@ func (s *Store) recordMaintenanceResult(ctx context.Context, at time.Time, resul
 		"subscription_audits_deleted": result.SubscriptionAuditsDeleted,
 		"probe_episodes_deleted":      result.ProbeEpisodesDeleted,
 		"rate_buckets_deleted":        result.RateBucketsDeleted,
-		"server_metrics_deleted":      result.ServerMetricSamplesDeleted,
-		"metric_hourly_built":         result.MetricHourlyBucketsBuilt,
+		"server_metrics_deleted":            result.ServerMetricSamplesDeleted,
+		"traffic_reports_deleted":           result.TrafficReportsDeleted,
+		"traffic_stats_deleted":             result.TrafficStatsDeleted,
+		"traffic_reconciliation_deleted":    result.TrafficReconciliationDeleted,
+		"tool_call_audits_deleted":          result.ToolCallAuditsDeleted,
+		"agent_task_payloads_compacted":     result.AgentTaskPayloadsCompacted,
+		"access_change_payloads_compacted":  result.AccessChangePayloadsCompacted,
+		"access_changes_deleted":            result.AccessChangesDeleted,
+		"metric_hourly_built":               result.MetricHourlyBucketsBuilt,
 		"metric_daily_built":          result.MetricDailyBucketsBuilt,
 		"metric_hourly_deleted":       result.MetricHourlyBucketsDeleted,
 		"metric_daily_deleted":        result.MetricDailyBucketsDeleted,

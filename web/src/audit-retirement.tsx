@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useCoalescedReadRequest } from './request-coalesce'
 import { applyAuditChange, prepareAuditChange, type AuditClient } from './audit-changes'
+import { makeUUID } from './shared/browser-utils'
 
 type Batch = { id: number; state: string; deadline: string; deployment_version: number }
 type Preview = { preflight: Record<string, number | boolean | string>; batch?: Batch; accounts?: Array<{ user_id: number; decision: string; reason: string }>; nodes?: Array<{ server_id: number; status: string; configuration_state: string; authorization_confirmed: boolean; users_confirmed: boolean }> }
@@ -18,7 +19,7 @@ export function AuditRetirement({ client }: { client: AuditClient }) {
   useCoalescedReadRequest(`device-retirement:${offset}:${version}`, signal => client.request(`/device-retirement?offset=${offset}`, { signal }), { onSuccess: (v: Preview) => setData(v), onError: () => setError('迁移状态读取失败，请检查权限并重试') }, { enabled: open })
   const prepare = async (capability: string, input: object, label: string) => {
     setBusy(true); setError('')
-    try { const change = await prepareAuditChange(client, capability, { confirm: true, ...input }, label, crypto.randomUUID()); setPrepared({ id: change.id, label }) }
+    try { const change = await prepareAuditChange(client, capability, { confirm: true, ...input }, label, makeUUID()); setPrepared({ id: change.id, label }) }
     catch (e) { setError(e instanceof Error ? e.message : '迁移校验失败') } finally { setBusy(false) }
   }
   const apply = async () => {

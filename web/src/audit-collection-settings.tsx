@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useCoalescedReadRequest } from './request-coalesce'
 import { Select } from './components/ui/select'
 import { applyAuditChange, prepareAuditChange, type AuditClient } from './audit-changes'
+import { makeUUID } from './shared/browser-utils'
 
 type Diagnostic = { scope: 'user' | 'node'; id: number; until: string }
 type Collection = { mode: 'light' | 'standard'; revision: number; diagnostics: Diagnostic[] }
@@ -24,7 +25,7 @@ export function AuditCollectionSettings({ client }: { client: AuditClient }) {
     setBusy(true); setError('')
     try {
       const reason = `调整采集档位为${config.mode === 'light' ? '轻量' : '标准'}，临时诊断${config.diagnostics.length}项；不修改账号权限与风险阈值`
-      const result = await prepareAuditChange(client, 'audit.collection.update', config, reason, crypto.randomUUID())
+      const result = await prepareAuditChange(client, 'audit.collection.update', config, reason, makeUUID())
       setPrepared({ id: result.id, reason })
     } catch (e) { setError(e instanceof Error ? e.message : '校验失败') } finally { setBusy(false) }
   }

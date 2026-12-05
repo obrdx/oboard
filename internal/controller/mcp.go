@@ -165,6 +165,13 @@ func (s *Server) mcpPrincipalFromRequest(ctx context.Context, req mcp.Request) (
 							Role: effectiveRole, AccessLevel: accessLevel, GrantPolicy: &grantPolicy,
 							ClientName: clientName, Interactive: false,
 						}
+						if ctxPrincipal, ctxErr := mcpPrincipal(ctx); ctxErr == nil && ctxPrincipal.SourceIP.IsValid() {
+							principal.SourceIP = ctxPrincipal.SourceIP
+						} else if info := auth.TokenInfoFromContext(ctx); info != nil {
+							if p, ok := info.Extra["principal"].(application.Principal); ok && p.SourceIP.IsValid() {
+								principal.SourceIP = p.SourceIP
+							}
+						}
 						if item, err := s.store.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.ID); err == nil {
 							if policy := loadPrivilegedGrantPolicy(item); policy != nil {
 								principal.PrivilegedClasses = append([]string(nil), policy.Capabilities...)
@@ -250,7 +257,11 @@ func (s *Server) recordToolCall(ctx context.Context, principal application.Princ
 	if err != nil {
 		return
 	}
-	_ = s.store.CreateToolCallAudit(ctx, &model.ToolCallAudit{ID: "tca_" + id, PrincipalID: principal.ID, ClientName: principal.ClientName, Capability: name, DataClassification: string(classification), AffectedResources: json.RawMessage(`{}`), RequestID: "mcp_" + id, ArgumentsHash: hex.EncodeToString(sum[:]), Result: result, SourceIP: principal.SourceIP.String()})
+	sourceIP := ""
+	if principal.SourceIP.IsValid() {
+		sourceIP = principal.SourceIP.String()
+	}
+	_ = s.store.CreateToolCallAudit(ctx, &model.ToolCallAudit{ID: "tca_" + id, PrincipalID: principal.ID, ClientName: principal.ClientName, Capability: name, DataClassification: string(classification), AffectedResources: json.RawMessage(`{}`), RequestID: "mcp_" + id, ArgumentsHash: hex.EncodeToString(sum[:]), Result: result, SourceIP: sourceIP})
 }
 
 func (s *Server) mcpBootstrapContext(ctx context.Context) (map[string]any, error) {
@@ -260,10 +271,13 @@ func (s *Server) mcpBootstrapContext(ctx context.Context) (map[string]any, error
 	}
 	servers := 0
 	online := 0
-	items, listErr := s.application.ListServers(ctx, principal)
+	items, listErr := s.store.ListServers(ctx)
 	if listErr == nil {
-		servers = len(items)
 		for _, item := range items {
+			if !principal.AllowsInt64("server_ids", item.ID) {
+				continue
+			}
+			servers++
 			if item.Status == model.ServerOnline {
 				online++
 			}

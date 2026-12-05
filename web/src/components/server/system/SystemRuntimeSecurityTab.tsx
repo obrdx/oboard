@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Select } from '../../ui/select'
 import { FormField } from '../../ui/form-field'
+import { makeUUID } from '../../../shared/browser-utils'
 
 type Check = { auto_fix?: boolean; id: string; category: string; severity: string; status: string; message: string; remedy: string; checked_at: string }
 type Report = { revision: number; capabilities: string[]; desired_mode: string; actual_mode: string; state: string; checked_at: string; applied_at?: string; phase: string; error_code?: string; supported: boolean; local_policy: string; checks: Check[] }
@@ -44,7 +45,7 @@ export function SystemRuntimeSecurityTab({ serverID, client, disabled }: { serve
     const abort = new AbortController(); submitAbort.current?.abort(); submitAbort.current = abort
     setBusy(true); setError(''); setNotice('')
     try {
-      const value: View = await client.requestV2('/servers/'+serverID+'/runtime-security', {method:'POST',body:JSON.stringify({...(action === 'check' ? {check:true} : action === 'repair' ? {repair:true} : {mode}),request_id:crypto.randomUUID()}), signal:abort.signal})
+      const value: View = await client.requestV2('/servers/'+serverID+'/runtime-security', {method:'POST',body:JSON.stringify({...(action === 'check' ? {check:true} : action === 'repair' ? {repair:true} : {mode}),request_id:makeUUID()}), signal:abort.signal})
       if (abort.signal.aborted) return
       setView(value)
       setNotice(value.queued ? '任务 #'+value.task_id+' 已排队，等待 Agent 检查与确认' : '期望配置已保存，等待 Agent 上线后应用')

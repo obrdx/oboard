@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from 'react'
+import { memo, type MouseEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, BadgeCheck, Building2, Loader2, MapPin, Package, Settings2, Zap } from 'lucide-react'
 import { formatBytes, formatDate } from '../../../shared/presentation'
 import { serverExpiryDateLabel } from '../../../server-expiry'
@@ -161,7 +161,7 @@ function TargetButton({ server, name, onAction }: { server: Server; name: string
   return <button type="button" className="fleet-target-button" aria-label={`选择 ${serverDisplayName(server)} 的监控目标，当前：${name}`} title={`监控目标：${name}`} onClick={event => { event.stopPropagation(); onAction('monitoring-target', server) }}><Settings2 size={12} aria-hidden="true" /></button>
 }
 
-export function ServerTile({ server, role, expectedBuild, uninstalling, sortControls, latencyChart = 'sparkline', onAction }: ServerItemProps) {
+export const ServerTile = memo(function ServerTile({ server, role, expectedBuild, uninstalling, sortControls, latencyChart = 'sparkline', onAction }: ServerItemProps) {
   const name = serverDisplayName(server)
   const { online, cpu, memory, disk, monitoring, traffic, proxy } = serverMetrics(server)
   const attention = serverAttention(server, expectedBuild)
@@ -224,7 +224,7 @@ export function ServerTile({ server, role, expectedBuild, uninstalling, sortCont
       </footer>
     </article>
   )
-}
+})
 
 export const serverListColumns = [
   { key: 'server', label: '服务器' },
@@ -259,7 +259,7 @@ function CompactMeter({ percent, value, sub, tone = '', muted = false, label }: 
   )
 }
 
-export function ServerRow({ server, role, expectedBuild, uninstalling, sortControls, latencyChart = 'sparkline', onAction }: ServerItemProps) {
+export const ServerRow = memo(function ServerRow({ server, role, expectedBuild, uninstalling, sortControls, latencyChart = 'sparkline', onAction }: ServerItemProps) {
   const name = serverDisplayName(server)
   const { online, cpu, memory, disk, monitoring, traffic, proxy } = serverMetrics(server)
   const attention = serverAttention(server, expectedBuild)
@@ -306,4 +306,4 @@ export function ServerRow({ server, role, expectedBuild, uninstalling, sortContr
       <div className="fleet-cell fleet-cell-actions" role="cell"><ServerActionMenu server={server} role={role} onAction={onAction} /></div>
     </article>
   )
-}
+})

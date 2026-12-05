@@ -168,9 +168,14 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, tokenHash string, at t
 	if !principal.Enabled || token.RevokedAt != nil || !token.ExpiresAt.After(at) || principal.ExpiresAt != nil && !principal.ExpiresAt.After(at) {
 		return nil, nil, sql.ErrNoRows
 	}
+	const apiTokenLastUsedTouchInterval = time.Minute
 	ts := at.UTC().Format(time.RFC3339Nano)
-	_, _ = s.db.ExecContext(ctx, `update api_tokens set last_used_at=? where id=?`, ts, token.ID)
-	_, _ = s.db.ExecContext(ctx, `update api_principals set last_used_at=? where id=?`, ts, principal.ID)
+	if token.LastUsedAt == nil || at.Sub(*token.LastUsedAt) >= apiTokenLastUsedTouchInterval {
+		_, _ = s.db.ExecContext(ctx, `update api_tokens set last_used_at=? where id=?`, ts, token.ID)
+	}
+	if principal.LastUsedAt == nil || at.Sub(*principal.LastUsedAt) >= apiTokenLastUsedTouchInterval {
+		_, _ = s.db.ExecContext(ctx, `update api_principals set last_used_at=? where id=?`, ts, principal.ID)
+	}
 	return &principal, &token, nil
 }
 

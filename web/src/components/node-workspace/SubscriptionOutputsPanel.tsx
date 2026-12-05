@@ -2,6 +2,7 @@ import * as React from 'react'
 import { ArrowDown, ArrowUp, Check, Copy, Eye, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useDialogs } from '../ui/dialog-context'
 import { Dialog } from '../ui/dialog'
+import { copyText } from '../../shared/browser-utils'
 import { errorText, filterProtocols, filterTypeLabels, subscriptionFormats, type Client, type FilterRule, type NodeGroup, type Notify, type Workspace } from './types'
 
 type PreviewResult = {
@@ -166,7 +167,7 @@ export function SubscriptionOutputsPanel({ workspace, data, client, subjectQuery
     const base = String(data.subscription_public_base_url || data.settings?.subscription_relay_url || activeRelay?.public_url || `${window.location.origin}${basePath}`).replace(/\/$/, '')
     const query = new URLSearchParams({ format, profile_id: String(selected.id) })
     try {
-      await navigator.clipboard.writeText(`${base}/api/v1/subscriptions/${user.subscription_token}?${query}`)
+      await copyText(`${base}/api/v1/subscriptions/${user.subscription_token}?${query}`)
       message('组合订阅链接已复制')
     } catch { message('未能复制订阅链接，请检查浏览器剪贴板权限后重试。', 'warning') }
   }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildAreaPath, buildLinePath } from '../../server-unified-chart'
 import { formatBytes } from '../../shared/presentation'
 import type { DashboardLiveTotals } from '../../dashboard-traffic'
@@ -45,7 +45,7 @@ function axisTicks(max: number, steps = 4) {
   return Array.from({ length: steps + 1 }, (_, i) => max * (steps - i) / steps)
 }
 
-export function DailyTrafficChart({ days, loading, unavailable = false }: { days: DashboardTrafficDay[]; loading: boolean; unavailable?: boolean }) {
+export const DailyTrafficChart = memo(function DailyTrafficChart({ days, loading, unavailable = false }: { days: DashboardTrafficDay[]; loading: boolean; unavailable?: boolean }) {
   const [hover, setHover] = useState<number | null>(null)
   const totals = days.map(day => Math.max(0, Number(day.upload_bytes) || 0) + Math.max(0, Number(day.download_bytes) || 0))
   const average = trailingAverage(totals)
@@ -120,7 +120,7 @@ export function DailyTrafficChart({ days, loading, unavailable = false }: { days
       )}
     </div>
   )
-}
+})
 
 type LiveSample = { up: number; down: number; host: number }
 
@@ -187,7 +187,7 @@ export function LiveRateChart({ live, unknown, history }: { live: DashboardLiveT
 
   useEffect(() => {
     const record = () => {
-      if (unknownRef.current) return
+      if (unknownRef.current || (typeof document !== 'undefined' && document.hidden)) return
       hasRecordedRef.current = true
       const current = liveRef.current
       setSamples(previous => [...previous.slice(-(maxSamples - 1)), { up: current.uploadBps, down: current.downloadBps, host: current.hostUploadBps + current.hostDownloadBps }])
@@ -264,7 +264,7 @@ export function LiveRateChart({ live, unknown, history }: { live: DashboardLiveT
 
 const RANK_SHADES = 6
 
-export function UserTrafficRank({ users, userCount, totalBytes, loading, unavailable = false, onOpen }: { users: DashboardUserTraffic[]; userCount: number; totalBytes: number; loading: boolean; unavailable?: boolean; onOpen: () => void }) {
+export const UserTrafficRank = memo(function UserTrafficRank({ users, userCount, totalBytes, loading, unavailable = false, onOpen }: { users: DashboardUserTraffic[]; userCount: number; totalBytes: number; loading: boolean; unavailable?: boolean; onOpen: () => void }) {
   const rows = users.map(user => ({ ...user, total: Math.max(0, Number(user.upload_bytes) || 0) + Math.max(0, Number(user.download_bytes) || 0) }))
   const max = rows[0]?.total || 1
   const shown = rows.reduce((sum, row) => sum + row.total, 0)
@@ -313,4 +313,4 @@ export function UserTrafficRank({ users, userCount, totalBytes, loading, unavail
       )}
     </div>
   )
-}
+})

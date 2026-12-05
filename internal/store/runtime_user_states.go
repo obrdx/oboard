@@ -95,11 +95,20 @@ func (s *Store) recordRuntimeUserDesiredAt(ctx context.Context, serverID int64, 
 	}
 	out := RuntimeUserDesiredEvaluation{State: current}
 	if current.DesiredDigest == digest && current.DesiredRevision > 0 {
-		if current.EvaluatedRoutingRevision == routingRevision {
+		clearStalePending := current.Confirmed() && current.PendingReason != "" && current.PendingReason != RuntimeUsersPendingRevisionConflict
+		if current.EvaluatedRoutingRevision == routingRevision && !clearStalePending {
 			return out, nil
 		}
-		if _, err := tx.ExecContext(ctx, `update runtime_user_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
-			return RuntimeUserDesiredEvaluation{}, err
+		if clearStalePending {
+			if _, err := tx.ExecContext(ctx, `update runtime_user_states set evaluated_routing_revision=?,pending_reason='',last_error='',updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return RuntimeUserDesiredEvaluation{}, err
+			}
+			out.State.PendingReason = ""
+			out.State.LastError = ""
+		} else {
+			if _, err := tx.ExecContext(ctx, `update runtime_user_states set evaluated_routing_revision=?,updated_at=? where server_id=?`, routingRevision, ts, serverID); err != nil {
+				return RuntimeUserDesiredEvaluation{}, err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return RuntimeUserDesiredEvaluation{}, err
@@ -146,10 +155,11 @@ func (s *Store) RecordRuntimeUserConfirmation(ctx context.Context, serverID, rev
 		return false, nil
 	}
 	trimmedDigest, trimmedBoot := strings.TrimSpace(digest), strings.TrimSpace(bootID)
-	var confirmedRev int64
-	var confirmedDigest, confirmedBoot string
-	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_digest,confirmed_boot_id from runtime_user_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedDigest, &confirmedBoot); err == nil {
-		if confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == trimmedBoot) {
+	var desiredRev, confirmedRev int64
+	var confirmedDigest, confirmedBoot, pendingReason string
+	if err := s.db.QueryRowContext(ctx, `select desired_revision,confirmed_revision,confirmed_digest,confirmed_boot_id,pending_reason from runtime_user_states where server_id=?`, serverID).Scan(&desiredRev, &confirmedRev, &confirmedDigest, &confirmedBoot, &pendingReason); err == nil {
+		stalePending := desiredRev <= revision && pendingReason != ""
+		if !stalePending && (confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == trimmedBoot)) {
 			return false, nil
 		}
 	}
@@ -166,8 +176,9 @@ func (s *Store) RecordRuntimeUserConfirmation(ctx context.Context, serverID, rev
 	// already holds - the delivered payload carries lease counters that change
 	// between two deliveries of one revision. Refusing to record that left the
 	// stored identity describing a package the node no longer runs, which is
-	// exactly the divergence the lane has to be able to see.
-	result, err := tx.ExecContext(ctx, `update runtime_user_states set confirmed_revision=?,confirmed_digest=?,confirmed_boot_id=?,confirmed_at=?,pending_reason=case when desired_revision<=? then '' else pending_reason end,last_error=case when desired_revision<=? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and (confirmed_digest<>? or confirmed_boot_id<>?)))`, revision, strings.TrimSpace(digest), strings.TrimSpace(bootID), ts, revision, revision, ts, serverID, revision, revision, strings.TrimSpace(digest), strings.TrimSpace(bootID))
+	// exactly the divergence the lane has to be able to see. Also clear any
+	// stale pending_reason left from a transient error once confirmed catches up.
+	result, err := tx.ExecContext(ctx, `update runtime_user_states set confirmed_revision=max(confirmed_revision,?),confirmed_digest=case when confirmed_revision<=? then ? else confirmed_digest end,confirmed_boot_id=case when confirmed_revision<=? then ? else confirmed_boot_id end,confirmed_at=case when confirmed_revision<=? then ? else confirmed_at end,pending_reason=case when desired_revision<=? then '' else pending_reason end,last_error=case when desired_revision<=? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and (confirmed_digest<>? or confirmed_boot_id<>?)) or (desired_revision<=? and pending_reason<>''))`, revision, revision, trimmedDigest, revision, trimmedBoot, revision, ts, revision, revision, ts, serverID, revision, revision, trimmedDigest, trimmedBoot, revision)
 	if err != nil {
 		return false, err
 	}
@@ -199,10 +210,11 @@ func (s *Store) RestateRuntimeUserConfirmation(ctx context.Context, serverID, re
 	trimmedDigest := strings.TrimSpace(digest)
 	// Fast read-only check on the reader pool so steady-state heartbeats never
 	// acquire the single SQLite writer lock when the reported state matches.
-	var confirmedRev int64
-	var confirmedDigest, confirmedBoot string
-	if err := s.db.QueryRowContext(ctx, `select confirmed_revision,confirmed_digest,confirmed_boot_id from runtime_user_states where server_id=?`, serverID).Scan(&confirmedRev, &confirmedDigest, &confirmedBoot); err == nil {
-		if (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == boot)) {
+	var desiredRev, confirmedRev int64
+	var confirmedDigest, confirmedBoot, pendingReason string
+	if err := s.db.QueryRowContext(ctx, `select desired_revision,confirmed_revision,confirmed_digest,confirmed_boot_id,pending_reason from runtime_user_states where server_id=?`, serverID).Scan(&desiredRev, &confirmedRev, &confirmedDigest, &confirmedBoot, &pendingReason); err == nil {
+		stalePending := desiredRev <= revision && pendingReason != "" && pendingReason != RuntimeUsersPendingRevisionConflict
+		if !stalePending && (confirmedBoot == "" || confirmedBoot == boot) && (confirmedRev > revision || (confirmedRev == revision && confirmedDigest == trimmedDigest && confirmedBoot == boot)) {
 			return false, nil
 		}
 	}
@@ -234,7 +246,8 @@ func (s *Store) recordRuntimeUserConfirmationPreservingConflict(ctx context.Cont
 	if _, err := tx.ExecContext(ctx, `insert or ignore into runtime_user_states(server_id,updated_at) values(?,?)`, serverID, ts); err != nil {
 		return false, err
 	}
-	result, err := tx.ExecContext(ctx, `update runtime_user_states set confirmed_revision=?,confirmed_digest=?,confirmed_boot_id=?,confirmed_at=?,pending_reason=case when desired_revision<=? and pending_reason<>? then '' else pending_reason end,last_error=case when desired_revision<=? and pending_reason<>? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and (confirmed_digest<>? or confirmed_boot_id<>?)))`, revision, strings.TrimSpace(digest), strings.TrimSpace(bootID), ts, revision, RuntimeUsersPendingRevisionConflict, revision, RuntimeUsersPendingRevisionConflict, ts, serverID, revision, revision, strings.TrimSpace(digest), strings.TrimSpace(bootID))
+	trimmedDigest, trimmedBoot := strings.TrimSpace(digest), strings.TrimSpace(bootID)
+	result, err := tx.ExecContext(ctx, `update runtime_user_states set confirmed_revision=max(confirmed_revision,?),confirmed_digest=case when confirmed_revision<=? then ? else confirmed_digest end,confirmed_boot_id=case when confirmed_revision<=? then ? else confirmed_boot_id end,confirmed_at=case when confirmed_revision<=? then ? else confirmed_at end,pending_reason=case when desired_revision<=? and pending_reason<>? then '' else pending_reason end,last_error=case when desired_revision<=? and pending_reason<>? then '' else last_error end,updated_at=? where server_id=? and (confirmed_revision<? or (confirmed_revision=? and (confirmed_digest<>? or confirmed_boot_id<>?)) or (desired_revision<=? and pending_reason<>'' and pending_reason<>?))`, revision, revision, trimmedDigest, revision, trimmedBoot, revision, ts, revision, RuntimeUsersPendingRevisionConflict, revision, RuntimeUsersPendingRevisionConflict, ts, serverID, revision, revision, trimmedDigest, trimmedBoot, revision, RuntimeUsersPendingRevisionConflict)
 	if err != nil {
 		return false, err
 	}

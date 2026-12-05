@@ -24,6 +24,9 @@ import { ServerUnifiedTelemetryChart } from './ServerUnifiedTelemetryChart'
 import '../../styles/server-monitor.css'
 
 const EMPTY_STATS: LatencyProbeTargetStat[] = []
+const EMPTY_LATENCY_POINTS: ServerLatencyPoint[] = []
+const EMPTY_REGIONAL_PROBES: NonNullable<LatencyChartResponse['regional_latency_points']> = []
+const EMPTY_FAILED_PROBES: NonNullable<LatencyChartResponse['failed_probe_points']> = []
 
 const GRANULARITY_OPTIONS = [
   { value: '180', label: '标准' },
@@ -342,9 +345,9 @@ export function LatencyDashboard({
           </header>
           <ServerUnifiedTelemetryChart
             aligned={aligned}
-            latencyPoints={response.latency_points || []}
-            regionalProbes={response.regional_latency_points || []}
-            failedProbePoints={response.failed_probe_points || []}
+            latencyPoints={response.latency_points || EMPTY_LATENCY_POINTS}
+            regionalProbes={response.regional_latency_points || EMPTY_REGIONAL_PROBES}
+            failedProbePoints={response.failed_probe_points || EMPTY_FAILED_PROBES}
             includeResources={false}
             windowHours={effectiveWindowHours}
             windowEndAt={response.window.to}

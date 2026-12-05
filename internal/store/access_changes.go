@@ -107,12 +107,19 @@ func (s *Store) ListAccessChanges(ctx context.Context, limit int) ([]model.Acces
 	if err != nil {
 		return nil, err
 	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(out))
 	for i := range out {
-		targets, err := s.ListAccessChangeTargets(ctx, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].Targets = targets
+		ids[i] = out[i].ID
+	}
+	byChange, err := s.listAccessChangeTargetsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Targets = byChange[out[i].ID]
 	}
 	return out, nil
 }
@@ -221,6 +228,29 @@ func (s *Store) SetAccessChangeTargetTask(ctx context.Context, changeID, serverI
 func (s *Store) SetAccessChangeTargetStatus(ctx context.Context, changeID, serverID int64, status model.AccessChangeTargetStatus, errorText string) error {
 	_, err := s.db.ExecContext(ctx, `update access_change_targets set status=?,error=?,updated_at=? where access_change_id=? and server_id=?`, string(status), errorText, now(), changeID, serverID)
 	return err
+}
+
+func (s *Store) listAccessChangeTargetsBatch(ctx context.Context, changeIDs []int64) (map[int64][]model.AccessChangeTarget, error) {
+	out := make(map[int64][]model.AccessChangeTarget, len(changeIDs))
+	if len(changeIDs) == 0 {
+		return out, nil
+	}
+	args, placeholders := int64IDQueryArgs(changeIDs)
+	rows, err := s.db.QueryContext(ctx, `select access_change_id,server_id,prepare_task_id,finalize_task_id,status,coalesce(error,''),updated_at from access_change_targets where access_change_id in (`+placeholders+`) order by access_change_id,server_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v model.AccessChangeTarget
+		var updatedAt string
+		if err := rows.Scan(&v.AccessChangeID, &v.ServerID, &v.PrepareTaskID, &v.FinalizeTaskID, &v.Status, &v.Error, &updatedAt); err != nil {
+			return nil, err
+		}
+		v.UpdatedAt = parseTime(updatedAt)
+		out[v.AccessChangeID] = append(out[v.AccessChangeID], v)
+	}
+	return out, rows.Err()
 }
 
 // ListAccessChangeTargets returns the per-server targets of one change.

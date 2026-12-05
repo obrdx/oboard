@@ -43,6 +43,7 @@ func (s *Store) LatencyHistoryRevision(serverID int64, through time.Time) uint64
 	return entry.version
 }
 func (s *Store) invalidateLatencyHistory(serverIDs ...int64) {
+	s.invalidateMonitoringDisplay(serverIDs...)
 	s.latencyHistoryMu.Lock()
 	defer s.latencyHistoryMu.Unlock()
 	invalidate := func(id int64) {

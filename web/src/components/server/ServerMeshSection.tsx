@@ -150,6 +150,7 @@ export function ServerMeshSection({
   useEffect(() => {
     if (!isTransitioning) return
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void refresh(true)
     }, 2500)
     return () => window.clearInterval(timer)

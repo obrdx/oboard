@@ -18,7 +18,7 @@ describe('server monitoring retention', () => {
     expect(mainSource).not.toContain('/latency-probe?limit=512')
     expect(mainSource).toContain("['1h', '6h', '12h', '24h', '7d', '30d']")
     expect(mainSource).toContain('response?.retention_days) || 7')
-    expect(dashboardSource).toContain('regionalProbes={response.regional_latency_points || []}')
+    expect(dashboardSource).toContain('regionalProbes={response.regional_latency_points || EMPTY_REGIONAL_PROBES}')
     expect(dashboardSource).toContain('windowEndAt={response.window.to}')
   })
 })

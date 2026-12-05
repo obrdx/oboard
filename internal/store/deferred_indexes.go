@@ -109,6 +109,46 @@ var deferredIndexes = []deferredIndex{
 		table:  "traffic_leases",
 		create: `create index if not exists idx_traffic_leases_valid_until on traffic_leases(valid_until) where valid_until is not null and valid_until<>''`,
 	},
+	{
+		name:   "idx_traffic_reports_created",
+		table:  "traffic_reports",
+		create: `create index if not exists idx_traffic_reports_created on traffic_reports(created_at)`,
+	},
+	{
+		name:   "idx_traffic_stats_created",
+		table:  "traffic_stats",
+		create: `create index if not exists idx_traffic_stats_created on traffic_stats(created_at)`,
+	},
+	{
+		name:   "idx_traffic_reconciliation_created",
+		table:  "traffic_reconciliation_events",
+		create: `create index if not exists idx_traffic_reconciliation_created on traffic_reconciliation_events(created_at)`,
+	},
+	{
+		name:   "idx_traffic_reconciliation_open_id",
+		table:  "traffic_reconciliation_events",
+		create: `create index if not exists idx_traffic_reconciliation_open_id on traffic_reconciliation_events(id desc) where resolved_at is null`,
+	},
+	{
+		name:   "idx_inbound_probe_created",
+		table:  "inbound_probe_results",
+		create: `create index if not exists idx_inbound_probe_created on inbound_probe_results(created_at)`,
+	},
+	{
+		name:   "idx_tool_call_audits_created",
+		table:  "tool_call_audits",
+		create: `create index if not exists idx_tool_call_audits_created on tool_call_audits(created_at desc)`,
+	},
+	{
+		name:   "idx_plugin_runs_finished",
+		table:  "plugin_runs",
+		create: `create index if not exists idx_plugin_runs_finished on plugin_runs(finished_at) where finished_at is not null`,
+	},
+	{
+		name:   "idx_server_latency_probe_results_server_task_checked",
+		table:  "server_latency_probe_results",
+		create: `create index if not exists idx_server_latency_probe_results_server_task_checked on server_latency_probe_results(server_id, task_id, checked_at desc)`,
+	},
 }
 
 // PendingDeferredIndexes names the deferred migrations that have not finished,

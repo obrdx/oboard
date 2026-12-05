@@ -221,7 +221,7 @@ import egernClientIcon from './assets/subscription-clients/egern.jpg'
 import v2rayNClientIcon from './assets/subscription-clients/v2rayn.png'
 import clashClassicClientIcon from './assets/subscription-clients/clash-classic.png'
 import { idlePrefetchPages, PageDataRequestCoordinator, shouldRevalidatePageData } from './page-data'
-import { createPageRefreshRegistry, pageRefreshIncludesLiveServers } from './page-refresh'
+import { createPageRefreshRegistry } from './page-refresh'
 import { PageRefreshProvider, useRefreshResources, useRegisterPageRefresh } from './page-refresh-context'
 import { describeMutationOutcome } from './mutation-coordinator'
 import { createAPIClientFactory, SupersededAuthRequestError } from './api-client'
@@ -1799,12 +1799,7 @@ export function App() {
 
   const cachePageData = (page: string, data: any) => {
     const merged = mergeServerTelemetryData({ ...data, load_errors: [] as string[] }, latestTelemetryRef.current)
-    const cached = pageCacheRef.current[page]?.data
-    const cacheMetrics = (cached?.server_metrics || []) as ServerMetricSample[]
-    const freshMetrics = (merged.server_metrics || []) as ServerMetricSample[]
-    const nextMetrics = cacheMetrics.length && freshMetrics.length ? mergePersistedServerMetrics(cacheMetrics, freshMetrics) : freshMetrics
-    const nextData = nextMetrics ? { ...merged, server_metrics: nextMetrics } : merged
-    pageCacheRef.current[page] = { data: nextData, fetchedAt: Date.now() }
+    pageCacheRef.current[page] = { data: merged, fetchedAt: Date.now() }
   }
 
   const patchPageData: PageDataPatch = React.useCallback((patch) => {
@@ -1865,18 +1860,12 @@ export function App() {
     // Background revalidation must not flash skeletons during a crossfade.
     if (!background) setLoading(true)
     try {
-      const canFetchLiveServers = Boolean(opts?.forceFresh && pageRefreshIncludesLiveServers(page) && sessionUser && roleRanks[sessionUser.role] >= roleRanks.operator)
-      const [response, live] = await Promise.all([
-        requestPageData(page, Boolean(opts?.forceFresh), background ? 'background' : 'foreground'),
-        canFetchLiveServers ? client.request('/servers?include_metrics=1').catch(() => null) : Promise.resolve(null),
-      ])
+      const response = await requestPageData(page, Boolean(opts?.forceFresh), background ? 'background' : 'foreground')
       if (!pageRequestsRef.current.isCurrent(page, response)) return
       const next = { ...response.data }
-      if (live?.servers) {
-        next.servers = live.servers
-        latestTelemetryRef.current = live.servers
+      if (Array.isArray(next.servers) && next.servers.length) {
+        latestTelemetryRef.current = next.servers
       }
-      if (live?.server_metrics) next.server_metrics = live.server_metrics
       if (requestToken !== activeTokenRef.current) return
       if (next.current_user && seq === loadSeq.current) {
         setSessionUser(next.current_user)
@@ -1885,19 +1874,9 @@ export function App() {
       const merged = mergeServerTelemetryData({ ...next, load_errors: [] as string[] }, latestTelemetryRef.current)
       // Always warm the per-tab cache, even if the user has already navigated away.
       // That way a quick A→B→A return crossfades into fresh content without a blank stage.
-      const cachedForPage = pageCacheRef.current[page]?.data
-      const cacheMetrics = (cachedForPage?.server_metrics || []) as ServerMetricSample[]
-      const mergedMetricsForCache = cacheMetrics.length && (merged.server_metrics as ServerMetricSample[])?.length ? mergePersistedServerMetrics(cacheMetrics, merged.server_metrics as ServerMetricSample[]) : (merged.server_metrics as ServerMetricSample[] | undefined)
-      const mergedForCache = mergedMetricsForCache ? { ...merged, server_metrics: mergedMetricsForCache } : merged
-      pageCacheRef.current[page] = { data: mergedForCache, fetchedAt: Date.now() }
+      pageCacheRef.current[page] = { data: merged, fetchedAt: Date.now() }
       if (seq !== loadSeq.current) return
-      setData((old: any) => {
-        const oldMetrics = (old?.server_metrics || []) as ServerMetricSample[]
-        const freshMetrics = (merged.server_metrics || []) as ServerMetricSample[]
-        const nextMetrics = oldMetrics.length && freshMetrics.length ? mergePersistedServerMetrics(oldMetrics, freshMetrics) : freshMetrics
-        const nextData = nextMetrics ? { ...merged, server_metrics: nextMetrics } : merged
-        return { ...old, ...nextData }
-      })
+      setData((old: any) => ({ ...old, ...merged }))
     } catch (e: any) {
       if (e instanceof SupersededAuthRequestError) return
       if (e?.name === 'AbortError') return
@@ -2003,10 +1982,10 @@ export function App() {
       latestTelemetryRef.current = snapshots
     }
     if (!snapshots.length) return
-    Object.keys(pageCacheRef.current).forEach(page => {
-      const entry = pageCacheRef.current[page]
-      pageCacheRef.current[page] = { ...entry, data: mergeServerTelemetryData(entry.data, snapshots) }
-    })
+    const activeEntry = pageCacheRef.current[activeTabRef.current]
+    if (activeEntry) {
+      pageCacheRef.current[activeTabRef.current] = { ...activeEntry, data: mergeServerTelemetryData(activeEntry.data, snapshots) }
+    }
     setData((current: any) => mergeServerTelemetryData(current, snapshots))
   }, [])
 
@@ -2106,7 +2085,7 @@ export function App() {
       // Instant paint from cache, then revalidate only when the realtime
       // channel marked the page dirty or the cache is older than the fresh
       // TTL; a quick A→B→A switch inside the TTL issues no request at all.
-      setData((old: any) => ({ ...old, ...entry.data, load_errors: [] }))
+      setData((old: any) => ({ ...old, ...mergeServerTelemetryData(entry.data, latestTelemetryRef.current), load_errors: [] }))
       setLoading(false)
       const dirty = dirtyPagesRef.current.delete(tab)
       if (shouldRevalidatePageData(entry.fetchedAt, dirty, PAGE_CACHE_FRESH_TTL_MS)) {
@@ -2159,7 +2138,7 @@ export function App() {
       if (next === tab) return
       const cached = pageCacheRef.current[next]
       if (cached) {
-        setData((old: any) => ({ ...old, ...cached.data, load_errors: [] }))
+        setData((old: any) => ({ ...old, ...mergeServerTelemetryData(cached.data, latestTelemetryRef.current), load_errors: [] }))
         setLoading(false)
       } else {
         setData((old: any) => ({
@@ -2923,12 +2902,14 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
   const [aiRawLogOpen, setAiRawLogOpen] = useState(false)
   const refresh = async () => {
     try {
+      const knownURL = String(data?.settings?.controller_url || controllerURL || '')
       const [changesets, providers, audits, settings] = await Promise.all([
         client.requestV2('/changesets'), client.requestV2('/ai/providers'), client.requestV2('/tool-audits'),
-        client.request('/settings')
+        knownURL ? Promise.resolve(null) : client.request('/settings'),
       ])
       setSnapshot({ changesets, providers, audits })
-      setControllerURL(settings?.settings?.controller_url || '')
+      if (settings?.settings?.controller_url) setControllerURL(settings.settings.controller_url)
+      else if (data?.settings?.controller_url) setControllerURL(data.settings.controller_url)
     } catch (error: any) {
       notify?.(localizeErrorMessage(error?.message || error), 'error')
     }
@@ -3737,7 +3718,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
         <StorageDiagnosticsCard settings={data.settings} />
       </>}
       {showing('panel', 'about') && <AboutSettingsPanel version={data.version} />}
-      {showing('database') && <DatabaseSettingsPanel client={client} notify={notify} data={data} />}
+      {showing('database') && <DatabaseSettingsPanel client={client} notify={notify} data={data} activeSection={activeSection} onSaved={() => void load()} />}
       {showing('nodes', 'general') && <>
         <AgentSettingsPanel data={data} client={client} load={load} notify={notify} confirm={dialogs.confirm} />
         <section id="settings-panel-node-network" className="settings-card">
@@ -4532,7 +4513,7 @@ function AgentFleetUpdateCard({ client, notify, updateSettings, saveManagedUpdat
   }
   useEffect(() => { void refresh() }, [])
   useEffect(() => {
-    if (realtimeRevision > 0 && realtimeStatus === 'open' && (realtimeResources.includes('agent_updates') || realtimeResources.includes('all') || realtimeResources.includes('controller_update'))) void refresh()
+    if (realtimeRevision > 0 && realtimeStatus === 'open' && (realtimeResources.includes('agent-updates') || realtimeResources.includes('agent_updates') || realtimeResources.includes('all') || realtimeResources.includes('controller_update'))) void refresh()
   }, [realtimeRevision, realtimeStatus, realtimeResources])
   const act = async (path: string, label: string) => {
     setBusy(path)
@@ -5802,7 +5783,8 @@ function AuditSettingsPanel({ data, client, load, notify }: any) {
 }
 
 function AuditConsole({ data, client, load, notify }: any) {
-  return <AuditCenter client={client} isAdmin={canManageAdministratorAccounts(data.session?.role || data.current_user?.role)} enabled={settingEnabled(data.settings?.audit_enabled)} settings={<><AuditSettingsPanel data={data} client={client} load={load} notify={notify} /><AuditCollectionSettings client={client} /><AuditPolicySettings client={client} /><AuditRetirement client={client} /></>} renderLogs={(rows, loading) => <AuditLogs data={{ audit_logs: rows }} loading={loading} embedded />} />
+  const renderLogs = useCallback((rows: unknown[], loading: boolean) => <AuditLogs data={data} rowsOverride={rows} loading={loading} embedded />, [data])
+  return <AuditCenter client={client} isAdmin={canManageAdministratorAccounts(data.session?.role || data.current_user?.role)} enabled={settingEnabled(data.settings?.audit_enabled)} settings={<><AuditSettingsPanel data={data} client={client} load={load} notify={notify} /><AuditCollectionSettings client={client} /><AuditPolicySettings client={client} /><AuditRetirement client={client} /></>} renderLogs={renderLogs} />
 }
 
 const auditReviewEvidenceOptions = [
@@ -6107,9 +6089,9 @@ function formatAuditPercent(value: number) {
   return Number.isFinite(value) ? `${Math.round(value * 100)}%` : '未知'
 }
 
-function AuditLogs({ data, loading, embedded = false }: any) {
+function AuditLogs({ data, rowsOverride, loading, embedded = false }: any) {
   const dialogs = useDialogs()
-  const rows: AuditLog[] = data.audit_logs || []
+  const rows: AuditLog[] = rowsOverride ?? data.audit_logs ?? []
   const groups = useMemo(
     () => groupConsecutiveAuditLogs(rows.map((log: AuditLogRow) => describeAuditLog(log, data))),
     [rows, data],
@@ -6191,8 +6173,9 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
   const [isolation, setIsolation] = useState<IsolationData>()
   const [isolationError, setIsolationError] = useState(false)
   const [isolationRefresh, setIsolationRefresh] = useState(0)
+  const hasSummary = Boolean(data.summary)
   useEffect(() => {
-    if (!data.summary) return
+    if (!hasSummary) return
     const controller = new AbortController()
     client.request('/page-data?page=offline-isolation', { signal: controller.signal })
       .then((result: any) => {
@@ -6203,7 +6186,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
       })
       .catch(() => { if (!controller.signal.aborted) setIsolationError(true) })
     return () => controller.abort()
-  }, [client, data.summary, isolationRefresh])
+  }, [client, hasSummary, isolationRefresh])
   const configHealth = configHealthSummaryOf(data)
   const summary = data.summary || {}
   const servers = data.servers || []
@@ -6223,13 +6206,16 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
   const [traffic, setTraffic] = useState<DashboardTrafficData>()
   const [trafficError, setTrafficError] = useState(false)
   const [trafficRetry, setTrafficRetry] = useState(0)
-  const hasSummary = Boolean(data.summary)
   const hasInlineTraffic = Boolean(data.traffic)
   useEffect(() => {
     if (!hasSummary || hasInlineTraffic) return
     const controller = new AbortController()
     let next: number | undefined
     async function refresh() {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!controller.signal.aborted) next = window.setTimeout(refresh, 15_000)
+        return
+      }
       try {
         const result = await client.request('/page-data?page=dashboard-traffic', { signal: controller.signal })
         if (!controller.signal.aborted) {
@@ -6498,7 +6484,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   const [draggedServerID, setDraggedServerID] = useState<number | null>(null)
   const [dragOverServerID, setDragOverServerID] = useState<number | null>(null)
   const [servers, setServers] = useState<Server[]>(data.servers || [])
-  const [serverMetrics, setServerMetrics] = useState<ServerMetricSample[]>(data.server_metrics || [])
   const serverRequestInFlightRef = useRef(false)
   const serversMountedRef = useRef(false)
   const pendingDeleteServerIDsRef = useRef(new Set<number>())
@@ -6560,38 +6545,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     }
     setServers(next)
   }, [data.servers])
-  useEffect(() => {
-    const incoming = (data.server_metrics || []) as ServerMetricSample[]
-    setServerMetrics(current => {
-      if (current === incoming) return current
-      if (!current.length) return incoming
-      if (!incoming.length) return current
-      // Merge incoming DB samples with current live samples to avoid flicker when DB is sparser (rate-limited).
-      // Keep live points that are not yet persisted and dedupe by sampled_at.
-      const key = (sample: ServerMetricSample) => `${Number(sample.server_id)}:${String(sample.sampled_at)}`
-      const mergedMap = new Map<string, ServerMetricSample>()
-      for (const sample of incoming) mergedMap.set(key(sample), sample)
-      for (const sample of current) {
-        const k = key(sample)
-        if (!mergedMap.has(k)) mergedMap.set(k, sample)
-      }
-      const grouped = new Map<number, ServerMetricSample[]>()
-      for (const sample of mergedMap.values()) {
-        const id = Number(sample.server_id)
-        const list = grouped.get(id)
-        if (list) list.push(sample)
-        else grouped.set(id, [sample])
-      }
-      const result: ServerMetricSample[] = []
-      for (const list of grouped.values()) {
-        list.sort((a, b) => new Date(String(a.sampled_at)).getTime() - new Date(String(b.sampled_at)).getTime())
-        const trimmed = list.length > 60 ? list.slice(-60) : list
-        result.push(...trimmed)
-      }
-      result.sort((a, b) => Number(a.server_id) - Number(b.server_id) || new Date(String(a.sampled_at)).getTime() - new Date(String(b.sampled_at)).getTime())
-      return result
-    })
-  }, [data.server_metrics])
   // sync URL when workspace panels open/close
   const hadOpenPanelRef = useRef(false)
   useEffect(()=>{ if(aboutServer) { hadOpenPanelRef.current = true; syncURLPanel(aboutServer.id,'about',null) } }, [aboutServer?.id])
@@ -6614,14 +6567,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     serversMountedRef.current = true
     return () => { serversMountedRef.current = false }
   }, [])
-  // Fetch the terminal chunk while the page is idle so opening it plays its
-  // entrance animation instead of a loading dialog.
-  useEffect(() => {
-    if (!hasManagementAccess(data.session?.role)) return
-    const idle = (window as any).requestIdleCallback as ((callback: () => void) => number) | undefined
-    const handle = idle ? idle(() => void loadTerminalWorkspace()) : window.setTimeout(() => void loadTerminalWorkspace(), 1500)
-    return () => { if (idle) (window as any).cancelIdleCallback?.(handle); else window.clearTimeout(handle) }
-  }, [data.session?.role])
 
   const refreshServers = React.useCallback(async () => {
     if (serverRequestInFlightRef.current) return
@@ -6638,7 +6583,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         if (!nextServers.some(item => item.id === server.id)) nextServers.unshift(server)
       }
       setServers(nextServers)
-      setServerMetrics(current => appendLiveServerMetrics(current, nextServers))
     } catch (error) {
       console.warn('Server refresh failed:', error)
     } finally {
@@ -6680,16 +6624,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   // issue a duplicate full page-data request.
   const revalidateServers = () => undefined
 
-  const metricsByServer = useMemo(() => {
-    const grouped = new Map<number, ServerMetricSample[]>()
-    for (const sample of serverMetrics) {
-      const id = Number(sample.server_id)
-      const samples = grouped.get(id)
-      if (samples) samples.push(sample)
-      else grouped.set(id, [sample])
-    }
-    return grouped
-  }, [serverMetrics])
+  const serverByID = useMemo(() => new Map(servers.map(item => [item.id, item])), [servers])
+  const liveServer = (snapshot: Server | null) => (snapshot ? serverByID.get(snapshot.id) || snapshot : null)
   const serverRegions = useMemo(() => {
     return orderServerRegions(servers, regionLabel).map(({ code, count }) => ({
       code,
@@ -7058,7 +6994,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     }
   }
   const clearServerWorkspaces = () => { setAboutServer(null); setBasicServer(null); setNetworkServer(null); setSystemServer(null); setTasksServer(null) }
-  const handleServerAction = async (type: string, s: Server) => {
+  const handleServerActionImpl = async (type: string, s: Server) => {
     if (type === 'about' || type === 'details') { clearServerWorkspaces(); setAboutServer(s) }
     else if (type === 'full-about') {
       clearServerWorkspaces()
@@ -7104,6 +7040,11 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       setDeleteServerDraft(s)
     }
   }
+  const handleServerActionRef = useRef(handleServerActionImpl)
+  handleServerActionRef.current = handleServerActionImpl
+  const handleServerAction = useCallback((type: string, s: Server) => {
+    void handleServerActionRef.current(type, s)
+  }, [])
   const role: Role = data.session?.role || 'viewer'
   const enrolledCount = servers.filter(s => String(s.agent_id || '').trim()).length
   const expectedBuildForBadge = String(data.version?.agent_expected_build || '').trim()
@@ -7205,7 +7146,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   return <section className="panel server-management-panel">
     <div className="panel-body fleet-page">
     {servers.length > 0 && <FleetSummary stats={stats} statusFilter={serverStatusFilter} onStatusFilter={setServerStatusFilter} />}
-    {!String(data.settings?.controller_url || '').trim() && <div className="fleet-notice" role="status">
+    {Boolean(data.settings) && !String(data.settings?.controller_url || '').trim() && <div className="fleet-notice" role="status">
       <AlertTriangle size={18} aria-hidden="true" />
       <div className="fleet-notice-copy"><strong>尚未配置主控公开地址</strong><span>Agent 安装和更新需要可访问的 HTTPS 地址，请先在系统设置的基础设置中填写。</span></div>
       {manage ? <button type="button" className="ghost" onClick={() => goTab('settings')}>前往设置</button> : <span className="muted">请联系管理员配置</span>}
@@ -7231,6 +7172,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
             type="button"
             className="ghost fleet-tool-button"
             disabled={connectableCount === 0}
+            onMouseEnter={() => void loadTerminalWorkspace()}
+            onFocus={() => void loadTerminalWorkspace()}
             onClick={() => setTerminalWorkspace({ serverId: null })}
             aria-label="打开远程终端"
             title={connectableCount ? `打开远程终端，可连接 ${connectableCount} 台在线服务器并批量执行命令` : '没有在线的已接入服务器'}
@@ -7269,7 +7212,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       ? <div className="fleet-empty"><Search size={20} aria-hidden="true" /><strong>没有符合条件的服务器</strong><button type="button" className="ghost" onClick={clearServerFilters}>清除筛选</button></div>
       : <div className="fleet-workbench">
           <ServerListPage
-            key={serverFilterKey}
             items={visibleServers}
             renderItem={renderServerItem}
             page={currentServerPage}
@@ -7282,12 +7224,12 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     <AnimatePresence>{editServer && <ServerEditDialog server={editServer} initialTab={editServerInitialTab} client={client} notify={notify} role={role} onCancel={() => { setEditServer(null); setEditServerInitialTab(undefined) }} onSubmit={updateServer} servers={data.servers || []} credentials={data.dns_credentials || []} inbounds={data.inbounds || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
     <AnimatePresence>{batchMeshOpen && <BatchMeshActivateDialog servers={servers} client={client} notify={notify} canManage={role === 'admin'} onClose={() => setBatchMeshOpen(false)} onDone={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{extendServer && <ServerExtendExpiryDialog server={extendServer} onCancel={() => setExtendServer(null)} onSubmit={extendServerExpiry} />}</AnimatePresence>
-    <AnimatePresence>{detailServer && <ServerDetailDialog server={detailServer} role={role} onResetTraffic={() => void resetServerTraffic(detailServer)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
-    <AnimatePresence>{aboutServer && <ServerAboutDialog server={aboutServer} onClose={() => setAboutServer(null)} />}</AnimatePresence>
+    <AnimatePresence>{detailServer && <ServerDetailDialog server={liveServer(detailServer)!} role={role} onResetTraffic={() => void resetServerTraffic(liveServer(detailServer)!)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
+    <AnimatePresence>{aboutServer && <ServerAboutDialog server={liveServer(aboutServer)!} onClose={() => setAboutServer(null)} />}</AnimatePresence>
     <AnimatePresence>{basicServer && <ServerBasicSettingsDialog server={basicServer} onCancel={() => setBasicServer(null)} onSubmit={async (patch) => { if (await updateServer(patch)) setBasicServer(null) }} />}</AnimatePresence>
-    <AnimatePresence>{networkServer && <ServerNetworkDialog server={networkServer.server} initialTab={networkServer.tab} data={data} client={client} notify={notify} role={role} onClose={() => setNetworkServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
-    <AnimatePresence>{systemServer && <ServerSystemDialog server={systemServer.server} initialTab={systemServer.tab} data={data} client={client} notify={notify} controllerURL={effectiveControllerURL(data)} role={role} onClose={() => setSystemServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
-    <AnimatePresence>{tasksServer && <ServerTasksDialog server={tasksServer} client={client} onClose={() => setTasksServer(null)} />}</AnimatePresence>
+    <AnimatePresence>{networkServer && <ServerNetworkDialog server={liveServer(networkServer.server)!} initialTab={networkServer.tab} data={data} client={client} notify={notify} role={role} onClose={() => setNetworkServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
+    <AnimatePresence>{systemServer && <ServerSystemDialog server={liveServer(systemServer.server)!} initialTab={systemServer.tab} data={data} client={client} notify={notify} controllerURL={effectiveControllerURL(data)} role={role} onClose={() => setSystemServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
+    <AnimatePresence>{tasksServer && <ServerTasksDialog server={liveServer(tasksServer)!} client={client} onClose={() => setTasksServer(null)} />}</AnimatePresence>
     <AnimatePresence>{terminalWorkspace ? <TerminalWorkspace
       servers={servers}
       initialServerId={terminalWorkspace.serverId}
@@ -7297,16 +7239,17 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       onClose={() => setTerminalWorkspace(null)}
     /> : null}</AnimatePresence>
     <AnimatePresence>{timeDetailServer && <ServerTimeDetailDialog
-      server={timeDetailServer}
+      server={liveServer(timeDetailServer)!}
       role={role}
       onEnableAuto={() => {
+        const target = liveServer(timeDetailServer)!
         setTimeDetailServer(null)
-        void enableAutomaticTimeCorrection(timeDetailServer)
+        void enableAutomaticTimeCorrection(target)
       }}
       onClose={() => setTimeDetailServer(null)}
     />}</AnimatePresence>
-    {monitoringServer && <ServerMonitoringTargetDialog key={monitoringServer.id} server={monitoringServer} client={client} onClose={() => setMonitoringServer(null)} onSaved={updated => { setServers(current => current.map(server => server.id === updated.id ? updated : server)); notify?.('默认监控目标已保存', 'success') }} />}
-    <AnimatePresence>{connectivityServer && <ServerConnectivityDialog server={connectivityServer.server} client={client} onClose={() => setConnectivityServer(null)} onUpdated={() => { void refreshServers() }} />}</AnimatePresence>
+    {monitoringServer && <ServerMonitoringTargetDialog key={monitoringServer.id} server={liveServer(monitoringServer)!} client={client} onClose={() => setMonitoringServer(null)} onSaved={updated => { setServers(current => current.map(server => server.id === updated.id ? updated : server)); notify?.('默认监控目标已保存', 'success') }} />}
+    <AnimatePresence>{connectivityServer && <ServerConnectivityDialog server={liveServer(connectivityServer.server)!} client={client} onClose={() => setConnectivityServer(null)} onUpdated={() => { void refreshServers() }} />}</AnimatePresence>
     <AnimatePresence>{agentConfigServer && <AgentConfigDialog server={agentConfigServer} controllerURL={effectiveControllerURL(data)} onCancel={() => setAgentConfigServer(null)} onSubmit={cfg => syncAgentConfig(agentConfigServer, cfg)} />}</AnimatePresence>
     <AnimatePresence>{installTarget && <AgentInstallDialog server={installTarget.server} installCommand={installTarget.command} updateCommand={installTarget.updateCommand} uninstallCommand={installTarget.uninstallCommand} windowsInstallCommand={installTarget.windowsCommand} loading={Boolean(installTarget.loading)} error={installTarget.error} onRetry={() => void enroll(installTarget.server)} controllerURL={effectiveControllerURL(data)} onUpdate={updateAgent} onClose={() => { enrollRequestRef.current++; setInstallTarget(null) }} />}</AnimatePresence>
     <AnimatePresence>{deleteServerDraft && <DeleteServerDialog server={deleteServerDraft} client={client} busy={deleteServerBusy} error={deleteServerError} onCancel={() => { if (!deleteServerBusy) setDeleteServerDraft(null) }} onSubmit={uninstall => void deleteServer(deleteServerDraft, uninstall)} />}</AnimatePresence>
@@ -7318,70 +7261,14 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
 function mergeServerTelemetryData(current: any, snapshots: ServerTelemetrySnapshot[]) {
   if (!Array.isArray(current?.servers) || !snapshots.length) return current
   const updates = new Map(snapshots.map(snapshot => [Number(snapshot.id), snapshot]))
+  let changed = false
   const servers = (current.servers as Server[]).map(server => {
     const snapshot = updates.get(Number(server.id))
-    return snapshot ? { ...server, ...snapshot } : server
+    if (!snapshot) return server
+    changed = true
+    return { ...server, ...snapshot }
   })
-  return {
-    ...current,
-    servers,
-    server_metrics: appendLiveServerMetrics(current.server_metrics || [], servers),
-  }
-}
-
-function appendLiveServerMetrics(current: ServerMetricSample[], servers: Server[]) {
-  const grouped = new Map<number, ServerMetricSample[]>()
-  current.forEach(sample => grouped.set(Number(sample.server_id), [...(grouped.get(Number(sample.server_id)) || []), sample]))
-  servers.forEach(server => {
-    const sampledAt = String(server.telemetry_updated_at || '')
-    if (!sampledAt) return
-    const list = grouped.get(Number(server.id)) || []
-    if (list.some(sample => String(sample.sampled_at) === sampledAt)) return
-    list.push({
-      id: -Date.parse(sampledAt),
-      server_id: server.id,
-      cpu_usage_percent: server.cpu_usage_percent || 0,
-      memory_used_bytes: server.memory_used_bytes || 0,
-      memory_total_bytes: server.memory_total_bytes || 0,
-      resource_recorded: Boolean(server.resource_history_enabled),
-      network_upload_bps: server.network_upload_bps || 0,
-      network_download_bps: server.network_download_bps || 0,
-      traffic_upload_bytes: server.traffic_upload_bytes || 0,
-      traffic_download_bytes: server.traffic_download_bytes || 0,
-      connectivity_available: server.latency_probe_enabled && server.connectivity_status !== 'pending' ? server.connectivity_status === 'available' : undefined,
-      connectivity_latency_ms: server.connectivity_latency_ms || 0,
-      sampled_at: sampledAt,
-    })
-    grouped.set(Number(server.id), list.slice(-60))
-  })
-  return Array.from(grouped.values()).flat()
-}
-
-function mergePersistedServerMetrics(oldMetrics: ServerMetricSample[], freshMetrics: ServerMetricSample[]): ServerMetricSample[] {
-  if (!oldMetrics.length) return freshMetrics
-  if (!freshMetrics.length) return oldMetrics
-  const key = (sample: ServerMetricSample) => `${Number(sample.server_id)}:${String(sample.sampled_at)}`
-  const mergedMap = new Map<string, ServerMetricSample>()
-  for (const sample of freshMetrics) mergedMap.set(key(sample), sample)
-  for (const sample of oldMetrics) {
-    const k = key(sample)
-    if (!mergedMap.has(k)) mergedMap.set(k, sample)
-  }
-  const grouped = new Map<number, ServerMetricSample[]>()
-  for (const sample of mergedMap.values()) {
-    const id = Number(sample.server_id)
-    const list = grouped.get(id)
-    if (list) list.push(sample)
-    else grouped.set(id, [sample])
-  }
-  const result: ServerMetricSample[] = []
-  for (const list of grouped.values()) {
-    list.sort((a, b) => new Date(String(a.sampled_at)).getTime() - new Date(String(b.sampled_at)).getTime())
-    const trimmed = list.length > 60 ? list.slice(-60) : list
-    result.push(...trimmed)
-  }
-  result.sort((a, b) => Number(a.server_id) - Number(b.server_id) || new Date(String(a.sampled_at)).getTime() - new Date(String(b.sampled_at)).getTime())
-  return result
+  return changed ? { ...current, servers } : current
 }
 
 function effectiveControllerURL(data: any) {
@@ -8630,8 +8517,6 @@ function ServerMonitorMetricCard({
   const secondaryColor = toneColors[tone]?.secondary || '#10b981'
 
   const hasChart = points.length > 1 && primary.length === points.length
-  const max = Math.max(1, scaleMax || 0, ...primary, ...secondary)
-
   const W = 400
   const H = 125
   const padL = 6
@@ -8641,17 +8526,35 @@ function ServerMonitorMetricCard({
   const plotW = W - padL - padR
   const plotH = padB - padT
 
+  const {
+    max,
+    primaryLinePath,
+    primaryAreaPath,
+    hasSecondary,
+    secondaryLinePath,
+    secondaryAreaPath,
+  } = useMemo(() => {
+    const computedMax = Math.max(1, scaleMax || 0, ...primary, ...secondary)
+    const xOf = (idx: number) => padL + (idx / Math.max(1, points.length - 1)) * plotW
+    const yOf = (val: number) => padB - (Math.max(0, Math.min(computedMax, val)) / computedMax) * plotH
+    const pPts = primary.map((val, idx) => ({ x: xOf(idx), y: yOf(val) }))
+    const pLine = buildSmoothPath(pPts)
+    const pArea = buildSmoothArea(pPts, padB)
+    const secOk = secondary.length === primary.length
+    const sPts = secOk ? secondary.map((val, idx) => ({ x: xOf(idx), y: yOf(val) })) : []
+    const sLine = secOk ? buildSmoothPath(sPts) : ''
+    const sArea = secOk ? buildSmoothArea(sPts, padB) : ''
+    return {
+      max: computedMax,
+      primaryLinePath: pLine,
+      primaryAreaPath: pArea,
+      hasSecondary: secOk,
+      secondaryLinePath: sLine,
+      secondaryAreaPath: sArea,
+    }
+  }, [points.length, primary, secondary, scaleMax])
   const getX = (idx: number) => padL + (idx / Math.max(1, points.length - 1)) * plotW
   const getY = (val: number) => padB - (Math.max(0, Math.min(max, val)) / max) * plotH
-
-  const primaryPoints = primary.map((val, idx) => ({ x: getX(idx), y: getY(val) }))
-  const primaryLinePath = buildSmoothPath(primaryPoints)
-  const primaryAreaPath = buildSmoothArea(primaryPoints, padB)
-
-  const hasSecondary = secondary.length === primary.length
-  const secondaryPoints = hasSecondary ? secondary.map((val, idx) => ({ x: getX(idx), y: getY(val) })) : []
-  const secondaryLinePath = hasSecondary ? buildSmoothPath(secondaryPoints) : ''
-  const secondaryAreaPath = hasSecondary ? buildSmoothArea(secondaryPoints, padB) : ''
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!svgRef.current || !points.length) return
@@ -8715,8 +8618,9 @@ function ServerMonitorMetricCard({
     }
   }
 
-  const gradIdPrimary = `grad-${tone}-pri`
-  const gradIdSecondary = `grad-${tone}-sec`
+  const gradUid = useId().replace(/:/g, '')
+  const gradIdPrimary = `grad-${tone}-pri-${gradUid}`
+  const gradIdSecondary = `grad-${tone}-sec-${gradUid}`
 
   return (
     <section className={`server-monitor-metric-card ${tone}`}>
@@ -9698,7 +9602,22 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
 	  .map(([nodeID, position]) => `${nodeID}:${position.x}`)
 	  .sort()
 	  .join('|'), [positions])
-	const builtFlowContent = useMemo(() => editableProxyFlow(data, positionsRef.current, selected?.id || 0, canvasImportedIDs, canvasServerInstances, canvasDirectExitInstances, canvasWARPInstances, canvasRoutingInstances, canvasDetachedChains, canvasVPNGateInstances), [data.servers, data.inbounds, data.external_outbounds, data.warp_profiles, data.vpngate_pools, canvasVPNGateInstances.map(item => `${item.instance_id}:${item.root_server_id}:${item.pool_id}`).join(','), data.proxy_paths, data.proxy_path_steps, data.routing_rules, data.port_forwards, data.tunnels, entryCardOrderKey, selected?.id, canvasImportedIDs.join(','), canvasServerInstances.map(item => `${item.instance_id}:${item.server_id}`).join(','), canvasDirectExitInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasWARPInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasRoutingInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasDetachedChains])
+	const dataRef = useRef(data)
+	dataRef.current = data
+	// Structural server signature for topology rendering: ignore volatile
+	// telemetry fields (CPU/memory/bps/traffic/monitoring) so 1-2s WebSocket
+	// telemetry ticks never rebuild or re-route the React Flow canvas.
+	const topologyServersKey = useMemo(() => ((data.servers || []) as Server[]).map(srv => [
+	  srv.id, srv.name || '', srv.status || '', srv.agent_id || '',
+	  srv.public_ipv4 || '', srv.public_ipv6 || '', srv.interface_ipv6 || '',
+	  srv.listen_ip || '', srv.entry_address || '', srv.entry_ip_mode || '',
+	  srv.entry_ddns_domain || '', srv.region_code || '', srv.detected_region_code || '',
+	  srv.region_mode || '', srv.ip_stack || '', srv.udp_inbound_mode || '',
+	  (srv as any).udp_inbound_supported === false ? '0' : '1',
+	  String((srv as any).cf_mesh_status || ''),
+	  String((srv as any).cf_mesh_enabled || ''),
+	].join('\u001f')).join('|'), [data.servers])
+	const builtFlowContent = useMemo(() => editableProxyFlow(dataRef.current, positionsRef.current, selected?.id || 0, canvasImportedIDs, canvasServerInstances, canvasDirectExitInstances, canvasWARPInstances, canvasRoutingInstances, canvasDetachedChains, canvasVPNGateInstances), [topologyServersKey, data.inbounds, data.external_outbounds, data.warp_profiles, data.vpngate_pools, canvasVPNGateInstances.map(item => `${item.instance_id}:${item.root_server_id}:${item.pool_id}`).join(','), data.proxy_paths, data.proxy_path_steps, data.routing_rules, data.port_forwards, data.tunnels, entryCardOrderKey, selected?.id, canvasImportedIDs.join(','), canvasServerInstances.map(item => `${item.instance_id}:${item.server_id}`).join(','), canvasDirectExitInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasWARPInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasRoutingInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasDetachedChains])
 	const builtFlow = useMemo(() => ({
 	  nodes: builtFlowContent.nodes.map(node => {
 	    const saved = positions[node.id]
@@ -10025,8 +9944,8 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
   // drag frame. While a card is moving the strokes stay attached through the
   // cheap direct route; the full pass runs again as soon as it is dropped.
   const routedEdges = useMemo(
-    () => applyProxyGraphRouting(nodes, edges, { fast: graphDragging }),
-    [nodeRoutingGeometryKey, edgeRoutingKey, edges, graphDragging],
+    () => applyProxyGraphRouting(nodesRef.current, edgesRef.current, { fast: graphDragging }),
+    [nodeRoutingGeometryKey, edgeRoutingKey, graphDragging],
   )
   const displayEdges = useMemo(() => {
     return routedEdges.map(edge => {
@@ -10044,7 +9963,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
           onContextMenu: data.entity ? (event: React.MouseEvent) => {
             event.preventDefault()
             event.stopPropagation()
-            openGraphContextMenu(event.clientX, event.clientY, data.entity!, pathIDs, 'edge')
+            openGraphContextMenuRef.current(event.clientX, event.clientY, data.entity!, pathIDs, 'edge')
           } : undefined,
         } : data,
       }
@@ -15599,7 +15518,7 @@ type GraphEntryDetails = {
   dns?: string
 }
 
-function ProxyGraphEdge({
+const ProxyGraphEdge = React.memo(function ProxyGraphEdge({
   id,
   style,
   data,
@@ -15656,13 +15575,13 @@ function ProxyGraphEdge({
       </g>
     )}
   </>
-}
+})
 
 const proxyGraphEdgeTypes = { proxyTransport: ProxyGraphEdge }
 
-function ProxyGraphNodeRenderer({ data }: { data: { label?: React.ReactNode } }) {
+const ProxyGraphNodeRenderer = React.memo(function ProxyGraphNodeRenderer({ data }: { data: { label?: React.ReactNode } }) {
   return <div className="proxy-graph-node-wrapper">{data.label || null}</div>
-}
+})
 
 const proxyGraphNodeTypes = { proxyGraphNode: ProxyGraphNodeRenderer }
 
@@ -17854,31 +17773,55 @@ export function UserManagement({ data, client, load, notify }: any) {
   const selectedGroupProtected = Boolean(selectedGroup && selectedGroup.role === 'admin' && !canManageAdministrators)
   const scope: UserScopeKey = typeof selectedScope === 'number' && !selectedGroup ? 'all' : selectedScope
   const showGroupsColumn = scope === 'all'
-  const scopedUsers = users.filter(usr => {
+  const enabledGroupsByUserID = useMemo(() => {
+    const map = new Map<number, Set<number>>()
+    for (const member of members) {
+      if (member.enabled === false) continue
+      let set = map.get(member.user_id)
+      if (!set) {
+        set = new Set<number>()
+        map.set(member.user_id, set)
+      }
+      set.add(member.group_id)
+    }
+    return map
+  }, [members])
+  const scopedUsers = useMemo(() => users.filter(usr => {
     if (scope === 'all') return true
-    const groupIDs = members.filter(member => member.user_id === usr.id && member.enabled !== false).map(member => member.group_id)
-    if (scope === 'ungrouped') return groupIDs.length === 0
-    return groupIDs.includes(scope)
-  })
-  const bindings = new Map<number, any>((data.user_plan_bindings || []).map((item: any) => [item.user_id, item]))
-  const plans = new Map<number, any>((data.subscription_plans || []).map((item: any) => [item.id, item]))
+    const groupSet = enabledGroupsByUserID.get(usr.id)
+    if (scope === 'ungrouped') return !groupSet || groupSet.size === 0
+    return Boolean(groupSet?.has(scope))
+  }), [users, scope, enabledGroupsByUserID])
+  const bindings = useMemo(() => new Map<number, any>((data.user_plan_bindings || []).map((item: any) => [item.user_id, item])), [data.user_plan_bindings])
+  const plans = useMemo(() => new Map<number, any>((data.subscription_plans || []).map((item: any) => [item.id, item])), [data.subscription_plans])
   const now = Date.now()
   const planFor = (user: User) => {
     const binding = bindings.get(user.id)
     return userPlanDisplay(binding, plans.get(binding?.plan_id), now)
   }
-  const summary = {
-    all: scopedUsers.length,
-    attention: scopedUsers.filter(user => userAccountDisplay(user).attention).length,
-    expiring: scopedUsers.filter(user => planFor(user).expiring).length,
-    unassigned: scopedUsers.filter(user => !bindings.has(user.id)).length,
-  }
-  const visibleUsers = scopedUsers.filter(user => {
-    const binding = bindings.get(user.id)
-    const search = [user.username, user.nickname, plans.get(binding?.plan_id)?.name].join(' ').toLocaleLowerCase()
-    if (!search.includes(query.trim().toLocaleLowerCase())) return false
-    return filter === 'all' || (filter === 'attention' && userAccountDisplay(user).attention) || (filter === 'expiring' && planFor(user).expiring) || (filter === 'unassigned' && !binding)
-  })
+  const summary = useMemo(() => {
+    let attention = 0
+    let expiring = 0
+    let unassigned = 0
+    for (const user of scopedUsers) {
+      if (userAccountDisplay(user).attention) attention++
+      const binding = bindings.get(user.id)
+      if (!binding) unassigned++
+      if (userPlanDisplay(binding, plans.get(binding?.plan_id), now).expiring) expiring++
+    }
+    return { all: scopedUsers.length, attention, expiring, unassigned }
+  }, [scopedUsers, bindings, plans])
+  const visibleUsers = useMemo(() => {
+    const normalizedQuery = query.trim().toLocaleLowerCase()
+    return scopedUsers.filter(user => {
+      const binding = bindings.get(user.id)
+      if (normalizedQuery) {
+        const search = [user.username, user.nickname, plans.get(binding?.plan_id)?.name].join(' ').toLocaleLowerCase()
+        if (!search.includes(normalizedQuery)) return false
+      }
+      return filter === 'all' || (filter === 'attention' && userAccountDisplay(user).attention) || (filter === 'expiring' && userPlanDisplay(binding, plans.get(binding?.plan_id), now).expiring) || (filter === 'unassigned' && !binding)
+    })
+  }, [scopedUsers, bindings, plans, query, filter])
   const scopeTitle = selectedGroup ? selectedGroup.name : scope === 'ungrouped' ? '未分组' : '全部用户'
   const scopeDescription = selectedGroup
     ? (selectedGroup.description || `${sessionRoleLabel(selectedGroup.role)}权限，由组内成员共用。`)

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useCoalescedReadRequest } from './request-coalesce'
 import { applyAuditChange, prepareAuditChange, type AuditClient } from './audit-changes'
+import { makeUUID } from './shared/browser-utils'
 
 type Assistance = { review_id?: string; status: string; error_code?: string; result?: { behavior_profile?: { usual_pattern?: string[]; current_pattern?: string[]; key_changes?: string[] }; findings?: Array<{ title?: string; observation?: string; interpretation?: string; verification_steps?: string[] }>; counter_evidence?: unknown[]; data_gaps?: unknown[] } | null }
 export function AuditAssistance({ client, event, saved, onRefresh }: { client: AuditClient; event: { id: number; user_id: number; revision: number }; saved?: Assistance | null; onRefresh: () => void }) {
@@ -13,7 +14,7 @@ export function AuditAssistance({ client, event, saved, onRefresh }: { client: A
   useCoalescedReadRequest('audit-assistance-providers', signal => client.requestV2!('/ai/providers', { signal }), { onSuccess: (items: any[]) => setProviders(items.filter(p => p.enabled && p.endpoints?.some((e: any) => e.enabled && e.capability?.audit_ready))), onError: () => setError('辅助分析服务不可用；不影响规则判定与人工处理。') }, { enabled: open && Boolean(client.requestV2) })
   const prepare = async () => {
     setBusy(true); setError('')
-    try { const result = await prepareAuditChange(client, 'audit.events.analyze', { user_id: event.user_id, event_id: event.id, expected_revision: event.revision, provider_id: provider }, '请求当前事件证据的辅助分析，不执行限制', crypto.randomUUID()); setPrepared(result.id) }
+    try { const result = await prepareAuditChange(client, 'audit.events.analyze', { user_id: event.user_id, event_id: event.id, expected_revision: event.revision, provider_id: provider }, '请求当前事件证据的辅助分析，不执行限制', makeUUID()); setPrepared(result.id) }
     catch (e) { setError(e instanceof Error ? e.message : '分析请求校验失败') } finally { setBusy(false) }
   }
   const apply = async () => {

@@ -234,8 +234,9 @@ func (s *Server) mcpServerForRequest(req *http.Request) *mcp.Server {
 // session-creation principal.
 func (s *Server) mcpFilterMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if principal, err := s.mcpPrincipalFromRequest(ctx, req); err == nil {
-			ctx = context.WithValue(ctx, apiPrincipalContextKey{}, principal)
+		resolvedPrincipal, resolvedErr := s.mcpPrincipalFromRequest(ctx, req)
+		if resolvedErr == nil {
+			ctx = context.WithValue(ctx, apiPrincipalContextKey{}, resolvedPrincipal)
 			if gp, err := s.mcpGrantPrincipalFromRequest(ctx, req); err == nil {
 				ctx = context.WithValue(ctx, mcpGrantPrincipalContextKey{}, gp)
 			}
@@ -244,9 +245,18 @@ func (s *Server) mcpFilterMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil || res == nil {
 			return res, err
 		}
-		principal, pErr := s.mcpPrincipalFromRequest(ctx, req)
-		if pErr != nil {
+		switch method {
+		case "tools/list", "resources/list", "resources/templates/list", "prompts/list":
+		default:
 			return res, nil
+		}
+		principal := resolvedPrincipal
+		if resolvedErr != nil {
+			var pErr error
+			principal, pErr = s.mcpPrincipalFromRequest(ctx, req)
+			if pErr != nil {
+				return res, nil
+			}
 		}
 		switch method {
 		case "tools/list":

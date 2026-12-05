@@ -704,6 +704,7 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 	}
 	if insertedAny {
 		s.invalidateLateLatency(serverID, checkedAt)
+		s.invalidateMonitoringDisplay(serverID)
 	}
 	return nil
 }
@@ -730,6 +731,7 @@ func (s *Store) DeleteLatencyProbeResults(ctx context.Context, serverID int64) e
 		return err
 	}
 	s.invalidateLatencyHistory(serverID)
+	s.invalidateMonitoringDisplay(serverID)
 	return nil
 }
 

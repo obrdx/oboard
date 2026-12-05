@@ -32,6 +32,8 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
   const uploadRef = useRef<HTMLInputElement>(null)
   const uploadDropRef = useRef<HTMLButtonElement>(null)
   const uploadPasswordRef = useRef<HTMLInputElement>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const refresh = async (quiet = false) => {
     try {
       const result = await api.list()
@@ -79,12 +81,13 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
   useEffect(() => { void refresh() }, [])
   const backupPending = snapshot.backups?.some(item => item.local_status === 'pending') || Boolean(snapshot.progress?.id)
   useEffect(() => {
-    if (!backupPending) return
+    if (!backupPending || working === 'create') return
     const timer = window.setInterval(() => {
-      void api.list().then(result => setSnapshot(result)).catch(() => {})
+      if (typeof document !== 'undefined' && document.hidden) return
+      void api.list().then(result => { if (mountedRef.current) setSnapshot(result) }).catch(() => {})
     }, 2000)
     return () => window.clearInterval(timer)
-  }, [backupPending])
+  }, [backupPending, working])
   const saveSettings = async () => {
     if (working) return
     if (draft.destination?.enabled && !draft.destination.provider) {
@@ -204,7 +207,10 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
       notify?.('备份已开始，正在后台创建', 'info')
       for (let attempt = 0; attempt < 150; attempt++) {
         await new Promise(resolve => window.setTimeout(resolve, 2000))
+        if (!mountedRef.current) return
+        if (typeof document !== 'undefined' && document.hidden) continue
         const next = await api.list()
+        if (!mountedRef.current) return
         setSnapshot(next)
         setDraft(next.settings || emptySettings)
         const item = next.backups?.find((entry: ControllerBackup) => entry.id === result.backup?.id)

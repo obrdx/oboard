@@ -1,5 +1,6 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { makeUUID } from "../../shared/browser-utils"
 import { createPortal } from "react-dom"
 import { Activity, ListTree, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { useRegisterPageRefresh } from "../../page-refresh-context"
@@ -71,7 +72,7 @@ export function ProbeMonitors({ client, servers, kind, canManage, toolbarSlot, n
     busyRef.current = true; setBusy(true); setError("")
     try {
       const input = action === "save" ? { id: task.id, server_id: task.server_id, revision: task.revision, name: task.name.trim(), kind: task.kind, target: task.target.trim(), mode: task.mode, port: task.port, interval_seconds: task.interval_seconds, enabled: task.enabled } : { id: task.id, server_id: task.server_id, revision: task.revision }
-      await request("/probe-monitors", { method: "POST", body: JSON.stringify({ action, request_id: crypto.randomUUID(), input }) })
+      await request("/probe-monitors", { method: "POST", body: JSON.stringify({ action, request_id: makeUUID(), input }) })
       setEditing(null); setDeleting(null)
       notify?.(action === "run" ? `已安排「${task.name}」在下一轮检测${kind === "ip_quality" ? "，缓存期内的 IP 数据会复用" : ""}。` : action === "delete" ? "任务已删除。" : "任务已保存。", "success")
       await refresh()

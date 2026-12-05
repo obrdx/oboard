@@ -9,6 +9,7 @@ import { SubscriptionOutputsPanel } from '../components/node-workspace/Subscript
 import { errorText, loadSavedNodeLink, type Client, type LibraryNode, type Notify, type Workspace } from '../components/node-workspace/types'
 import { hasManagementAccess } from '../permissions'
 import { useRegisterPageRefresh } from '../page-refresh-context'
+import { copyText } from '../shared/browser-utils'
 import { readTabViewNumber, readTabViewOption, writeTabViewNumber, writeTabViewOption } from '../browser-storage'
 
 type AdminView = 'catalog' | 'distribution' | 'user'
@@ -34,7 +35,7 @@ export function NodeWorkspacePage({ data, client, load, notify, legacySubscripti
     setAdminViewState(next)
     writeTabViewOption('nodes.admin-view', next)
   }
-  const users = (data.users || []).filter((user: any) => user.status === 'active')
+  const users = React.useMemo(() => (data.users || []).filter((user: any) => user.status === 'active'), [data.users])
   const [userID, setUserIDState] = React.useState<number>(() => {
     const saved = readTabViewNumber('nodes.user-id')
     if (saved > 0 && (!users.length || users.some((user: any) => user.id === saved))) return saved
@@ -188,7 +189,7 @@ function PersonalWorkspace({ data, client, notify, role, subjectID, subscription
             <NodeLibraryPanel nodes={nodes} groups={groups} busy={busy} onCopy={async node => {
               try {
                 const result = await client.request<{ url: string }>(`/node-library/share${subjectQuery}`, { method: 'POST', body: JSON.stringify({ node_id: node.id }) })
-                await navigator.clipboard.writeText(result.url)
+                await copyText(result.url)
                 message('节点链接已复制')
               } catch (requestError) { message(errorText(requestError), 'error') }
             }} onEdit={async (node, patch) => {

@@ -115,18 +115,20 @@ func (s *Server) runDatabaseMaintenance(ctx context.Context, catchUp bool) bool 
 		log.Printf("database maintenance failed: %v max_open=%d open=%d in_use=%d idle=%d wait_count=%d wait_duration=%s duration=%s", err, stats.MaxOpenConnections, stats.OpenConnections, stats.InUse, stats.Idle, stats.WaitCount, stats.WaitDuration, duration)
 		return true
 	}
-	deleted := result.ConnectionAuditsDeleted + result.SubscriptionAuditsDeleted + result.ProbeEpisodesDeleted + result.RateBucketsDeleted + result.ServerMetricSamplesDeleted + result.LatencyProbeResultsDeleted + result.ConnectivityProbesDeleted + result.AgentTasksDeleted
+	deleted := result.ConnectionAuditsDeleted + result.SubscriptionAuditsDeleted + result.ProbeEpisodesDeleted + result.RateBucketsDeleted + result.ServerMetricSamplesDeleted + result.LatencyProbeResultsDeleted + result.ConnectivityProbesDeleted + result.AgentTasksDeleted + result.TrafficReportsDeleted + result.TrafficStatsDeleted + result.TrafficReconciliationDeleted + result.ToolCallAuditsDeleted + result.AgentTaskPayloadsCompacted + result.AccessChangePayloadsCompacted + result.AccessChangesDeleted
 	if deleted == 0 && result.FreePagesReclaimed == 0 && result.WALBusyFrames == 0 && result.WALLogFrames == 0 && result.WALCheckpointedFrames == 0 && !result.NeedsCatchUp {
 		return false
 	}
-	log.Printf("database maintenance completed: connection_audits_deleted=%d subscription_audits_deleted=%d probe_episodes_deleted=%d rate_buckets_deleted=%d server_metrics_deleted=%d latency_results_deleted=%d connectivity_events_deleted=%d agent_tasks_deleted=%d pages_reclaimed=%d wal_busy=%d wal_log=%d wal_checkpointed=%d catch_up=%v max_open=%d open=%d in_use=%d idle=%d wait_count=%d wait_duration=%s duration=%s", result.ConnectionAuditsDeleted, result.SubscriptionAuditsDeleted, result.ProbeEpisodesDeleted, result.RateBucketsDeleted, result.ServerMetricSamplesDeleted, result.LatencyProbeResultsDeleted, result.ConnectivityProbesDeleted, result.AgentTasksDeleted, result.FreePagesReclaimed, result.WALBusyFrames, result.WALLogFrames, result.WALCheckpointedFrames, result.NeedsCatchUp, stats.MaxOpenConnections, stats.OpenConnections, stats.InUse, stats.Idle, stats.WaitCount, stats.WaitDuration, duration)
+	log.Printf("database maintenance completed: connection_audits_deleted=%d subscription_audits_deleted=%d probe_episodes_deleted=%d rate_buckets_deleted=%d server_metrics_deleted=%d latency_results_deleted=%d connectivity_events_deleted=%d agent_tasks_deleted=%d traffic_reports_deleted=%d traffic_stats_deleted=%d traffic_reconciliation_deleted=%d tool_call_audits_deleted=%d agent_task_payloads_compacted=%d access_change_payloads_compacted=%d access_changes_deleted=%d pages_reclaimed=%d wal_busy=%d wal_log=%d wal_checkpointed=%d catch_up=%v max_open=%d open=%d in_use=%d idle=%d wait_count=%d wait_duration=%s duration=%s", result.ConnectionAuditsDeleted, result.SubscriptionAuditsDeleted, result.ProbeEpisodesDeleted, result.RateBucketsDeleted, result.ServerMetricSamplesDeleted, result.LatencyProbeResultsDeleted, result.ConnectivityProbesDeleted, result.AgentTasksDeleted, result.TrafficReportsDeleted, result.TrafficStatsDeleted, result.TrafficReconciliationDeleted, result.ToolCallAuditsDeleted, result.AgentTaskPayloadsCompacted, result.AccessChangePayloadsCompacted, result.AccessChangesDeleted, result.FreePagesReclaimed, result.WALBusyFrames, result.WALLogFrames, result.WALCheckpointedFrames, result.NeedsCatchUp, stats.MaxOpenConnections, stats.OpenConnections, stats.InUse, stats.Idle, stats.WaitCount, stats.WaitDuration, duration)
 	return result.NeedsCatchUp
 }
+
+const periodicWALCheckpointMinBytes = 2 << 20
 
 func (s *Server) runWALCheckpoint(ctx context.Context) {
 	checkpointCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	result, err := s.store.CheckpointWAL(checkpointCtx)
+	result, err := s.store.CheckpointWALIfNeeded(checkpointCtx, periodicWALCheckpointMinBytes)
 	if err != nil {
 		log.Printf("database WAL checkpoint failed: %v", err)
 		return

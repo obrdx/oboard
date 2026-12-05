@@ -2,6 +2,7 @@ import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useRegisterPageRefresh } from '../../page-refresh-context'
+import { makeUUID } from '../../shared/browser-utils'
 import { ChevronRight, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { RegionFlag, serverRegionCode } from '../ui/RegionFlag'
 import { Dialog } from '../ui/dialog'
@@ -99,7 +100,7 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
     setBusy(true)
     setError('')
     try {
-      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action: 'save', request_id: crypto.randomUUID(), input: inputOf(record) }) })
+      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action: 'save', request_id: makeUUID(), input: inputOf(record) }) })
       setEditing(null)
       setNotice(record.id ? 'DDNS 记录已保存。' : 'DDNS 记录已创建。')
       setCollapsed(current => { const next = new Set(current); next.delete(record.server_id); return next })
@@ -115,7 +116,7 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
     setBusy(true)
     setError('')
     try {
-      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action, request_id: crypto.randomUUID(), input: { id: record.id, server_id: record.server_id, revision: record.revision } }) })
+      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action, request_id: makeUUID(), input: { id: record.id, server_id: record.server_id, revision: record.revision } }) })
       setDeleting(null)
       setNotice(action === 'run' ? `已安排更新「${record.name}」。` : 'DDNS 记录已删除。')
       await refresh()
@@ -256,7 +257,7 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
     setBusy(true)
     setError('')
     try {
-      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action: 'save', request_id: crypto.randomUUID(), input: inputOf(record) }) })
+      await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action: 'save', request_id: makeUUID(), input: inputOf(record) }) })
       const result = await v2(client, '/probe-ddns')
       const next = ((result.records || []) as ProbeDDNSRecord[]).filter(item => item.server_id === serverID && (!onlyEnabled || item.enabled))
       setRecords(next)

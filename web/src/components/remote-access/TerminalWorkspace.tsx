@@ -266,6 +266,15 @@ export function TerminalWorkspace({
     onClose()
   }
 
+  useEffect(() => () => {
+    const handles = Array.from(handlesRef.current.values())
+    handlesRef.current.clear()
+    paneCallbacksRef.current.clear()
+    for (const handle of handles) {
+      void handle.release()
+    }
+  }, [])
+
   useEffect(() => {
     if (bootstrappedRef.current) return
     bootstrappedRef.current = true

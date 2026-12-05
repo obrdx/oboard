@@ -1142,27 +1142,37 @@ func (s *Store) ListPluginAuditEvents(ctx context.Context, instanceID, beforeID 
 func (s *Store) PrunePluginHistory(ctx context.Context, logsBefore, runsBefore time.Time) error {
 	logsCutoff := logsBefore.UTC().Format(time.RFC3339Nano)
 	runsCutoff := runsBefore.UTC().Format(time.RFC3339Nano)
-	var hasLogs, hasRuns, hasAudit int
-	if err := s.db.QueryRowContext(ctx, `select
-		exists(select 1 from plugin_runs where finished_at is not null and finished_at<? limit 1),
-		exists(select 1 from plugin_runs where finished_at is not null and finished_at<? limit 1),
-		exists(select 1 from plugin_audit_events where created_at<? limit 1)`, logsCutoff, runsCutoff, runsCutoff).Scan(&hasLogs, &hasRuns, &hasAudit); err != nil {
+	const (
+		pluginPruneBatchSize  = 500
+		pluginPruneMaxBatches = 20
+	)
+	runBatched := func(query, cutoff string) error {
+		for batch := 0; batch < pluginPruneMaxBatches; batch++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			res, err := s.db.ExecContext(ctx, query, cutoff, pluginPruneBatchSize)
+			if err != nil {
+				return err
+			}
+			rows, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if rows < pluginPruneBatchSize {
+				return nil
+			}
+		}
+		return nil
+	}
+	if err := runBatched(`delete from plugin_run_logs where id in (select l.id from plugin_run_logs l join plugin_runs r on r.id=l.run_id where r.finished_at is not null and r.finished_at<? limit ?)`, logsCutoff); err != nil {
 		return err
 	}
-	if hasLogs == 1 {
-		if _, err := s.db.ExecContext(ctx, `delete from plugin_run_logs where run_id in (select id from plugin_runs where finished_at is not null and finished_at<?)`, logsCutoff); err != nil {
-			return err
-		}
+	if err := runBatched(`delete from plugin_runs where id in (select id from plugin_runs where finished_at is not null and finished_at<? limit ?)`, runsCutoff); err != nil {
+		return err
 	}
-	if hasRuns == 1 {
-		if _, err := s.db.ExecContext(ctx, `delete from plugin_runs where finished_at is not null and finished_at<?`, runsCutoff); err != nil {
-			return err
-		}
-	}
-	if hasAudit == 1 {
-		if _, err := s.db.ExecContext(ctx, `delete from plugin_audit_events where created_at<?`, runsCutoff); err != nil {
-			return err
-		}
+	if err := runBatched(`delete from plugin_audit_events where id in (select id from plugin_audit_events where created_at<? limit ?)`, runsCutoff); err != nil {
+		return err
 	}
 	return nil
 }

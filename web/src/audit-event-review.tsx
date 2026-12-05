@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { applyAuditChange, prepareAuditChange, type AuditClient } from './audit-changes'
+import { makeUUID } from './shared/browser-utils'
 
 type Event = { id: number; user_id: number; revision: number; review_status?: string }
 export function AuditEventReview({ client, event, onSaved }: { client: AuditClient; event: Event; onSaved: () => void }) {
@@ -14,7 +15,7 @@ export function AuditEventReview({ client, event, onSaved }: { client: AuditClie
     setBusy(true); setError('')
     try {
       const input = { event_id: event.id, user_id: event.user_id, expected_revision: event.revision, status, reason, ...(temporary ? { expires_at: new Date(Date.now() + days * 86400000).toISOString() } : {}) }
-      const result = await prepareAuditChange(client, 'audit.events.review', input, reason, crypto.randomUUID())
+      const result = await prepareAuditChange(client, 'audit.events.review', input, reason, makeUUID())
       setPrepared({ id: result.id, reason })
     } catch (e) { setError(e instanceof Error ? e.message : '校验失败') } finally { setBusy(false) }
   }

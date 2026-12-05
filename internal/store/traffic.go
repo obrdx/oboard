@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/model"
 )
+
+const trafficStreamHeartbeatTouchInterval = 3 * time.Minute
 
 const (
 	trafficAcceptAccepted      = "accepted"
@@ -247,6 +250,40 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 	if commit.ServerID <= 0 {
 		return result, errors.New("server id is required")
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	seen := map[string]model.TrafficStreamCheckpoint{}
+	streamsToWrite := commit.Streams
+	if len(commit.Reports) == 0 {
+		if len(commit.Streams) == 0 {
+			return result, nil
+		}
+		for _, obs := range commit.Streams {
+			if strings.TrimSpace(obs.StreamID) == "" || strings.TrimSpace(obs.CounterEpoch) == "" || strings.TrimSpace(obs.PeriodKey) == "" || strings.TrimSpace(obs.Source) == "" || obs.UserID <= 0 {
+				return result, errors.New("traffic stream identity is invalid")
+			}
+		}
+		existingByKey, readErr := s.loadServerTrafficStreamsReadOnly(ctx, commit.ServerID)
+		if readErr == nil {
+			var dirty []model.TrafficStreamObservation
+			nowUTC := started.UTC()
+			for _, obs := range commit.Streams {
+				key := trafficStreamKey(obs.Source, obs.StreamID, obs.CounterEpoch, obs.PeriodKey)
+				existing, found := existingByKey[key]
+				if found && !trafficStreamObservationNeedsWrite(ctx, s, existing, obs, commit.AgentInstanceID, nowUTC) {
+					seen[key] = streamCheckpoint(existing)
+					continue
+				}
+				dirty = append(dirty, obs)
+			}
+			if len(dirty) == 0 {
+				result.StreamCheckpoints = sortedTrafficCheckpoints(seen)
+				return result, nil
+			}
+			streamsToWrite = dirty
+		}
+	}
 	phase := time.Now()
 	conn, err := s.db.Conn(ctx)
 	sample.durations[ledgerConnection] = time.Since(phase)
@@ -286,8 +323,7 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 		}
 	}()
 	ts := now()
-	seen := map[string]model.TrafficStreamCheckpoint{}
-	for _, observation := range commit.Streams {
+	for _, observation := range streamsToWrite {
 		checkpoint, err := upsertTrafficStreamTx(tx, ctx, commit.ServerID, commit.AgentInstanceID, observation, ts)
 		if err != nil {
 			return result, err
@@ -295,12 +331,16 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 		key := trafficStreamKey(observation.Source, observation.StreamID, observation.CounterEpoch, observation.PeriodKey)
 		seen[key] = checkpoint
 		if observation.Status == "state_corrupt" || observation.Status == "counter_regression" || observation.Status == trafficAcceptGap || observation.Status == trafficAcceptOverlap || observation.Status == trafficAcceptEpochConflict {
-			event := model.TrafficReconciliationEvent{
-				ServerID: commit.ServerID, UserID: observation.UserID, Source: observation.Source, StreamID: observation.StreamID,
-				CounterEpoch: observation.CounterEpoch, PeriodKey: observation.PeriodKey, Kind: observation.Status, Detail: observation.Status,
-			}
-			if err := insertTrafficReconciliationEventTx(tx, ctx, event, ts); err != nil {
-				return result, err
+			echoedControllerStatus := checkpoint.Status == observation.Status &&
+				(observation.Status == trafficAcceptGap || observation.Status == trafficAcceptOverlap || observation.Status == trafficAcceptEpochConflict)
+			if !echoedControllerStatus {
+				event := model.TrafficReconciliationEvent{
+					ServerID: commit.ServerID, UserID: observation.UserID, Source: observation.Source, StreamID: observation.StreamID,
+					CounterEpoch: observation.CounterEpoch, PeriodKey: observation.PeriodKey, Kind: observation.Status, Detail: observation.Status,
+				}
+				if err := insertTrafficReconciliationEventTx(tx, ctx, event, ts); err != nil {
+					return result, err
+				}
 			}
 			checkpoint.Status = observation.Status
 			seen[key] = checkpoint
@@ -391,10 +431,84 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 		s.trafficPolicyStructuralRevision.Add(1)
 	}
 	sample.durations[ledgerHold] = time.Since(heldAt)
-	for _, checkpoint := range seen {
-		result.StreamCheckpoints = append(result.StreamCheckpoints, checkpoint)
-	}
+	result.StreamCheckpoints = sortedTrafficCheckpoints(seen)
 	return result, nil
+}
+
+func (s *Store) loadServerTrafficStreamsReadOnly(ctx context.Context, serverID int64) (map[string]model.TrafficCounterStream, error) {
+	rows, err := s.db.QueryContext(ctx, `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from traffic_counter_streams where server_id=?`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]model.TrafficCounterStream, 32)
+	for rows.Next() {
+		var item model.TrafficCounterStream
+		var first, last, updated string
+		if err := rows.Scan(&item.ID, &item.ServerID, &item.UserID, &item.CounterSource, &item.StreamID, &item.CounterEpoch, &item.PeriodKey, &item.InboundID, &item.PathID, &item.AcceptedUploadBytes, &item.AcceptedDownloadBytes, &item.Status, &item.LastError, &item.AgentInstanceID, &first, &last, &updated); err != nil {
+			return nil, err
+		}
+		item.FirstSeenAt = parseTime(first)
+		item.LastSeenAt = parseTime(last)
+		item.UpdatedAt = parseTime(updated)
+		out[trafficStreamKey(item.CounterSource, item.StreamID, item.CounterEpoch, item.PeriodKey)] = item
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) hasTrafficPeriodTransitionReadOnly(ctx context.Context, userID int64, targetPeriodKey string) bool {
+	var source string
+	err := s.db.QueryRowContext(ctx, `select source_period_key from traffic_period_transitions where user_id=? and target_period_key=? limit 1`, userID, targetPeriodKey).Scan(&source)
+	return err == nil && strings.TrimSpace(source) != "" && source != targetPeriodKey
+}
+
+func trafficStreamObservationNeedsWrite(ctx context.Context, s *Store, existing model.TrafficCounterStream, obs model.TrafficStreamObservation, agentInstanceID string, nowUTC time.Time) bool {
+	switch obs.Status {
+	case "state_corrupt", "counter_regression", trafficAcceptGap, trafficAcceptOverlap, trafficAcceptEpochConflict:
+		return true
+	}
+	if existing.UserID != obs.UserID {
+		return true
+	}
+	if obs.InboundID > 0 && existing.InboundID != obs.InboundID {
+		return true
+	}
+	if obs.PathID > 0 && existing.PathID != obs.PathID {
+		return true
+	}
+	if agentInstanceID != "" && existing.AgentInstanceID != agentInstanceID {
+		return true
+	}
+	if existing.LastSeenAt.IsZero() || nowUTC.Sub(existing.LastSeenAt) >= trafficStreamHeartbeatTouchInterval {
+		return true
+	}
+	if existing.AcceptedUploadBytes == 0 && existing.AcceptedDownloadBytes == 0 && s.hasTrafficPeriodTransitionReadOnly(ctx, existing.UserID, existing.PeriodKey) {
+		return true
+	}
+	return false
+}
+
+func sortedTrafficCheckpoints(seen map[string]model.TrafficStreamCheckpoint) []model.TrafficStreamCheckpoint {
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]model.TrafficStreamCheckpoint, 0, len(seen))
+	for _, checkpoint := range seen {
+		out = append(out, checkpoint)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Source != out[j].Source {
+			return out[i].Source < out[j].Source
+		}
+		if out[i].StreamID != out[j].StreamID {
+			return out[i].StreamID < out[j].StreamID
+		}
+		if out[i].CounterEpoch != out[j].CounterEpoch {
+			return out[i].CounterEpoch < out[j].CounterEpoch
+		}
+		return out[i].PeriodKey < out[j].PeriodKey
+	})
+	return out
 }
 
 func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, agentInstanceID string, report model.TrafficReport, period model.TrafficPeriod, ts string) (model.TrafficAcceptedReport, model.TrafficStreamCheckpoint, bool, error) {
@@ -409,11 +523,6 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 		out.Status = trafficAcceptRejected
 		return out, model.TrafficStreamCheckpoint{}, false, nil
 	}
-	var existingID string
-	err := tx.QueryRowContext(ctx, `select report_id from traffic_reports where report_id=?`, report.ReportID).Scan(&existingID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return out, model.TrafficStreamCheckpoint{}, false, err
-	}
 	stream, err := loadOrCreateTrafficStreamTx(tx, ctx, serverID, agentInstanceID, report, ts)
 	if err != nil {
 		return out, model.TrafficStreamCheckpoint{}, false, err
@@ -421,23 +530,28 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 	out.AcceptedUpload = stream.AcceptedUploadBytes
 	out.AcceptedDownload = stream.AcceptedDownloadBytes
 	checkpoint := streamCheckpoint(stream)
-	if existingID != "" {
-		out.Status = trafficAcceptDuplicate
-		return out, checkpoint, false, nil
-	}
-	var coveredID string
-	coverErr := tx.QueryRowContext(ctx, `select report_id from traffic_reports where server_id=? and counter_source=? and stream_id=? and counter_epoch=? and period_key=? and from_upload_bytes=? and to_upload_bytes=? and from_download_bytes=? and to_download_bytes=? and stream_id<>''`, serverID, report.CounterSource, report.StreamID, report.CounterEpoch, report.PeriodKey, report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes).Scan(&coveredID)
-	if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
-		return out, checkpoint, false, coverErr
-	}
-	if coveredID != "" {
-		out.Status = trafficAcceptCovered
-		return out, checkpoint, false, nil
-	}
 	status := validateTrafficCheckpoint(report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes, stream.AcceptedUploadBytes, stream.AcceptedDownloadBytes)
 	out.Status = status
 	if status != trafficAcceptAccepted {
+		var existingID string
+		err := tx.QueryRowContext(ctx, `select report_id from traffic_reports where report_id=?`, report.ReportID).Scan(&existingID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, checkpoint, false, err
+		}
+		if existingID != "" {
+			out.Status = trafficAcceptDuplicate
+			return out, checkpoint, false, nil
+		}
 		if status == trafficAcceptCovered {
+			var coveredID string
+			coverErr := tx.QueryRowContext(ctx, `select report_id from traffic_reports where server_id=? and counter_source=? and stream_id=? and counter_epoch=? and period_key=? and from_upload_bytes=? and to_upload_bytes=? and from_download_bytes=? and to_download_bytes=? and stream_id<>''`, serverID, report.CounterSource, report.StreamID, report.CounterEpoch, report.PeriodKey, report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes).Scan(&coveredID)
+			if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
+				return out, checkpoint, false, coverErr
+			}
+			if coveredID != "" {
+				out.Status = trafficAcceptCovered
+				return out, checkpoint, false, nil
+			}
 			out.AcceptedUpload = stream.AcceptedUploadBytes
 			out.AcceptedDownload = stream.AcceptedDownloadBytes
 		}
@@ -468,6 +582,11 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 
 	if _, err := tx.ExecContext(ctx, `insert into traffic_reports(report_id,server_id,user_id,inbound_id,path_id,period_key,upload_bytes,download_bytes,started_at,ended_at,created_at,protocol_version,counter_source,stream_id,counter_epoch,from_upload_bytes,to_upload_bytes,from_download_bytes,to_download_bytes,accept_status) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, report.ReportID, serverID, report.UserID, report.InboundID, report.PathID, report.PeriodKey, deltaUpload, deltaDownload, report.StartedAt.Format(time.RFC3339Nano), report.EndedAt.Format(time.RFC3339Nano), ts, 1, report.CounterSource, report.StreamID, report.CounterEpoch, report.FromUploadBytes, report.ToUploadBytes, report.FromDownloadBytes, report.ToDownloadBytes, trafficAcceptAccepted); err != nil {
 		if isUniqueConstraint(err) {
+			var existingID string
+			if dupErr := tx.QueryRowContext(ctx, `select report_id from traffic_reports where report_id=?`, report.ReportID).Scan(&existingID); dupErr == nil && existingID != "" {
+				out.Status = trafficAcceptDuplicate
+				return out, checkpoint, false, nil
+			}
 			out.Status = trafficAcceptCovered
 			return out, checkpoint, false, nil
 		}
@@ -536,7 +655,7 @@ func cacheTrafficStream(tx trafficTx, stream model.TrafficCounterStream) {
 func loadOrCreateTrafficStreamTx(tx trafficTx, ctx context.Context, serverID int64, agentInstanceID string, report model.TrafficReport, ts string) (model.TrafficCounterStream, error) {
 	if ledger, ok := tx.(*ledgerTx); ok {
 		key := trafficStreamKey(report.CounterSource, report.StreamID, report.CounterEpoch, report.PeriodKey)
-		if stream, found := ledger.streams[key]; found && (stream.AcceptedUploadBytes != 0 || stream.AcceptedDownloadBytes != 0) && stream.UserID == report.UserID && (report.InboundID == nil || *report.InboundID <= 0 || stream.InboundID == *report.InboundID) && (report.PathID == nil || *report.PathID <= 0 || stream.PathID == *report.PathID) {
+		if stream, found := ledger.streams[key]; found && stream.UserID == report.UserID && (report.InboundID == nil || *report.InboundID <= 0 || stream.InboundID == *report.InboundID) && (report.PathID == nil || *report.PathID <= 0 || stream.PathID == *report.PathID) {
 			return stream, nil
 		}
 	}
@@ -565,11 +684,8 @@ func upsertTrafficStreamTxReturn(tx trafficTx, ctx context.Context, serverID int
 	if status == "" {
 		status = trafficStreamHealthy
 	}
-	if _, err := tx.ExecContext(ctx, `insert into traffic_counter_streams(server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at) values(?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?) on conflict(server_id,counter_source,stream_id,counter_epoch,period_key) do update set user_id=excluded.user_id, inbound_id=case when excluded.inbound_id>0 then excluded.inbound_id else traffic_counter_streams.inbound_id end, path_id=case when excluded.path_id>0 then excluded.path_id else traffic_counter_streams.path_id end, agent_instance_id=case when excluded.agent_instance_id='' then traffic_counter_streams.agent_instance_id else excluded.agent_instance_id end, last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at`, serverID, observation.UserID, observation.Source, observation.StreamID, observation.CounterEpoch, observation.PeriodKey, observation.InboundID, observation.PathID, status, "", agentInstanceID, ts, ts, ts); err != nil {
-		return stream, err
-	}
 	var first, last, updated string
-	if err := tx.QueryRowContext(ctx, `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from traffic_counter_streams where server_id=? and counter_source=? and stream_id=? and counter_epoch=? and period_key=?`, serverID, observation.Source, observation.StreamID, observation.CounterEpoch, observation.PeriodKey).Scan(&stream.ID, &stream.ServerID, &stream.UserID, &stream.CounterSource, &stream.StreamID, &stream.CounterEpoch, &stream.PeriodKey, &stream.InboundID, &stream.PathID, &stream.AcceptedUploadBytes, &stream.AcceptedDownloadBytes, &stream.Status, &stream.LastError, &stream.AgentInstanceID, &first, &last, &updated); err != nil {
+	if err := tx.QueryRowContext(ctx, `insert into traffic_counter_streams(server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at) values(?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?) on conflict(server_id,counter_source,stream_id,counter_epoch,period_key) do update set user_id=excluded.user_id, inbound_id=case when excluded.inbound_id>0 then excluded.inbound_id else traffic_counter_streams.inbound_id end, path_id=case when excluded.path_id>0 then excluded.path_id else traffic_counter_streams.path_id end, agent_instance_id=case when excluded.agent_instance_id='' then traffic_counter_streams.agent_instance_id else excluded.agent_instance_id end, last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at returning id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at`, serverID, observation.UserID, observation.Source, observation.StreamID, observation.CounterEpoch, observation.PeriodKey, observation.InboundID, observation.PathID, status, "", agentInstanceID, ts, ts, ts).Scan(&stream.ID, &stream.ServerID, &stream.UserID, &stream.CounterSource, &stream.StreamID, &stream.CounterEpoch, &stream.PeriodKey, &stream.InboundID, &stream.PathID, &stream.AcceptedUploadBytes, &stream.AcceptedDownloadBytes, &stream.Status, &stream.LastError, &stream.AgentInstanceID, &first, &last, &updated); err != nil {
 		return stream, err
 	}
 	stream.FirstSeenAt = parseTime(first)
