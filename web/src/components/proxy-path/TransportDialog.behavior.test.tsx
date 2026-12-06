@@ -153,7 +153,7 @@ describe('TransportDialog preview', () => {
     const onCreate = vi.fn().mockResolvedValue(undefined)
     act(() => root.render(<TransportDialog key="new" target={{ sourceLabel: 'A', targetLabel: 'C' }} inheritedAddressFamily="prefer_ipv6" chainMethods={[]} onCancel={() => {}} onSubmit={onCreate} />))
     await act(async () => button('确定').click())
-    expect(JSON.parse(onCreate.mock.calls[0][0].config_json).address_family).toBe('prefer_ipv6')
+    expect(JSON.parse(onCreate.mock.calls[0][0].config_json)).toMatchObject({ chain_protocol: 'oproto', address_family: 'prefer_ipv6' })
   })
 
   it('never stores a family when the caller fixes the family', async () => {

@@ -15703,7 +15703,7 @@ function proxyPathTransportPresentation(step: Pick<ProxyPathStep, 'node_type' | 
   }
 	if (step.inbound_id) return { kind: 'singbox' as const, title: '已有入口链式代理' }
 	const config = parseConfig(step.config_json || '{}') || {}
-	const protocol = String(config.chain_protocol || 'shadowsocks')
+	const protocol = String(config.chain_protocol || 'oproto')
 	if (protocol === 'oproto') return { kind: 'singbox' as const, title: '共享 OProto 链式代理' }
 	if (protocol === 'vless') return { kind: 'singbox' as const, title: '共享 VLESS Reality 链式代理' }
 	if (protocol === 'mieru') return { kind: 'singbox' as const, title: '共享 Mieru TCP 链式代理' }

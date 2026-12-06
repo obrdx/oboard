@@ -2948,11 +2948,11 @@ func TestProxyPathTransportCanChangeAndDeleteCascades(t *testing.T) {
 	if step["processing_role"] != false {
 		t.Fatalf("sing-box processing role must be derived, got %#v", step)
 	}
-	if !strings.Contains(step["config_json"].(string), `"chain_method":"2022-blake3-aes-128-gcm"`) {
-		t.Fatalf("sing-box chain method did not default to SS2022-128: %#v", step)
+	if !strings.Contains(step["config_json"].(string), `"chain_protocol":"oproto"`) {
+		t.Fatalf("sing-box chain protocol did not default to OProto: %#v", step)
 	}
 	for _, invalidMethod := range []string{"aes-128-gcm", "2022-blake3-aes-192-gcm"} {
-		request(t, h, http.MethodPatch, "/api/v1/ui/proxy-path-steps/"+itoa(stepID), token, map[string]any{"path_id": pathID, "position": 1, "node_type": "server_inbound", "server_id": serverBID, "transport_mode": "singbox", "config_json": `{"chain_method":"` + invalidMethod + `"}`}, http.StatusBadRequest)
+		request(t, h, http.MethodPatch, "/api/v1/ui/proxy-path-steps/"+itoa(stepID), token, map[string]any{"path_id": pathID, "position": 1, "node_type": "server_inbound", "server_id": serverBID, "transport_mode": "singbox", "config_json": `{"chain_protocol":"shadowsocks","chain_method":"` + invalidMethod + `"}`}, http.StatusBadRequest)
 	}
 
 	changed := request(t, h, http.MethodPatch, "/api/v1/ui/proxy-path-steps/"+itoa(stepID), token, map[string]any{"path_id": pathID, "position": 1, "node_type": "server_inbound", "server_id": serverBID, "transport_mode": "port_forward", "processing_role": false, "config_json": `{}`}, http.StatusOK)
@@ -4040,7 +4040,7 @@ func TestProxyPathStepConfigDropsUnsupportedKeys(t *testing.T) {
 
 	// internal_port is read by the config generator. Accepting it would bypass
 	// port allocation and desynchronize the plan from the generated config.
-	step := request(t, h, http.MethodPost, "/api/v1/ui/proxy-path-steps", token, map[string]any{"path_id": pathID, "position": 1, "node_type": "server_inbound", "server_id": serverBID, "transport_mode": "singbox", "config_json": `{"chain_method":"2022-blake3-aes-256-gcm","internal_port":45678,"unknown":"x"}`}, http.StatusCreated)
+	step := request(t, h, http.MethodPost, "/api/v1/ui/proxy-path-steps", token, map[string]any{"path_id": pathID, "position": 1, "node_type": "server_inbound", "server_id": serverBID, "transport_mode": "singbox", "config_json": `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-256-gcm","internal_port":45678,"unknown":"x"}`}, http.StatusCreated)
 	cfg := map[string]any{}
 	if err := json.Unmarshal([]byte(step["proxy_path_step"].(map[string]any)["config_json"].(string)), &cfg); err != nil {
 		t.Fatal(err)

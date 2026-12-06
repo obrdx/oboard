@@ -14,6 +14,7 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/automation"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/plugin"
 )
@@ -740,7 +741,7 @@ func (s *Server) globalProbePathDraft(ctx context.Context, p application.Princip
 		case "generated":
 			protocol := settings.ChainProtocol
 			if protocol == "" {
-				protocol = string(model.ProtocolSS)
+				protocol = string(core.DefaultProxyPathChainProtocol)
 			}
 			step["chain_protocol"] = protocol
 			if settings.ChainMethod != "" {

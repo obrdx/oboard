@@ -90,7 +90,7 @@ func TestResolveProxyPathNamesHidesSharedMiddleNodes(t *testing.T) {
 		{"first difference repeats", [][]int64{{2, 3, 5}, {2, 4, 5}, {2, 3, 6, 5}}, false, []string{"A｜C｜E", "A｜D｜E", "A｜C｜F｜E"}},
 		{"disabled alternative", [][]int64{{2, 3, 5}, {2, 4, 5}}, true, []string{"A｜E", "A｜E"}},
 		{"three paths", [][]int64{{2, 3, 5}, {2, 4, 5}, {2, 6, 5}}, false, []string{"A｜C｜E", "A｜D｜E", "A｜F｜E"}},
-		{"identical middles", [][]int64{{2, 3, 5}, {2, 3, 5}}, false, []string{"A｜E｜VLESS｜SS2022-128｜01", "A｜E｜VLESS｜SS2022-128｜02"}},
+		{"identical middles", [][]int64{{2, 3, 5}, {2, 3, 5}}, false, []string{"A｜E｜VLESS｜OProto｜01", "A｜E｜VLESS｜OProto｜02"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			servers := []model.Server{{ID: 1, Name: "A"}, {ID: 2, Name: "B"}, {ID: 3, Name: "C"}, {ID: 4, Name: "D"}, {ID: 5, Name: "E"}, {ID: 6, Name: "F"}, {ID: 7, Name: "G"}}
@@ -160,7 +160,7 @@ func TestResolveProxyPathNamesRendersCustomReferencesAndDisambiguates(t *testing
 		{ID: 2, PathID: 2, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: int64Ptr(2)},
 	}
 	resolved := ResolveProxyPathNames(paths, steps, servers, inbounds, nil)
-	if !strings.HasPrefix(resolved[0].Name, "专线 香港｜洛杉矶｜HY2｜SS2022-128｜") || !strings.HasSuffix(resolved[1].Name, "02") {
+	if !strings.HasPrefix(resolved[0].Name, "专线 香港｜洛杉矶｜HY2｜OProto｜") || !strings.HasSuffix(resolved[1].Name, "02") {
 		t.Fatalf("custom names = %#v", resolved)
 	}
 	servers[1].Name = "纽约"

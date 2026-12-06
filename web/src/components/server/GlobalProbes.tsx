@@ -616,7 +616,7 @@ type Preview = { route: PathRoute; hops: { server_id: number; name: string; exit
 
 function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: { run: GlobalProbeRun; rank: number; request: (path: string, init?: RequestInit) => Promise<any>; serverByID: Map<number, Server>; notify?: ToastNotify; onClose: () => void }) {
   const [entry, setEntry] = useState(0)
-  const [defaults, setDefaults] = useState<HopSettings>({ target_kind: "generated", chain_protocol: "shadowsocks", transport_mode: "singbox", tunnel_type: "ssh", address_family: "" })
+  const [defaults, setDefaults] = useState<HopSettings>({ target_kind: "generated", chain_protocol: "oproto", transport_mode: "singbox", tunnel_type: "ssh", address_family: "" })
   const [hops, setHops] = useState<Record<number, HopSettings>>({})
   const [name, setName] = useState("")
   const [exitMode, setExitMode] = useState("auto")
@@ -709,7 +709,7 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
               const value = event.target.value
               setHop(hop.server_id, value === "" ? { target_kind: "", target_inbound_id: 0 } : value === "generated" ? { target_kind: "generated", target_inbound_id: 0 } : { target_kind: "existing", target_inbound_id: Number(value) })
             }}>
-              <option value="">默认：自动生成 {protocolText[defaults.chain_protocol || "shadowsocks"]}</option>
+              <option value="">默认：自动生成 {protocolText[defaults.chain_protocol || "oproto"]}</option>
               <option value="generated">自动生成链路服务</option>
               {hop.inbounds.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>已有入站：{item.name} · {item.protocol} :{item.port}</option>)}
             </Select>

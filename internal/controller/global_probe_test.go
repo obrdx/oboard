@@ -176,7 +176,7 @@ func TestGlobalProbeBestPathFindsRelayAndKeepsOnlySummaries(t *testing.T) {
 	if validation := empty.(map[string]any)["validation"].(map[string]any); validation["ok"] != false || validation["error"] != "请选择入口" {
 		t.Fatalf("preview without entry = %+v", validation)
 	}
-	preview, err := app.previewGlobalProbePath(ctx, p, globalProbePathSelection{RunID: run.ID, Rank: 1, EntryInboundID: entry.ID, Defaults: globalProbeHopSettings{ChainProtocol: "shadowsocks"}})
+	preview, err := app.previewGlobalProbePath(ctx, p, globalProbePathSelection{RunID: run.ID, Rank: 1, EntryInboundID: entry.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestGlobalProbeBestPathFindsRelayAndKeepsOnlySummaries(t *testing.T) {
 	}
 	draft := view["topology_write_input"].(map[string]any)
 	steps := draft["steps"].([]map[string]any)
-	if len(steps) != 2 || steps[0]["server_id"] != slow.ID || steps[1]["server_id"] != relay.ID || steps[0]["chain_protocol"] != "shadowsocks" || draft["path"].(map[string]any)["inbound_id"] != entry.ID {
+	if len(steps) != 2 || steps[0]["server_id"] != slow.ID || steps[1]["server_id"] != relay.ID || steps[0]["chain_protocol"] != "oproto" || draft["path"].(map[string]any)["inbound_id"] != entry.ID {
 		t.Fatalf("topology input = %+v", draft)
 	}
 	if !strings.Contains(view["exit_note"].(string), "gp-relay") {

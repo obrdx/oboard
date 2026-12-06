@@ -40,7 +40,7 @@ func TestProxyPathPlanRuntimeNodesAreSharedAndCredentialFree(t *testing.T) {
 	if first.Kind != "shared_chain_inbound" || !first.Shared || first.ReferenceCount != 2 || first.ResourceKey != second.ResourceKey || first.Port != second.Port {
 		t.Fatalf("shared runtime nodes = %#v / %#v", first, second)
 	}
-	if first.Profile != DefaultProxyPathChainMethod || first.Network != model.ForwardProtocolTCPUDP || first.ListenScope != "public" {
+	if first.Protocol != model.ProtocolOProto || first.Profile != "OProto v1" || first.Network != model.ForwardProtocolTCPUDP || first.ListenScope != "public" {
 		t.Fatalf("runtime summary = %#v", first)
 	}
 	encoded, err := json.Marshal(plans)
@@ -124,10 +124,10 @@ func TestSharedProxyPathShadowsocksServiceReusesPortAndRoutesByPath(t *testing.T
 	pathC := model.ProxyPath{ID: 202, Name: "C-B-E", InboundID: rootC.ID, Secret: "path-c", Enabled: true}
 	bID, dID, eID := serverB.ID, serverD.ID, serverE.ID
 	steps := []model.ProxyPathStep{
-		{ID: 1001, PathID: pathA.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`},
-		{ID: 1002, PathID: pathA.ID, Position: 2, NodeType: model.ProxyPathStepServerInbound, ServerID: &dID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`},
-		{ID: 2001, PathID: pathC.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`},
-		{ID: 2002, PathID: pathC.ID, Position: 2, NodeType: model.ProxyPathStepServerInbound, ServerID: &eID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`},
+		{ID: 1001, PathID: pathA.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`},
+		{ID: 1002, PathID: pathA.ID, Position: 2, NodeType: model.ProxyPathStepServerInbound, ServerID: &dID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`},
+		{ID: 2001, PathID: pathC.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`},
+		{ID: 2002, PathID: pathC.ID, Position: 2, NodeType: model.ProxyPathStepServerInbound, ServerID: &eID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`},
 	}
 	users := []model.User{
 		{ID: 1, Username: "alice", Status: "active", ProxyUUID: "11111111-1111-4111-8111-111111111111", ProxyPassword: "alice-password"},
@@ -209,9 +209,9 @@ func TestSharedProxyPathShadowsocksMethodsUseSeparatePorts(t *testing.T) {
 	path256Again := model.ProxyPath{ID: 30, Name: "reused-256", InboundID: root.ID, Secret: "path-256-again", Enabled: true}
 	bID := serverB.ID
 	steps := []model.ProxyPathStep{
-		{ID: 11, PathID: path128.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`},
-		{ID: 21, PathID: path256.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_method":"2022-blake3-aes-256-gcm"}`},
-		{ID: 31, PathID: path256Again.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_method":"2022-blake3-aes-256-gcm"}`},
+		{ID: 11, PathID: path128.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`},
+		{ID: 21, PathID: path256.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-256-gcm"}`},
+		{ID: 31, PathID: path256Again.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-256-gcm"}`},
 	}
 	opts := ConfigOptions{Servers: []model.Server{serverA, serverB}, Inbounds: []model.Inbound{root}, ProxyPaths: []model.ProxyPath{path128, path256, path256Again}, ProxyPathSteps: steps}
 	services, err := buildProxyPathChainServices(opts.ProxyPaths, steps, opts.Servers, opts.Inbounds, nil)
@@ -658,8 +658,8 @@ func TestProxyPathDerivedTunnelsReuseStableResources(t *testing.T) {
 	t.Run("wireguard", func(t *testing.T) {
 		paths := []model.ProxyPath{{ID: 30, Name: "wg-128", InboundID: root.ID, Enabled: true}, {ID: 40, Name: "wg-256", InboundID: root.ID, Enabled: true}}
 		steps := []model.ProxyPathStep{
-			{ID: 31, PathID: paths[0].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_method":"2022-blake3-aes-128-gcm","persistent_keepalive":25}`},
-			{ID: 41, PathID: paths[1].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_method":"2022-blake3-aes-256-gcm","persistent_keepalive":25}`},
+			{ID: 31, PathID: paths[0].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm","persistent_keepalive":25}`},
+			{ID: 41, PathID: paths[1].ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-256-gcm","persistent_keepalive":25}`},
 		}
 		plans, err := BuildProxyPathPlans(paths, steps, []model.Server{serverA, serverB}, []model.Inbound{root})
 		if err != nil {
@@ -1057,7 +1057,7 @@ func TestPortLedgerKeepsAllocatedPortsStableAcrossTopologyChanges(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := proxyPathChainServiceKey{ServerID: target.ID, Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}
+	key := proxyPathChainServiceKey{ServerID: target.ID, Protocol: model.ProtocolOProto, Profile: "v1"}
 	originalPort := services[key].Inbound.Port
 	if originalPort == 0 {
 		t.Fatal("no port was allocated")

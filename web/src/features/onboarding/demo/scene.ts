@@ -297,7 +297,7 @@ export const TRANSPORT_MODES = [
   { title: '透明端口转发', hint: '原样传递客户端密文，只能位于链路开头。' },
   { title: 'SSH / WireGuard 隧道', hint: '通过服务器间专用隧道连接所选入口。' },
 ] as const
-export const TRANSPORT_TARGETS = ['SS 2022-128', 'SS 2022-256', 'SS 2022-ChaCha20', 'VLESS Reality', 'Mieru TCP', 'SOCKS5'] as const
+export const TRANSPORT_TARGETS = ['OProto', 'SS 2022-128', 'SS 2022-256', 'VLESS Reality', 'Mieru TCP', 'SOCKS5H'] as const
 export function transportModePoint(index: number): Point {
   return { x: TRANSPORT_DIALOG.left + 20 + index * 190 + 90, y: TRANSPORT_DIALOG.top + 64 + 16 + 44 }
 }

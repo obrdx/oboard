@@ -377,7 +377,7 @@ func TestProxyPathReuseRequestJSONDefaults(t *testing.T) {
 	if err := normalizeProxyPathReuseRequest(&request); err != nil {
 		t.Fatal(err)
 	}
-	if request.TargetKind != "generated" || request.ChainProtocol != model.ProtocolSS || request.ChainMethod != core.DefaultProxyPathChainMethod || request.CopyMode != "none" {
+	if request.TargetKind != "generated" || request.ChainProtocol != model.ProtocolOProto || request.OProtoUDP != "auto" || request.OProtoQuicMode != "allow" || request.OProtoPaddingMode != "off" || request.CopyMode != "none" {
 		t.Fatalf("defaults = %#v", request)
 	}
 }

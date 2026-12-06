@@ -369,19 +369,19 @@ func TestProxyPathServerOnlyMultiHopUsesSharedShadowsocksInbounds(t *testing.T) 
 	user := model.User{ID: 1, Username: "alice", Status: "active", ProxyUUID: "11111111-1111-4111-8111-111111111111", ProxyPassword: "pass-a"}
 
 	configA := mustServerConfig(t, serverA, []model.Inbound{rootInbound}, []model.User{user}, opts)
-	if out := findOutbound(configA, "path-50-step-1"); out["type"] != "shadowsocks" || out["method"] != DefaultProxyPathChainMethod || out["server"] != serverB.PublicIPv4 || intFromAny(out["server_port"]) == 0 {
-		t.Fatalf("A should route root inbound to B shared Shadowsocks inbound, got %#v in %s", out, configA)
+	if out := findOutbound(configA, "path-50-step-1"); out["type"] != "oproto" || out["transport"] != "tcp" || out["udp"] != "auto" || out["server"] != serverB.PublicIPv4 || intFromAny(out["server_port"]) == 0 {
+		t.Fatalf("A should route root inbound to B shared OProto inbound, got %#v in %s", out, configA)
 	}
 	if !hasRoute(configA, "in-10", "path-50-step-1") {
 		t.Fatalf("A missing route from root inbound to first hop: %s", configA)
 	}
 
 	configB := mustServerConfig(t, serverB, []model.Inbound{rootInbound}, nil, opts)
-	sharedTag := proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod})
+	sharedTag := proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolOProto, Profile: "v1"})
 	if !hasInbound(configB, sharedTag, "__oboard_path_50_step_1") {
 		t.Fatalf("B missing shared internal inbound for step 1: %s", configB)
 	}
-	if out := findOutbound(configB, "path-50-step-2"); out["type"] != "shadowsocks" || out["server"] != serverC.PublicIPv4 || intFromAny(out["server_port"]) == 0 {
+	if out := findOutbound(configB, "path-50-step-2"); out["type"] != "oproto" || out["server"] != serverC.PublicIPv4 || intFromAny(out["server_port"]) == 0 {
 		t.Fatalf("B should route to C shared internal inbound, got %#v in %s", out, configB)
 	}
 	if !hasRoute(configB, sharedTag, "path-50-step-2") {
@@ -1089,7 +1089,7 @@ func TestIntermediateDirectBranchRoutesAtItsSourceServer(t *testing.T) {
 	}
 
 	configB := mustServerConfig(t, serverB, []model.Inbound{rootInbound}, nil, opts)
-	sharedTag := proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod})
+	sharedTag := proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolOProto, Profile: "v1"})
 	if !hasInbound(configB, sharedTag, "__oboard_path_50_step_1") || !hasInbound(configB, sharedTag, "__oboard_path_51_step_1") || !hasInbound(configB, sharedTag, "__oboard_path_52_step_1") {
 		t.Fatalf("B should accept both branch identities: %s", configB)
 	}
@@ -1437,7 +1437,7 @@ func TestProxyPathImportedNodeCanBeMiddleDetourBeforeServerHop(t *testing.T) {
 	if out := findOutbound(configA, "path-51-step-1"); out["type"] != "socks" {
 		t.Fatalf("A should have imported SOCKS detour as first outbound, got %#v in %s", out, configA)
 	}
-	if out := findOutbound(configA, "path-51-step-2"); out["type"] != "shadowsocks" || out["detour"] != "path-51-step-1" || out["server"] != serverB.PublicIPv4 {
+	if out := findOutbound(configA, "path-51-step-2"); out["type"] != "oproto" || out["detour"] != "path-51-step-1" || out["server"] != serverB.PublicIPv4 {
 		t.Fatalf("A should connect to B through imported SOCKS detour, got %#v in %s", out, configA)
 	}
 	if !hasRoute(configA, "in-10", "path-51-step-2") {
@@ -1445,10 +1445,10 @@ func TestProxyPathImportedNodeCanBeMiddleDetourBeforeServerHop(t *testing.T) {
 	}
 
 	configB := mustServerConfig(t, serverB, []model.Inbound{rootInbound}, nil, opts)
-	if !hasInbound(configB, proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}), "__oboard_path_51_step_2") {
+	if !hasInbound(configB, proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolOProto, Profile: "v1"}), "__oboard_path_51_step_2") {
 		t.Fatalf("B missing shared internal inbound for imported detour path: %s", configB)
 	}
-	if !hasRoute(configB, proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}), "path-51-step-3") {
+	if !hasRoute(configB, proxyPathChainServiceTag(proxyPathChainServiceKey{Protocol: model.ProtocolOProto, Profile: "v1"}), "path-51-step-3") {
 		t.Fatalf("B missing route from shared inbound to C: %s", configB)
 	}
 }
@@ -1518,6 +1518,11 @@ func hasInbound(raw, tag, username string) bool {
 		}
 		for _, user := range mapList(inbound["users"]) {
 			if user["name"] == username {
+				return true
+			}
+		}
+		for _, peer := range mapList(inbound["tcp_peers"]) {
+			if peer["route_tag"] == username {
 				return true
 			}
 		}
@@ -3395,7 +3400,7 @@ func TestProxyPathSSHTunnelConnectsSingBoxToManagedLocalForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := services[proxyPathChainServiceKey{ServerID: target.ID, Protocol: model.ProtocolSS, Profile: DefaultProxyPathChainMethod}]
+	service := services[proxyPathChainServiceKey{ServerID: target.ID, Protocol: model.ProtocolOProto, Profile: "v1"}]
 	if service == nil || service.Inbound.Port == 0 {
 		t.Fatalf("SSH target shared chain service = %#v", services)
 	}

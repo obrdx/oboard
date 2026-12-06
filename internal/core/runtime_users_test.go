@@ -213,7 +213,7 @@ func TestGenerateServerConfigKeepsChainServiceInboundStatic(t *testing.T) {
 	root := model.Inbound{ID: 10, ServerID: serverA.ID, Name: "entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, ConfigJSON: `{}`, Enabled: true}
 	path := model.ProxyPath{ID: 40, Name: "chain", InboundID: root.ID, Secret: "path-secret", Enabled: true}
 	bID := serverB.ID
-	step := model.ProxyPathStep{ID: 41, PathID: path.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{}`}
+	step := model.ProxyPathStep{ID: 41, PathID: path.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &bID, TransportMode: model.ProxyPathTransportSingBox, ConfigJSON: `{"chain_protocol":"shadowsocks"}`}
 	user := model.User{ID: 1, Username: "alice", Status: "active", ProxyUUID: "11111111-1111-4111-8111-111111111111", ProxyPassword: "alice-password"}
 	var pkg *RuntimeUserPackage
 	config, err := generateFixtureConfig(serverB, nil, nil, nil, []model.User{user}, ConfigOptions{

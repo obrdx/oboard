@@ -497,7 +497,7 @@ func normalizeProxyPathReuseRequest(request *proxyPathReuseRequest) error {
 		return errors.New("target_inbound_id required")
 	}
 	if request.ChainProtocol == "" {
-		request.ChainProtocol = model.ProtocolSS
+		request.ChainProtocol = core.DefaultProxyPathChainProtocol
 	}
 	if request.ChainMethod == "" {
 		request.ChainMethod = core.DefaultProxyPathChainMethod

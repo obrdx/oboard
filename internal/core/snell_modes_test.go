@@ -241,7 +241,7 @@ func TestSnellSharedUsesGeneratedHopInsteadOfTargetPublicInbound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outbound := findOutbound(config, "path-50-step-1"); outbound["type"] != "shadowsocks" || intFromAny(outbound["server_port"]) == public.Port {
+	if outbound := findOutbound(config, "path-50-step-1"); outbound["type"] != "oproto" || intFromAny(outbound["server_port"]) == public.Port {
 		t.Fatalf("public shared Snell was used as an internal hop: %v", outbound)
 	}
 	step.InboundID = &public.ID

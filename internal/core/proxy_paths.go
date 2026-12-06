@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	DefaultProxyPathChainProtocol          = model.ProtocolOProto
 	DefaultProxyPathChainMethod            = "2022-blake3-aes-128-gcm"
 	DefaultProxyPathRealityHandshakeServer = "cdn.icloud-content.com"
 	DefaultProxyPathRealityHandshakePort   = 443
@@ -981,9 +982,9 @@ func proxyPathStepChainMethod(step model.ProxyPathStep) string {
 
 func ParseProxyPathChainConfig(raw string) (ProxyPathChainConfig, error) {
 	cfg := parseStepConfig(raw)
-	protocol := model.Protocol(strings.ToLower(strings.TrimSpace(stringValue(cfg, "chain_protocol", string(model.ProtocolSS)))))
+	protocol := model.Protocol(strings.ToLower(strings.TrimSpace(stringValue(cfg, "chain_protocol", string(DefaultProxyPathChainProtocol)))))
 	if protocol == "" {
-		protocol = model.ProtocolSS
+		protocol = DefaultProxyPathChainProtocol
 	}
 	out := ProxyPathChainConfig{Protocol: protocol}
 	switch protocol {

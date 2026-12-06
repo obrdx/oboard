@@ -546,7 +546,7 @@ function targetOptionKey(option: ProxyPathReuseTargetOption) {
 }
 
 function generatedProtocol(value: any): GeneratedChainProtocol {
-  return value === 'oproto' || value === 'vless' || value === 'mieru' || value === 'socks' ? value : 'shadowsocks'
+  return value === 'shadowsocks' || value === 'vless' || value === 'mieru' || value === 'socks' ? value : 'oproto'
 }
 
 function oprotoUDPOr(value: any): OProtoUDPMode {
