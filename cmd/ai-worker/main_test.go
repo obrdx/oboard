@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/aiprovider"
 	"github.com/OboardProject/oboard/internal/airpc"
@@ -169,4 +171,131 @@ func TestJSONObjectProbeSupportMatchesAPIAdapters(t *testing.T) {
 	if supportsJSONObjectProbe(aiprovider.APIStyleAnthropicMessages) {
 		t.Fatal("Anthropic adapter must report prompt JSON instead of JSON Object fallback")
 	}
+}
+
+func TestAIWorkerAuditComplete4xxFailsJobAndRedactsSecrets(t *testing.T) {
+	const findingJSON = `{"schema_version":"audit-user-finding-v1","subject_ref":"user:sample","behavior_profile":{"usual_pattern":[],"current_pattern":[],"key_changes":[]},"findings":[],"counter_evidence":[],"data_gaps":[]}`
+	const secret = "sk-super-secret-leak-987654"
+
+	// 1. Upstream AI server echoing the secret in response content and error.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"model":"m","status":"completed","output_text":` + jsonString(t, findingJSON) + `,"usage":{"input_tokens":2,"output_tokens":2,"total_tokens":4}}`))
+		case "/v1/models":
+			http.Error(w, "invalid api key "+secret, http.StatusBadRequest)
+		case "/v1/echo-secret/responses":
+			_, _ = w.Write([]byte(`{"model":"m","status":"completed","output_text":"echoed ` + secret + `","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`))
+		}
+	}))
+	defer upstream.Close()
+
+	// 2. Controller RPC mock where /complete returns 400 and records /fail calls.
+	var mu sync.Mutex
+	var failedJobBody string
+	var discoveryFailBody string
+	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/jobs/lease":
+			cap := &model.AIProviderCapability{
+				ProviderProfileVersion: model.AuditProviderProfileVersion,
+				EndpointID:             "e1",
+				Model:                  "m",
+				ConnectivityOK:         true,
+				AuthenticationOK:       true,
+				TextSupported:          true,
+				AuditReady:             true,
+				StructuredOutput:       model.AuditProviderStructuredJSONSchema,
+				OutputMode:             model.AuditOutputModeStrictSchema,
+			}
+			ep := airpc.RuntimeEndpoint{ID: "e1", BaseURL: upstream.URL + "/v1", APIStyle: string(aiprovider.APIStyleOpenAIResponses), AuthMode: aiprovider.AuthModeBearer, Credential: secret, Enabled: true, AllowPrivateNetwork: true, TimeoutMS: 2000}
+			cap.ConfigDigest = aiprovider.ConfigDigest(runtimeEndpoint("p1", ep, "", "", ""), "m")
+			ep.Capability = cap
+			_ = json.NewEncoder(w).Encode(airpc.LeaseResponse{
+				Job:      &model.AuditReviewJob{ID: "job-1", Kind: "finding", Input: json.RawMessage(contractSamplePack())},
+				Provider: &airpc.Provider{ID: "p1", Model: "m", Endpoints: []airpc.RuntimeEndpoint{ep}},
+			})
+		case "/v1/jobs/job-1/complete":
+			http.Error(w, "route model mismatch "+secret, http.StatusBadRequest)
+		case "/v1/jobs/job-1/fail":
+			var req airpc.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedJobBody = req.Error
+			w.WriteHeader(http.StatusOK)
+		case "/v1/model-discovery/lease":
+			_ = json.NewEncoder(w).Encode(airpc.ModelDiscoveryLeaseResponse{
+				Request: &airpc.ModelDiscoveryRequest{
+					ID:         "disc-1",
+					ProviderID: "p1",
+					Endpoint:   airpc.RuntimeEndpoint{ID: "e1", BaseURL: upstream.URL + "/v1", APIStyle: string(aiprovider.APIStyleOpenAIResponses), AuthMode: aiprovider.AuthModeBearer, Credential: secret, Enabled: true, AllowPrivateNetwork: true, TimeoutMS: 2000},
+				},
+			})
+		case "/v1/model-discovery/disc-1/fail":
+			var req airpc.ModelDiscoveryFailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			discoveryFailBody = req.Error
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ctrl.Close()
+
+	client := &http.Client{Transport: rewriteUnixTransport{base: ctrl.URL, rt: ctrl.Client().Transport}}
+	runtime := newWorkerRuntime()
+	if err := runOnce(context.Background(), runtime, client, "aiw_test"); err == nil {
+		t.Fatal("expected error from 400 /complete")
+	}
+	if failedJobBody == "" || strings.Contains(failedJobBody, secret) {
+		t.Fatalf("/complete 400 should call /fail with redacted error, got %q", failedJobBody)
+	}
+
+	if err := runModelDiscoveryOnce(context.Background(), runtime, client, "aiw_test"); err == nil {
+		t.Fatal("expected discovery error")
+	} else if strings.Contains(err.Error(), secret) {
+		t.Fatalf("discovery returned unredacted secret: %v", err)
+	}
+	if discoveryFailBody == "" || strings.Contains(discoveryFailBody, secret) {
+		t.Fatalf("discovery /fail leaked secret or was not called: %q", discoveryFailBody)
+	}
+
+	// 3. Provider test content redaction.
+	outcome := testProvider(context.Background(), runtime, &airpc.AITestRequest{
+		ID: "t1", ProviderID: "p1", Model: "m",
+		Endpoint: airpc.RuntimeEndpoint{ID: "e1", BaseURL: upstream.URL + "/v1/echo-secret", APIStyle: string(aiprovider.APIStyleOpenAIResponses), AuthMode: aiprovider.AuthModeBearer, Credential: secret, Enabled: true, AllowPrivateNetwork: true, TimeoutMS: 2000},
+	})
+	if strings.Contains(outcome.content, secret) {
+		t.Fatalf("provider test content leaked secret: %q", outcome.content)
+	}
+
+	// 4. UTF-8 safe bounded truncation.
+	if got := bounded("审计任务失败原因", 4); !utf8.ValidString(got) || got != "审计任务" {
+		t.Fatalf("bounded UTF-8 = %q", got)
+	}
+}
+
+type rewriteUnixTransport struct {
+	base string
+	rt   http.RoundTripper
+}
+
+func (r rewriteUnixTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	rewritten, err := http.NewRequestWithContext(req.Context(), req.Method, r.base+req.URL.RequestURI(), req.Body)
+	if err != nil {
+		return nil, err
+	}
+	rewritten.Header = clone.Header
+	return r.rt.RoundTrip(rewritten)
+}
+
+func jsonString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

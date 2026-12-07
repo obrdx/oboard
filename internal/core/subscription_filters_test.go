@@ -200,3 +200,19 @@ func TestSortSubscriptionOutputFiltersForDigest(t *testing.T) {
 		t.Fatal("digest sort mutated the input")
 	}
 }
+
+func TestSubscriptionProtocolFilterMatchesSocksAliases(t *testing.T) {
+	nodes := []SubscriptionNode{
+		testFilterNode("inbound:1", "OBoard SOCKS", "socks", "US"),
+		testFilterNode("private:2", "Private SOCKS5", "socks5", "JP"),
+		testFilterNode("inbound:3", "VLESS", "vless", "HK"),
+	}
+	for _, filterVal := range []string{"socks", "socks5"} {
+		kept, _ := ApplySubscriptionOutputFilters(nodes, []model.SubscriptionOutputFilter{
+			{Type: model.SubscriptionOutputFilterKeepProtocol, Value: filterVal},
+		}, nil)
+		if len(kept) != 2 {
+			t.Fatalf("keep_protocol=%q kept %v, want both socks and socks5 nodes", filterVal, keys(kept))
+		}
+	}
+}

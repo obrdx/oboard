@@ -300,3 +300,33 @@ func TestEvaluateTruncatesAtTheFindingLimit(t *testing.T) {
 		t.Fatal("a truncated report must say so")
 	}
 }
+
+func TestEvaluatePortConflictThreeWayAndIPv6ScopeAndDisabledTargets(t *testing.T) {
+	in := healthyInput()
+	// 3 inbounds sharing port 443: 1.1.1.1, 2.2.2.2, 1.1.1.1 (non-adjacent conflict!)
+	in.Inbounds = []model.Inbound{
+		{ID: 1, ServerID: 1, Name: "a", Protocol: model.ProtocolVLESS, ListenIP: "1.1.1.1", Port: 443, Enabled: true},
+		{ID: 2, ServerID: 1, Name: "b", Protocol: model.ProtocolVLESS, ListenIP: "2.2.2.2", Port: 443, Enabled: true},
+		{ID: 3, ServerID: 1, Name: "c", Protocol: model.ProtocolVLESS, ListenIP: "1.1.1.1", Port: 443, Enabled: true},
+		// 0.0.0.0 vs concrete IPv6 on port 8443 must NOT conflict
+		{ID: 4, ServerID: 1, Name: "v4wild", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 8443, Enabled: true},
+		{ID: 5, ServerID: 1, Name: "v6spec", Protocol: model.ProtocolVLESS, ListenIP: "2001:db8::1", Port: 8443, Enabled: true},
+	}
+	report := Evaluate(in)
+	found := findingByCode(t, report, "inbound.port.conflict")
+	if found.ResourceID != 3 {
+		t.Fatalf("expected non-adjacent conflict on inbound 3, got %+v", found)
+	}
+	for _, f := range report.Findings {
+		if f.Code == "inbound.port.conflict" && (f.ResourceID == 4 || f.ResourceID == 5) {
+			t.Fatalf("0.0.0.0 and concrete IPv6 must not conflict: %+v", f)
+		}
+	}
+
+	// Disabled external outbound referenced by enabled routing rule
+	extID := int64(50)
+	in2 := healthyInput()
+	in2.ExternalOutbounds = []model.ExternalOutbound{{ID: extID, Name: "ext-off", Enabled: false}}
+	in2.RoutingRules = []model.RoutingRule{{ID: 902, ServerID: 1, Name: "r-ext", Action: model.RouteActionExternal, ExternalOutboundID: &extID, MatchJSON: `{"domain_suffix":["example.com"]}`, Enabled: true}}
+	findingByCode(t, Evaluate(in2), "routing_rule.external_outbound.disabled")
+}

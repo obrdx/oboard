@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/store"
 	"github.com/OboardProject/oboard/internal/version"
 )
 
@@ -76,16 +77,14 @@ func (s *Server) agentUpdatesRetryFailed(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) setAgentFleetPaused(ctx context.Context, paused bool, reason string) (map[string]any, error) {
-	state, err := s.store.GetAgentFleetState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	state.Paused = paused
-	state.LastPauseReason = strings.TrimSpace(reason)
-	if strings.TrimSpace(state.TargetBuild) == "" {
-		state.TargetBuild = strings.TrimSpace(version.AgentBuild)
-	}
-	if err := s.store.SaveAgentFleetState(ctx, state); err != nil {
+	if _, err := s.updateAgentFleetState(ctx, func(state *store.AgentFleetState) bool {
+		state.Paused = paused
+		state.LastPauseReason = strings.TrimSpace(reason)
+		if strings.TrimSpace(state.TargetBuild) == "" {
+			state.TargetBuild = strings.TrimSpace(version.AgentBuild)
+		}
+		return true
+	}); err != nil {
 		return nil, err
 	}
 	s.publishRealtime("agent-updates")

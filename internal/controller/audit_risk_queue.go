@@ -25,7 +25,20 @@ func (s *Server) evaluateConnectionAuditRisks(ctx context.Context, userID int64)
 	return err
 }
 
+// accountAuditEvaluationLag keeps the worker's 30-minute window behind the
+// minute that just closed so staggered Agent flushes finish before evaluation
+// without marking coverage incomplete on every minute boundary.
+const accountAuditEvaluationLag = time.Minute
+
+func auditEvaluationTime(now time.Time) time.Time {
+	return now.UTC().Add(-accountAuditEvaluationLag)
+}
+
 func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, after int64) (int64, error) {
+	return s.evaluateAccountAuditWorkAt(ctx, now, now, after)
+}
+
+func (s *Server) evaluateAccountAuditWorkAt(ctx context.Context, evalNow, subNow time.Time, after int64) (int64, error) {
 	if !s.auditSettingsState(ctx).Enabled {
 		return after, nil
 	}
@@ -44,7 +57,7 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 	commits := make([]store.AccountAuditSnapshotCommit, 0, len(work))
 	for _, item := range work {
 		after = item.UserID
-		snapshot, ok, evalErr := s.buildAccountAuditSnapshot(ctx, now, item.UserID, snap)
+		snapshot, ok, evalErr := s.buildAccountAuditSnapshotAt(ctx, evalNow, subNow, item.UserID, snap)
 		if evalErr != nil {
 			failures = errors.Join(failures, fmt.Errorf("account %d: %w", item.UserID, evalErr))
 		} else if ok {
@@ -76,7 +89,7 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 						baselineBatch = append(baselineBatch, c.Snapshot)
 					}
 				}
-				if baseErr := s.store.RecordAccountActivityBaselineBatch(ctx, baselineBatch, now); baseErr != nil {
+				if baseErr := s.store.RecordAccountActivityBaselineBatch(ctx, baselineBatch, evalNow); baseErr != nil {
 					failures = errors.Join(failures, baseErr)
 				}
 			}
@@ -92,13 +105,17 @@ func (s *Server) evaluateAccountAuditWork(ctx context.Context, now time.Time, af
 }
 
 func (s *Server) buildAccountAuditSnapshot(ctx context.Context, now time.Time, userID int64, sourceSnap *accountAuditSourceSnapshot) (auditrisk.Snapshot, bool, error) {
+	return s.buildAccountAuditSnapshotAt(ctx, now, now, userID, sourceSnap)
+}
+
+func (s *Server) buildAccountAuditSnapshotAt(ctx context.Context, evalNow, subNow time.Time, userID int64, sourceSnap *accountAuditSourceSnapshot) (auditrisk.Snapshot, bool, error) {
 	if !s.auditSettingsState(ctx).Enabled {
 		return auditrisk.Snapshot{}, false, nil
 	}
 	configured := sourceSnap.auditPolicy
 	sourceVersion := sourceSnap.policy.ID()
 	policy := configured.Policy
-	baseline, err := s.store.LoadAccountActivityBaseline(ctx, userID, now, policy.Version, sourceVersion)
+	baseline, err := s.store.LoadAccountActivityBaseline(ctx, userID, evalNow, policy.Version, sourceVersion)
 	if err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
@@ -106,18 +123,18 @@ func (s *Server) buildAccountAuditSnapshot(ctx context.Context, now time.Time, u
 	if err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
-	features, quality, sourcesByMinute, lastMin, err := s.store.LoadAccountAuditFeaturesWithSources(ctx, userID, now, policy, sourceVersion, &baseline)
+	features, quality, sourcesByMinute, lastMin, err := s.store.LoadAccountAuditFeaturesWithSources(ctx, userID, evalNow, policy, sourceVersion, &baseline)
 	if err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
-	if err := s.attachAccountSubscriptionFeatures(ctx, &features, &quality, policy, sourceVersion, now, sourcesByMinute); err != nil {
+	if err := s.attachAccountSubscriptionFeatures(ctx, &features, &quality, policy, sourceVersion, subNow, sourcesByMinute); err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
-	features.Resources, err = s.store.LoadAccountAuditResourceDimensionsWithSummary(ctx, userID, now, configured, quality, &lastMin)
+	features.Resources, err = s.store.LoadAccountAuditResourceDimensionsWithSummary(ctx, userID, evalNow, configured, quality, &lastMin)
 	if err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
-	snapshot, err := auditrisk.Evaluate(features, quality, policy, auditrisk.Versions{Model: "account-risk-v1", Baseline: fmt.Sprintf("histogram-v1:%d:%d", policy.ActivitySources.Start, policy.ActivitySources.Full), Source: sourceVersion}, now)
+	snapshot, err := auditrisk.Evaluate(features, quality, policy, auditrisk.Versions{Model: "account-risk-v1", Baseline: fmt.Sprintf("histogram-v1:%d:%d", policy.ActivitySources.Start, policy.ActivitySources.Full), Source: sourceVersion}, evalNow)
 	if err != nil {
 		return auditrisk.Snapshot{}, false, err
 	}
@@ -168,11 +185,12 @@ func (s *Server) StartAuditRiskWorker(ctx context.Context) {
 				logConfigurationError("account activity dirty", err)
 			}
 			var err error
-			expiryOffset, err = s.queueAccountActivityExpiry(ctx, now, expiryOffset)
+			evalNow := auditEvaluationTime(now)
+			expiryOffset, err = s.queueAccountActivityExpiry(ctx, evalNow, expiryOffset)
 			if err != nil {
 				logConfigurationError("account audit window advance", err)
 			}
-			after, err = s.evaluateAccountAuditWork(ctx, now, after)
+			after, err = s.evaluateAccountAuditWorkAt(ctx, evalNow, now, after)
 			if err != nil {
 				logConfigurationError("account audit evaluate", err)
 			}

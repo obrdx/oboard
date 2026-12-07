@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	HeaderTimestamp = "X-OBoard-Relay-Timestamp"
-	HeaderNonce     = "X-OBoard-Relay-Nonce"
-	HeaderClientIP  = "X-OBoard-Relay-Client-IP"
-	HeaderRelayID   = "X-OBoard-Relay-ID"
-	HeaderSignature = "X-OBoard-Relay-Signature"
-	MaxClockSkew    = 2 * time.Minute
+	HeaderTimestamp    = "X-OBoard-Relay-Timestamp"
+	HeaderNonce        = "X-OBoard-Relay-Nonce"
+	HeaderClientIP     = "X-OBoard-Relay-Client-IP"
+	HeaderRelayID      = "X-OBoard-Relay-ID"
+	HeaderSignature    = "X-OBoard-Relay-Signature"
+	HeaderAgePublicKey = "X-Age-Public-Key"
+	MaxClockSkew       = 2 * time.Minute
+	NonceTTL           = 2*MaxClockSkew + 10*time.Second
 )
 
 func ValidateSecret(secret string) error {
@@ -27,13 +29,17 @@ func ValidateSecret(secret string) error {
 	return nil
 }
 
-func Sign(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch string) string {
+func Sign(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch string, agePublicKey ...string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(canonical(relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch)))
+	fields := []string{relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch}
+	if len(agePublicKey) > 0 && agePublicKey[0] != "" {
+		fields = append(fields, agePublicKey[0])
+	}
+	_, _ = mac.Write([]byte(canonical(fields...)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func Verify(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch, signature string, now time.Time) error {
+func Verify(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch, signature string, now time.Time, agePublicKey ...string) error {
 	if err := ValidateSecret(secret); err != nil {
 		return err
 	}
@@ -52,7 +58,7 @@ func Verify(secret, relayID, method, requestURI, timestamp, nonce, clientIP, use
 	if err != nil {
 		return errors.New("invalid relay signature")
 	}
-	expected := Sign(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch)
+	expected := Sign(secret, relayID, method, requestURI, timestamp, nonce, clientIP, userAgent, ifNoneMatch, agePublicKey...)
 	expectedBytes, _ := hex.DecodeString(expected)
 	if !hmac.Equal(provided, expectedBytes) {
 		return errors.New("invalid relay signature")

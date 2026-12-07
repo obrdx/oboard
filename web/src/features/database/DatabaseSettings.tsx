@@ -93,8 +93,8 @@ function bytes(value: number) {
 
 function growth(value: number) {
   const n = Number(value || 0)
-  if (n === 0) return '持平'
-  return `${n > 0 ? '+' : ''}${bytes(Math.abs(n))}`
+  if (!Number.isFinite(n) || n === 0) return '持平'
+  return `${n > 0 ? '+' : '-'}${bytes(Math.abs(n))}`
 }
 
 function time(value?: string) {

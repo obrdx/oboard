@@ -167,17 +167,41 @@ func (s *Store) RevokeDeviceRetirement(ctx context.Context, id int64, at time.Ti
 		return err
 	}
 	defer tx.Rollback()
-	var state string
-	if err = tx.QueryRowContext(ctx, `select state from device_retirement_batches where id=?`, id).Scan(&state); err != nil {
+	var state, deadline string
+	if err = tx.QueryRowContext(ctx, `select state,deadline from device_retirement_batches where id=?`, id).Scan(&state, &deadline); err != nil {
 		return err
 	}
 	if state == "credential_revoking" || state == "awaiting_node_confirmation" || state == "complete" {
 		return nil
 	}
-	if state != "transition" {
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	if state == "review" {
+		end, parseErr := time.Parse(time.RFC3339Nano, deadline)
+		if parseErr != nil {
+			return parseErr
+		}
+		if end.After(at) {
+			return errors.New("batch is not in transition")
+		}
+		// Initial grace deadline already elapsed before transition started:
+		// do not extend the grace window, but allow direct revocation once all
+		// accounts have been explicitly reviewed so the batch cannot deadlock.
+		var pending int
+		if err = tx.QueryRowContext(ctx, `select count(*) from device_retirement_accounts where batch_id=? and decision='pending'`, id).Scan(&pending); err != nil {
+			return err
+		}
+		if pending != 0 {
+			return errors.New("all accounts require explicit review")
+		}
+		if _, err = tx.ExecContext(ctx, `delete from device_retirement_reviews where user_id in(select user_id from device_retirement_accounts where batch_id=? and decision='account_authorized')`, id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `insert into device_retirement_reviews(user_id,reason_code,created_at) select user_id,'administrator_retained_restriction',? from device_retirement_accounts where batch_id=? and decision='retain_restriction' on conflict(user_id) do update set reason_code=excluded.reason_code`, stamp, id); err != nil {
+			return err
+		}
+	} else if state != "transition" {
 		return errors.New("batch is not in transition")
 	}
-	stamp := at.UTC().Format(time.RFC3339Nano)
 	if _, err = tx.ExecContext(ctx, `insert into device_retirement_nodes(batch_id,server_id) select ?,id from servers where coalesce(agent_id,'')<>'' on conflict do nothing`, id); err != nil {
 		return err
 	}
@@ -223,7 +247,11 @@ func (s *Store) BindDeviceRetirementDeployment(ctx context.Context, id, version 
 	if _, err = tx.ExecContext(ctx, `insert into device_retirement_nodes(batch_id,server_id) select ?,id from servers where coalesce(agent_id,'')<>'' on conflict do nothing`, id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `insert into device_retirement_targets(batch_id,server_id,authorization_revision,users_revision) select n.batch_id,n.server_id,coalesce(a.desired_revision,0),coalesce(u.desired_revision,0) from device_retirement_nodes n left join authorization_states a on a.server_id=n.server_id left join runtime_user_states u on u.server_id=n.server_id where n.batch_id=? on conflict do nothing`, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `update authorization_states set desired_digest='',evaluated_routing_revision=0,confirmed_revision=0,confirmed_digest='',confirmed_at=null where server_id in(select n.server_id from device_retirement_nodes n left join device_retirement_targets t on t.batch_id=n.batch_id and t.server_id=n.server_id where n.batch_id=? and t.server_id is null);
+ update runtime_user_states set desired_digest='',evaluated_routing_revision=0,confirmed_revision=0,confirmed_digest='',confirmed_at=null where server_id in(select n.server_id from device_retirement_nodes n left join device_retirement_targets t on t.batch_id=n.batch_id and t.server_id=n.server_id where n.batch_id=? and t.server_id is null)`, id, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `insert into device_retirement_targets(batch_id,server_id,authorization_revision,users_revision) select n.batch_id,n.server_id,case when a.server_id is null then 0 else a.desired_revision+1 end,case when u.server_id is null then 0 else u.desired_revision+1 end from device_retirement_nodes n left join authorization_states a on a.server_id=n.server_id left join runtime_user_states u on u.server_id=n.server_id where n.batch_id=? on conflict do nothing`, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -259,8 +287,8 @@ func (s *Store) FinalizeDeviceRetirement(ctx context.Context, id int64) error {
  where n.batch_id=? and (t.server_id is null or s.id is null or s.status<>'online'
  or a.server_id is null or u.server_id is null or a.confirmed_revision<=0 or u.confirmed_revision<=0
  or not exists(select 1 from agent_tasks task where task.server_id=n.server_id and task.type='apply_deployment' and task.status='succeeded' and task.config_version=c.last_config_version) or coalesce(a.confirmed_revision,0)<t.authorization_revision or coalesce(u.confirmed_revision,0)<t.users_revision or coalesce(c.state,'')<>'synced' or coalesce(c.last_config_version,0)<?
- or (a.server_id is not null and (a.confirmed_revision<a.desired_revision or a.confirmed_digest<>a.desired_digest or coalesce(a.confirmed_at,'')<?))
- or (u.server_id is not null and (u.confirmed_revision<u.desired_revision or u.confirmed_digest<>u.desired_digest or coalesce(u.confirmed_at,'')<?)))`, id, version, revoked, revoked).Scan(&pending)
+ or (a.server_id is not null and (a.confirmed_revision<a.desired_revision or a.confirmed_digest<>a.desired_digest or coalesce(a.confirmed_at,'')='' or julianday(a.confirmed_at)<julianday(?)))
+ or (u.server_id is not null and (u.confirmed_revision<u.desired_revision or u.confirmed_digest<>u.desired_digest or coalesce(u.confirmed_at,'')='' or julianday(u.confirmed_at)<julianday(?))))`, id, version, revoked, revoked).Scan(&pending)
 	if err != nil {
 		return err
 	}

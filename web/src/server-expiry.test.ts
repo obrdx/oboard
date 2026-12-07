@@ -10,6 +10,14 @@ describe('server expiry helpers', () => {
     expect(serverExpiryInputValue(output)).toBe(input)
   })
 
+  it('is idempotent when serverExpiryOutputValue receives an already-serialized ISO timestamp', () => {
+    const first = serverExpiryOutputValue('2026-09-15')
+    expect(first).toBeTruthy()
+    expect(serverExpiryOutputValue(first)).toBe(first)
+    expect(serverExpiryOutputValue('2026-09-15T12:30:00Z')).toBe('2026-09-15T12:30:00.000Z')
+    expect(serverExpiryOutputValue('not-a-date')).toBeUndefined()
+  })
+
   it('derives statuses from expiry date and auto renewal', () => {
     const now = new Date(2026, 7, 2)
     expect(serverExpiryStatusValue(undefined, false, now)).toEqual({ label: '未设置', tone: 'muted' })

@@ -140,6 +140,14 @@ func addMonthsClamped(value time.Time, months int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, value.Location())
 }
 
+func calendarDaysBetween(from, to time.Time) int {
+	fy, fm, fd := from.Date()
+	ty, tm, td := to.Date()
+	fromUTC := time.Date(fy, fm, fd, 0, 0, 0, 0, time.UTC)
+	toUTC := time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC)
+	return int(toUTC.Sub(fromUTC) / (24 * time.Hour))
+}
+
 func nextRenewalDate(expiry time.Time, cycle model.ServerRenewalCycle, loc *time.Location, today time.Time) time.Time {
 	months := 1
 	switch normalizeServerRenewalCycle(cycle) {
@@ -150,14 +158,14 @@ func nextRenewalDate(expiry time.Time, cycle model.ServerRenewalCycle, loc *time
 	case model.ServerRenewalCycleAnnual:
 		months = 12
 	}
-	next := startOfDay(expiry.In(loc))
-	for i := 0; i < 120; i++ {
-		next = addMonthsClamped(next, months)
+	anchor := startOfDay(expiry.In(loc))
+	for i := 1; i <= 120; i++ {
+		next := addMonthsClamped(anchor, months*i)
 		if !next.Before(today) {
 			return next
 		}
 	}
-	return addMonthsClamped(next, months)
+	return addMonthsClamped(anchor, months*121)
 }
 
 func (s *Server) checkServerExpiry(ctx context.Context) {
@@ -262,7 +270,7 @@ func (s *Server) scheduleServerExpiryNotificationsWithServers(ctx context.Contex
 			continue
 		}
 		expiry := startOfDay(server.ExpiresAt.In(loc))
-		remaining := int(expiry.Sub(today).Hours() / 24)
+		remaining := calendarDaysBetween(today, expiry)
 		shouldSend := false
 		status := ""
 		if remaining == leadDays[0] {

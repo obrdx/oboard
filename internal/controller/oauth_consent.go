@@ -33,18 +33,10 @@ func (s *Server) oauthConsentPreview(role model.Role, accessLevel mcpauth.Access
 		switch {
 		case !accessLevel.Allows(descriptor.MinimumAccess):
 			item.Status, item.Reason = "denied_scope", "当前权限级别不足："+descriptor.MinimumAccess.RequiredScope()
-		case !s.capabilities.RBAC().Allows(role, descriptor.RBACPermission):
+		case (descriptor.AdminOnly && role != model.RoleAdmin) || !s.capabilities.RBAC().Allows(role, descriptor.RBACPermission):
 			item.Status, item.Reason = "denied_role", "当前用户角色无权执行"
 		default:
-			if descriptor.Executable {
-				if descriptor.RiskClass >= 4 {
-					item.Status, item.Reason = "requires_approval", "风险等级 4 永不自动审批"
-				} else {
-					item.Status = "allowed"
-				}
-			} else {
-				item.Status = "allowed"
-			}
+			item.Status = "allowed"
 		}
 		items = append(items, item)
 	}

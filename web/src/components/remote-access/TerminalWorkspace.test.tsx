@@ -332,4 +332,21 @@ describe('TerminalWorkspace', () => {
     const flag = document.querySelector('.rt-server-flag img, .rt-server-flag span')
     expect(flag).toBeTruthy()
   })
+
+  it('closes active remote PTY sessions on unmount instead of leaking them', async () => {
+    const request = renderWorkspace(root, { initialServerId: 2 })
+    await flush()
+    await flush()
+    act(() => FakeTerminalSocket.instances[0].open())
+    act(() => FakeTerminalSocket.instances[0].emitJSON({ type: 'ready' }))
+    request.mockClear()
+
+    act(() => root.unmount())
+    expect(request).toHaveBeenCalledWith(
+      '/servers/2/terminal/sessions/sess-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    )
+    // Re-create root so afterEach unmount succeeds cleanly.
+    root = createRoot(container)
+  })
 })

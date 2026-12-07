@@ -139,10 +139,30 @@ func (s *Server) launchGlobalProbe(run model.GlobalProbeRun, plan *globalProbePl
 		}
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer stop()
-		if err := s.store.FinishGlobalProbeRun(finish, run.ID, status, message, result); err != nil {
-			log.Printf("finish global probe %d: %v", run.ID, err)
-		}
+		s.finishGlobalProbeRunWithFallback(finish, run.ID, status, message, result)
 	}()
+}
+
+func (s *Server) finishGlobalProbeRunWithFallback(ctx context.Context, runID int64, status, message string, result any) {
+	if err := s.store.FinishGlobalProbeRun(ctx, runID, status, message, result); err != nil {
+		log.Printf("finish global probe %d: %v", runID, err)
+		if bp, ok := result.(globalBestPathResult); ok {
+			bp.Traces = nil
+			if len(bp.Routes) > 3 {
+				bp.Routes = bp.Routes[:3]
+			}
+			if retryErr := s.store.FinishGlobalProbeRun(ctx, runID, model.GlobalProbePartial, "拨测结果过大，已裁剪部分路由明细", bp); retryErr == nil {
+				return
+			}
+		}
+		fallbackMsg := "拨测结果保存失败：" + err.Error()
+		if message != "" {
+			fallbackMsg = message + "（结果保存失败：" + err.Error() + "）"
+		}
+		if retryErr := s.store.FinishGlobalProbeRun(ctx, runID, model.GlobalProbeFailed, fallbackMsg, nil); retryErr != nil {
+			log.Printf("finish global probe %d fallback: %v", runID, retryErr)
+		}
+	}
 }
 
 var errGlobalProbeCancelled = errors.New("global probe cancelled")
@@ -501,9 +521,16 @@ func trimGlobalTrace(trace model.NetworkTraceResult) globalTraceSummary {
 				item.Address = probe.Address
 			}
 		}
+		matched := false
 		for _, geo := range hop.Geography {
-			if geo.Address == item.Address {
+			if geo.Address != item.Address {
+				continue
+			}
+			if !matched || (item.ASN == "" && geo.ASN != "") {
 				item.ASN, item.Owner, item.ISP, item.Country, item.Province, item.City, item.Source = geo.ASN, geo.Owner, geo.ISP, geo.Country, geo.Province, geo.City, geo.Source
+				matched = true
+			}
+			if item.ASN != "" {
 				break
 			}
 		}
@@ -994,7 +1021,10 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 	})
 	result.Measured = len(reached)
 	if ctx.Err() != nil {
-		return model.GlobalProbeCancelled, "已取消", nil
+		if errors.Is(context.Cause(ctx), errGlobalProbeCancelled) {
+			return model.GlobalProbeCancelled, "已取消", nil
+		}
+		return model.GlobalProbeFailed, "拨测超时，未完成路径测量", nil
 	}
 
 	// Phase 3: the most promising candidates measure each other.
@@ -1023,7 +1053,10 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 		}
 	}
 	if ctx.Err() != nil {
-		return model.GlobalProbeCancelled, "已取消", nil
+		if errors.Is(context.Cause(ctx), errGlobalProbeCancelled) {
+			return model.GlobalProbeCancelled, "已取消", nil
+		}
+		return model.GlobalProbeFailed, "拨测超时，未完成中转节点互联测量", nil
 	}
 
 	// Phase 3b: cross-check both directions between our own servers. A side
@@ -1035,12 +1068,20 @@ func (s *Server) executeGlobalBestPath(ctx context.Context, plan *globalProbePla
 			suspect(key, fmt.Sprintf("出口疑似透明代理：%d 组双向测量中有 %d 组明显快于对向", check.Pairs, len(check.Suspect)))
 		}
 	}
-	for key, reason := range suspects {
-		if key == sourceKey {
-			result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: source.ID, Name: source.Name, Reason: reason})
-			result.MeasuredAt = time.Now().UTC()
-			return model.GlobalProbeFailed, "出发服务器的出口疑似经过透明代理，测得的延迟不可信", result
+	if reason, badSource := suspects[sourceKey]; badSource {
+		result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: source.ID, Name: source.Name, Reason: reason})
+		for key, r := range suspects {
+			if key == sourceKey {
+				continue
+			}
+			server := relays[key]
+			result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: server.ID, Name: server.Name, Reason: r})
 		}
+		sort.Slice(result.Untrusted, func(i, j int) bool { return result.Untrusted[i].ServerID < result.Untrusted[j].ServerID })
+		result.MeasuredAt = time.Now().UTC()
+		return model.GlobalProbeFailed, "出发服务器的出口疑似经过透明代理，测得的延迟不可信", result
+	}
+	for key, reason := range suspects {
 		graph.DeleteFrom(key)
 		server := relays[key]
 		result.Untrusted = append(result.Untrusted, globalProbeExcluded{ServerID: server.ID, Name: server.Name, Reason: reason})

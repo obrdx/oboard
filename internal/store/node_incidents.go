@@ -340,16 +340,16 @@ func (s *Store) ReconcileNodeIncidentActions(ctx context.Context) ([]model.NodeI
 	}
 	completed := []model.NodeIncidentAction{}
 	for _, item := range items {
-		rows, err := s.db.QueryContext(ctx, `select status from agent_tasks where config_version=? and type=? order by id`, item.ConfigVersion, model.AgentTaskTypeApplyDeployment)
+		taskRows, err := s.db.QueryContext(ctx, `select status from agent_tasks where config_version=? and type=? order by id`, item.ConfigVersion, model.AgentTaskTypeApplyDeployment)
 		if err != nil {
 			return nil, err
 		}
 		total, succeeded := 0, 0
 		failure := ""
-		for rows.Next() {
+		for taskRows.Next() {
 			var status string
-			if err := rows.Scan(&status); err != nil {
-				rows.Close()
+			if err := taskRows.Scan(&status); err != nil {
+				taskRows.Close()
 				return nil, err
 			}
 			total++
@@ -360,7 +360,7 @@ func (s *Store) ReconcileNodeIncidentActions(ctx context.Context) ([]model.NodeI
 				failure = "one or more deployment tasks failed"
 			}
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(taskRows.Err(), taskRows.Close()); err != nil {
 			return nil, err
 		}
 		status := ""

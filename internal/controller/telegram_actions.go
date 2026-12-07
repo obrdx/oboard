@@ -231,7 +231,7 @@ func certificateTelegramReissueAllowed(certificate model.Certificate, now time.T
 	if certificate.ChallengeType == "imported" || certificate.ID <= 0 {
 		return false
 	}
-	if certificate.Status == "issued" && certificate.NotAfter != nil && certificate.NotAfter.Sub(now) > 7*24*time.Hour {
+	if certificate.Status == model.CertificateStatusReady && certificate.NotAfter != nil && certificate.NotAfter.Sub(now) > 7*24*time.Hour {
 		return false
 	}
 	return true
@@ -239,7 +239,7 @@ func certificateTelegramReissueAllowed(certificate model.Certificate, now time.T
 
 func telegramActionNeedsConfirm(action string) bool {
 	switch action {
-	case "view_server", "refresh_audit", "cancel":
+	case "view_server", "refresh_audit", "cancel", "view_certificate_log", "hide_certificate_log":
 		return false
 	default:
 		return action != ""
@@ -360,7 +360,7 @@ func (s *Server) sendTelegramChannelNotification(ctx context.Context, delivery m
 			plain := channel
 			plain.ConfigJSON = string(config)
 			if err := s.notificationSender(ctx, plain, title, body); err != nil {
-				failures = append(failures, err.Error())
+				failures = append(failures, sanitizeNotificationHTTPError(err, bot.botToken).Error())
 				continue
 			}
 			sent++
@@ -374,7 +374,7 @@ func (s *Server) sendTelegramChannelNotification(ctx context.Context, delivery m
 		messageID, sendErr := s.deliverTelegramMarkup(ctx, bot.botToken, channel, binding.ChatID, title, body, markup)
 		if sendErr != nil {
 			_ = s.store.DeleteTelegramActionTokens(ctx, hashes)
-			failures = append(failures, sendErr.Error())
+			failures = append(failures, sanitizeNotificationHTTPError(sendErr, bot.botToken).Error())
 			continue
 		}
 		if err := s.store.SetTelegramActionTokenMessages(ctx, hashes, messageID); err != nil {
@@ -987,7 +987,11 @@ func (s *Server) executeNodeIncidentAction(ctx context.Context, user model.User,
 	}
 	if payload.Action == "permanent_remove" {
 		_ = s.store.MarkNodePublicationIsolationsRemoved(ctx, payload.InboundIDs, user.ID)
+		revision, revErr := s.store.ConfigurationRevision(ctx)
 		tasks, version, deployErr := s.deployConfiguration(ctx, 0, true)
+		if deployErr == nil && revErr == nil && revision > 0 {
+			s.recordConfigurationSyncTasksQueued(ctx, revision, version, tasks)
+		}
 		idsJSON, _ := json.Marshal(payload.InboundIDs)
 		action := model.NodeIncidentAction{IncidentID: event.ID, ActorUserID: user.ID, Kind: "permanent_remove", Status: "deployment_pending", InboundIDsJSON: string(idsJSON), ChangesetID: changeset.ID, ConfigVersion: version, TaskCount: len(tasks)}
 		if deployErr != nil {

@@ -157,6 +157,7 @@ export function ServerMeshSection({
   }, [isTransitioning, refresh])
 
   const activate = async () => {
+    if (busy) return
     if (!selectedNetworkID) {
       notify?.('请先在“设置 → 节点 → 互联网络”中创建 Cloudflare Mesh 网络', 'warning')
       return
@@ -177,6 +178,7 @@ export function ServerMeshSection({
   }
 
   const retry = async () => {
+    if (busy) return
     setBusy('retry')
     try {
       await client.requestV2(`/interconnect/servers/${serverId}/retry`, { method: 'POST', body: '{}' })
@@ -190,6 +192,7 @@ export function ServerMeshSection({
   }
 
   const checkStatus = async () => {
+    if (busy) return
     setBusy('check')
     try {
       await client.requestV2(`/interconnect/servers/${serverId}/check`, { method: 'POST', body: '{}' })
@@ -355,7 +358,7 @@ export function ServerMeshSection({
               </Select>
             </div>
             {editable && (
-              <button type="button" disabled={busy === 'activate' || !selectedNetworkID || !installerReady} onClick={() => void activate()}>
+              <button type="button" disabled={Boolean(busy) || !selectedNetworkID || !installerReady} onClick={() => void activate()}>
                 {busy === 'activate' ? '激活中…' : '激活 CF Mesh'}
               </button>
             )}
@@ -432,7 +435,7 @@ export function ServerMeshSection({
           {(allowDiagnose || editable) && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {allowDiagnose && (
-                <button type="button" className="ghost" disabled={busy === 'check'} onClick={() => void checkStatus()}>
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => void checkStatus()}>
                   {busy === 'check' ? '检测中…' : '检测连接'}
                 </button>
               )}
@@ -445,7 +448,7 @@ export function ServerMeshSection({
               {editable && (member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
                 <button
                   type="button"
-                  disabled={busy === 'retry' || !isRetryable || !installerReady}
+                  disabled={Boolean(busy) || !isRetryable || !installerReady}
                   title={!installerReady ? '安装组件待升级或安全进程未部署组件' : !isRetryable ? '当前失败原因需先在主机上处理冲突或系统限制后再重试' : undefined}
                   onClick={() => void retry()}
                 >

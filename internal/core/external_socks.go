@@ -104,7 +104,7 @@ func socksExternalOutboundToSingBox(v model.ExternalOutbound, server model.Serve
 		return nil, err
 	}
 	if cfg.Version != "4" && !cfg.RemoteDNS {
-		if strings.TrimSpace(server.AgentID) != "" && len(server.KernelCapabilities) > 0 && !stringSliceContains(server.KernelCapabilities, KernelCapabilitySocks5DNSMode) {
+		if strings.TrimSpace(server.AgentID) != "" && !stringSliceContains(server.KernelCapabilities, KernelCapabilitySocks5DNSMode) {
 			return nil, fmt.Errorf("服务器 %s 的内核缺少 %s 能力，不能使用本地 DNS 模式（remote_dns=false）的 SOCKS5 第三方节点；请开启远端 DNS（SOCKS5H）或先更新 Agent/内核", server.Name, KernelCapabilitySocks5DNSMode)
 		}
 	}

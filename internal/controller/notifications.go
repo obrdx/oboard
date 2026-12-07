@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
@@ -511,13 +513,32 @@ func (s *Server) queueDeploymentAfterReconnect(ctx context.Context, serverID int
 	}
 	// The superseded task's sync row is pending again; let the reconciler settle it.
 	defer s.signalConfigurationReconcile()
+	revision, revErr := s.store.ConfigurationRevision(ctx)
 	tasks, version, err := s.deployConfiguration(ctx, serverID, true)
 	if err != nil {
 		log.Printf("auto deployment after server %d reconnect failed: %v", serverID, err)
 		s.recordFailedRecoveryDeployment(ctx, serverID, err)
 		return
 	}
+	if revErr == nil && revision > 0 {
+		s.recordConfigurationSyncTasksQueued(ctx, revision, version, tasks)
+	}
 	log.Printf("auto deployment queued for recovered server %d: version=%d tasks=%d", serverID, version, len(tasks))
+}
+
+func (s *Server) recordConfigurationSyncTasksQueued(ctx context.Context, revision uint64, version int64, tasks []model.AgentTask) {
+	if revision == 0 || version <= 0 {
+		return
+	}
+	for _, task := range tasks {
+		if task.Type != model.AgentTaskTypeApplyDeployment || task.ServerID <= 0 {
+			continue
+		}
+		_, _ = s.store.EnsureConfigurationSyncRevision(ctx, task.ServerID, revision)
+		if err := s.store.MarkConfigurationSyncQueued(ctx, task.ServerID, revision, version, task.ID, configurationTaskPayloadDigest(task)); err != nil {
+			log.Printf("mark configuration sync queued for server %d version=%d: %v", task.ServerID, version, err)
+		}
+	}
 }
 
 // recordFailedRecoveryDeployment leaves a visible failed task so operators can
@@ -659,34 +680,47 @@ func (s *Server) notificationChannels(w http.ResponseWriter, r *http.Request) {
 			fail(w, errors.New("notification channel not found"), 404)
 			return
 		}
-		var v model.NotificationChannel
-		if !decode(w, r, &v) {
+		var req struct {
+			Name          string  `json:"name"`
+			Type          string  `json:"type"`
+			Enabled       *bool   `json:"enabled"`
+			Events        string  `json:"events"`
+			ConfigJSON    string  `json:"config_json"`
+			TemplatesJSON string  `json:"templates_json"`
+			UserIDs       []int64 `json:"user_ids"`
+		}
+		if !decode(w, r, &req) {
 			return
 		}
+		v := *old
 		v.ID = id
 		v.OwnerUserID = user.ID
-		if v.Name == "" {
-			v.Name = old.Name
+		if strings.TrimSpace(req.Name) != "" {
+			v.Name = req.Name
 		}
-		if v.Type == "" {
-			v.Type = old.Type
+		if strings.TrimSpace(req.Type) != "" {
+			v.Type = req.Type
 		}
-		if v.Events == "" {
-			v.Events = old.Events
+		if strings.TrimSpace(req.Events) != "" {
+			v.Events = req.Events
 		}
-		if v.ConfigJSON == "" || notificationConfigLooksRedacted(v.ConfigJSON) {
-			// Keep stored secrets when the client omits config or posts a redacted view.
-			v.ConfigJSON = old.ConfigJSON
+		if req.Enabled != nil {
+			v.Enabled = *req.Enabled
 		}
-		if strings.TrimSpace(v.TemplatesJSON) == "" {
-			v.TemplatesJSON = old.TemplatesJSON
+		if strings.TrimSpace(req.ConfigJSON) != "" {
+			merged, mergeErr := mergeNotificationConfigSecrets(old.ConfigJSON, req.ConfigJSON)
+			if mergeErr != nil {
+				fail(w, fmt.Errorf("配置 JSON 无效: %w", mergeErr), 400)
+				return
+			}
+			v.ConfigJSON = merged
 		}
-		if v.UserIDs == nil {
-			v.UserIDs = old.UserIDs
+		if strings.TrimSpace(req.TemplatesJSON) != "" {
+			v.TemplatesJSON = req.TemplatesJSON
 		}
-		// Preserve Enabled when the client intentionally sends the field; decode
-		// already populates bool zero-value, so use full replace from request body
-		// after defaults for missing string fields.
+		if req.UserIDs != nil {
+			v.UserIDs = req.UserIDs
+		}
 		if err := validateNotificationChannel(&v, role); err != nil {
 			fail(w, err, 400)
 			return
@@ -761,7 +795,7 @@ func (s *Server) testNotificationChannelByID(w http.ResponseWriter, r *http.Requ
 		sendErr = s.notificationSender(r.Context(), *item, title, body)
 	}
 	if sendErr != nil {
-		fail(w, fmt.Errorf("发送测试通知失败: %w", sendErr), 502)
+		fail(w, fmt.Errorf("发送测试通知失败: %w", sanitizeNotificationHTTPError(sendErr)), 502)
 		return
 	}
 	auditReq(s, r, "notify_test", "notification_channel", fmt.Sprint(id))
@@ -788,7 +822,7 @@ func (s *Server) testNotificationChannelBody(w http.ResponseWriter, r *http.Requ
 	}
 	title, body := notificationTestMessage(v.Name, v.Type)
 	if err := s.notificationSender(r.Context(), v, title, body); err != nil {
-		fail(w, fmt.Errorf("发送测试通知失败: %w", err), 502)
+		fail(w, fmt.Errorf("发送测试通知失败: %w", sanitizeNotificationHTTPError(err)), 502)
 		return
 	}
 	auditReq(s, r, "notify_test", "notification_channel", "draft")
@@ -1115,6 +1149,41 @@ func notificationConfigLooksRedacted(raw string) bool {
 	return false
 }
 
+func mergeNotificationConfigSecrets(oldRaw, newRaw string) (string, error) {
+	var newCfg map[string]any
+	if err := json.Unmarshal([]byte(newRaw), &newCfg); err != nil {
+		return "", err
+	}
+	if newCfg == nil {
+		newCfg = map[string]any{}
+	}
+	var oldCfg map[string]any
+	if strings.TrimSpace(oldRaw) != "" {
+		_ = json.Unmarshal([]byte(oldRaw), &oldCfg)
+	}
+	secretKeys := []string{"bot_token", "device_key", "token", "secret", "password", "api_key"}
+	for _, key := range secretKeys {
+		delete(newCfg, key+"_configured")
+		val, exists := newCfg[key]
+		needsOld := !exists
+		if exists {
+			if str, ok := val.(string); ok && (strings.TrimSpace(str) == "" || isRedactedSecret(str)) {
+				needsOld = true
+			}
+		}
+		if needsOld && oldCfg != nil {
+			if oldVal, ok := oldCfg[key]; ok {
+				newCfg[key] = oldVal
+			}
+		}
+	}
+	encoded, err := json.Marshal(newCfg)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
 func isRedactedSecret(value string) bool {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -1294,13 +1363,20 @@ func renderNotificationEvent(channel model.NotificationChannel, event notificati
 	if err != nil {
 		return "", "", err
 	}
-	if len(title) > 500 {
-		title = title[:500]
-	}
-	if len(body) > 5000 {
-		body = body[:5000]
-	}
+	title = truncateUTF8Bytes(title, 500)
+	body = truncateUTF8Bytes(body, 5000)
 	return title, body, nil
+}
+
+func truncateUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
 }
 
 func (s *Server) deliverPendingNotifications(ctx context.Context) {
@@ -1314,10 +1390,22 @@ func (s *Server) deliverPendingNotifications(ctx context.Context) {
 	}
 	for _, delivery := range deliveries {
 		channel, err := s.store.GetNotificationChannel(ctx, delivery.ChannelID)
-		if err != nil || !channel.Enabled || delivery.CreatedAt.Before(channel.EnabledSince) {
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				_ = s.store.CancelNotificationDelivery(ctx, delivery.ID, "notification channel deleted")
+			}
+			continue
+		}
+		if !channel.Enabled {
+			_ = s.store.CancelNotificationDelivery(ctx, delivery.ID, "notification channel disabled")
+			continue
+		}
+		if delivery.CreatedAt.Before(channel.EnabledSince) {
+			_ = s.store.CancelNotificationDelivery(ctx, delivery.ID, "notification predates channel enablement")
 			continue
 		}
 		if (delivery.Event == notificationUserRisk || delivery.Event == notificationSubscriptionRisk) && !s.auditSettingsState(ctx).Enabled {
+			_ = s.store.CancelNotificationDelivery(ctx, delivery.ID, "audit disabled")
 			continue
 		}
 		var sendErr error
@@ -1326,6 +1414,7 @@ func (s *Server) deliverPendingNotifications(ctx context.Context) {
 		} else {
 			sendErr = s.notificationSender(ctx, delivery.Channel, delivery.Title, delivery.Body)
 		}
+		sendErr = sanitizeNotificationHTTPError(sendErr)
 		retryDelay := time.Minute
 		if delivery.Attempts >= 1 {
 			retryDelay = 5 * time.Minute
@@ -1399,7 +1488,7 @@ func (s *Server) notificationAnnouncements(w http.ResponseWriter, r *http.Reques
 			fail(w, errors.New("通知标题和内容不能为空"), 400)
 			return
 		}
-		if len(req.Title) > 120 || len(req.Body) > 3000 {
+		if len([]rune(req.Title)) > 120 || len([]rune(req.Body)) > 3000 {
 			fail(w, errors.New("管理员通知内容过长"), 400)
 			return
 		}
@@ -1518,9 +1607,7 @@ func (s *Server) notifyTaskFailure(ctx context.Context, task model.AgentTask) {
 	if errorText == "" {
 		errorText = "未返回具体原因"
 	}
-	if len(errorText) > 600 {
-		errorText = errorText[:600]
-	}
+	errorText = truncateUTF8Bytes(errorText, 600)
 	if task.Type == model.AgentTaskTypeIssueCertificateHTTP {
 		s.notifyHTTPCertificateTaskFailure(ctx, task, errorText)
 	}
@@ -1790,7 +1877,7 @@ func notificationErrorText(value string) string {
 		return "未返回具体原因"
 	}
 	if len(value) > 1000 {
-		value = value[len(value)-1000:]
+		value = trimUTF8SuffixBytes(value, 1000)
 	}
 	return value
 }
@@ -1893,10 +1980,10 @@ func sendNotification(ctx context.Context, channel model.NotificationChannel, ti
 		form.Set("text", title+"\n"+body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+cfg.BotToken+"/sendMessage", strings.NewReader(form.Encode()))
 		if err != nil {
-			return err
+			return sanitizeNotificationHTTPError(err, cfg.BotToken)
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return doNotify(req)
+		return sanitizeNotificationHTTPError(doNotify(req), cfg.BotToken)
 	case "bark":
 		var cfg struct {
 			ServerURL string `json:"server_url"`
@@ -1918,9 +2005,9 @@ func sendNotification(ctx context.Context, channel model.NotificationChannel, ti
 		target := barkNotificationTarget(cfg.ServerURL, cfg.DeviceKey, cfg.Group, title, body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
-			return err
+			return sanitizeNotificationHTTPError(err, cfg.DeviceKey)
 		}
-		return doNotify(req)
+		return sanitizeNotificationHTTPError(doNotify(req), cfg.DeviceKey)
 	case "test":
 		log.Printf("notification[test] channel=%s title=%q body=%q", channel.Name, title, body)
 		return nil
@@ -1965,13 +2052,64 @@ func doNotifyWithNetwork(req *http.Request, resolver notificationResolver, diale
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return sanitizeNotificationHTTPError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("notification endpoint returned %s", resp.Status)
 	}
 	return nil
+}
+
+var telegramBotPathSecretPattern = regexp.MustCompile(`(?i)/bot[^/\s?"']+`)
+
+func sanitizeNotificationURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return "<redacted-url>"
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/<redacted>"
+}
+
+func redactNotificationSecrets(text string, secrets []string) string {
+	out := telegramBotPathSecretPattern.ReplaceAllString(text, "/bot<redacted>")
+	for _, secret := range secrets {
+		secret = strings.TrimSpace(secret)
+		if secret == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, secret, "<redacted>")
+		if escaped := url.PathEscape(secret); escaped != secret {
+			out = strings.ReplaceAll(out, escaped, "<redacted>")
+		}
+	}
+	return out
+}
+
+func sanitizeNotificationHTTPError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		inner := uerr.Err
+		if inner != nil {
+			if msg := inner.Error(); redactNotificationSecrets(msg, secrets) != msg {
+				inner = errors.New(redactNotificationSecrets(msg, secrets))
+			}
+		}
+		return &url.Error{
+			Op:  uerr.Op,
+			URL: sanitizeNotificationURL(uerr.URL),
+			Err: inner,
+		}
+	}
+	msg := err.Error()
+	redacted := redactNotificationSecrets(msg, secrets)
+	if redacted != msg {
+		return errors.New(redacted)
+	}
+	return err
 }
 
 func notificationRedirectPolicy(resolver notificationResolver) func(*http.Request, []*http.Request) error {

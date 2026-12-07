@@ -4,6 +4,7 @@ import { AccountSummaryCard } from '../components/account/AccountSummaryCard'
 import { ProfileSettingsCard } from '../components/account/ProfileSettingsCard'
 import { SecuritySettingsCard, PasskeyCredential } from '../components/account/SecuritySettingsCard'
 import { AdvancedSettingsCard, SSHAccess } from '../components/account/AdvancedSettingsCard'
+import { clearTabViewState, removeSessionValue, writeSessionValue } from '../browser-storage'
 
 export interface User {
   id: number
@@ -38,6 +39,7 @@ export interface AccountPageProps {
   Panel: React.ComponentType<any>
   TOTPSetupDialog: React.ComponentType<any>
   RecoveryCodesDialog: React.ComponentType<any>
+  onSessionRevoked?: () => void
 }
 
 export function AccountPage({
@@ -54,6 +56,7 @@ export function AccountPage({
   Panel,
   TOTPSetupDialog,
   RecoveryCodesDialog,
+  onSessionRevoked,
 }: AccountPageProps) {
   const dialogs = useDialogs()
   const user: User | undefined = data.account_user || data.current_user
@@ -146,10 +149,23 @@ export function AccountPage({
       return false
     }
     try {
-      await client.request('/auth/password', {
+      const result = (await client.request('/auth/password', {
         method: 'POST',
         body: JSON.stringify({ current_password: currentPass, new_password: newPass }),
-      })
+      })) as { ok?: boolean; session_revoked?: boolean } | null
+      if (result?.session_revoked) {
+        notify?.('密码已修改，当前会话已失效，请使用新密码重新登录', 'info')
+        if (onSessionRevoked) {
+          onSessionRevoked()
+        } else {
+          removeSessionValue('oboard.token')
+          removeSessionValue('oboard.user')
+          removeSessionValue('oboard.csrf')
+          clearTabViewState()
+          window.location.reload()
+        }
+        return true
+      }
       notify?.('密码已修改', 'success')
       return true
     } catch (error: any) {
@@ -183,7 +199,7 @@ export function AccountPage({
   }
 
   const completeTOTPSetup = async (result: { recovery_codes: string[]; csrf_token?: string }) => {
-    if (result.csrf_token) sessionStorage.setItem('oboard.csrf', result.csrf_token)
+    if (result.csrf_token) writeSessionValue('oboard.csrf', result.csrf_token)
     setTOTPSetup(null)
     setRecoveryCodes(result.recovery_codes)
     await refreshAuthentication()
@@ -220,7 +236,7 @@ export function AccountPage({
         method: 'POST',
         body: JSON.stringify({ current_password: currentPassword, code }),
       })) as { csrf_token?: string }
-      if (result.csrf_token) sessionStorage.setItem('oboard.csrf', result.csrf_token)
+      if (result.csrf_token) writeSessionValue('oboard.csrf', result.csrf_token)
       await refreshAuthentication()
       await load()
       notify?.('双重认证已停用', 'success')

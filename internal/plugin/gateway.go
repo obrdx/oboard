@@ -12,16 +12,18 @@ import (
 	"errors"
 	"hash"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/pluginhttp"
 	"github.com/OboardProject/oboard/internal/pluginrpc"
 )
+
+const maxNotifyChannels = 32
 
 // callContext is everything the gateway re-derived for one SDK call. It is
 // rebuilt on every call so revocation, disable or deletion takes effect on
@@ -34,10 +36,23 @@ type callContext struct {
 	spec     CapabilitySpec
 	method   string
 	deadline time.Time
+	// caller is the live re-verified principal for operator-triggered runs
+	// (manual, ui, action, draft) so resource filters apply on every SDK call.
+	caller *application.Principal
 	// draft is the draft manifest of a draft trial run. Every declaration a
 	// call relies on must then be present in both the published manifest
 	// (which the grant is bound to) and the draft.
 	draft *Manifest
+}
+
+func (c callContext) callerAllows(resource string, id int64) bool {
+	if !operatorTriggered(c.run.Trigger) {
+		return true
+	}
+	if c.caller == nil {
+		return false
+	}
+	return c.caller.AllowsInt64(resource, id)
 }
 
 // Invoke is the Capability Gateway. The effective permission for a call is
@@ -48,6 +63,9 @@ type callContext struct {
 func (s *Service) Invoke(ctx context.Context, request pluginrpc.CallRequest) pluginrpc.CallResponse {
 	call, failure := s.authorizeCall(ctx, request)
 	if failure != nil {
+		if shouldAuditAuthFailure(call, failure) {
+			s.audit(ctx, call, "", map[string]any{"method": call.method, "phase": "authorize"}, failure, 0)
+		}
 		return failCall(failure)
 	}
 	callCtx, cancel := context.WithDeadline(ctx, earliest(call.deadline, s.now().Add(call.spec.Timeout)))
@@ -68,6 +86,18 @@ func (s *Service) Invoke(ctx context.Context, request pluginrpc.CallRequest) plu
 		return failCall(Fail(CodeInternal, "internal error"))
 	}
 	return pluginrpc.CallResponse{OK: true, Result: raw}
+}
+
+func shouldAuditAuthFailure(call callContext, failure *Error) bool {
+	if failure == nil || call.loaded.installation.ID == 0 || call.instance.ID == 0 || call.run.UUID == "" {
+		return false
+	}
+	switch failure.Code {
+	case CodeCapabilityDenied, CodeUnsupportedCapability, CodePluginDisabled, CodeLimitExceeded, CodeRateLimited, CodeResourceDenied:
+		return true
+	default:
+		return false
+	}
 }
 
 func failCall(err *Error) pluginrpc.CallResponse {
@@ -94,15 +124,26 @@ func (s *Service) authorizeCall(ctx context.Context, request pluginrpc.CallReque
 	if run.CancelRequested {
 		return call, Fail(CodeCancelled, "run was cancelled")
 	}
+	call.run = run
+	call.method = request.Method
+	loaded, instance, loadErr := s.loadInstanceMetadata(ctx, run.InstanceID)
+	if loadErr == nil {
+		call.loaded = loaded
+		call.instance = instance
+	}
 	spec, ok := CapabilityForMethod(request.Method)
 	if !ok {
+		call.spec = CapabilitySpec{Name: boundText(strings.TrimSpace(request.Method), 64), Audited: true}
+		if call.spec.Name == "" {
+			call.spec.Name = "unknown"
+		}
 		return call, Fail(CodeUnsupportedCapability, "unsupported SDK method")
 	}
+	call.spec = spec
 	settings := s.Settings(ctx)
 	if !settings.Enabled {
 		return call, Fail(CodePluginDisabled, "plugin execution is disabled")
 	}
-	loaded, instance, loadErr := s.loadInstanceMetadata(ctx, run.InstanceID)
 	if loadErr != nil || loaded.pkg == nil || loaded.manifest == nil {
 		return call, Fail(CodePluginDisabled, "plugin is no longer installed")
 	}
@@ -112,23 +153,25 @@ func (s *Service) authorizeCall(ctx context.Context, request pluginrpc.CallReque
 	if loaded.pkg.ID != run.PackageID {
 		return call, Fail(CodePluginDisabled, "plugin version changed during the run")
 	}
-	deadline := s.runDeadline(run, *loaded.manifest)
-	if !now.Before(deadline) {
-		return call, Fail(CodeRunTimeout, "run deadline reached")
-	}
-	if !loaded.manifest.HasCapability(spec.Name) {
-		return call, Fail(CodeCapabilityDenied, "the published manifest does not declare "+spec.Name)
-	}
 	var draft *Manifest
 	if run.Draft() {
 		parsed, err := ParseManifest(run.DraftManifestJSON)
 		if err != nil {
 			return call, Fail(CodeCapabilityDenied, "the draft manifest of this trial run is invalid")
 		}
-		if !parsed.HasCapability(spec.Name) {
-			return call, Fail(CodeCapabilityDenied, "the draft manifest does not declare "+spec.Name)
-		}
 		draft = &parsed
+		call.draft = draft
+	}
+	deadline := s.runDeadline(run, *loaded.manifest, draft)
+	call.deadline = deadline
+	if !now.Before(deadline) {
+		return call, Fail(CodeRunTimeout, "run deadline reached")
+	}
+	if !loaded.manifest.HasCapability(spec.Name) {
+		return call, Fail(CodeCapabilityDenied, "the published manifest does not declare "+spec.Name)
+	}
+	if draft != nil && !draft.HasCapability(spec.Name) {
+		return call, Fail(CodeCapabilityDenied, "the draft manifest does not declare "+spec.Name)
 	}
 	if instance.PermissionReviewRequired {
 		return call, Fail(CodeCapabilityDenied, "permissions are waiting for administrator review")
@@ -141,12 +184,15 @@ func (s *Service) authorizeCall(ctx context.Context, request pluginrpc.CallReque
 	if parseErr != nil || !grant.Allows(spec.Name) {
 		return call, Fail(CodeCapabilityDenied, spec.Name+" is declared but not granted by the administrator for this instance")
 	}
+	call.grant = grant
 	if operatorTriggered(run.Trigger) {
-		if failure := s.checkCaller(ctx, run); failure != nil {
+		caller, failure := s.checkCaller(ctx, run)
+		if failure != nil {
 			return call, failure
 		}
+		call.caller = &caller
 	}
-	limits, _ := EffectiveLimits(loaded.manifest.Limits, settings.MaxTimeout)
+	limits, _ := s.effectiveRunLimits(*loaded.manifest, draft, settings.MaxTimeout)
 	allowed, budgetErr := s.store.ConsumePluginRunBudget(ctx, run.UUID, run.LeaseGeneration, "capability", limits.SDKCalls)
 	if budgetErr != nil {
 		return call, Fail(CodeInternal, "internal error")
@@ -157,20 +203,21 @@ func (s *Service) authorizeCall(ctx context.Context, request pluginrpc.CallReque
 	if !s.limiter.allow(strconv.FormatInt(instance.ID, 10)+"|"+spec.Name, spec.RatePerMinute, now) {
 		return call, Fail(CodeRateLimited, spec.Name+" rate limit reached; try again later")
 	}
-	return callContext{run: run, loaded: loaded, instance: instance, grant: grant, spec: spec, method: request.Method, deadline: deadline, draft: draft}, nil
+	return call, nil
 }
 
-// checkCaller re-verifies the human or machine that started a manual run.
-func (s *Service) checkCaller(ctx context.Context, run model.PluginRun) *Error {
+// checkCaller re-verifies the human or machine that started a manual run and
+// returns the live Principal so its resource filter is enforced on every call.
+func (s *Service) checkCaller(ctx context.Context, run model.PluginRun) (application.Principal, *Error) {
 	var detail TriggerDetail
 	if json.Unmarshal(run.TriggerJSON, &detail) != nil || detail.Caller == nil {
-		return Fail(CodeCapabilityDenied, "the caller of this run can no longer be verified")
+		return application.Principal{}, Fail(CodeCapabilityDenied, "the caller of this run can no longer be verified")
 	}
 	caller, err := s.host.ResolveCaller(ctx, *detail.Caller)
 	if err != nil || caller.ID != detail.Caller.PrincipalID || s.require(caller, PermExecute) != nil {
-		return Fail(CodeCapabilityDenied, "the caller of this run is no longer allowed to execute plugins")
+		return application.Principal{}, Fail(CodeCapabilityDenied, "the caller of this run is no longer allowed to execute plugins")
 	}
-	return nil
+	return caller, nil
 }
 
 func (s *Service) audit(ctx context.Context, call callContext, resource string, detail map[string]any, err error, duration time.Duration) {
@@ -179,7 +226,9 @@ func (s *Service) audit(ctx context.Context, call callContext, resource string, 
 	if err != nil {
 		result, code = "failed", CodeOf(err)
 		switch code {
-		case CodeCapabilityDenied, CodeResourceDenied, CodeHTTPHostDenied, CodeHTTPPrivateAddressDenied, CodeTargetNotAllowed, CodeAgentPolicyDenied, CodeDraftSideEffectBlocked:
+		case CodeCapabilityDenied, CodeResourceDenied, CodeHTTPHostDenied, CodeHTTPPrivateAddressDenied,
+			CodeTargetNotAllowed, CodeAgentPolicyDenied, CodeDraftSideEffectBlocked,
+			CodeUnsupportedCapability, CodePluginDisabled, CodeLimitExceeded, CodeRateLimited:
 			result = "denied"
 		}
 		if message := AsError(err).Message; message != "" {
@@ -216,7 +265,7 @@ func decodeArgs(raw json.RawMessage, target any) error {
 
 func (s *Service) dispatch(ctx context.Context, call callContext, raw json.RawMessage) (any, string, map[string]any, error) {
 	if call.draft != nil && draftBlockedCapability(call.spec.Name) {
-		return nil, "", nil, Fail(CodeDraftSideEffectBlocked, call.spec.Name+" is blocked in a draft trial run because it reaches real recipients; publish the draft to use it")
+		return nil, "", nil, Fail(CodeDraftSideEffectBlocked, draftBlockedReason(call.spec.Name))
 	}
 	switch call.spec.Name {
 	case CapServersRead, CapServersHealthRead, CapServersMetricsRead:
@@ -266,7 +315,7 @@ func (s *Service) serverInScope(ctx context.Context, call callContext, capabilit
 	if !call.grant.AllowsServer(capability, id) {
 		return ServerInfo{}, Fail(CodeResourceDenied, "server "+strconv.FormatInt(id, 10)+" is not in the administrator grant for "+capability)
 	}
-	if !s.callerAllowsServer(ctx, call.run, id) {
+	if !call.callerAllows("server_ids", id) {
 		return ServerInfo{}, Fail(CodeResourceDenied, "server "+strconv.FormatInt(id, 10)+" is outside the resource scope of the caller who started this run")
 	}
 	server, ok := s.host.Server(ctx, id)
@@ -296,7 +345,7 @@ func (s *Service) handleServers(ctx context.Context, call callContext, raw json.
 		scope := call.grant.Capabilities[CapServersRead].Servers
 		out := []map[string]any{}
 		for _, id := range scope {
-			if !s.callerAllowsServer(ctx, call.run, id) {
+			if !call.callerAllows("server_ids", id) {
 				continue
 			}
 			if server, ok := s.host.Server(ctx, id); ok {
@@ -423,30 +472,38 @@ type secretRefArg struct {
 }
 
 // resolveSecret turns an instance-bound reference into plaintext for use
-// inside the gateway only. A reference to another instance never resolves.
-func (s *Service) resolveSecret(ctx context.Context, call callContext, ref secretRefArg) (string, error) {
+// inside the gateway only. It returns both the prefixed/suffixed value and the
+// raw plaintext secret so callers can redact both forms. A reference to another
+// instance or a secret omitted from a draft manifest never resolves.
+func (s *Service) resolveSecret(ctx context.Context, call callContext, ref secretRefArg) (string, string, error) {
 	if !call.grant.Allows(CapSecretsUse) || !call.loaded.manifest.HasCapability(CapSecretsUse) {
-		return "", Fail(CodeCapabilityDenied, "secrets.use is not granted")
+		return "", "", Fail(CodeCapabilityDenied, "secrets.use is not granted")
+	}
+	if call.draft != nil && !call.draft.HasCapability(CapSecretsUse) {
+		return "", "", Fail(CodeCapabilityDenied, "the draft manifest does not declare "+CapSecretsUse)
 	}
 	instanceID, name, ok := ParseSecretRef(ref.Secret)
 	if !ok || instanceID != call.instance.ID {
-		return "", Fail(CodeSecretNotConfigured, "secret reference does not belong to this plugin instance")
+		return "", "", Fail(CodeSecretNotConfigured, "secret reference does not belong to this plugin instance")
 	}
 	if !secretNameExpected(call.loaded.manifest, call.instance, name) {
-		return "", Fail(CodeSecretNotConfigured, "secret "+name+" is not declared")
+		return "", "", Fail(CodeSecretNotConfigured, "secret "+name+" is not declared")
+	}
+	if call.draft != nil && !secretNameExpected(call.draft, call.instance, name) {
+		return "", "", Fail(CodeSecretNotConfigured, "secret "+name+" is not declared in the draft manifest")
 	}
 	if len(ref.Prefix) > 64 || len(ref.Suffix) > 64 {
-		return "", Fail(CodeInvalidArgument, "secret prefix/suffix is too long")
+		return "", "", Fail(CodeInvalidArgument, "secret prefix/suffix is too long")
 	}
 	encrypted, err := s.store.GetPluginSecretEncrypted(ctx, call.instance.ID, name)
 	if err != nil {
-		return "", Fail(CodeSecretNotConfigured, "secret "+name+" is not configured")
+		return "", "", Fail(CodeSecretNotConfigured, "secret "+name+" is not configured")
 	}
 	plain, err := s.host.DecryptSecret(encrypted)
 	if err != nil || plain == "" {
-		return "", Fail(CodeSecretNotConfigured, "secret "+name+" is not available")
+		return "", "", Fail(CodeSecretNotConfigured, "secret "+name+" is not available")
 	}
-	return ref.Prefix + plain + ref.Suffix, nil
+	return ref.Prefix + plain + ref.Suffix, plain, nil
 }
 
 // handleHMAC computes an HMAC whose key is a SecretRef. The digest leaves
@@ -475,7 +532,7 @@ func (s *Service) handleHMAC(ctx context.Context, call callContext, raw json.Raw
 	if err != nil {
 		return nil, "", nil, err
 	}
-	key, err := s.resolveSecret(ctx, call, args.Key)
+	key, _, err := s.resolveSecret(ctx, call, args.Key)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -546,19 +603,19 @@ type httpAuth struct {
 }
 
 // headerValue accepts a plain string or a SecretRef object.
-func (s *Service) headerValue(ctx context.Context, call callContext, raw json.RawMessage) (string, bool, error) {
+func (s *Service) headerValue(ctx context.Context, call callContext, raw json.RawMessage) (string, string, bool, error) {
 	var plain string
 	if json.Unmarshal(raw, &plain) == nil {
-		return plain, false, nil
+		return plain, "", false, nil
 	}
 	var ref secretRefArg
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&ref) != nil || ref.Secret == "" {
-		return "", false, Fail(CodeInvalidArgument, "header and query values must be strings or secret references")
+		return "", "", false, Fail(CodeInvalidArgument, "header and query values must be strings or secret references")
 	}
-	value, err := s.resolveSecret(ctx, call, ref)
-	return value, true, err
+	value, rawPlain, err := s.resolveSecret(ctx, call, ref)
+	return value, rawPlain, true, err
 }
 
 func (s *Service) handleHTTP(ctx context.Context, call callContext, raw json.RawMessage) (any, string, map[string]any, error) {
@@ -566,7 +623,7 @@ func (s *Service) handleHTTP(ctx context.Context, call callContext, raw json.Raw
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, "", nil, err
 	}
-	limits, _ := EffectiveLimits(call.loaded.manifest.Limits, s.Settings(ctx).MaxTimeout)
+	limits, _ := s.effectiveRunLimits(*call.loaded.manifest, call.draft, s.Settings(ctx).MaxTimeout)
 	allowed, err := s.store.ConsumePluginRunBudget(ctx, call.run.UUID, call.run.LeaseGeneration, "http", limits.HTTPRequests)
 	if err != nil {
 		return nil, "", nil, Fail(CodeInternal, "internal error")
@@ -590,40 +647,55 @@ func (s *Service) handleHTTP(ctx context.Context, call callContext, raw json.Raw
 		}
 		return nil, "http:" + host, detail, Fail(CodeInvalidArgument, "url must be an absolute https URL without credentials or fragment")
 	}
-	secrets := []string{}
+	// Always redact every configured raw secret on this instance plus every
+	// derived/prefixed/encoded form attached to this request, while keeping
+	// redirect suppression scoped to whether this request carries secrets.
+	redactSecrets := s.instanceSecretValues(ctx, call.instance.ID)
+	requestHasSecrets := false
 	plainHeaders, secretHeaders := map[string]string{}, map[string]string{}
 	if len(args.Headers) > pluginhttp.MaxRequestHeaders {
 		return nil, "http:" + host, detail, Fail(CodeInvalidArgument, "too many headers")
 	}
 	for name, value := range args.Headers {
-		text, isSecret, err := s.headerValue(ctx, call, value)
+		text, rawPlain, isSecret, err := s.headerValue(ctx, call, value)
 		if err != nil {
 			return nil, "http:" + host, detail, err
 		}
 		if isSecret {
 			secretHeaders[name] = text
-			secrets = append(secrets, text)
+			requestHasSecrets = true
+			redactSecrets = append(redactSecrets, rawPlain, text, strings.TrimSpace(text))
 		} else {
 			plainHeaders[name] = text
 		}
 	}
 	if args.Auth != nil {
-		secret, err := s.resolveSecret(ctx, call, args.Auth.Secret)
+		secret, rawPlain, err := s.resolveSecret(ctx, call, args.Auth.Secret)
 		if err != nil {
 			return nil, "http:" + host, detail, err
 		}
+		requestHasSecrets = true
+		redactSecrets = append(redactSecrets, rawPlain, secret, strings.TrimSpace(secret))
 		switch args.Auth.Type {
 		case "bearer":
 			secretHeaders["Authorization"] = "Bearer " + secret
+			redactSecrets = append(redactSecrets, "Bearer "+secret, "Bearer "+rawPlain)
 		case "basic":
 			if strings.Contains(args.Auth.Username, ":") || len(args.Auth.Username) > 256 {
 				return nil, "http:" + host, detail, Fail(CodeInvalidArgument, "invalid basic auth username")
 			}
-			secretHeaders["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(args.Auth.Username+":"+secret))
+			creds := args.Auth.Username + ":" + secret
+			encoded := base64.StdEncoding.EncodeToString([]byte(creds))
+			secretHeaders["Authorization"] = "Basic " + encoded
+			redactSecrets = append(redactSecrets, creds, encoded, "Basic "+encoded)
+			if rawPlain != secret {
+				rawCreds := args.Auth.Username + ":" + rawPlain
+				rawEncoded := base64.StdEncoding.EncodeToString([]byte(rawCreds))
+				redactSecrets = append(redactSecrets, rawCreds, rawEncoded, "Basic "+rawEncoded)
+			}
 		default:
 			return nil, "http:" + host, detail, Fail(CodeInvalidArgument, "auth.type must be bearer or basic")
 		}
-		secrets = append(secrets, secret)
 		detail["auth"] = args.Auth.Type
 	}
 	if len(args.Query) > 0 {
@@ -631,20 +703,19 @@ func (s *Service) handleHTTP(ctx context.Context, call callContext, raw json.Raw
 		if len(args.Query) > 64 {
 			return nil, "http:" + host, detail, Fail(CodeInvalidArgument, "too many query parameters")
 		}
-		secretQuery := false
 		for name, value := range args.Query {
-			text, isSecret, err := s.headerValue(ctx, call, value)
+			text, rawPlain, isSecret, err := s.headerValue(ctx, call, value)
 			if err != nil {
 				return nil, "http:" + host, detail, err
 			}
 			if isSecret {
-				secrets = append(secrets, text)
-				secretQuery = true
+				redactSecrets = append(redactSecrets, rawPlain, text, strings.TrimSpace(text))
+				requestHasSecrets = true
 			}
 			values.Set(name, text)
 		}
 		parsed.RawQuery = values.Encode()
-		if secretQuery {
+		if requestHasSecrets {
 			args.FollowRedirects = false
 		}
 	}
@@ -675,19 +746,23 @@ func (s *Service) handleHTTP(ctx context.Context, call callContext, raw json.Raw
 		Hosts: call.httpHosts(), Methods: call.httpMethods(), MaxResponseBytes: args.MaxResponse,
 		Deny: func(ip netip.Addr) bool { return s.host.HTTPDenied(ctx, ip) },
 	}
-	request := pluginhttp.Request{URL: parsed.String(), Method: method, Headers: plainHeaders, SecretHeaders: secretHeaders, Body: body, Timeout: timeout, FollowRedirects: args.FollowRedirects && len(secrets) == 0}
-	response, err := pluginhttp.Do(ctx, request, policy)
+	request := pluginhttp.Request{URL: parsed.String(), Method: method, Headers: plainHeaders, SecretHeaders: secretHeaders, Body: body, Timeout: timeout, FollowRedirects: args.FollowRedirects && !requestHasSecrets}
+	doHTTP := s.httpDo
+	if doHTTP == nil {
+		doHTTP = pluginhttp.Do
+	}
+	response, err := doHTTP(ctx, request, policy)
 	if err != nil {
 		return nil, "http:" + host, detail, mapHTTPError(err)
 	}
 	detail["status"] = response.Status
 	detail["bytes"] = len(response.Body)
-	payload := pluginhttp.RedactBytes(response.Body, secrets)
+	payload := pluginhttp.RedactBytes(response.Body, redactSecrets)
 	headers := map[string]string{}
 	for name, value := range response.Headers {
-		headers[name] = pluginhttp.Redact(value, secrets)
+		headers[name] = pluginhttp.Redact(value, redactSecrets)
 	}
-	out := map[string]any{"status": response.Status, "headers": headers, "redirects": response.Redirects, "final_url": redactURL(response.FinalURL, secrets)}
+	out := map[string]any{"status": response.Status, "headers": headers, "redirects": response.Redirects, "final_url": redactURL(response.FinalURL, redactSecrets)}
 	if utf8.Valid(payload) {
 		out["body"] = string(payload)
 		if strings.Contains(headers["content-type"], "json") {
@@ -745,7 +820,7 @@ func (c callContext) httpMethods() []string {
 }
 
 func redactURL(raw string, secrets []string) string {
-	if u, err := url.Parse(raw); err == nil && u.RawQuery != "" && len(secrets) > 0 {
+	if len(secrets) > 0 {
 		return pluginhttp.Redact(raw, secrets)
 	}
 	return raw
@@ -785,9 +860,12 @@ func (s *Service) handleNotify(ctx context.Context, call callContext, raw json.R
 	if title == "" || len(title) > 200 || len(body) > 4000 || hasControl(title, false) || hasControl(body, true) {
 		return nil, "", nil, Fail(CodeInvalidArgument, "title is required (≤200 bytes), body at most 4000 bytes")
 	}
-	channels := call.grant.Capabilities[CapNotificationsSend].Channels
+	channels := []int64{}
+	seenChannels := map[int64]bool{}
+	if len(args.ChannelIDs) > maxNotifyChannels {
+		return nil, "", nil, Fail(CodeInvalidArgument, "at most 32 channel_ids per call")
+	}
 	if len(args.ChannelIDs) > 0 {
-		channels = nil
 		for _, raw := range args.ChannelIDs {
 			id, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil || id <= 0 {
@@ -796,6 +874,18 @@ func (s *Service) handleNotify(ctx context.Context, call callContext, raw json.R
 			if !call.grant.AllowsChannel(id) {
 				return nil, "channel:" + raw, nil, Fail(CodeResourceDenied, "notification channel "+raw+" is not granted")
 			}
+			if seenChannels[id] {
+				continue
+			}
+			seenChannels[id] = true
+			channels = append(channels, id)
+		}
+	} else {
+		for _, id := range call.grant.Capabilities[CapNotificationsSend].Channels {
+			if seenChannels[id] {
+				continue
+			}
+			seenChannels[id] = true
 			channels = append(channels, id)
 		}
 	}
@@ -803,7 +893,14 @@ func (s *Service) handleNotify(ctx context.Context, call callContext, raw json.R
 	title, body = pluginhttp.Redact(title, secrets), pluginhttp.Redact(body, secrets)
 	sent := []string{}
 	for _, id := range channels {
+		if channel, err := s.store.GetNotificationChannel(ctx, id); err == nil && channel != nil && !channel.Enabled {
+			return map[string]any{"sent": sent}, "channel:" + strconv.FormatInt(id, 10), map[string]any{"channels": len(channels)}, Fail(CodeResourceDenied, "notification channel "+strconv.FormatInt(id, 10)+" is disabled")
+		}
 		if err := s.host.SendNotification(ctx, id, title, body); err != nil {
+			var coded *Error
+			if errors.As(err, &coded) {
+				return map[string]any{"sent": sent}, "channel:" + strconv.FormatInt(id, 10), map[string]any{"channels": len(channels)}, coded
+			}
 			return map[string]any{"sent": sent}, "channel:" + strconv.FormatInt(id, 10), map[string]any{"channels": len(channels)}, Fail(CodeOperationFailed, "notification delivery failed")
 		}
 		sent = append(sent, strconv.FormatInt(id, 10))
@@ -812,11 +909,23 @@ func (s *Service) handleNotify(ctx context.Context, call callContext, raw json.R
 }
 
 // draftBlockedCapability lists the capabilities a draft trial run never
-// performs: notifications reach real administrators and users.
+// performs: notifications reach real recipients, ui.page overwrites live
+// snapshots, and state.write mutates live plugin state.
 func draftBlockedCapability(name string) bool {
 	switch name {
-	case CapNotificationsSend, CapUsersNotify, CapPlansNotify:
+	case CapNotificationsSend, CapUsersNotify, CapPlansNotify, CapUIPage, CapStateWrite:
 		return true
 	}
 	return false
+}
+
+func draftBlockedReason(name string) string {
+	switch name {
+	case CapUIPage:
+		return "ui.page is blocked in a draft trial run because it would overwrite live plugin pages; publish the draft to use it"
+	case CapStateWrite:
+		return "state.write is blocked in a draft trial run because it would mutate live plugin state; publish the draft to use it"
+	default:
+		return name + " is blocked in a draft trial run because it reaches real recipients; publish the draft to use it"
+	}
 }

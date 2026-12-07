@@ -85,6 +85,9 @@ func (s *Store) DeleteServer(ctx context.Context, serverID int64) error {
 		return err
 	}
 	s.settingsRevision.Add(1)
+	s.nodeMetadataRevision.Add(1)
+	s.invalidateMonitoringDisplay(serverID)
+	s.ForgetMetricSampleAdmission(serverID)
 	if err := s.detachConnectionAuditHistory(ctx, "path_id", "proxy_path", deletedPathIDs); err != nil {
 		log.Printf("detach audit history for paths removed with server %d: %v", serverID, err)
 	}

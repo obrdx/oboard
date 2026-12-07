@@ -140,6 +140,19 @@ func ApplySubscriptionOutputFilters(nodes []SubscriptionNode, filters []model.Su
 	return remaining, stats
 }
 
+func canonicalSubscriptionFilterProtocol(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "socks", "socks5", "socks5h":
+		return "socks5"
+	case "ss", "shadowsocks":
+		return "shadowsocks"
+	case "hy2", "hysteria2":
+		return "hysteria2"
+	default:
+		return strings.ToLower(strings.TrimSpace(value))
+	}
+}
+
 func subscriptionOutputFilterKeeps(filterType string) bool {
 	return filterType == model.SubscriptionOutputFilterKeepName ||
 		filterType == model.SubscriptionOutputFilterKeepProtocol ||
@@ -156,7 +169,7 @@ func subscriptionOutputFilterMatches(filter model.SubscriptionOutputFilter, node
 		}
 		return expression.MatchString(StripSubscriptionNodeRegionFlag(node.Name))
 	case model.SubscriptionOutputFilterKeepProtocol, model.SubscriptionOutputFilterDropProtocol:
-		return strings.ToLower(stringFromAny(node.Raw["type"])) == filter.Value
+		return canonicalSubscriptionFilterProtocol(stringFromAny(node.Raw["type"])) == canonicalSubscriptionFilterProtocol(filter.Value)
 	case model.SubscriptionOutputFilterKeepRegion, model.SubscriptionOutputFilterDropRegion:
 		region := NormalizeRegionCode(node.ExitRegion)
 		if region == "" {

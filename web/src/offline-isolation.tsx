@@ -7,7 +7,7 @@ type Inbound = { id: number; name: string }
 type Incident = { id: number; version: number; server_id: number; server_name: string; inbounds: Inbound[]; paths?: Inbound[] }
 type ActiveIsolation = { id: number; incident_id: number; server_id: number; server_name: string; inbound_name: string; target_kind?: 'inbound' | 'proxy_path'; recovery_policy: string; restore_at?: string }
 export type IsolationData = { incidents?: Incident[]; active?: ActiveIsolation[] }
-type Client = { requestV2: (path: string, init?: RequestInit) => Promise<any> }
+type Client = { requestV2: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any> }
 
 const hourChoices = [1, 6, 12, 24]
 
@@ -159,10 +159,12 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
     }
     setBusy(true)
     setError('')
+    let succeeded = 0
     try {
       for (const incident of chosen) {
         const preview = await client.requestV2(`/node-incidents/${incident.id}/preview`, {
           method: 'POST',
+          readOnly: true,
           body: JSON.stringify({
             action: 'isolate',
             inbound_ids: incident.inbounds.map(item => item.id),
@@ -175,10 +177,12 @@ function OfflineIsolationDialog({ incidents, client, onClose, onChanged }: { inc
           method: 'POST',
           body: JSON.stringify({ confirmation_token: preview.confirmation_token }),
         })
+        succeeded += 1
       }
       onChanged()
       onClose()
     } catch (err) {
+      if (succeeded > 0) onChanged()
       setError(err instanceof Error ? err.message : '剔除失败')
     } finally {
       setBusy(false)

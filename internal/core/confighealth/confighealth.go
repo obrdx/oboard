@@ -187,10 +187,12 @@ type collector struct {
 	pathByID    map[int64]model.ProxyPath
 	stepByID    map[int64]model.ProxyPathStep
 	stepsByPath map[int64][]model.ProxyPathStep
-	ruleSetIDs  map[int64]bool
-	outboundIDs map[int64]bool
-	externalIDs map[int64]bool
-	dnsListByID map[int64]model.DNSList
+	ruleSetIDs   map[int64]bool
+	outboundIDs  map[int64]bool
+	outboundByID map[int64]model.Outbound
+	externalIDs  map[int64]bool
+	externalByID map[int64]model.ExternalOutbound
+	dnsListByID  map[int64]model.DNSList
 
 	findings  []Finding
 	truncated bool
@@ -220,12 +222,16 @@ func (c *collector) index() {
 		c.ruleSetIDs[item.ID] = true
 	}
 	c.outboundIDs = make(map[int64]bool, len(c.input.Outbounds))
+	c.outboundByID = make(map[int64]model.Outbound, len(c.input.Outbounds))
 	for _, item := range c.input.Outbounds {
 		c.outboundIDs[item.ID] = true
+		c.outboundByID[item.ID] = item
 	}
 	c.externalIDs = make(map[int64]bool, len(c.input.ExternalOutbounds))
+	c.externalByID = make(map[int64]model.ExternalOutbound, len(c.input.ExternalOutbounds))
 	for _, item := range c.input.ExternalOutbounds {
 		c.externalIDs[item.ID] = true
+		c.externalByID[item.ID] = item
 	}
 	c.dnsListByID = make(map[int64]model.DNSList, len(c.input.DNSLists))
 	for _, item := range c.input.DNSLists {

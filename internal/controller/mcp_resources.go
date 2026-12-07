@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -37,7 +39,7 @@ func (s *Server) mcpResourceDefs() []mcpResourceDef {
 		{uri: "oboard://docs/guide", title: "MCP Guide", name: "MCP guide", description: "Return the Fast Path-first OBoard MCP workflow: prepare a normal task, commit its immutable prepared ID, and follow the canonical Workflow; capability discovery remains the advanced fallback.", kind: "docs"},
 		{uri: "oboard://docs/security", title: "MCP Security", name: "MCP security", description: "Return the OBoard MCP security invariants, including untrusted resource content, prohibited SSH, privileged-grant-only host exec/shell/terminal, prohibited raw Agent tasks, prohibited secret export, approval requirements, idempotency, revision checks, and one-time secret handling.", kind: "docs"},
 		{uri: "oboard://docs/workflows", title: "Workflow Semantics", name: "Workflow semantics", description: "Return the Changeset and Workflow state machines, terminal states, retry rules, cancellation rules, approval semantics, external-action behavior, and recovery guidance.", kind: "docs"},
-		{uri: "oboard://docs/capabilities", title: "Capability Catalog", name: "Capability catalog", description: "Return the authorized capability catalog with strict input and output schemas, minimum access levels, RBAC permissions, risk classes, approval requirements, data classifications, and resource-resolution behavior.", kind: "docs"},
+		{uri: "oboard://docs/capabilities", title: "Capability Catalog", name: "Capability catalog", description: "Return the authorized capability catalog with strict input and output schemas, minimum access levels, RBAC permissions, risk classes, approval requirements, data classifications, and resource-resolution behavior.", kind: "static"},
 		{uri: "oboard://forms/server-create", title: "Server Create Form", name: "Server create form", description: "Return panel 添加服务器 defaults and fields. MCP must provide auto_renew_enabled, plus renewal_cycle when enabled with an expires_at date.", kind: "form_defaults"},
 
 		{uri: "oboard://inventory/summary", title: "Inventory Summary", name: "Inventory summary", description: "Return an authorization-filtered inventory summary with object counts, status counts, non-secret health information, and revision metadata.", capability: "inventory.read", kind: "query"},
@@ -73,9 +75,6 @@ func (s *Server) mcpResourceDefs() []mcpResourceDef {
 		{uri: "oboard://proxy-paths", title: "Proxy Paths", name: "Proxy paths", description: "Return authorization-filtered proxy path summaries, revisions, related servers, and non-secret routing state.", capability: "topology.read", kind: "query"},
 		{uri: "oboard://deployments", title: "Deployments", name: "Deployments", description: "Return deployment records visible to the current grant, including status, target servers, workflow references, and non-secret result summaries.", kind: "list_deployments"},
 		{uri: "oboard://audit/incidents", title: "Audit Incidents", name: "Audit incidents", description: "Return the authorization-filtered index of structured audit incidents. Never returns raw credentials, access tokens, private keys, or secret payloads.", capability: "audit.incidents.list", kind: "query"},
-		{uri: "oboard://audit/connection", title: "Connection Audit", name: "Connection audit", description: "Return the connection audit overview with source, region, risk, and device dimensions.", capability: "audit.connection.overview", kind: "query_audit_connection"},
-		{uri: "oboard://audit/subscriptions", title: "Subscription Audit", name: "Subscription audit", description: "Return the subscription audit overview with pull, route, and risk dimensions.", capability: "audit.subscription.overview", kind: "query_audit_subscription"},
-		{uri: "oboard://audit/risk-overview", title: "Audit Risk Overview", name: "Audit risk overview", description: "Return the combined connection and subscription risk overview.", capability: "audit.risk_overview", kind: "query_audit_risk"},
 		{uri: "oboard://audit/logs", title: "Audit Logs", name: "Audit logs", description: "Return the audit operation log (who did what, when, from where).", capability: "audit.logs.list", kind: "query_audit_logs"},
 		{uri: "oboard://audit/ai-reviews", title: "AI Audit Reviews", name: "AI audit reviews", description: "Return AI audit review jobs with status and progress.", capability: "audit.ai_reviews.list", kind: "query_ai_reviews"},
 		{uri: "oboard://access-changes", title: "Access Changes", name: "Access changes", description: "Return 套餐发布 (access change) records with status, error text, and timeline. Use this to diagnose failed releases before retrying.", capability: "access_changes.list", kind: "query_access_changes"},
@@ -122,13 +121,11 @@ func (s *Server) mcpResourceTemplateDefs() []mcpResourceDef {
 		{uri: "oboard://dns-zones/{id}/records", title: "DNS Records by Zone", name: "DNS records by zone", description: "Return the live DNS records of one authorized zone by querying the provider.", capability: "dns_records.list", template: true, kind: "query_dns_records"},
 		{uri: "oboard://agent-tasks/{id}", title: "Agent Task by ID", name: "Agent task by ID", description: "Return one sanitized Agent task with status, type, timestamps, and a redacted result summary.", capability: "agent_tasks.get", template: true, kind: "query_agent_task"},
 		{uri: "oboard://access-changes/{id}", title: "Access Change by ID", name: "Access change by ID", description: "Return one 套餐发布 (access change) with status, error text, and timeline for diagnosing failed releases.", capability: "access_changes.get", template: true, kind: "query_access_change"},
-		{uri: "oboard://subscriptions/{id}", title: "Subscription by ID", name: "Subscription by ID", description: "Return one authorized subscription with its revision, state, related resources, and non-secret policy summary.", capability: "users.list", template: true, kind: "query_user"},
+		{uri: "oboard://subscriptions/{id}", title: "Subscription by ID", name: "Subscription by ID", description: "Return one authorized subscription with its revision, state, related resources, and non-secret policy summary.", capability: "users.list", template: true, kind: "query_id"},
 		{uri: "oboard://subscription-plans/{id}", title: "Subscription Plan by ID", name: "Subscription plan by ID", description: "Return one subscription plan with its latest and current node snapshots and optimistic-lock revision.", capability: "subscription_plans.get", template: true, kind: "query_id"},
 		{uri: "oboard://proxy-paths/{id}", title: "Proxy Path by ID", name: "Proxy path by ID", description: "Return one authorized proxy path with its revision, related servers, route structure, and non-secret configuration.", capability: "topology.read", template: true, kind: "query_path"},
-		{uri: "oboard://deployments/{id}", title: "Deployment by ID", name: "Deployment by ID", description: "Return one authorized deployment with its state, target servers, Changeset and Workflow references, timestamps, and redacted result summary.", kind: "workflow", template: true},
+		{uri: "oboard://deployments/{id}", title: "Deployment by ID", name: "Deployment by ID", description: "Return one authorized deployment with its state, target servers, Changeset and Workflow references, timestamps, and redacted result summary.", kind: "deployment", template: true},
 		{uri: "oboard://audit/incidents/{id}", title: "Audit Incident by ID", name: "Audit incident by ID", description: "Return one authorized structured audit incident with observations, classifications, timestamps, and evidence references, excluding secret material.", capability: "audit.incidents.get", template: true, kind: "query_incident"},
-		{uri: "oboard://audit/users/{id}", title: "Connection Audit User by ID", name: "Connection audit user by ID", description: "Return one user's connection audit detail: source IPs, recent source reports, and risk events.", capability: "audit.connection.user", template: true, kind: "query_audit_connection_user"},
-		{uri: "oboard://audit/subscriptions/users/{id}", title: "Subscription Audit User by ID", name: "Subscription audit user by ID", description: "Return one user's subscription audit detail: sources, clients, formats, recent pulls, and access state.", capability: "audit.subscription.user", template: true, kind: "query_audit_subscription_user"},
 		{uri: "oboard://changesets/{id}", title: "Changeset by ID", name: "Changeset by ID", description: "Return one authorized Changeset, including validation state, blast radius, operations, expected revisions, approvals, and redacted results.", kind: "changeset", template: true},
 		{uri: "oboard://workflows/{id}", title: "Workflow by ID", name: "Workflow by ID", description: "Return one authorized persistent Workflow with state, next action, affected resources, correlation ID, approvals, external actions, and digest-only step data.", kind: "workflow", template: true},
 		{uri: "oboard://operations/{id}", title: "Operation by ID", name: "Operation by ID", description: "Return one authorized Changeset operation with capability ID, risk class, resource references, expected revisions, status, and redacted result.", kind: "operation", template: true},
@@ -144,6 +141,12 @@ func (s *Server) resourceAuthorized(principal application.Principal, def mcpReso
 	return allowed && descriptor.ReadOnly && descriptor.MCPEnabled
 }
 
+var (
+	errMCPResourceDenied   = errors.New("resource is not available to this grant")
+	errMCPResourceNotFound = errors.New("resource not found")
+	errMCPForbidden        = errors.New("administrator access required")
+)
+
 func (s *Server) mcpResourceReadHandler(def mcpResourceDef) mcp.ResourceHandler {
 	return func(ctx context.Context, request *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		principal, err := mcpPrincipal(ctx)
@@ -154,7 +157,14 @@ func (s *Server) mcpResourceReadHandler(def mcpResourceDef) mcp.ResourceHandler 
 		payload, err := s.readMCPResource(ctx, principal, def, uri)
 		if err != nil {
 			s.recordToolCall(ctx, principal, "resources.read", map[string]string{"uri": uri}, "failed", capability.DataInternal)
-			return nil, errors.New("resource is not available to this grant")
+			switch {
+			case errors.Is(err, errMCPResourceDenied), errors.Is(err, errMCPForbidden), errors.Is(err, errDeviceRetirementForbidden):
+				return nil, errMCPResourceDenied
+			case errors.Is(err, errMCPResourceNotFound), errors.Is(err, sql.ErrNoRows):
+				return nil, errMCPResourceNotFound
+			default:
+				return nil, err
+			}
 		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
@@ -181,7 +191,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 			return nil, err
 		}
 	} else if !s.grantAllowsAccess(principal, mcpauth.AccessRead) {
-		return nil, errors.New("not authorized")
+		return nil, errMCPResourceDenied
 	}
 	switch def.kind {
 	case "static":
@@ -325,6 +335,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		if err != nil {
 			return nil, err
 		}
+		items = s.filterVisibleApprovalPolicies(ctx, items)
 		views := make([]map[string]any, 0, len(items))
 		for _, item := range items {
 			views = append(views, automationApprovalPolicyView(item))
@@ -353,19 +364,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		return map[string]any{"providers": views, "count": len(views)}, nil
 	case "query_tool_audits":
-		items, err := s.store.ListToolCallAudits(ctx, "", 50)
-		if err != nil {
-			return nil, err
-		}
-		views := make([]map[string]any, 0, len(items))
-		for _, item := range items {
-			views = append(views, map[string]any{
-				"id": item.ID, "principal_id": item.PrincipalID, "capability": item.Capability,
-				"scope": item.Scope, "data_classification": item.DataClassification,
-				"source_ip": item.SourceIP, "created_at": item.CreatedAt,
-			})
-		}
-		return map[string]any{"audits": views, "count": len(views)}, nil
+		return s.listToolAuditsMCP(ctx, 50)
 	case "query_notification_channels":
 		if principal.UserID == nil {
 			return nil, errors.New("authentication required")
@@ -384,12 +383,6 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 			})
 		}
 		return map[string]any{"notification_channels": views, "count": len(views)}, nil
-	case "query_audit_connection":
-		return s.mcpAuditConnectionOverview(ctx, principal, 24)
-	case "query_audit_subscription":
-		return s.mcpAuditSubscriptionOverview(ctx, principal, 24)
-	case "query_audit_risk":
-		return s.mcpAuditRiskOverview(ctx, principal, 24)
 	case "query_audit_logs":
 		return s.mcpAuditLogs(ctx, principal, 100, 0, "")
 	case "query_ai_reviews":
@@ -406,26 +399,6 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 			return nil, errors.New("invalid access change id")
 		}
 		return s.listAccessChangesMCP(ctx, principal, value, 1)
-	case "query_audit_connection_user":
-		id, err := mcpTemplateID(uri, "oboard://audit/users/")
-		if err != nil {
-			return nil, err
-		}
-		value, parseErr := strconv.ParseInt(id, 10, 64)
-		if parseErr != nil || value <= 0 {
-			return nil, errors.New("invalid user id")
-		}
-		return s.mcpAuditConnectionUser(ctx, principal, value, 24)
-	case "query_audit_subscription_user":
-		id, err := mcpTemplateID(uri, "oboard://audit/subscriptions/users/")
-		if err != nil {
-			return nil, err
-		}
-		value, parseErr := strconv.ParseInt(id, 10, 64)
-		if parseErr != nil || value <= 0 {
-			return nil, errors.New("invalid user id")
-		}
-		return s.mcpAuditSubscriptionUser(ctx, principal, value, 24)
 	case "query_path":
 		id, err := mcpTemplateID(uri, "oboard://proxy-paths/")
 		if err != nil {
@@ -445,9 +418,19 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		item, err := s.automation.Get(ctx, id)
 		if err != nil || item.PrincipalID != principal.ID {
-			return nil, errors.New("not found")
+			return nil, errMCPResourceNotFound
 		}
-		return mcpChangesetView(item), nil
+		return s.mcpChangesetView(item), nil
+	case "deployment":
+		id, err := mcpTemplateID(uri, "oboard://deployments/")
+		if err != nil {
+			return nil, err
+		}
+		item, err := s.automation.GetWorkflow(ctx, principal, id)
+		if err != nil || (item.Kind != "deployment" && item.Kind != "server_onboarding") {
+			return nil, errMCPResourceNotFound
+		}
+		return workflowResourceView(item), nil
 	case "workflow":
 		id, err := mcpTemplateID(uri, "oboard://workflows/")
 		if err != nil {
@@ -455,7 +438,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		item, err := s.automation.GetWorkflow(ctx, principal, id)
 		if err != nil {
-			return nil, errors.New("not found")
+			return nil, errMCPResourceNotFound
 		}
 		return workflowResourceView(item), nil
 	case "operation":
@@ -465,9 +448,9 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		item, err := s.automation.GetOperation(ctx, principal, id)
 		if err != nil {
-			return nil, errors.New("not found")
+			return nil, errMCPResourceNotFound
 		}
-		return mcpOperationView(*item), nil
+		return s.mcpOperationView(*item), nil
 	case "schema":
 		id, err := mcpTemplateID(uri, "oboard://schemas/")
 		if err != nil {
@@ -475,7 +458,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		descriptor, allowed := s.capabilities.Authorize(principal, id)
 		if !allowed || !descriptor.MCPEnabled {
-			return nil, errors.New("not found")
+			return nil, errMCPResourceNotFound
 		}
 		return mcpCapabilityView(descriptor), nil
 	case "list_deployments":
@@ -498,7 +481,7 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 		}
 		views := []map[string]any{}
 		for index := range items {
-			views = append(views, mcpChangesetView(&items[index]))
+			views = append(views, s.mcpChangesetView(&items[index]))
 		}
 		return map[string]any{"changesets": views, "count": len(views)}, nil
 	case "list_workflows":
@@ -635,10 +618,35 @@ func (s *Server) listDNSZoneRecords(ctx context.Context, principal application.P
 	return map[string]any{"dns_records": records, "dns_zone": map[string]any{"id": zone.ID, "zone_name": zone.ZoneName, "credential_id": zone.CredentialID}, "count": len(records)}, nil
 }
 
+func (s *Server) listToolAuditsMCP(ctx context.Context, limit int) (any, error) {
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 500 {
+		limit = 500
+	}
+	items, err := s.store.ListToolCallAudits(ctx, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		views = append(views, map[string]any{
+			"id": item.ID, "principal_id": item.PrincipalID, "capability": item.Capability,
+			"scope": item.Scope, "data_classification": item.DataClassification,
+			"source_ip": item.SourceIP, "created_at": item.CreatedAt,
+		})
+	}
+	return map[string]any{"audits": views, "count": len(views)}, nil
+}
+
 // listAgentTasksMCP returns sanitized Agent task views. The collection
 // projection omits payload and result JSON so listing cannot pull those
 // bodies through the WAL; a single-task read still returns a redacted body.
 func (s *Server) listAgentTasksMCP(ctx context.Context, principal application.Principal, taskID, limit int64) (any, error) {
+	return s.listAgentTasksFilteredMCP(ctx, principal, taskID, 0, limit)
+}
+
+func (s *Server) listAgentTasksFilteredMCP(ctx context.Context, principal application.Principal, taskID, serverID, limit int64) (any, error) {
 	var items []model.AgentTask
 	if taskID > 0 {
 		task, err := s.store.GetTask(ctx, taskID)
@@ -646,11 +654,30 @@ func (s *Server) listAgentTasksMCP(ctx context.Context, principal application.Pr
 			return nil, err
 		}
 		if !principal.AllowsInt64("server_ids", task.ServerID) {
-			return nil, errors.New("not authorized")
+			return nil, errMCPResourceDenied
 		}
 		items = []model.AgentTask{*task}
+	} else if serverID > 0 {
+		if !principal.AllowsInt64("server_ids", serverID) {
+			return nil, fmt.Errorf("%w: server is outside the authorized boundary", errMCPResourceDenied)
+		}
+		queryLimit := int(limit)
+		if queryLimit <= 0 {
+			queryLimit = 200
+		} else if queryLimit > 500 {
+			queryLimit = 500
+		}
+		all, err := s.store.ListTasksByServer(ctx, serverID, queryLimit)
+		if err != nil {
+			return nil, err
+		}
+		items = all
 	} else {
-		all, err := s.store.ListTaskTimeline(ctx, int(limit))
+		queryLimit := int(limit)
+		if queryLimit > 500 {
+			queryLimit = 500
+		}
+		all, err := s.store.ListTaskTimeline(ctx, queryLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -690,6 +717,24 @@ func (s *Server) listAgentTasksMCP(ctx context.Context, principal application.Pr
 	return map[string]any{"tasks": views, "count": len(views)}, nil
 }
 
+func accessChangeVisibleToPrincipal(principal application.Principal, change *model.AccessChange) bool {
+	if change == nil {
+		return false
+	}
+	if change.SourcePlanID > 0 && !principal.AllowsInt64("plan_ids", change.SourcePlanID) {
+		return false
+	}
+	for _, target := range change.Targets {
+		if target.ServerID > 0 && !principal.AllowsInt64("server_ids", target.ServerID) {
+			return false
+		}
+	}
+	if change.SourcePlanID == 0 && len(change.Targets) == 0 {
+		return principal.AllowsInt64("user_ids", -1) && principal.AllowsInt64("server_ids", -1)
+	}
+	return true
+}
+
 // listAccessChangesMCP returns access-change (套餐发布) records with their
 // durable failure text so MCP clients can diagnose a failed release before
 // deciding to retry it.
@@ -700,13 +745,20 @@ func (s *Server) listAccessChangesMCP(ctx context.Context, principal application
 		if err != nil {
 			return nil, err
 		}
+		if !accessChangeVisibleToPrincipal(principal, change) {
+			return nil, errMCPResourceDenied
+		}
 		items = []model.AccessChange{*change}
 	} else {
 		all, err := s.store.ListAccessChanges(ctx, int(limit))
 		if err != nil {
 			return nil, err
 		}
-		items = all
+		for _, change := range all {
+			if accessChangeVisibleToPrincipal(principal, &change) {
+				items = append(items, change)
+			}
+		}
 	}
 	views := make([]map[string]any, 0, len(items))
 	for _, change := range items {
@@ -718,7 +770,7 @@ func (s *Server) listAccessChangesMCP(ctx context.Context, principal application
 			"activate_at": change.ActivateAt, "error": change.Error,
 			"created_by": change.CreatedBy, "created_at": change.CreatedAt,
 			"activated_at": change.ActivatedAt, "finalized_at": change.FinalizedAt, "failed_at": change.FailedAt,
-			"retryable":   change.Status == model.AccessChangeFailed,
+			"retryable":   s.accessChangeRetryable(ctx, &change),
 			"abandonable": s.accessChangeAbandonable(ctx, &change),
 		}
 		views = append(views, s.attachAccessChangeDelivery(ctx, item, &change))
@@ -866,26 +918,6 @@ func (s *Server) authorizeResourceRead(ctx context.Context, capabilityName, uri 
 			return errors.New("invalid dns zone id")
 		}
 		input = map[string]any{"dns_zone_id": value}
-	case "audit.connection.user":
-		id, parseErr := mcpTemplateID(uri, "oboard://audit/users/")
-		if parseErr != nil {
-			return parseErr
-		}
-		value, parseErr := strconv.ParseInt(id, 10, 64)
-		if parseErr != nil || value <= 0 {
-			return errors.New("invalid user id")
-		}
-		input = map[string]any{"user_id": value}
-	case "audit.subscription.user":
-		id, parseErr := mcpTemplateID(uri, "oboard://audit/subscriptions/users/")
-		if parseErr != nil {
-			return parseErr
-		}
-		value, parseErr := strconv.ParseInt(id, 10, 64)
-		if parseErr != nil || value <= 0 {
-			return errors.New("invalid user id")
-		}
-		input = map[string]any{"user_id": value}
 	case "subscription_plans.get":
 		id, parseErr := mcpTemplateID(uri, "oboard://subscription-plans/")
 		if parseErr != nil {
@@ -905,7 +937,7 @@ func (s *Server) authorizeResourceRead(ctx context.Context, capabilityName, uri 
 	}
 	decision := s.mcpEvaluator().Authorize(ctx, grant, s.capabilitySpec(descriptor), input)
 	if !decision.Allowed {
-		return errors.New("not authorized")
+		return errMCPResourceDenied
 	}
 	return nil
 }

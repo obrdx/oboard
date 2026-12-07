@@ -320,7 +320,14 @@ func (s *Server) registerTaskTriggerOperations() {
 		if err := json.Unmarshal(input, &body); err != nil || body.ServerID <= 0 {
 			return nil, errors.New("server_id is required")
 		}
-		return map[string]string{"server:" + strconv.FormatInt(body.ServerID, 10): time.Now().UTC().Format(time.RFC3339Nano)}, nil
+		if !principal.AllowsInt64("server_ids", body.ServerID) {
+			return nil, errors.New("server is outside the authorized boundary")
+		}
+		server, err := s.store.GetServer(ctx, body.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"server:" + strconv.FormatInt(server.ID, 10): server.UpdatedAt.UTC().Format(time.RFC3339Nano)}, nil
 	})
 	s.automation.Register("servers.delivery.retry", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var body struct {

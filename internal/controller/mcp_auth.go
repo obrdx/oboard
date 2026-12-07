@@ -25,6 +25,8 @@ type mcpGrantPrincipalContextKey struct{}
 
 type mcpTokenInfoContextKey struct{}
 
+type mcpLiveResolvedTokenContextKey struct{}
+
 // mcpAuth is the ONLY authentication path for /api/v1/mcp. It accepts OAuth 2.1
 // Authorization Code + PKCE S256 Bearer access tokens bound to the exact
 // canonical MCP resource. Browser session cookies, API keys (obk_),
@@ -113,6 +115,7 @@ func (s *Server) mcpAuth(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), apiPrincipalContextKey{}, principal)
 		ctx = context.WithValue(ctx, mcpGrantPrincipalContextKey{}, grantPrincipal)
+		ctx = context.WithValue(ctx, mcpLiveResolvedTokenContextKey{}, token)
 		ctx = context.WithValue(ctx, mcpTokenInfoContextKey{}, &auth.TokenInfo{
 			Scopes: principal.Scopes, Expiration: storedToken.ExpiresAt,
 			UserID: "user:" + strconv.FormatInt(grant.UserID, 10) + "/grant:" + grant.ID,

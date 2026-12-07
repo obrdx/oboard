@@ -346,9 +346,6 @@ func (s *Server) startBasePathMigration(ctx context.Context, r *http.Request, ra
 	if err != nil {
 		return "", false, &basePathMigrationRequestError{status: http.StatusBadRequest, err: err}
 	}
-	if err := s.migrateOAuthResourceForPreviousPath(ctx, current.Current, targetURL); err != nil {
-		return "", false, err
-	}
 	servers, err := s.store.ListServers(ctx)
 	if err != nil {
 		return "", false, err
@@ -371,6 +368,9 @@ func (s *Server) startBasePathMigration(ctx context.Context, r *http.Request, ra
 	}
 	if err := s.persistActiveBasePathMigration(ctx, next, targetURL); err != nil {
 		return "", false, err
+	}
+	if err := s.migrateOAuthResourceForPreviousPath(ctx, current.Current, targetURL); err != nil {
+		log.Printf("migrate oauth resource after persisting base path migration: %v", err)
 	}
 	s.basePaths.Store(next)
 	s.syncControllerRuntimeState()
@@ -683,9 +683,6 @@ func (s *Server) revokeBasePathMigration(ctx context.Context) (string, basePathM
 	if originURL == "" {
 		return "", basePathMigrationProgress{}, errors.New("Controller base path migration origin URL is missing")
 	}
-	if err := s.migrateOAuthResourceForPreviousPath(ctx, state.Current, originURL); err != nil {
-		return "", basePathMigrationProgress{}, err
-	}
 	tasks, err := s.store.ListTasksByConfigVersion(ctx, state.MigrationVersion)
 	if err != nil {
 		return "", basePathMigrationProgress{}, err
@@ -741,6 +738,9 @@ func (s *Server) revokeBasePathMigration(ctx context.Context) (string, basePathM
 	}
 	if err := s.persistActiveBasePathMigration(ctx, next, originURL); err != nil {
 		return "", basePathMigrationProgress{}, err
+	}
+	if err := s.migrateOAuthResourceForPreviousPath(ctx, state.Current, originURL); err != nil {
+		log.Printf("migrate oauth resource after persisting base path rollback: %v", err)
 	}
 	s.basePaths.Store(next)
 	s.syncControllerRuntimeState()

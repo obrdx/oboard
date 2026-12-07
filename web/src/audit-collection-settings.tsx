@@ -36,7 +36,8 @@ export function AuditCollectionSettings({ client }: { client: AuditClient }) {
     catch (e) { setError(e instanceof Error ? e.message : '保存失败') } finally { setBusy(false) }
   }
   const targetId = Number(target)
-  const canAdd = !!config && !busy && config.diagnostics.length < 8 && Number.isSafeInteger(targetId) && targetId > 0 && minutes >= 1 && minutes <= 60
+  const duplicateDiagnostic = !!config && Number.isSafeInteger(targetId) && targetId > 0 && config.diagnostics.some(d => d.scope === scope && d.id === targetId)
+  const canAdd = !!config && !busy && !duplicateDiagnostic && config.diagnostics.length < 8 && Number.isSafeInteger(targetId) && targetId > 0 && minutes >= 1 && minutes <= 60
   return <section className="audit-config-section" aria-labelledby="audit-collection-title">
     <header className="audit-config-head"><div><h3 id="audit-collection-title">采集档位</h3><p>采集内容与判定敏感度分别管理。未采集的历史明细无法事后补回。</p></div></header>
     {error && <p role="alert" className="form-error">{error}</p>}
@@ -53,8 +54,9 @@ export function AuditCollectionSettings({ client }: { client: AuditClient }) {
           <label>范围<Select aria-label="诊断范围" value={scope} onChange={e => setScope(e.target.value as 'user' | 'node')}><option value="user">指定账号</option><option value="node">指定节点</option></Select></label>
           <label>对象 ID<input aria-label="诊断对象 ID" type="number" min="1" step="1" value={target} onChange={e => setTarget(e.target.value)} /></label>
           <label>时长（分钟）<input aria-label="诊断分钟" type="number" min="1" max="60" value={minutes} onChange={e => setMinutes(Number(e.target.value))} /></label>
-          <button type="button" className="ghost" disabled={!canAdd} onClick={() => { mutate({ ...config, diagnostics: [...config.diagnostics, { scope, id: targetId, until: new Date(Date.now() + minutes * 60000).toISOString() }] }); setTarget('') }}>加入诊断</button>
+          <button type="button" className="ghost" disabled={!canAdd} onClick={() => { if (!canAdd) return; mutate({ ...config, diagnostics: [...config.diagnostics, { scope, id: targetId, until: new Date(Date.now() + minutes * 60000).toISOString() }] }); setTarget('') }}>加入诊断</button>
         </div>
+        {duplicateDiagnostic && <p role="alert" className="form-error">该对象的临时诊断已存在，请先结束原诊断后再重新加入</p>}
       </div>
       {prepared && <p role="status" className="audit-config-callout">变更已校验：{prepared.reason}。诊断到期时间不会因重试延长。</p>}
       <footer className="audit-config-actions">{prepared ? <button type="button" disabled={busy} onClick={() => void apply()}>{busy ? '正在应用…' : '确认应用采集配置'}</button> : <button type="button" disabled={busy} onClick={() => void prepare()}>{busy ? '正在校验…' : '校验采集配置'}</button>}</footer>

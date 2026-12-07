@@ -362,7 +362,7 @@ func (s *Server) forgetServerRuntimeState(serverID int64) {
 	delete(s.usersFallbackAttempts, serverID)
 	s.runtimeUsersSyncMu.Unlock()
 	s.store.ForgetMetricSampleAdmission(serverID)
-	s.serverDeletionLocks.Delete(serverID)
+	s.syncLanes.forget(serverID)
 	s.runtimeSecurityReports.Delete(serverID)
 	s.proxyDSCPShadows.Delete(serverID)
 	s.proxyRateLive.Delete(serverID)

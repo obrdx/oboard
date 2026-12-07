@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -74,9 +75,29 @@ func (s *Server) registerRoutingRuleSetOperations() {
 					item.Content, item.Revision, item.ETag, item.LastModified = fetched.content, fetched.revision, fetched.etag, fetched.lastModified
 					item.Status, item.LastError, item.LastAttemptAt, item.LastSuccessAt = model.RoutingRuleSetStatusReady, "", &now, &now
 					contentChanged = item.Revision != current.Revision
+					if contentChanged {
+						rules, rulesErr := s.store.ListRoutingRules(ctx)
+						if rulesErr != nil {
+							return nil, rulesErr
+						}
+						for _, rule := range rules {
+							if rule.RuleSetID == nil || *rule.RuleSetID != item.ID {
+								continue
+							}
+							if err := core.ValidateRoutingDNSOverride(rule, []model.RoutingRuleSet{item}); err != nil {
+								return nil, err
+							}
+						}
+					}
 				}
-				if err := s.store.UpdateRoutingRuleSet(ctx, &item); err != nil {
-					return nil, err
+				var saveErr error
+				if contentChanged {
+					saveErr = s.store.UpdateRoutingRuleSet(ctx, &item)
+				} else {
+					saveErr = s.store.UpdateRoutingRuleSetMetadata(ctx, &item)
+				}
+				if saveErr != nil {
+					return nil, saveErr
 				}
 				if contentChanged {
 					serverIDs, err := s.store.ListServerIDsReferencingRoutingRuleSet(ctx, item.ID)

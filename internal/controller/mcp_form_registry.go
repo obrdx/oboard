@@ -75,6 +75,9 @@ func (s *Server) formRegistry() map[string]FormDefinition {
 }
 
 func (s *Server) validateServerCreateForm(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]any, []map[string]any, []string, []formValidationError, map[string]string, error) {
+	if !principal.AllowsCreate("server") {
+		return nil, nil, nil, nil, nil, errors.New("resource filter does not allow creating servers")
+	}
 	normalized, applied, warnings, err := s.materializeServerOnboardForm(ctx, input)
 	if err != nil {
 		return nil, nil, nil, []formValidationError{{Code: "validation_failed", Path: "", Message: err.Error()}}, nil, nil
@@ -103,16 +106,14 @@ func (s *Server) validateInboundCreateForm(ctx context.Context, principal applic
 	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
-	normalized, _ := json.Marshal(map[string]any{"inbound": inbound})
+	sanitizedInbound := sanitizeInboundForFormOutput(inbound, true)
+	normalized, _ := json.Marshal(map[string]any{"inbound": sanitizedInbound})
 	var out map[string]any
 	_ = json.Unmarshal(normalized, &out)
 	// Compute applied defaults by diffing input vs normalized
 	applied := []map[string]any{}
-	if _, ok := raw["inbound"]; ok {
-		// Check for PSK generation
-		if pskMissingInInput(raw, inbound.ConfigJSON) {
-			applied = append(applied, map[string]any{"field": "inbound.config_json.psk", "value": "***", "reason": "panel_create_default"})
-		}
+	if inbound.Protocol == model.ProtocolSnell && pskMissingInInput(raw, inbound.ConfigJSON) {
+		applied = append(applied, map[string]any{"field": "inbound.config_json.psk", "value": "***", "reason": "panel_create_default"})
 	}
 	// Determine server revision for context
 	revisions := map[string]string{}
@@ -169,11 +170,19 @@ func (s *Server) validateInboundUpdateForm(ctx context.Context, principal applic
 	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
-	// PATCH semantics: ensure PSK not overwritten if not supplied
-	// decodeInboundUpdateOperation already preserves current PSK via mergeInboundPatch
-	normalized, _ := json.Marshal(map[string]any{"inbound_id": request.InboundID, "changes": inbound})
+	// PATCH semantics: never echo raw stored ConfigJSON secrets back in normalized_values.
+	// Only include redacted config_json when the caller patched config_json.
+	patchFields := jsonObjectKeys(request.Changes)
+	_, includeConfig := patchFields["config_json"]
+	sanitizedInbound := sanitizeInboundForFormOutput(inbound, includeConfig)
+	normalized, _ := json.Marshal(map[string]any{"inbound_id": request.InboundID, "changes": sanitizedInbound})
 	var out map[string]any
 	_ = json.Unmarshal(normalized, &out)
+	if !includeConfig {
+		if changesMap, ok := out["changes"].(map[string]any); ok {
+			delete(changesMap, "config_json")
+		}
+	}
 	revisions := map[string]string{}
 	if current != nil {
 		revisions["inbound:"+fmt.Sprint(current.ID)] = current.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
@@ -211,9 +220,13 @@ func (s *Server) validateExternalOutboundCreateForm(ctx context.Context, princip
 	if err := json.Unmarshal(outboundRaw, &v); err != nil {
 		return nil, nil, nil, []formValidationError{{Code: "invalid_json", Path: "", Message: err.Error()}}, nil, nil
 	}
+	if v.ServerID != nil && *v.ServerID > 0 && !principal.AllowsInt64("server_ids", *v.ServerID) {
+		return nil, nil, nil, nil, nil, errors.New("external outbound server is outside the authorized boundary")
+	}
 	if err := s.validateExternalOutbound(ctx, &v); err != nil {
 		return nil, nil, nil, mapExternalOutboundError(err), nil, nil
 	}
+	v.ConfigJSON = redactFormConfigJSON(v.ConfigJSON)
 	normalized, _ := json.Marshal(map[string]any{"external_outbound": v})
 	var out map[string]any
 	_ = json.Unmarshal(normalized, &out)
@@ -231,13 +244,22 @@ func (s *Server) validateExternalOutboundUpdateForm(ctx context.Context, princip
 	if request.ExternalOutboundID <= 0 || len(request.Changes) == 0 {
 		return nil, nil, nil, []formValidationError{{Code: "missing_field", Path: "external_outbound_id", Message: "external_outbound_id and changes are required"}}, nil, nil
 	}
+	if !principal.AllowsInt64("external_outbound_ids", request.ExternalOutboundID) {
+		return nil, nil, nil, nil, nil, errors.New("external outbound is outside the authorized boundary")
+	}
 	current, err := s.store.GetExternalOutbound(ctx, request.ExternalOutboundID)
 	if err != nil {
 		return nil, nil, nil, []formValidationError{{Code: "not_found", Path: "external_outbound_id", Message: err.Error()}}, nil, nil
 	}
+	if current.ServerID != nil && *current.ServerID > 0 && !principal.AllowsInt64("server_ids", *current.ServerID) {
+		return nil, nil, nil, nil, nil, errors.New("external outbound is outside the authorized server boundary")
+	}
 	var patch model.ExternalOutbound
 	if err := json.Unmarshal(request.Changes, &patch); err != nil {
 		return nil, nil, nil, []formValidationError{{Code: "invalid_json", Path: "changes", Message: err.Error()}}, nil, nil
+	}
+	if patch.ServerID != nil && *patch.ServerID > 0 && !principal.AllowsInt64("server_ids", *patch.ServerID) {
+		return nil, nil, nil, nil, nil, errors.New("external outbound server is outside the authorized boundary")
 	}
 	merged := *current
 	// Simple merge: only allow fields in external outbound
@@ -261,11 +283,86 @@ func (s *Server) validateExternalOutboundUpdateForm(ctx context.Context, princip
 	if err := s.validateExternalOutbound(ctx, &merged); err != nil {
 		return nil, nil, nil, mapExternalOutboundError(err), nil, nil
 	}
+	if patch.ConfigJSON != "" {
+		patch.ConfigJSON = redactFormConfigJSON(patch.ConfigJSON)
+	}
 	normalized, _ := json.Marshal(map[string]any{"external_outbound_id": request.ExternalOutboundID, "changes": patch})
 	var out map[string]any
 	_ = json.Unmarshal(normalized, &out)
+	if _, ok := patchFields["config_json"]; !ok {
+		if changesMap, ok := out["changes"].(map[string]any); ok {
+			delete(changesMap, "config_json")
+		}
+	}
 	revisions := map[string]string{"external_outbound:" + fmt.Sprint(current.ID): current.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")}
 	return out, nil, nil, nil, revisions, nil
+}
+
+func sanitizeInboundForFormOutput(inbound model.Inbound, includeConfig bool) model.Inbound {
+	out := inbound
+	if !includeConfig {
+		out.ConfigJSON = ""
+		return out
+	}
+	out.ConfigJSON = redactFormConfigJSON(out.ConfigJSON)
+	return out
+}
+
+func redactFormConfigJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return trimmed
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return "[REDACTED]"
+	}
+	scrubbed := redactFormSecretValue(parsed)
+	encoded, err := json.Marshal(scrubbed)
+	if err != nil {
+		return "[REDACTED]"
+	}
+	return string(encoded)
+}
+
+func redactFormSecretValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			lower := strings.ToLower(strings.TrimSpace(key))
+			if isFormSecretKey(lower) {
+				if item != nil {
+					out[key] = "[REDACTED]"
+				}
+				continue
+			}
+			out[key] = redactFormSecretValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = redactFormSecretValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func isFormSecretKey(lowerKey string) bool {
+	switch lowerKey {
+	case "private_key", "key", "key_pem", "certificate_key", "password", "psk", "userkey",
+		"secret", "token", "auth", "auth_str", "auth_password", "uuid", "credential", "credentials",
+		"access_key", "secret_key", "api_key", "bot_token", "client_secret":
+		return true
+	}
+	return strings.HasSuffix(lowerKey, "_password") ||
+		strings.HasSuffix(lowerKey, "_secret") ||
+		strings.HasSuffix(lowerKey, "_token") ||
+		strings.HasSuffix(lowerKey, "_private_key") ||
+		strings.HasSuffix(lowerKey, "_key_pem")
 }
 
 func inboundRawWrapper(raw json.RawMessage) json.RawMessage {

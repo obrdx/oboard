@@ -38,3 +38,28 @@ it('shows separate core and history health plus table space', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('renders a minus sign for negative 24h database growth', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const data = {
+    settings: {
+      storage_diagnostics: {
+        history_available: false,
+        table_space_available: true,
+        core: { role: 'core', status: 'normal', db_bytes: 4096, wal_bytes: 0, shm_bytes: 0, growth_24h_bytes: -2048, page_count: 1, freelist_count: 0 },
+        tables: [{ database: 'core', table: 'audit_events', data_bytes: 2048, index_bytes: 0, row_count: 10, exact: true, growth_24h_bytes: -1024 }],
+        performance: [],
+      },
+    },
+  }
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<DatabaseSettingsPanel client={{ request: vi.fn() } as any} notify={vi.fn()} data={data} />))
+    expect(host.textContent).toContain('-2.0 KB')
+    expect(host.textContent).toContain('-1.0 KB')
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})

@@ -92,6 +92,14 @@ func (s *Store) mergeDuplicateOAuthGrantGroup(ctx context.Context, group oauthGr
 		if _, err := tx.ExecContext(ctx, `update oauth_grants set status=?,revoked_at=coalesce(revoked_at,?),revoke_reason=? where id=? and revoked_at is null`, string(model.OAuthGrantRevoked), ts, reason, item.id); err != nil {
 			return err
 		}
+		if item.principalID != "" && item.principalID != canonical.principalID {
+			if _, err := tx.ExecContext(ctx, `update api_principals set enabled=0,updated_at=? where id=? and type=?`, ts, item.principalID, model.APIPrincipalOAuth); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `delete from approval_policies where principal_id=?`, item.principalID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `update oauth_access_tokens set grant_id=?,principal_id=? where grant_id=?`, canonical.id, canonical.principalID, item.id); err != nil {
 			return err
 		}
@@ -165,13 +173,13 @@ func pickCanonicalOAuthGrant(items []oauthGrantMergeCandidate) oauthGrantMergeCa
 	return best
 }
 
-func oauthGrantCandidateRank(item oauthGrantMergeCandidate) int {
-	rank := 0
+func oauthGrantCandidateRank(item oauthGrantMergeCandidate) int64 {
+	var rank int64
 	if item.lastUsed.Valid && strings.TrimSpace(item.lastUsed.String) != "" {
 		rank += 1_000_000
-		rank += int(parseTime(item.lastUsed.String).Unix())
+		rank += parseTime(item.lastUsed.String).Unix()
 	}
-	rank += int(parseTime(item.created).Unix())
+	rank += parseTime(item.created).Unix()
 	return rank
 }
 

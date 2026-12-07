@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"regexp"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -288,7 +288,7 @@ func CheckSource(source string) error {
 	if _, err := goja.CompileAST(program, true); err != nil {
 		return plugin.FailField(plugin.CodeInvalidPackage, "main.js", "compile error: "+firstLine(err.Error()))
 	}
-	if loc := moduleLoader.FindStringIndex(source); loc != nil {
+	if callsModuleLoader(program) {
 		return plugin.FailField(plugin.CodeInvalidPackage, "main.js", "require, import and importScripts are not available: the runtime has no modules, use the oboard SDK")
 	}
 	if !declaresMain(program) {
@@ -297,9 +297,61 @@ func CheckSource(source string) error {
 	return nil
 }
 
-// moduleLoader matches a call to a module loader. The runtime defines none of
-// them, so such a plugin could only fail at run time.
-var moduleLoader = regexp.MustCompile(`(?:^|[^.\w$])(?:require|importScripts|import)\s*\(`)
+// callsModuleLoader walks the parsed Goja AST to catch bare calls to module
+// loaders (require/importScripts/import) without false positives in comments
+// or string literals.
+func callsModuleLoader(program *ast.Program) bool {
+	visited := map[uintptr]bool{}
+	var walk func(v reflect.Value) bool
+	walk = func(v reflect.Value) bool {
+		if !v.IsValid() {
+			return false
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return false
+			}
+			ptr := v.Pointer()
+			if visited[ptr] {
+				return false
+			}
+			visited[ptr] = true
+			if call, ok := v.Interface().(*ast.CallExpression); ok {
+				if id, ok := call.Callee.(*ast.Identifier); ok {
+					switch id.Name {
+					case "require", "importScripts", "import":
+						return true
+					}
+				}
+			}
+			return walk(v.Elem())
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if !v.IsNil() {
+				return walk(v.Elem())
+			}
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < v.Len(); i++ {
+				if walk(v.Index(i)) {
+					return true
+				}
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				field := v.Field(i)
+				if !field.CanInterface() {
+					continue
+				}
+				if walk(field) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(reflect.ValueOf(program))
+}
 
 func declaresMain(program *ast.Program) bool {
 	for _, statement := range program.Body {
@@ -327,8 +379,8 @@ func declaresMain(program *ast.Program) bool {
 
 func firstLine(text string) string {
 	text, _, _ = strings.Cut(text, "\n")
-	if len(text) > 240 {
-		text = text[:240]
+	if runes := []rune(text); len(runes) > 240 {
+		text = string(runes[:240])
 	}
 	return text
 }

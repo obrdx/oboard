@@ -133,6 +133,17 @@ func (s *Server) reconcileOnePlan(ctx context.Context, plan model.SubscriptionPl
 	if err != nil {
 		return err
 	}
+	if revision.ActivationChangeID != nil {
+		if existing, loadErr := s.store.GetAccessChange(ctx, *revision.ActivationChangeID); loadErr == nil {
+			if existing.Status == model.AccessChangeFailed {
+				_ = s.store.SetPlanReconcileBlocked(ctx, fresh.ID, targetRevisionID, existing.Error)
+				return nil
+			}
+			if existing.Status == model.AccessChangeCancelled {
+				return nil
+			}
+		}
+	}
 	change, err := s.createPlanPublishChangeForActor(ctx, nil, revision.CreatedBy, fresh, targetRevisionID)
 	if err != nil {
 		_ = s.store.SetPlanReconcileFailed(ctx, fresh.ID, err.Error())

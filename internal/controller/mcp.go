@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,76 +133,131 @@ func mcpPrincipal(ctx context.Context) (application.Principal, error) {
 	return principal, nil
 }
 
-func (s *Server) mcpPrincipalFromRequest(ctx context.Context, req mcp.Request) (application.Principal, error) {
-	// Prefer re-authenticating from the current HTTP Authorization header so
-	// that role/grant changes are visible immediately even for long-lived
-	// stateful sessions. The ctx's apiPrincipalContextKey may still carry the
-	// stale session-creation principal.
+func (s *Server) resolveMCPBearerIdentity(ctx context.Context, token string) (application.Principal, mcpauth.GrantPrincipal, error) {
+	if token == "" || strings.HasPrefix(token, "obk_") || strings.HasPrefix(token, "obr_") || strings.Contains(token, " ") {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, errors.New("authenticated OAuth grant is required")
+	}
+	canonical, err := s.publicBaseURL(ctx)
+	if err != nil {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, errors.New("authenticated OAuth grant is required")
+	}
+	resource := strings.TrimRight(canonical, "/") + "/api/v1/mcp"
+	now := time.Now().UTC()
+	storedToken, _, userStatus, _, err := s.store.AuthenticateMCPAccessToken(ctx, security.HashAPISecret(s.sessionSecret, token), resource, now)
+	if err != nil || userStatus != "active" {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, errors.New("authenticated OAuth grant is no longer active")
+	}
+	grant, effectiveRole, active, err := s.store.ResolveActiveGrant(ctx, storedToken.GrantID, now)
+	if err != nil || !active || grant == nil || effectiveRole == model.RoleNone {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, errors.New("authenticated OAuth grant is no longer active")
+	}
+	client, err := s.store.GetOAuthClient(ctx, storedToken.ClientID)
+	if err != nil || client == nil || !client.Enabled {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, errors.New("OAuth client is disabled or unavailable")
+	}
+	accessLevel := mcpGrantAccessLevel(grant.AccessLevel, effectiveRole)
+	boundary := s.oauthRoleBoundary(effectiveRole)
+	grantPolicy := mcpauth.GrantPolicy{
+		GrantID: grant.ID, ClientID: grant.ClientID, UserID: strconv.FormatInt(grant.UserID, 10),
+		PrincipalID: grant.PrincipalID, AccessLevel: accessLevel,
+		ResourceBoundary: boundary, ApprovalProfile: grant.ApprovalProfileID,
+		ApprovalMaxRisk: grantApprovalMaxRisk(grant), OfflineAccess: grant.OfflineAccess,
+		PolicyVersion: grant.PolicyVersion, RoleVersion: grant.RoleVersion,
+		ConsentVersion: grant.ConsentVersion, IssuedAt: grant.CreatedAt,
+		ExpiresAt: grant.ExpiresAt, RevokedAt: grant.RevokedAt,
+	}
+	principal := application.Principal{
+		ID: grant.PrincipalID, GrantID: grant.ID, UserID: &grant.UserID,
+		Name: client.Name + " / " + string(effectiveRole), Type: model.APIPrincipalOAuth,
+		Role: effectiveRole, AccessLevel: accessLevel, GrantPolicy: &grantPolicy,
+		ClientName: client.Name, Interactive: false,
+	}
+	if ctxPrincipal, ctxErr := mcpPrincipal(ctx); ctxErr == nil && ctxPrincipal.SourceIP.IsValid() {
+		principal.SourceIP = ctxPrincipal.SourceIP
+	} else if info := auth.TokenInfoFromContext(ctx); info != nil {
+		if p, ok := info.Extra["principal"].(application.Principal); ok && p.SourceIP.IsValid() {
+			principal.SourceIP = p.SourceIP
+		}
+	}
+	grantPrincipal := mcpauth.GrantPrincipal{
+		Grant: grantPolicy, Role: effectiveRole, UserID: grant.UserID, ClientID: grant.ClientID,
+	}
+	if item, err := s.store.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.ID); err == nil {
+		if policy := loadPrivilegedGrantPolicy(item); policy != nil {
+			grantPrincipal.PrivilegedGrant = policy
+			principal.PrivilegedClasses = append([]string(nil), policy.Capabilities...)
+		}
+	}
+	principal.Scopes = s.capabilities.ScopesForGrant(principal)
+	principal.ResourceFilter = application.ResourceFilterFromBoundary(boundary)
+	return principal, grantPrincipal, nil
+}
+
+func (s *Server) resolveMCPIdentityFromRequest(ctx context.Context, req mcp.Request) (application.Principal, mcpauth.GrantPrincipal, bool, error) {
 	if req != nil && req.GetExtra() != nil && req.GetExtra().Header != nil {
 		if token, ok := bearerToken(req.GetExtra().Header.Get("Authorization")); ok {
-			canonical, err := s.publicBaseURL(ctx)
-			if err == nil {
-				resource := strings.TrimRight(canonical, "/") + "/api/v1/mcp"
-				if storedToken, _, userStatus, _, err := s.store.AuthenticateMCPAccessToken(ctx, security.HashAPISecret(s.sessionSecret, token), resource, time.Now().UTC()); err == nil && userStatus == "active" {
-					if grant, effectiveRole, active, err := s.store.ResolveActiveGrant(ctx, storedToken.GrantID, time.Now().UTC()); err == nil && active {
-						client, _ := s.store.GetOAuthClient(ctx, storedToken.ClientID)
-						clientName := ""
-						if client != nil {
-							clientName = client.Name
-						}
-						accessLevel := mcpGrantAccessLevel(grant.AccessLevel, effectiveRole)
-						boundary := s.oauthRoleBoundary(effectiveRole)
-						grantPolicy := mcpauth.GrantPolicy{
-							GrantID: grant.ID, ClientID: grant.ClientID, UserID: fmt.Sprint(grant.UserID),
-							PrincipalID: grant.PrincipalID, AccessLevel: accessLevel,
-							ResourceBoundary: boundary, ApprovalProfile: grant.ApprovalProfileID,
-							PolicyVersion: grant.PolicyVersion, RoleVersion: grant.RoleVersion,
-							ConsentVersion: grant.ConsentVersion, IssuedAt: grant.CreatedAt,
-							ExpiresAt: grant.ExpiresAt, RevokedAt: grant.RevokedAt,
-						}
-						principal := application.Principal{
-							ID: grant.PrincipalID, GrantID: grant.ID, UserID: &grant.UserID,
-							Name: clientName + " / " + string(effectiveRole), Type: model.APIPrincipalOAuth,
-							Role: effectiveRole, AccessLevel: accessLevel, GrantPolicy: &grantPolicy,
-							ClientName: clientName, Interactive: false,
-						}
-						if ctxPrincipal, ctxErr := mcpPrincipal(ctx); ctxErr == nil && ctxPrincipal.SourceIP.IsValid() {
-							principal.SourceIP = ctxPrincipal.SourceIP
-						} else if info := auth.TokenInfoFromContext(ctx); info != nil {
-							if p, ok := info.Extra["principal"].(application.Principal); ok && p.SourceIP.IsValid() {
-								principal.SourceIP = p.SourceIP
-							}
-						}
-						if item, err := s.store.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.ID); err == nil {
-							if policy := loadPrivilegedGrantPolicy(item); policy != nil {
-								principal.PrivilegedClasses = append([]string(nil), policy.Capabilities...)
-							}
-						}
-						principal.Scopes = s.capabilities.ScopesForGrant(principal)
-						principal.ResourceFilter = application.ResourceFilterFromBoundary(boundary)
-						return principal, nil
-					}
+			// Reuse the live resolution already performed by mcpAuth for this exact
+			// HTTP request to avoid redundant DB queries per request.
+			if resolvedToken, matched := ctx.Value(mcpLiveResolvedTokenContextKey{}).(string); matched && resolvedToken == token {
+				p, pErr := mcpPrincipal(ctx)
+				gp, gpErr := mcpGrantPrincipal(ctx)
+				if pErr == nil && gpErr == nil {
+					return p, gp, true, nil
 				}
+			}
+			p, gp, err := s.resolveMCPBearerIdentity(ctx, token)
+			return p, gp, true, err
+		}
+	}
+	p, pErr := mcpPrincipal(ctx)
+	if pErr != nil {
+		if info := auth.TokenInfoFromContext(ctx); info != nil {
+			if ep, ok := info.Extra["principal"].(application.Principal); ok && ep.ID != "" {
+				p, pErr = ep, nil
 			}
 		}
 	}
-	if p, err := mcpPrincipal(ctx); err == nil {
+	gp, gpErr := mcpGrantPrincipal(ctx)
+	if pErr != nil && gpErr != nil {
+		return application.Principal{}, mcpauth.GrantPrincipal{}, false, errors.New("authenticated OBoard principal is required")
+	}
+	return p, gp, false, nil
+}
+
+func (s *Server) mcpPrincipalFromRequest(ctx context.Context, req mcp.Request) (application.Principal, error) {
+	p, _, hasBearer, err := s.resolveMCPIdentityFromRequest(ctx, req)
+	if hasBearer {
+		if err != nil {
+			return application.Principal{}, err
+		}
 		return p, nil
 	}
-	if info := auth.TokenInfoFromContext(ctx); info != nil {
-		if p, ok := info.Extra["principal"].(application.Principal); ok && p.ID != "" {
-			return p, nil
-		}
+	if p.ID != "" {
+		return p, nil
 	}
 	return application.Principal{}, errors.New("authenticated OBoard principal is required")
 }
 
 func (s *Server) mcpGrantStillActive(ctx context.Context, grantID string, privilegedGrantID int64) bool {
+	return s.mcpGrantStillActiveForServer(ctx, grantID, privilegedGrantID, 0)
+}
+
+func (s *Server) mcpGrantStillActiveForServer(ctx context.Context, grantID string, privilegedGrantID int64, serverID int64) bool {
 	if strings.TrimSpace(grantID) == "" || privilegedGrantID == 0 {
 		return false
 	}
-	grant, _, active, err := s.store.ResolveActiveGrant(ctx, grantID, time.Now().UTC())
+	now := time.Now().UTC()
+	grant, effectiveRole, active, err := s.store.ResolveActiveGrant(ctx, grantID, now)
 	if err != nil || !active || grant == nil {
+		return false
+	}
+	if !model.HasManagementAccess(effectiveRole) || mcpGrantAccessLevel(grant.AccessLevel, effectiveRole) != mcpauth.AccessOperate {
+		return false
+	}
+	if user, err := s.store.GetUser(ctx, grant.UserID); err != nil || user == nil || user.Status != "active" {
+		return false
+	}
+	if client, err := s.store.GetOAuthClient(ctx, grant.ClientID); err != nil || client == nil || !client.Enabled {
 		return false
 	}
 	item, err := s.store.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.ID)
@@ -209,43 +265,31 @@ func (s *Server) mcpGrantStillActive(ctx context.Context, grantID string, privil
 		return false
 	}
 	policy := loadPrivilegedGrantPolicy(item)
-	return policy != nil && policy.ID == privilegedGrantID && policy.HasCapability(model.PrivilegeRemoteInteractive)
+	if policy == nil || policy.ID != privilegedGrantID || !policy.HasCapability(model.PrivilegeRemoteInteractive) {
+		return false
+	}
+	if serverID > 0 {
+		ref := mcpauth.ResourceRef{Type: "server", ID: strconv.FormatInt(serverID, 10)}
+		if !s.oauthRoleBoundary(effectiveRole).AllowsResource(ref) {
+			return false
+		}
+		if !policy.ResourceBoundary.AllowsResource(ref) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) mcpGrantPrincipalFromRequest(ctx context.Context, req mcp.Request) (mcpauth.GrantPrincipal, error) {
-	// Prefer the current request token over the session context. Stateful MCP
-	// sessions retain their initialize context, while role and Privileged Grant
-	// authorization must be resolved live on every tools/call.
-	if req != nil && req.GetExtra() != nil && req.GetExtra().Header != nil {
-		if token, ok := bearerToken(req.GetExtra().Header.Get("Authorization")); ok {
-			canonical, err := s.publicBaseURL(ctx)
-			if err == nil {
-				resource := strings.TrimRight(canonical, "/") + "/api/v1/mcp"
-				if storedToken, _, userStatus, _, err := s.store.AuthenticateMCPAccessToken(ctx, security.HashAPISecret(s.sessionSecret, token), resource, time.Now().UTC()); err == nil && userStatus == "active" {
-					if grant, effectiveRole, active, err := s.store.ResolveActiveGrant(ctx, storedToken.GrantID, time.Now().UTC()); err == nil && active {
-						boundary := s.oauthRoleBoundary(effectiveRole)
-						grantPolicy := mcpauth.GrantPolicy{
-							GrantID: grant.ID, ClientID: grant.ClientID, UserID: fmt.Sprint(grant.UserID),
-							PrincipalID: grant.PrincipalID, AccessLevel: mcpGrantAccessLevel(grant.AccessLevel, effectiveRole),
-							ResourceBoundary: boundary, ApprovalProfile: grant.ApprovalProfileID,
-							PolicyVersion: grant.PolicyVersion, RoleVersion: grant.RoleVersion,
-							ConsentVersion: grant.ConsentVersion, IssuedAt: grant.CreatedAt,
-							ExpiresAt: grant.ExpiresAt, RevokedAt: grant.RevokedAt,
-						}
-						return mcpauth.GrantPrincipal{Grant: grantPolicy, Role: effectiveRole, UserID: grant.UserID, ClientID: grant.ClientID, PrivilegedGrant: func() *mcpauth.PrivilegedGrantPolicy {
-							item, err := s.store.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.ID)
-							if err != nil {
-								return nil
-							}
-							return loadPrivilegedGrantPolicy(item)
-						}()}, nil
-					}
-				}
-			}
+	_, gp, hasBearer, err := s.resolveMCPIdentityFromRequest(ctx, req)
+	if hasBearer {
+		if err != nil {
+			return mcpauth.GrantPrincipal{}, err
 		}
+		return gp, nil
 	}
-	if p, err := mcpGrantPrincipal(ctx); err == nil {
-		return p, nil
+	if gp.Grant.GrantID != "" {
+		return gp, nil
 	}
 	return mcpauth.GrantPrincipal{}, errors.New("authenticated OAuth grant is required")
 }

@@ -97,4 +97,13 @@ describe('NodeAssignmentsPage reading context', () => {
     expect(new URL(String(request.mock.calls.at(-1)?.[0]), 'http://localhost').searchParams.get('query')).toBeNull()
   })
 
+  it('hides selection checkboxes and assignment menus for non-admin viewers', async () => {
+    const request = vi.fn(async () => ({ nodes: [{ ...node('香港'), key: 'inbound:2', id: 2 }], total: 1, page: 1, page_size: 50 }))
+    await act(async () => root.render(<NodeAssignmentsPage data={{ session: { role: 'viewer' }, subscription_plans: [] }} client={{ request }} load={vi.fn()} />))
+    await flush()
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(container.querySelector('.nw-batch-bar')).toBeNull()
+    expect(container.querySelector('[aria-label="修改授权范围"]')).toBeNull()
+  })
+
 })

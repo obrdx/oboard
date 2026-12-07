@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -25,18 +26,18 @@ func (s *Store) AccessDeadlineNextDue(ctx context.Context, at time.Time) (*time.
 	}
 
 	var raw sql.NullString
-	err = s.db.QueryRowContext(ctx, `select min(due) from (
-		select min(starts_at) as due from user_plan_bindings where enabled=1 and starts_at is not null and starts_at != '' and starts_at>?
+	err = s.db.QueryRowContext(ctx, `select due from (
+		select starts_at as due from user_plan_bindings where enabled=1 and starts_at is not null and starts_at != '' and julianday(starts_at)>julianday(?)
 		union all
-		select min(expires_at) from user_plan_bindings where enabled=1 and expires_at is not null and expires_at != '' and expires_at>?
+		select expires_at as due from user_plan_bindings where enabled=1 and expires_at is not null and expires_at != '' and julianday(expires_at)>julianday(?)
 		union all
-		select min(starts_at) from user_node_exceptions where status in ('pending','active') and starts_at is not null and starts_at != '' and starts_at>?
+		select starts_at as due from user_node_exceptions where status in ('pending','active') and starts_at is not null and starts_at != '' and julianday(starts_at)>julianday(?)
 		union all
-		select min(expires_at) from user_node_exceptions where status in ('pending','active') and expires_at is not null and expires_at != '' and expires_at>?
+		select expires_at as due from user_node_exceptions where status in ('pending','active') and expires_at is not null and expires_at != '' and julianday(expires_at)>julianday(?)
 		union all
-		select min(ends_at) from traffic_periods where state='active' and ends_at is not null and ends_at != '' and ends_at>?
-	)`, nowText, nowText, nowText, nowText, nowText).Scan(&raw)
-	if err != nil {
+		select ends_at as due from traffic_periods where state='active' and ends_at is not null and ends_at != '' and julianday(ends_at)>julianday(?)
+	) order by julianday(due) asc limit 1`, nowText, nowText, nowText, nowText, nowText).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if raw.Valid && strings.TrimSpace(raw.String) != "" {
@@ -124,6 +125,6 @@ func (s *Store) HasTrafficPeriodEndingNear(ctx context.Context, at time.Time, wi
 	from := at.UTC().Add(-window).Format(time.RFC3339Nano)
 	to := at.UTC().Add(window).Format(time.RFC3339Nano)
 	var count int
-	err := s.db.QueryRowContext(ctx, `select count(1) from traffic_periods where state='active' and ends_at is not null and ends_at != '' and ends_at>=? and ends_at<=?`, from, to).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `select count(1) from traffic_periods where state='active' and ends_at is not null and ends_at != '' and julianday(ends_at)>=julianday(?) and julianday(ends_at)<=julianday(?)`, from, to).Scan(&count)
 	return count > 0, err
 }

@@ -16,7 +16,7 @@ import {
   type ConfigHealthReport,
 } from '../../config-health'
 
-type Client = { request: (path: string, init?: RequestInit) => Promise<any> }
+type Client = { request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any> }
 
 export interface ConfigHealthDialogProps {
   client: Client
@@ -102,6 +102,7 @@ export function ConfigHealthDialog({ client, canCleanup, onClose, onCleaned }: C
     try {
       const response = await client.request('/config-health/cleanup', {
         method: 'POST',
+        readOnly: !confirm,
         body: JSON.stringify({ fingerprint, confirm, actions: cleanupActionsFor(findings, selected) }),
       }) as ConfigHealthCleanupResponse
       if (!confirm) {

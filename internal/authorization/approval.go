@@ -20,16 +20,13 @@ type ApprovalResolver interface {
 // GrantApprovalResolver implements the approval rules used by Consent and the
 // unified evaluator:
 //   - non-approval-required capabilities are automatic;
-//   - risk class 4 is never auto-approved;
-//   - otherwise a capability at or below the profile maximum is automatic.
+//   - otherwise a capability at or below the profile maximum (including risk
+//     class 4 when maxAutoApproveRisk >= 4) is automatic.
 type GrantApprovalResolver struct{}
 
 func (GrantApprovalResolver) Resolve(maxAutoApproveRisk, riskClass int, approvalRequired bool) ApprovalMode {
 	if !approvalRequired {
 		return ApprovalAutomatic
-	}
-	if riskClass >= 4 {
-		return ApprovalRequired
 	}
 	if maxAutoApproveRisk >= riskClass {
 		return ApprovalAutomatic

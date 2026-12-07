@@ -100,6 +100,9 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
     }
     setWorking('save')
     try {
+      const localRetention = Number(draft.local_retention)
+      const remoteRetention = Number(draft.remote_retention)
+      const updateRetention = Number(draft.update_retention)
       const result = await client.request('/backups/settings', {
         method: 'PUT',
         body: JSON.stringify({
@@ -107,9 +110,9 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
           schedule: draft.schedule,
           time: draft.time,
           weekday: draft.weekday,
-          local_retention: draft.local_retention,
-          remote_retention: draft.remote_retention,
-          update_retention: draft.update_retention,
+          local_retention: Number.isFinite(localRetention) && localRetention >= 1 ? Math.min(100, Math.trunc(localRetention)) : 1,
+          remote_retention: Number.isFinite(remoteRetention) && remoteRetention >= 1 ? Math.min(365, Math.trunc(remoteRetention)) : 1,
+          update_retention: (draft.update_retention as unknown) === '' || !Number.isFinite(updateRetention) || updateRetention < 0 ? 0 : Math.min(10, Math.trunc(updateRetention)),
           destination: draft.destination,
           s3_access_key: s3AccessKey,
           s3_secret_key: s3SecretKey,
@@ -297,7 +300,7 @@ export function useBackups({ client, notify, dialogs, localizeErrorMessage }: Ba
   const downloadUpdateBackup = async (item: ControllerUpdateBackup) => {
     setWorking(`download-update-${item.name}`)
     try {
-      const file = await client.download(`/controller-update/backups/${encodeURIComponent(item.name)}/download`)
+      const file = await client.download(`/controller-update/backups/${encodeURIComponent(item.name)}/download`, item.name)
       const url = URL.createObjectURL(file.blob)
       const anchor = document.createElement('a')
       anchor.href = url

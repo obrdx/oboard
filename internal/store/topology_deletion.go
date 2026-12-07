@@ -237,6 +237,7 @@ func (s *Store) DeleteInbound(ctx context.Context, inboundID int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.nodeMetadataRevision.Add(1)
 	if err := s.detachConnectionAuditHistory(ctx, "path_id", "proxy_path", deletedPathIDs); err != nil {
 		return err
 	}
@@ -277,5 +278,6 @@ func (s *Store) DeleteExternalOutbound(ctx context.Context, externalID int64) er
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.nodeMetadataRevision.Add(1)
 	return s.detachConnectionAuditHistory(ctx, "path_id", "proxy_path", deletedPathIDs)
 }

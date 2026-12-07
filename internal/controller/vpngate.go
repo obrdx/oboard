@@ -259,7 +259,7 @@ func (s *Server) vpngateRefreshCatalog(ctx context.Context, force bool) error {
 		var skipped int
 		entries, skipped, err = core.ParseVPNGateCatalog(data)
 		if err == nil {
-			_, err = s.store.UpsertVPNGateCatalog(ctx, entries, skipped, source, time.Now())
+			_, err = s.store.UpsertVPNGateCatalog(ctx, entries, skipped, source, time.Now().UTC())
 		}
 	}
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *Server) vpngateReconcilePair(ctx context.Context, pool model.VPNGatePoo
 	report, hasReport := runtime.pending[vpngatePairKey(pool.ID, server.ID)]
 	delete(runtime.pending, vpngatePairKey(pool.ID, server.ID))
 	runtime.inbox.Unlock()
-	now := time.Now()
+	now := time.Now().UTC()
 	if hasReport && report.RequestID == state.ProbeRequestID {
 		state.ProbeTaskID = 0
 		next := now.Add(time.Duration(pool.RefreshMinutes) * time.Minute)
@@ -345,6 +345,7 @@ func (s *Server) vpngateReconcilePair(ctx context.Context, pool model.VPNGatePoo
 	if forceProbe {
 		state.NextRefreshAt = nil
 		state.LastProbeAt = nil
+		evictIncompatibleVPNGateMembers(pool, state, now)
 	}
 	if agentTaskImmediateFailure(&server) != "" {
 		return s.store.SaveVPNGatePoolServer(ctx, state)
@@ -419,7 +420,7 @@ func vpngateLiveMembers(state *model.VPNGatePoolServer) map[string]model.VPNGate
 }
 
 func (s *Server) vpngateQueueProbe(ctx context.Context, pool model.VPNGatePool, server model.Server, state *model.VPNGatePoolServer, nodes []model.VPNGateNode) error {
-	now := time.Now()
+	now := time.Now().UTC()
 	shortlist := s.vpngateShortlist(ctx, pool, state, nodes)
 	if len(shortlist) == 0 {
 		next := now.Add(time.Duration(pool.RefreshMinutes) * time.Minute)
@@ -732,7 +733,7 @@ func (s *Server) vpngateFinishSelection(ctx context.Context, pool model.VPNGateP
 		if len(selection.Members) == 0 {
 			reason = "没有符合条件的节点，暂停出站"
 		}
-		state.History = append(state.History, model.VPNGateSwitchEvent{At: time.Now(), Reason: reason, From: firstVPNGateMember(state.Members), To: firstVPNGateMember(selection.Members)})
+		state.History = append(state.History, model.VPNGateSwitchEvent{At: time.Now().UTC(), Reason: reason, From: firstVPNGateMember(state.Members), To: firstVPNGateMember(selection.Members)})
 		state.Members = selection.Members
 	}
 	if state.Members == nil {
@@ -768,11 +769,38 @@ func vpngatePlan(pool model.VPNGatePool, state *model.VPNGatePoolServer, nodes [
 	return plan
 }
 
+func evictIncompatibleVPNGateMembers(pool model.VPNGatePool, state *model.VPNGatePoolServer, now time.Time) {
+	if state == nil || len(state.Members) == 0 {
+		return
+	}
+	wantNet := strings.ToLower(strings.TrimSpace(pool.Network))
+	if wantNet != "tcp" && wantNet != "udp" {
+		return
+	}
+	kept := make([]model.VPNGateCandidate, 0, len(state.Members))
+	for _, member := range state.Members {
+		if strings.ToLower(strings.TrimSpace(member.Network)) != wantNet {
+			continue
+		}
+		kept = append(kept, member)
+	}
+	if len(kept) == len(state.Members) {
+		return
+	}
+	state.History = append(state.History, model.VPNGateSwitchEvent{
+		At:     now.UTC(),
+		Reason: "传输协议变更，移除不兼容成员",
+		From:   firstVPNGateMember(state.Members),
+		To:     firstVPNGateMember(kept),
+	})
+	state.Members = kept
+}
+
 // vpngateEnsureApplied allocates a new revision when the rendered membership
 // changed and (re)sends it until the Agent reports holding it.
 func (s *Server) vpngateEnsureApplied(ctx context.Context, pool model.VPNGatePool, server model.Server, state *model.VPNGatePoolServer, nodes []model.VPNGateNode) error {
 	plan := vpngatePlan(pool, state, nodes)
-	now := time.Now()
+	now := time.Now().UTC()
 	if plan.ContentDigest != state.ContentDigest || state.Revision == 0 {
 		state.Revision++
 		state.ContentDigest = plan.ContentDigest
@@ -810,7 +838,7 @@ func (s *Server) recordVPNGateHealth(ctx context.Context, serverID int64, pools 
 	}
 	runtime := s.vpngateState()
 	wake := false
-	now := time.Now()
+	now := time.Now().UTC()
 	runtime.inbox.Lock()
 	for i, status := range pools {
 		if i >= 64 || status.PoolID <= 0 || status.Tag != core.VPNGatePoolTag(status.PoolID) {

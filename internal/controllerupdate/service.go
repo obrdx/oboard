@@ -758,12 +758,12 @@ func (s *Service) decorateStatus(status Status) Status {
 		status.CanCancel = false
 		return status
 	}
-	if channel == "pinned" && !isActiveUpdateState(status.State) {
+	if channel == "pinned" && !isTransientUpdateState(status.State) {
 		status.State = "pinned"
 		status.UpdateAvailable = false
 		status.CanCancel = false
 	} else if status.Available.Version != "" && !buildInfoUpdateAvailable(channel, status.Current, status.Available) &&
-		(!isActiveUpdateState(status.State) || s.installCancel == nil) {
+		status.State != "checking" && (!isActiveUpdateState(status.State) || s.installCancel == nil) {
 		status.State = "current"
 		status.UpdateAvailable = false
 		status.CanCancel = false
@@ -1423,8 +1423,8 @@ func (s *Service) waitHealth(ctx context.Context) error {
 // address is local-only and already derived from root-owned runtime state.
 func healthProbeDetail(url, reason string) string {
 	reason = strings.TrimSpace(reason)
-	if len(reason) > 200 {
-		reason = reason[:200] + "…"
+	if runes := []rune(reason); len(runes) > 200 {
+		reason = string(runes[:200]) + "…"
 	}
 	if reason == "" {
 		return url

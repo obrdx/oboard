@@ -587,7 +587,7 @@ func buildServerConfig(server model.Server, inbounds []model.Inbound, outbounds 
 	if err := validateProxyPathTransportSet(opts.ProxyPaths, pathStepsByPath, pathInboundByID); err != nil {
 		return SingBoxConfig{}, err
 	}
-	pathWARPServers, err := ProxyPathWARPServerIDs(opts.ProxyPaths, opts.ProxyPathSteps, opts.Inbounds)
+	pathWARPServers, err := ProxyPathWARPServerIDs(opts.ProxyPaths, opts.ProxyPathSteps, opts.Inbounds, opts.RoutingRules)
 	if err != nil {
 		return SingBoxConfig{}, err
 	}
@@ -704,8 +704,14 @@ func buildServerConfig(server model.Server, inbounds []model.Inbound, outbounds 
 		applyServerNetworkPolicy(item, server, outbound.Protocol, false)
 		config.Outbounds = append(config.Outbounds, item)
 	}
+	referencedExternals := map[int64]bool{}
+	for _, rule := range opts.RoutingRules {
+		if rule.Enabled && rule.ServerID == server.ID && rule.Action == model.RouteActionExternal && rule.ExternalOutboundID != nil && *rule.ExternalOutboundID > 0 {
+			referencedExternals[*rule.ExternalOutboundID] = true
+		}
+	}
 	for _, external := range opts.ExternalOutbounds {
-		if !external.Enabled || !externalUsableOnServer(external, server.ID) {
+		if !external.Enabled || !externalUsableOnServer(external, server.ID) || !referencedExternals[external.ID] {
 			continue
 		}
 		if err := ValidateAddressForIPStack(EffectiveIPStack(server), external.TargetAddress); err != nil {
@@ -717,7 +723,7 @@ func buildServerConfig(server model.Server, inbounds []model.Inbound, outbounds 
 		}
 		config.Outbounds = append(config.Outbounds, item)
 	}
-	sourcePrefixOutbounds, err := buildSourcePrefixOutbounds(server, opts.RoutingRules)
+	sourcePrefixOutbounds, err := buildSourcePrefixOutbounds(server, opts.RoutingRules, opts.ProxyPaths, opts.ProxyPathSteps, opts.Inbounds)
 	if err != nil {
 		return SingBoxConfig{}, err
 	}
@@ -987,20 +993,15 @@ func externalOutboundToSingBoxWithTag(v model.ExternalOutbound, server model.Ser
 	if v.Protocol == model.ProtocolSocks {
 		return socksExternalOutboundToSingBox(v, server, outboundTag)
 	}
-	if strings.TrimSpace(v.ConfigJSON) != "" && strings.TrimSpace(v.ConfigJSON) != "{}" {
+	if trimmed := strings.TrimSpace(v.ConfigJSON); trimmed != "" && trimmed != "{}" {
 		var raw map[string]any
-		if err := json.Unmarshal([]byte(v.ConfigJSON), &raw); err == nil && raw["type"] != nil {
-			stripPrivateConfigFields(raw, v.Protocol)
-			raw["tag"] = outboundTag
-			if v.TargetAddress != "" {
-				raw["server"] = v.TargetAddress
+		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+			return nil, fmt.Errorf("invalid config_json: %w", err)
+		}
+		if rawType := strings.ToLower(strings.TrimSpace(stringFromAny(raw["type"]))); rawType != "" {
+			if expected := expectedSingBoxOutboundType(v.Protocol); expected != "" && rawType != expected {
+				return nil, fmt.Errorf("external outbound type %q does not match protocol %q", rawType, v.Protocol)
 			}
-			if v.TargetPort > 0 {
-				raw["server_port"] = v.TargetPort
-			}
-			applyServerNetworkPolicy(raw, server, v.Protocol, false)
-			omitUnsupportedDialTCPFastOpen(raw)
-			return raw, nil
 		}
 	}
 	adapter, err := AdapterFor(v.Protocol)
@@ -1012,10 +1013,41 @@ func externalOutboundToSingBoxWithTag(v model.ExternalOutbound, server model.Ser
 	if err != nil {
 		return nil, err
 	}
+	stripPrivateConfigFields(item, v.Protocol)
+	if tlsVal, ok := item["tls"]; ok {
+		item["tls"] = sanitizeTLSForSubscription(tlsVal)
+	}
 	item["tag"] = outboundTag
 	applyServerNetworkPolicy(item, server, v.Protocol, false)
 	omitUnsupportedDialTCPFastOpen(item)
 	return item, nil
+}
+
+func expectedSingBoxOutboundType(protocol model.Protocol) string {
+	switch protocol {
+	case model.ProtocolVLESS:
+		return "vless"
+	case model.ProtocolHY2:
+		return "hysteria2"
+	case model.ProtocolAnyTLS:
+		return "anytls"
+	case model.ProtocolSS:
+		return "shadowsocks"
+	case model.ProtocolMieru:
+		return "mieru"
+	case model.ProtocolSnell:
+		return "snell"
+	case model.ProtocolSocks:
+		return "socks"
+	case model.ProtocolHTTP:
+		return "http"
+	case model.ProtocolWireGuard:
+		return "wireguard"
+	case model.ProtocolOProto:
+		return "oproto"
+	default:
+		return ""
+	}
 }
 
 func stripPrivateConfigFields(raw map[string]any, protocol model.Protocol) {
@@ -1130,6 +1162,9 @@ func buildProxyPathInternalInbounds(server model.Server, opts ConfigOptions, use
 					internal = proxyPathInternalInbound(path, step, server, inboundByID, opts.PortLedger)
 				}
 			}
+			if internal.Port <= 0 {
+				return nil, markInvalidDesiredState(fmt.Errorf("服务器 %s 管理端口范围已耗尽，无法为路径 %s 第 %d 跳分配透明处理监听端口", server.Name, path.Name, step.Position))
+			}
 			inboundByID[internal.ID] = internal
 			if !step.ProcessingRole {
 				// Transparent intermediate servers only own the managed
@@ -1147,6 +1182,12 @@ func buildProxyPathInternalInbounds(server model.Server, opts ConfigOptions, use
 			processingInbound.Name = fmt.Sprintf("%s / 处理加解密", firstNonEmpty(path.Name, root.Name))
 			if group != nil {
 				processingInbound.Name = fmt.Sprintf("%s / 共享处理加解密", firstNonEmpty(root.Name, fmt.Sprintf("入口 %d", root.ID)))
+			}
+			if err := validateServerUDPForInbound(server, processingInbound); err != nil {
+				return nil, err
+			}
+			if SnellSharedPort(processingInbound) && !ServerSupportsSnellShared(server, processingInbound) {
+				return nil, ErrSnellUnsupported
 			}
 			inboundByID[processingInbound.ID] = processingInbound
 			processingUsers := proxyPathBranchUsersForPath(path, root, usersForProxyPath(path, root, users, opts.InboundUsers, opts.ProxyPathUsers))
@@ -1237,6 +1278,7 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 			continue
 		}
 		steps := OrderedFamilyBranchSteps(stepsByPath[path.ID])
+		fullSteps := steps
 		isDirect := path.Kind == model.ProxyPathKindDirect
 		var root model.Inbound
 		activeServerID := int64(0)
@@ -1406,6 +1448,31 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 				return nil, nil, err
 			}
 			rules = append(rules, stageRules...)
+			if IsFamilyBranch(path) {
+				binding, bindErr := FamilyBranchLastBinding(fullSteps)
+				if bindErr != nil {
+					return nil, nil, bindErr
+				}
+				if binding.InterfaceName != "" || binding.SourcePrefix != "" {
+					if profile, isWARP := routingRuleWARPProfileForTag(server.ID, previousTag, opts.WARPProfiles); isWARP {
+						bound, warpErr := warpProfileToSingBox(profile, server)
+						if warpErr != nil {
+							return nil, nil, warpErr
+						}
+						boundTag := fmt.Sprintf("family-branch-%d-bound", path.ID)
+						bound["tag"] = boundTag
+						if err := applyFamilyBranchExitBinding(bound, binding); err != nil {
+							return nil, nil, err
+						}
+						outbounds = append(outbounds, bound)
+						previousTag = boundTag
+					} else if len(outbounds) > 0 && stringFromAny(outbounds[len(outbounds)-1]["tag"]) == previousTag && stringFromAny(outbounds[len(outbounds)-1]["type"]) != "vpngate-pool" {
+						if err := applyFamilyBranchExitBinding(outbounds[len(outbounds)-1], binding); err != nil {
+							return nil, nil, err
+						}
+					}
+				}
+			}
 			rules = appendPathRoutingRule(rules, activeInboundTags, activeAuthUsers, previousTag)
 		} else if previousTag == "" && activeStageStepID != nil && activeServerID == server.ID {
 			stageRules, err := buildPathStageRules(path, activeStageStepID, server, activeInboundTags, activeAuthUsers, opts.RoutingRules, outboundsInput, opts.ExternalOutbounds, paths, opts.ProxyPathSteps, opts.WARPProfiles, policyCtx)
@@ -1413,6 +1480,21 @@ func buildProxyPathOutboundsAndRules(server model.Server, outboundsInput []model
 				return nil, nil, err
 			}
 			rules = append(rules, stageRules...)
+			if IsFamilyBranch(path) {
+				binding, bindErr := FamilyBranchLastBinding(fullSteps)
+				if bindErr != nil {
+					return nil, nil, bindErr
+				}
+				if binding.InterfaceName != "" || binding.SourcePrefix != "" {
+					boundTag := fmt.Sprintf("family-branch-%d-bound", path.ID)
+					item := map[string]any{"type": "direct", "tag": boundTag}
+					if err := applyFamilyBranchExitBinding(item, binding); err != nil {
+						return nil, nil, err
+					}
+					outbounds = append(outbounds, item)
+					rules = appendPathRoutingRule(rules, activeInboundTags, activeAuthUsers, boundTag)
+				}
+			}
 		}
 	}
 	if err := applyRoutingRuleProxyPathBindings(server, opts.RoutingRules, paths, opts.ProxyPathSteps, opts.WARPProfiles, &outbounds); err != nil {
@@ -1687,6 +1769,9 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 					inbound = planned
 				} else {
 					inbound = proxyPathInternalInbound(path, step, targetServer, inboundByID, ledger)
+					if inbound.Port <= 0 {
+						return nil, markInvalidDesiredState(fmt.Errorf("服务器 %s 管理端口范围已耗尽，无法为路径 %s 第 %d 跳分配内部监听端口", targetServer.Name, path.Name, step.Position))
+					}
 				}
 				inboundByID[inbound.ID] = inbound
 			}
@@ -1742,36 +1827,8 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 				return nil, err
 			}
 			if inbound.Protocol == model.ProtocolOProto {
-				chainCfg, err := proxyPathStepChainConfig(step)
-				if err != nil {
+				if err := applyOProtoStepOutboundOptions(item, step, targetServer); err != nil {
 					return nil, err
-				}
-				udpMode := chainCfg.OProtoUDP
-				if udpMode == "" || udpMode == "auto" {
-					if targetServer.UDPInboundMode == model.UDPInboundBlock || targetServer.UDPInboundMode == model.UDPInboundUoT {
-						udpMode = "uot"
-					} else {
-						udpMode = "auto"
-					}
-				}
-				item["udp"] = udpMode
-				if chainCfg.OProtoQuicMode != "" && chainCfg.OProtoQuicMode != "allow" {
-					item["quic_mode"] = chainCfg.OProtoQuicMode
-				} else {
-					delete(item, "quic_mode")
-				}
-				if chainCfg.OProtoMaxLinks > 0 {
-					item["max_links"] = chainCfg.OProtoMaxLinks
-				} else {
-					delete(item, "max_links")
-				}
-				if chainCfg.OProtoPaddingMode != "" && chainCfg.OProtoPaddingMode != "off" {
-					item["shaping"] = map[string]any{
-						"dynamic_record": true,
-						"padding_mode":   chainCfg.OProtoPaddingMode,
-					}
-				} else {
-					delete(item, "shaping")
 				}
 			}
 		}
@@ -1796,6 +1853,41 @@ func proxyPathStepOutbound(path model.ProxyPath, step model.ProxyPathStep, sourc
 	default:
 		return nil, fmt.Errorf("unsupported node_type %q", step.NodeType)
 	}
+}
+
+func applyOProtoStepOutboundOptions(item map[string]any, step model.ProxyPathStep, targetServer model.Server) error {
+	chainCfg, err := proxyPathStepChainConfig(step)
+	if err != nil {
+		return err
+	}
+	udpMode := chainCfg.OProtoUDP
+	if udpMode == "" || udpMode == "auto" {
+		if targetServer.UDPInboundMode == model.UDPInboundBlock || targetServer.UDPInboundMode == model.UDPInboundUoT {
+			udpMode = "uot"
+		} else {
+			udpMode = "auto"
+		}
+	}
+	item["udp"] = udpMode
+	if chainCfg.OProtoQuicMode != "" && chainCfg.OProtoQuicMode != "allow" {
+		item["quic_mode"] = chainCfg.OProtoQuicMode
+	} else {
+		delete(item, "quic_mode")
+	}
+	if chainCfg.OProtoMaxLinks > 0 {
+		item["max_links"] = chainCfg.OProtoMaxLinks
+	} else {
+		delete(item, "max_links")
+	}
+	if chainCfg.OProtoPaddingMode != "" && chainCfg.OProtoPaddingMode != "off" {
+		item["shaping"] = map[string]any{
+			"dynamic_record": true,
+			"padding_mode":   chainCfg.OProtoPaddingMode,
+		}
+	} else {
+		delete(item, "shaping")
+	}
+	return nil
 }
 
 func proxyPathStepTag(pathID int64, position int) string {
@@ -2541,6 +2633,18 @@ func buildRoutingRuleFamilySplitOutbounds(server model.Server, opts ConfigOption
 		stepsByPath[step.PathID] = append(stepsByPath[step.PathID], step)
 	}
 	chainServices := topology.chainServices
+	tunnelByID := map[int64]model.Tunnel{}
+	tunnelIDByStep := map[[2]int64]int64{}
+	for _, plan := range topology.plans {
+		for _, tunnel := range plan.Tunnels {
+			tunnelByID[tunnel.ID] = tunnel
+		}
+		for _, step := range plan.Steps {
+			if step.TunnelID != 0 {
+				tunnelIDByStep[[2]int64{plan.PathID, step.ID}] = step.TunnelID
+			}
+		}
+	}
 	workingOutbounds := append([]map[string]any(nil), pathOutbounds...)
 	result := make([]map[string]any, 0)
 	for _, rule := range opts.RoutingRules {
@@ -2578,7 +2682,7 @@ func buildRoutingRuleFamilySplitOutbounds(server model.Server, opts ConfigOption
 			{family: "ipv4", path: ipv4Path, jsonKey: "ipv4_outbound"},
 			{family: "ipv6", path: ipv6Path, jsonKey: "ipv6_outbound"},
 		} {
-			branchTag, clones, generated, err := buildFamilySplitBranchOutbound(rule, branch.family, branch.path, server, opts, inboundByID, serverByID, externalByID, stepsByPath, chainServices, workingOutbounds, defaultResolver)
+			branchTag, clones, generated, err := buildFamilySplitBranchOutbound(rule, branch.family, branch.path, server, opts, inboundByID, serverByID, externalByID, stepsByPath, chainServices, tunnelByID, tunnelIDByStep, workingOutbounds, defaultResolver)
 			if err != nil {
 				return nil, markInvalidDesiredState(fmt.Errorf("routing rule %s %s branch: %w", rule.Name, branch.family, err))
 			}
@@ -2601,7 +2705,7 @@ func buildRoutingRuleFamilySplitOutbounds(server model.Server, opts ConfigOption
 	return result, nil
 }
 
-func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path model.ProxyPath, server model.Server, opts ConfigOptions, inboundByID map[int64]model.Inbound, serverByID map[int64]model.Server, externalByID map[int64]model.ExternalOutbound, stepsByPath map[int64][]model.ProxyPathStep, chainServices map[proxyPathChainServiceKey]*proxyPathChainService, pathOutbounds []map[string]any, defaultResolver any) (string, []map[string]any, []map[string]any, error) {
+func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path model.ProxyPath, server model.Server, opts ConfigOptions, inboundByID map[int64]model.Inbound, serverByID map[int64]model.Server, externalByID map[int64]model.ExternalOutbound, stepsByPath map[int64][]model.ProxyPathStep, chainServices map[proxyPathChainServiceKey]*proxyPathChainService, tunnelByID map[int64]model.Tunnel, tunnelIDByStep map[[2]int64]int64, pathOutbounds []map[string]any, defaultResolver any) (string, []map[string]any, []map[string]any, error) {
 	steps := OrderedFamilyBranchSteps(stepsByPath[path.ID])
 	if err := ValidateFamilyBranchTransport(steps); err != nil {
 		return "", nil, nil, err
@@ -2634,17 +2738,38 @@ func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path 
 			return baseTag, nil, nil, nil
 		}
 		cloneTag := routingRuleFamilyBranchTag(rule.ID, family, baseTag)
-		item := map[string]any{"type": "direct", "tag": cloneTag, "detour": baseTag}
-		if err := applyFamilyBranchExitBinding(item, binding); err != nil {
+		bound, err := warpProfileToSingBox(profile, server)
+		if err != nil {
 			return "", nil, nil, err
 		}
-		return cloneTag, []map[string]any{item}, nil, nil
+		bound["tag"] = cloneTag
+		if err := applyFamilyBranchExitBinding(bound, binding); err != nil {
+			return "", nil, nil, err
+		}
+		return cloneTag, []map[string]any{bound}, nil, nil
 	}
 	baseTag := proxyPathStepTag(path.ID, first.Position)
 	if !outboundTagExists(pathOutbounds, baseTag) {
 		item, err := proxyPathStepOutbound(path, first, server, serverByID, inboundByID, externalByID, nil, baseTag, chainServices, opts.PortLedger, opts.ServerMeshMembers)
 		if err != nil {
 			return "", nil, nil, err
+		}
+		if first.TransportMode == model.ProxyPathTransportTunnel {
+			tunnel, ok := tunnelByID[tunnelIDByStep[[2]int64{path.ID, first.ID}]]
+			if !ok {
+				return "", nil, nil, fmt.Errorf("family branch step %d: tunnel plan is missing", first.Position)
+			}
+			tunnelAddress, tunnelPort, err := proxyPathTunnelDialTarget(tunnel)
+			if err != nil {
+				return "", nil, nil, fmt.Errorf("family branch step %d: %w", first.Position, err)
+			}
+			item["server"] = tunnelAddress
+			if tunnelPort > 0 {
+				item["server_port"] = tunnelPort
+			}
+			if tunnel.Type == model.TunnelTypeSSH && item["type"] == "oproto" && item["udp"] == "auto" {
+				item["udp"] = "uot"
+			}
 		}
 		if ok, _ := ProxyPathDownstreamSupportsUDP(steps, first.Position, inboundByID, externalByID); !ok {
 			applyTCPOnlyOutbound(item)
@@ -2653,7 +2778,7 @@ func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path 
 		pathOutbounds = append(pathOutbounds, item)
 	}
 	entryAddress := ""
-	if first.NodeType == model.ProxyPathStepServerInbound {
+	if first.NodeType == model.ProxyPathStepServerInbound && first.TransportMode != model.ProxyPathTransportTunnel {
 		entryInbound, targetServer, err := familyBranchFirstHopEntry(first, family, inboundByID, serverByID)
 		if err != nil {
 			return "", nil, nil, err
@@ -2667,7 +2792,7 @@ func buildFamilySplitBranchOutbound(rule model.RoutingRule, family string, path 
 	if err != nil {
 		return "", nil, nil, err
 	}
-	if len(remaining) > 0 && remaining[len(remaining)-1].ID == steps[len(steps)-1].ID && (binding.InterfaceName != "" || binding.SourcePrefix != "") {
+	if len(remaining) == 1 && first.NodeType == model.ProxyPathStepImported && (binding.InterfaceName != "" || binding.SourcePrefix != "") {
 		if err := applyFamilyBranchExitBinding(clones[len(clones)-1], binding); err != nil {
 			return "", nil, nil, err
 		}
@@ -2961,20 +3086,17 @@ func sameOptionalID(left, right *int64) bool {
 
 func routingRuleSetTag(id int64) string { return fmt.Sprintf("routing-rule-set-%d", id) }
 
-func buildSourcePrefixOutbounds(server model.Server, rules []model.RoutingRule) ([]map[string]any, error) {
+func buildSourcePrefixOutbounds(server model.Server, rules []model.RoutingRule, paths []model.ProxyPath, steps []model.ProxyPathStep, inbounds []model.Inbound) ([]map[string]any, error) {
 	seen := map[string]bool{}
 	result := make([]map[string]any, 0)
-	for _, rule := range rules {
-		if !rule.Enabled || rule.ServerID != server.ID || (rule.Action != model.RouteActionSourcePrefix && !(rule.Action == model.RouteActionProxyPath && strings.TrimSpace(rule.SourcePrefix) != "")) {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(strings.TrimSpace(rule.SourcePrefix))
+	addPrefix := func(raw string, label string) error {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
 		if err != nil {
-			return nil, fmt.Errorf("routing rule %s source_prefix: %w", rule.Name, err)
+			return fmt.Errorf("%s source_prefix: %w", label, err)
 		}
 		canonical := prefix.Masked().String()
 		if seen[canonical] {
-			continue
+			return nil
 		}
 		seen[canonical] = true
 		item := map[string]any{
@@ -2988,6 +3110,75 @@ func buildSourcePrefixOutbounds(server model.Server, rules []model.RoutingRule) 
 		}
 		applyDialDomainResolver(item, strategy)
 		result = append(result, item)
+		return nil
+	}
+	for _, rule := range rules {
+		if !rule.Enabled || rule.ServerID != server.ID || (rule.Action != model.RouteActionSourcePrefix && !(rule.Action == model.RouteActionProxyPath && strings.TrimSpace(rule.SourcePrefix) != "")) {
+			continue
+		}
+		if err := addPrefix(rule.SourcePrefix, "routing rule "+rule.Name); err != nil {
+			return nil, err
+		}
+	}
+	if len(paths) > 0 && len(steps) > 0 {
+		inboundByID := make(map[int64]model.Inbound, len(inbounds))
+		for _, in := range inbounds {
+			inboundByID[in.ID] = in
+		}
+		stepsByPath := map[int64][]model.ProxyPathStep{}
+		for _, step := range steps {
+			stepsByPath[step.PathID] = append(stepsByPath[step.PathID], step)
+		}
+		// Family-branch exit bindings executed on the branch's exit server.
+		for _, path := range paths {
+			if !path.Enabled || !IsFamilyBranch(path) {
+				continue
+			}
+			ordered := OrderedFamilyBranchSteps(stepsByPath[path.ID])
+			binding, err := FamilyBranchLastBinding(ordered)
+			if err != nil || binding.SourcePrefix == "" {
+				continue
+			}
+			lastServerID := int64(0)
+			for _, step := range ordered {
+				if step.NodeType == model.ProxyPathStepServerInbound {
+					if sid, _, ok := proxyPathStepTargetServer(step, inboundByID); ok {
+						lastServerID = sid
+					}
+				}
+			}
+			if lastServerID == server.ID {
+				if err := addPrefix(binding.SourcePrefix, "family branch "+path.Name); err != nil {
+					return nil, err
+				}
+			}
+		}
+		// Family-split rules whose branch executes locally on this graft server.
+		for _, rule := range rules {
+			if !rule.Enabled || rule.Action != model.RouteActionFamilySplit || rule.ServerID != server.ID || rule.FamilySplitTemplateID == nil || *rule.FamilySplitTemplateID <= 0 {
+				continue
+			}
+			ipv4Path, ipv6Path, err := FamilySplitTemplatePaths(paths, *rule.FamilySplitTemplateID)
+			if err != nil {
+				continue
+			}
+			for _, branchPath := range []model.ProxyPath{ipv4Path, ipv6Path} {
+				if !branchPath.Enabled {
+					continue
+				}
+				ordered := OrderedFamilyBranchSteps(stepsByPath[branchPath.ID])
+				binding, err := FamilyBranchLastBinding(ordered)
+				if err != nil || binding.SourcePrefix == "" {
+					continue
+				}
+				remaining := CollapseFamilyBranchSteps(server.ID, ordered, inboundByID)
+				if len(remaining) == 0 || (len(remaining) == 1 && remaining[0].NodeType != model.ProxyPathStepServerInbound) {
+					if err := addPrefix(binding.SourcePrefix, "family split "+rule.Name); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 	}
 	return result, nil
 }
@@ -3787,6 +3978,27 @@ func ss2022KeyLength(method string) int {
 	}
 }
 
+func normalizeSS2022OutboundPassword(secret, method string) string {
+	parts := strings.Split(secret, ":")
+	if len(parts) > 1 {
+		keyLen := ss2022KeyLength(method)
+		normalized := make([]string, len(parts))
+		allValid := true
+		for i, part := range parts {
+			decoded, ok := decodeSS2022Key(part, keyLen)
+			if !ok {
+				allValid = false
+				break
+			}
+			normalized[i] = base64.StdEncoding.EncodeToString(decoded)
+		}
+		if allValid {
+			return strings.Join(normalized, ":")
+		}
+	}
+	return normalizeSS2022Key(secret, method)
+}
+
 func normalizeSS2022Key(secret, method string) string {
 	keyLen := ss2022KeyLength(method)
 	if decoded, ok := decodeSS2022Key(secret, keyLen); ok {
@@ -3911,7 +4123,11 @@ func (vlessAdapter) ValidateInbound(v model.Inbound) error {
 	if err := ValidatePort(v.Port); err != nil {
 		return err
 	}
-	return validateTransportOptions(model.ProtocolVLESS, parseExtra(v.ConfigJSON), transportSideInbound)
+	extra := parseExtra(v.ConfigJSON)
+	if _, hasNetwork := extra["network"]; hasNetwork {
+		return &ConfigFieldError{Path: "config_json.network", Problem: "unsupported field on VLESS inbound", Removable: true}
+	}
+	return validateTransportOptions(model.ProtocolVLESS, extra, transportSideInbound)
 }
 func (vlessAdapter) ValidateOutbound(v model.Outbound) error {
 	if v.TargetAddress == "" {
@@ -3934,7 +4150,7 @@ func (a vlessAdapter) Inbound(v model.Inbound, users []model.User) (map[string]a
 		}
 		item["tls"] = sanitizeInboundTLSForServer(tls)
 	}
-	applyAllowed(item, extra, "multiplex", "transport", "network", "tcp_fast_open")
+	applyAllowed(item, extra, "multiplex", "transport", "tcp_fast_open")
 	return item, nil
 }
 func (a vlessAdapter) Outbound(v model.Outbound, user *model.User) (map[string]any, error) {
@@ -4917,7 +5133,7 @@ func (a ssAdapter) Outbound(v model.Outbound, user *model.User) (map[string]any,
 		pass = override
 	}
 	if shadowsocksMethodSupportsUsers(method) && pass != "" {
-		pass = normalizeSS2022Key(pass, method)
+		pass = normalizeSS2022OutboundPassword(pass, method)
 	}
 	item := map[string]any{"type": "shadowsocks", "tag": tag("out", v.ID), "server": v.TargetAddress, "server_port": v.TargetPort, "method": method, "password": pass}
 	applyAllowed(item, extra, "plugin", "plugin_opts", "network", "udp_over_tcp", "multiplex", "tcp_fast_open", "domain_resolver", "network_strategy", "fallback_delay")
@@ -4933,6 +5149,9 @@ func (a ssAdapter) SubscriptionNode(user model.User, inbound model.Inbound, serv
 	}
 	node := map[string]any{"type": "shadowsocks", "tag": inbound.Name, "server": server.EntryAddress, "server_port": InboundSubscriptionPort(inbound), "method": method, "password": password}
 	applyAllowed(node, extra, "tcp_fast_open")
+	if server.UDPInboundMode == model.UDPInboundBlock {
+		node["network"] = "tcp"
+	}
 	if server.UDPInboundMode == model.UDPInboundUoT {
 		// UoT wins over multiplexing on the client side, and the inbound is
 		// rejected earlier if it tries to combine both.

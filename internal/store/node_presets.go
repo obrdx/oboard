@@ -93,6 +93,10 @@ func (s *Store) migrateRemoveVLESSTLSVisionPreset(ctx context.Context) error {
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -128,6 +132,10 @@ func (s *Store) stripNodePresetReferences(ctx context.Context, presetID int64) e
 			return err
 		}
 		toUpdate = append(toUpdate, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	if err := rows.Close(); err != nil {
 		return err
@@ -199,6 +207,10 @@ func (s *Store) migrateAnyTLSPaddingPresets(ctx context.Context) error {
 		}
 		legacyRows = append(legacyRows, item)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -248,6 +260,10 @@ func (s *Store) migrateAnyTLSPaddingPresets(ctx context.Context) error {
 		}
 		legacyRows = append(legacyRows, item)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -295,6 +311,10 @@ func (s *Store) migrateHY2Presets(ctx context.Context) error {
 			return err
 		}
 		legacyRows = append(legacyRows, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	if err := rows.Close(); err != nil {
 		return err
@@ -395,9 +415,30 @@ func sameJSONDocument(left, right string) bool {
 	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
 }
 
-func (s *Store) migratePresetTCPFastOpen(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `update snell_profiles set tcp_fast_open=1, updated_at=? where builtin=1 and tcp_fast_open=0`, now()); err != nil {
-		return err
+const snellPresetTCPFastOpenMigratedKey = "system.snell_preset_tcp_fast_open_migrated"
+
+func (s *Store) migratePresetTCPFastOpen(ctx context.Context, snellColumnAdded bool) error {
+	var marker string
+	markerErr := s.db.QueryRowContext(ctx, `select value from app_settings where key=?`, snellPresetTCPFastOpenMigratedKey).Scan(&marker)
+	if markerErr != nil && !errors.Is(markerErr, sql.ErrNoRows) {
+		return markerErr
+	}
+	if snellColumnAdded || marker != "done" {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		ts := now()
+		if _, err := tx.ExecContext(ctx, `update snell_profiles set tcp_fast_open=1, updated_at=? where builtin=1 and tcp_fast_open=0`, ts); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `insert into app_settings(key,value,updated_at) values(?,?,?) on conflict(key) do update set value=excluded.value,updated_at=excluded.updated_at`, snellPresetTCPFastOpenMigratedKey, "done", ts); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	rows, err := s.db.QueryContext(ctx, `select id, kind, config_json from node_presets where builtin=1`)
 	if err != nil {
@@ -504,7 +545,7 @@ func (s *Store) UpdateNodePreset(ctx context.Context, v *model.NodePreset) error
 
 func (s *Store) ListNodePresets(ctx context.Context) ([]model.NodePreset, error) {
 	query := `select p.id,p.name,p.protocol,p.kind,p.config_json,p.default_port,p.remark,p.builtin,p.enabled,p.created_at,p.updated_at,
-		(select count(*) from inbounds i where i.config_json like '%"node_preset_id":'||p.id||'%' or i.config_json like '%"node_preset_id": '||p.id||'%')
+		(select count(*) from inbounds i where json_valid(i.config_json) and json_extract(i.config_json, '$.node_preset_id') = p.id)
 		from node_presets p order by p.protocol,p.builtin desc,p.name,p.id`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -542,10 +583,15 @@ func (s *Store) GetNodePreset(ctx context.Context, id int64) (*model.NodePreset,
 }
 
 func (s *Store) DeleteNodePreset(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var builtin, usage int
-	if err := s.db.QueryRowContext(ctx, `select builtin,
-		(select count(*) from inbounds i where i.config_json like '%"node_preset_id":'||?||'%' or i.config_json like '%"node_preset_id": '||?||'%')
-		from node_presets where id=?`, id, id, id).Scan(&builtin, &usage); err != nil {
+	if err := tx.QueryRowContext(ctx, `select builtin,
+		(select count(*) from inbounds i where json_valid(i.config_json) and json_extract(i.config_json, '$.node_preset_id') = ?)
+		from node_presets where id=?`, id, id).Scan(&builtin, &usage); err != nil {
 		return err
 	}
 	if builtin == 1 {
@@ -554,8 +600,10 @@ func (s *Store) DeleteNodePreset(ctx context.Context, id int64) error {
 	if usage > 0 {
 		return fmt.Errorf("节点预设正被 %d 个入口引用，请先解绑", usage)
 	}
-	_, err := s.db.ExecContext(ctx, `delete from node_presets where id=?`, id)
-	return err
+	if _, err := tx.ExecContext(ctx, `delete from node_presets where id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RestoreBuiltinNodePresets resets every builtin node preset row back to the

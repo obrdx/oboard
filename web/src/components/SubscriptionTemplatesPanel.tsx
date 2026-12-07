@@ -71,13 +71,13 @@ export function SubscriptionTemplatesPanel({ client, notify }: { client: any; no
 
   const validate = () => run('validate', async () => {
     if (!editing) return
-    await client.request(`/subscription-templates/${editing.format}/validate`, { method: 'POST', body: JSON.stringify({ content: draft }) })
+    await client.request(`/subscription-templates/${editing.format}/validate`, { method: 'POST', readOnly: true, body: JSON.stringify({ content: draft }) })
     notify('模板校验通过', 'success')
   })
 
   const renderPreview = () => run('preview', async () => {
     if (!editing) return
-    const result = await client.request(`/subscription-templates/${editing.format}/preview`, { method: 'POST', body: JSON.stringify({ content: draft }) })
+    const result = await client.request(`/subscription-templates/${editing.format}/preview`, { method: 'POST', readOnly: true, body: JSON.stringify({ content: draft }) })
     setPreview(String(result.content || ''))
     notify('已生成合成节点预览', 'success')
   })

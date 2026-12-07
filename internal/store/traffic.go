@@ -264,7 +264,7 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 				return result, errors.New("traffic stream identity is invalid")
 			}
 		}
-		existingByKey, readErr := s.loadServerTrafficStreamsReadOnly(ctx, commit.ServerID)
+		existingByKey, readErr := s.loadServerTrafficStreamsReadOnly(ctx, commit.ServerID, commit.Streams)
 		if readErr == nil {
 			var dirty []model.TrafficStreamObservation
 			nowUTC := started.UTC()
@@ -435,8 +435,38 @@ func (s *Store) CommitTrafficLedger(ctx context.Context, commit TrafficLedgerCom
 	return result, nil
 }
 
-func (s *Store) loadServerTrafficStreamsReadOnly(ctx context.Context, serverID int64) (map[string]model.TrafficCounterStream, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from traffic_counter_streams where server_id=?`, serverID)
+func (s *Store) loadServerTrafficStreamsReadOnly(ctx context.Context, serverID int64, streams []model.TrafficStreamObservation) (map[string]model.TrafficCounterStream, error) {
+	query := `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from traffic_counter_streams where server_id=?`
+	args := []any{serverID}
+	if len(streams) > 0 {
+		epochs := make([]string, 0, 4)
+		seenEpoch := make(map[string]struct{}, 4)
+		periods := make([]string, 0, 4)
+		seenPeriod := make(map[string]struct{}, 4)
+		for _, obs := range streams {
+			if _, ok := seenEpoch[obs.CounterEpoch]; !ok && obs.CounterEpoch != "" {
+				seenEpoch[obs.CounterEpoch] = struct{}{}
+				epochs = append(epochs, obs.CounterEpoch)
+			}
+			if _, ok := seenPeriod[obs.PeriodKey]; !ok && obs.PeriodKey != "" {
+				seenPeriod[obs.PeriodKey] = struct{}{}
+				periods = append(periods, obs.PeriodKey)
+			}
+		}
+		if len(epochs) > 0 && len(epochs) <= 64 {
+			query += ` and counter_epoch in (` + strings.TrimRight(strings.Repeat("?,", len(epochs)), ",") + `)`
+			for _, e := range epochs {
+				args = append(args, e)
+			}
+		}
+		if len(periods) > 0 && len(periods) <= 64 {
+			query += ` and period_key in (` + strings.TrimRight(strings.Repeat("?,", len(periods)), ",") + `)`
+			for _, p := range periods {
+				args = append(args, p)
+			}
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -548,12 +578,10 @@ func commitTrafficReportTx(tx trafficTx, ctx context.Context, serverID int64, ag
 			if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
 				return out, checkpoint, false, coverErr
 			}
-			if coveredID != "" {
-				out.Status = trafficAcceptCovered
-				return out, checkpoint, false, nil
-			}
 			out.AcceptedUpload = stream.AcceptedUploadBytes
 			out.AcceptedDownload = stream.AcceptedDownloadBytes
+			out.Status = trafficAcceptCovered
+			return out, checkpoint, false, nil
 		}
 		checkpoint.Status = status
 		if _, err := tx.ExecContext(ctx, `update traffic_counter_streams set status=?, last_error=?, last_seen_at=?, updated_at=? where id=?`, status, status, ts, ts, stream.ID); err != nil {
@@ -817,8 +845,10 @@ func (s *Store) GetTrafficLedger(ctx context.Context, userID, serverID int64, pe
 	if userID <= 0 {
 		return view, errors.New("user id is required")
 	}
-	if strings.TrimSpace(periodKey) == "" {
-		_ = s.db.QueryRowContext(ctx, `select period_key from traffic_periods where user_id=? order by updated_at desc, id desc limit 1`, userID).Scan(&periodKey)
+	periodKey = strings.TrimSpace(periodKey)
+	if periodKey == "" {
+		ts := now()
+		_ = s.db.QueryRowContext(ctx, `select period_key from traffic_periods where user_id=? order by case when julianday(started_at)<=julianday(?) and julianday(?)<julianday(ends_at) then 0 when julianday(started_at)<=julianday(?) then 1 else 2 end, julianday(started_at) desc, id desc limit 1`, userID, ts, ts, ts).Scan(&periodKey)
 	}
 	view.Period.Key = periodKey
 	if period, err := s.GetTrafficPeriod(ctx, userID, periodKey); err == nil {
@@ -827,17 +857,19 @@ func (s *Store) GetTrafficLedger(ctx context.Context, userID, serverID int64, pe
 			UsedBytes: period.Upload + period.Download, LimitBytes: period.Limit, State: period.State,
 		}
 	}
-	query := `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from traffic_counter_streams where user_id=?`
+	whereClause := `where user_id=?`
 	args := []any{userID}
 	if serverID > 0 {
-		query += ` and server_id=?`
+		whereClause += ` and server_id=?`
 		args = append(args, serverID)
 	}
-	if strings.TrimSpace(periodKey) != "" {
-		query += ` and period_key=?`
+	partitionBy := `server_id, counter_source, stream_id`
+	if periodKey != "" {
+		whereClause += ` and period_key=?`
 		args = append(args, periodKey)
+		partitionBy = `server_id, counter_source, stream_id, period_key`
 	}
-	query += ` order by server_id, counter_source, stream_id`
+	query := `select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at from (select id,server_id,user_id,counter_source,stream_id,counter_epoch,period_key,inbound_id,path_id,accepted_upload_bytes,accepted_download_bytes,status,last_error,agent_instance_id,first_seen_at,last_seen_at,updated_at, row_number() over (partition by ` + partitionBy + ` order by last_seen_at desc, id desc) as rn from traffic_counter_streams ` + whereClause + `) where rn=1 order by server_id, counter_source, stream_id`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return view, err
@@ -873,10 +905,11 @@ func (s *Store) GetTrafficLedger(ctx context.Context, userID, serverID int64, pe
 		leaseQuery += ` and server_id=?`
 		leaseArgs = append(leaseArgs, serverID)
 	}
-	if strings.TrimSpace(periodKey) != "" {
+	if periodKey != "" {
 		leaseQuery += ` and period_key=?`
 		leaseArgs = append(leaseArgs, periodKey)
 	}
+	leaseQuery += ` order by updated_at asc, id asc`
 	leaseRows, err := s.db.QueryContext(ctx, leaseQuery, leaseArgs...)
 	if err != nil {
 		return view, err
@@ -902,6 +935,9 @@ func (s *Store) GetTrafficLedger(ctx context.Context, userID, serverID int64, pe
 			serverIDs = append(serverIDs, sid)
 		}
 	}
+	if err := leaseRows.Err(); err != nil {
+		return view, err
+	}
 	names := map[int64]string{}
 	if len(serverIDs) > 0 {
 		placeholders := strings.TrimRight(strings.Repeat("?,", len(serverIDs)), ",")
@@ -921,6 +957,10 @@ func (s *Store) GetTrafficLedger(ctx context.Context, userID, serverID int64, pe
 				return view, err
 			}
 			names[id] = name
+		}
+		if err := nameRows.Err(); err != nil {
+			nameRows.Close()
+			return view, err
 		}
 		if err := nameRows.Close(); err != nil {
 			return view, err

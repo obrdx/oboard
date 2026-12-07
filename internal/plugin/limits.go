@@ -105,3 +105,31 @@ func EffectiveLimits(declared DeclaredLimits, systemTimeout time.Duration) (Limi
 	}
 	return out, nil
 }
+
+// intersectLimits returns the tighter bound of each field so a draft trial run
+// obeys both the published manifest and any stricter draft limit.
+func intersectLimits(a, b Limits) Limits {
+	return Limits{
+		TimeoutMS:       min(a.TimeoutMS, b.TimeoutMS),
+		MemoryMiB:       min(a.MemoryMiB, b.MemoryMiB),
+		SDKCalls:        min(a.SDKCalls, b.SDKCalls),
+		HTTPRequests:    min(a.HTTPRequests, b.HTTPRequests),
+		AgentOperations: min(a.AgentOperations, b.AgentOperations),
+		LogBytes:        min(a.LogBytes, b.LogBytes),
+		LogLines:        min(a.LogLines, b.LogLines),
+		LogLineBytes:    min(a.LogLineBytes, b.LogLineBytes),
+		ResultBytes:     min(a.ResultBytes, b.ResultBytes),
+	}
+}
+
+func (s *Service) effectiveRunLimits(manifest Manifest, draft *Manifest, systemTimeout time.Duration) (Limits, error) {
+	limits, err := EffectiveLimits(manifest.Limits, systemTimeout)
+	if err != nil || draft == nil {
+		return limits, err
+	}
+	draftLimits, err := EffectiveLimits(draft.Limits, systemTimeout)
+	if err != nil {
+		return limits, err
+	}
+	return intersectLimits(limits, draftLimits), nil
+}

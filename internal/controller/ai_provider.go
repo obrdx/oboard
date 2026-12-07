@@ -233,7 +233,11 @@ func (s *Server) manageAIProvider(w http.ResponseWriter, r *http.Request, item *
 			v2HandleError(w, r, err)
 			return
 		}
-		stored, _ := s.store.GetAIProvider(r.Context(), item.ID)
+		stored, err := s.store.GetAIProvider(r.Context(), item.ID)
+		if err != nil {
+			v2HandleError(w, r, err)
+			return
+		}
 		stored.CredentialEncrypted = ""
 		v2Write(w, r, http.StatusOK, stored, nil)
 	default:
@@ -308,7 +312,11 @@ func (s *Server) manageAIEndpoint(w http.ResponseWriter, r *http.Request, provid
 			v2HandleError(w, r, err)
 			return
 		}
-		stored, _ := s.store.GetAIProviderEndpoint(r.Context(), provider.ID, endpoint.ID)
+		stored, err := s.store.GetAIProviderEndpoint(r.Context(), provider.ID, endpoint.ID)
+		if err != nil {
+			v2HandleError(w, r, err)
+			return
+		}
 		stored.CredentialEncrypted = ""
 		v2Write(w, r, http.StatusOK, stored, nil)
 	default:
@@ -474,6 +482,10 @@ func (s *Server) resolveAIRequestEndpoint(ctx context.Context, providerID, endpo
 			}
 			for _, candidate := range runtimeEndpoints {
 				if candidate.ID == selected.ID {
+					savedBaseURL := selected.BaseURL
+					if normalizedSaved, normErr := normalizeAIEndpointURL(selected.BaseURL, selected.AllowPrivateNetwork); normErr == nil {
+						savedBaseURL = normalizedSaved
+					}
 					if draft != nil {
 						draftEndpoint := selected
 						applyAIEndpointRequest(&draftEndpoint, *draft)
@@ -483,6 +495,14 @@ func (s *Server) resolveAIRequestEndpoint(ctx context.Context, providerID, endpo
 						headers := map[string]string{}
 						if err := json.Unmarshal([]byte(draftEndpoint.HeadersJSON), &headers); err != nil {
 							return nil, airpc.RuntimeEndpoint{}, err
+						}
+						suppliedKey := draft.APIKey != nil && strings.TrimSpace(*draft.APIKey) != ""
+						if draft.RemoveCredential || draftEndpoint.AuthMode == aiprovider.AuthModeNone {
+							candidate.Credential = ""
+						} else if suppliedKey {
+							candidate.Credential = strings.TrimSpace(*draft.APIKey)
+						} else if draftEndpoint.BaseURL != savedBaseURL && candidate.Credential != "" {
+							return nil, airpc.RuntimeEndpoint{}, errors.New("修改 Base URL 时需要重新填写 API Key，不能复用已保存的凭据")
 						}
 						candidate.Name = draftEndpoint.Name
 						candidate.BaseURL = draftEndpoint.BaseURL
@@ -499,21 +519,32 @@ func (s *Server) resolveAIRequestEndpoint(ctx context.Context, providerID, endpo
 						candidate.MaxRetries = draftEndpoint.MaxRetries
 						candidate.AllowPrivateNetwork = draftEndpoint.AllowPrivateNetwork
 						candidate.Capability = nil
-						if draft.RemoveCredential {
-							candidate.Credential = ""
-						} else if draft.APIKey != nil && strings.TrimSpace(*draft.APIKey) != "" {
-							candidate.Credential = strings.TrimSpace(*draft.APIKey)
-						}
 					}
 					if endpointID == "" && draft == nil {
+						suppliedKey := strings.TrimSpace(legacyKey) != ""
 						if strings.TrimSpace(legacyBaseURL) != "" {
-							candidate.BaseURL = strings.TrimRight(strings.TrimSpace(legacyBaseURL), "/")
+							normalized, err := normalizeAIEndpointURL(legacyBaseURL, candidate.AllowPrivateNetwork)
+							if err != nil {
+								return nil, airpc.RuntimeEndpoint{}, err
+							}
+							if normalized != savedBaseURL {
+								if !suppliedKey && candidate.AuthMode != aiprovider.AuthModeNone && candidate.Credential != "" {
+									return nil, airpc.RuntimeEndpoint{}, errors.New("修改 Base URL 时需要重新填写 API Key，不能复用已保存的凭据")
+								}
+								candidate.Capability = nil
+							}
+							candidate.BaseURL = normalized
 						}
-						if strings.TrimSpace(legacyKey) != "" {
+						if suppliedKey {
 							candidate.Credential = strings.TrimSpace(legacyKey)
+							candidate.Capability = nil
 						}
 						if strings.TrimSpace(legacyFormat) != "" {
-							candidate.APIStyle = legacyAPIStyleController(legacyFormat)
+							style := legacyAPIStyleController(legacyFormat)
+							if style != candidate.APIStyle {
+								candidate.Capability = nil
+							}
+							candidate.APIStyle = style
 						}
 					}
 					return provider, candidate, nil
@@ -527,15 +558,30 @@ func (s *Server) resolveAIRequestEndpoint(ctx context.Context, providerID, endpo
 				return nil, airpc.RuntimeEndpoint{}, err
 			}
 		}
-		baseURL := legacyBaseURL
-		if baseURL == "" {
-			baseURL = provider.BaseURL
+		savedBaseURL := ""
+		if strings.TrimSpace(provider.BaseURL) != "" {
+			if normalizedSaved, normErr := normalizeAIEndpointURL(provider.BaseURL, isLoopbackURL(provider.BaseURL)); normErr == nil {
+				savedBaseURL = normalizedSaved
+			}
+		}
+		rawBaseURL := strings.TrimSpace(legacyBaseURL)
+		if rawBaseURL == "" {
+			rawBaseURL = provider.BaseURL
+		}
+		allowPrivate := isLoopbackURL(rawBaseURL)
+		baseURL, err := normalizeAIEndpointURL(rawBaseURL, allowPrivate)
+		if err != nil {
+			return nil, airpc.RuntimeEndpoint{}, err
+		}
+		suppliedKey := strings.TrimSpace(legacyKey)
+		if strings.TrimSpace(legacyBaseURL) != "" && baseURL != savedBaseURL && suppliedKey == "" && credential != "" {
+			return nil, airpc.RuntimeEndpoint{}, errors.New("修改 Base URL 时需要重新填写 API Key，不能复用已保存的凭据")
 		}
 		format := legacyFormat
 		if format == "" {
 			format = provider.APIFormat
 		}
-		return provider, airpc.RuntimeEndpoint{ID: "legacy", Name: "Primary", BaseURL: baseURL, APIStyle: legacyAPIStyleController(format), AuthMode: aiprovider.AuthModeBearer, Credential: firstString(strings.TrimSpace(legacyKey), credential), Priority: 100, Enabled: true, TimeoutMS: 60000, MaxRetries: 2, AllowPrivateNetwork: isLoopbackURL(baseURL)}, nil
+		return provider, airpc.RuntimeEndpoint{ID: "legacy", Name: "Primary", BaseURL: baseURL, APIStyle: legacyAPIStyleController(format), AuthMode: aiprovider.AuthModeBearer, Credential: firstString(suppliedKey, credential), Priority: 100, Enabled: true, TimeoutMS: 60000, MaxRetries: 2, AllowPrivateNetwork: allowPrivate}, nil
 	}
 	if draft != nil {
 		if providerKind == "custom" && (draft.APIStyle == nil || strings.TrimSpace(*draft.APIStyle) == "") {

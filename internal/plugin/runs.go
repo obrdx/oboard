@@ -223,11 +223,37 @@ func (s *Service) CancelRun(ctx context.Context, actor application.Principal, ru
 	return run, storeError(err)
 }
 
+// CancelRunByRef cancels a plugin run identified by either its numeric ID or
+// its prun_... UUID.
+func (s *Service) CancelRunByRef(ctx context.Context, actor application.Principal, ref string) (model.PluginRun, error) {
+	if err := s.require(actor, PermExecute); err != nil {
+		return model.PluginRun{}, err
+	}
+	run, err := s.store.GetPluginRunByRef(ctx, ref)
+	if err != nil {
+		return model.PluginRun{}, storeError(err)
+	}
+	if err := s.store.RequestPluginRunCancel(ctx, run.ID); err != nil {
+		return model.PluginRun{}, storeError(err)
+	}
+	updated, err := s.store.GetPluginRun(ctx, run.ID)
+	return updated, storeError(err)
+}
+
 func (s *Service) GetRun(ctx context.Context, actor application.Principal, runID int64) (model.PluginRun, error) {
 	if err := s.require(actor, PermRead); err != nil {
 		return model.PluginRun{}, err
 	}
 	run, err := s.store.GetPluginRun(ctx, runID)
+	return run, storeError(err)
+}
+
+// GetRunByRef resolves a plugin run by either its numeric ID or its prun_... UUID.
+func (s *Service) GetRunByRef(ctx context.Context, actor application.Principal, ref string) (model.PluginRun, error) {
+	if err := s.require(actor, PermRead); err != nil {
+		return model.PluginRun{}, err
+	}
+	run, err := s.store.GetPluginRunByRef(ctx, ref)
 	return run, storeError(err)
 }
 
@@ -244,6 +270,20 @@ func (s *Service) ListRunLogs(ctx context.Context, actor application.Principal, 
 		return nil, err
 	}
 	logs, err := s.store.ListPluginRunLogs(ctx, runID, afterSeq, 1000)
+	return logs, storeError(err)
+}
+
+// ListRunLogsByRef returns redacted logs for a plugin run identified by either
+// its numeric ID or its prun_... UUID.
+func (s *Service) ListRunLogsByRef(ctx context.Context, actor application.Principal, ref string, afterSeq int64) ([]model.PluginRunLog, error) {
+	if err := s.require(actor, PermRead); err != nil {
+		return nil, err
+	}
+	run, err := s.store.GetPluginRunByRef(ctx, ref)
+	if err != nil {
+		return nil, storeError(err)
+	}
+	logs, err := s.store.ListPluginRunLogs(ctx, run.ID, afterSeq, 1000)
 	return logs, storeError(err)
 }
 
@@ -290,7 +330,17 @@ func (s *Service) buildLease(ctx context.Context, run model.PluginRun, settings 
 	if err := s.runnable(ctx, loaded, instance); err != nil {
 		return nil, err
 	}
-	limits, err := EffectiveLimits(loaded.manifest.Limits, settings.MaxTimeout)
+	var draft *Manifest
+	source := loaded.pkg.Source
+	if run.Draft() {
+		parsed, err := ParseManifest(run.DraftManifestJSON)
+		if err != nil {
+			return nil, Fail(CodeInvalidManifest, "草稿清单已失效，本次试运行作废")
+		}
+		draft = &parsed
+		source = run.DraftSource
+	}
+	limits, err := s.effectiveRunLimits(*loaded.manifest, draft, settings.MaxTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +352,17 @@ func (s *Service) buildLease(ctx context.Context, run model.PluginRun, settings 
 	}
 	env := map[string]pluginrpc.EnvValue{}
 	for name, value := range ResolveRuntimeEnvironment(instance.ID, *loaded.manifest, values, custom, configured) {
+		if draft != nil {
+			if value.Type == EnvSecret && !draft.HasCapability(CapSecretsUse) {
+				continue
+			}
+			if !value.Custom {
+				draftField, ok := draft.EnvField(name)
+				if !ok || draftField.Type != value.Type {
+					continue
+				}
+			}
+		}
 		env[name] = pluginrpc.EnvValue{Type: value.Type, Value: value.Value, Raw: value.Raw, Custom: value.Custom}
 	}
 	var detail TriggerDetail
@@ -309,13 +370,6 @@ func (s *Service) buildLease(ctx context.Context, run model.PluginRun, settings 
 	runContext := pluginrpc.RunContext{RunID: run.UUID, PluginID: run.PluginKey, PluginVersion: run.PluginVersion, InstanceID: strconv.FormatInt(instance.ID, 10), Trigger: run.Trigger, ScheduledAt: detail.ScheduledAt, Page: detail.Page, Action: detail.Action}
 	if detail.Event != nil {
 		runContext.Event = mustMarshal(detail.Event)
-	}
-	source := loaded.pkg.Source
-	if run.Draft() {
-		if _, err := ParseManifest(run.DraftManifestJSON); err != nil {
-			return nil, Fail(CodeInvalidManifest, "草稿清单已失效，本次试运行作废")
-		}
-		source = run.DraftSource
 	}
 	return &pluginrpc.RunLease{
 		RunUUID: run.UUID, LeaseGeneration: run.LeaseGeneration, PluginKey: run.PluginKey, PluginVersion: run.PluginVersion,
@@ -495,8 +549,8 @@ func boundText(text string, limit int) string {
 	return text[:cut] + "…"
 }
 
-func (s *Service) runDeadline(run model.PluginRun, manifest Manifest) time.Time {
-	limits, _ := EffectiveLimits(manifest.Limits, s.Settings(context.Background()).MaxTimeout)
+func (s *Service) runDeadline(run model.PluginRun, manifest Manifest, draft *Manifest) time.Time {
+	limits, _ := s.effectiveRunLimits(manifest, draft, s.Settings(context.Background()).MaxTimeout)
 	start := s.now()
 	if run.StartedAt != nil {
 		start = *run.StartedAt

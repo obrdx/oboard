@@ -226,7 +226,7 @@ export function InterconnectSettingsPanel({
           title: `删除互联网络「${net.name}」？`,
           message: '仅允许删除未被任何服务器成员或代理路径引用的互联网络配置。',
           confirmText: '删除',
-          danger: true,
+          tone: 'danger',
         })
       : window.confirm(`确定删除互联网络「${net.name}」？`)
     if (!ok) return

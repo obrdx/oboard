@@ -13,6 +13,7 @@ import (
 )
 
 func (s *Server) StartProbeMonitors(ctx context.Context) {
+	s.recoverInterruptedProbeMonitors(ctx)
 	client := s.ipDataService(ctx)
 	defer client.HTTP.CloseIdleConnections()
 	ticker := time.NewTicker(15 * time.Second)
@@ -51,6 +52,28 @@ func (s *Server) StartProbeMonitors(ctx context.Context) {
 	}
 }
 
+func (s *Server) recoverInterruptedProbeMonitors(ctx context.Context) {
+	tasks, err := s.store.ListProbeMonitors(ctx)
+	if err != nil {
+		log.Printf("probe monitor recovery: list monitors: %v", err)
+		return
+	}
+	for _, task := range tasks {
+		if task.Status != "running" {
+			continue
+		}
+		if err := s.store.FinishProbeMonitor(ctx, task, "failed", "主控重启，监控探测已中断", nil, nil); err != nil {
+			log.Printf("probe monitor recovery: finish monitor %d: %v", task.ID, err)
+			continue
+		}
+		if task.Enabled {
+			if err := s.store.MutateProbeMonitor(ctx, task.ID, task.Revision, "run"); err != nil {
+				log.Printf("probe monitor recovery: reschedule monitor %d: %v", task.ID, err)
+			}
+		}
+	}
+}
+
 func (s *Server) runProbeMonitor(ctx context.Context, client *ipdata.Service, task model.ProbeMonitor) (string, string, any, *model.ProbeRouteVersion) {
 	server, err := s.store.GetServer(ctx, task.ServerID)
 	if err != nil {
@@ -68,11 +91,14 @@ func (s *Server) runProbeMonitor(ctx context.Context, client *ipdata.Service, ta
 		google := s.monitorGoogleRegion(ctx, *server, task)
 		result := map[string]any{"ip": ip, "attribution": report.Attribution, "quality": report.Quality, "google": google}
 		attribution, quality := report.Attribution.Status, report.Quality.Status
+		googleFailed := google.Status == "failed" || google.Status == "offline" || google.Status == "unknown"
 		switch {
 		case attribution == "unknown" && quality == "unknown":
 			return "unknown", "所有数据源均未取得结果", result, nil
 		case attribution != "ok" || quality != "ok":
 			return "partial", "部分数据源未配置或查询失败，已自动使用备用来源", result, nil
+		case googleFailed:
+			return "partial", "IP 归属与质量已完成，但 Google 地区检测未完成", result, nil
 		}
 		return "ok", "", result, nil
 	}
@@ -224,6 +250,9 @@ func monitorASNPath(trace model.NetworkTraceResult) ([]string, error) {
 			}
 			if !belongs || len(geo.ASN) > 12 {
 				return nil, errors.New("路由归属与探测地址不匹配")
+			}
+			if geo.ASN == "" {
+				continue
 			}
 			if prior, ok := byIP[geo.Address]; ok && prior != geo.ASN {
 				return nil, errors.New("同一 IP 的 ASN 归属冲突")

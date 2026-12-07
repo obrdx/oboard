@@ -55,8 +55,8 @@ func canonicalSource(content []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("invalid sing-box source JSON: %w", err)
 	}
-	if document.Version != 1 {
-		return nil, errors.New("sing-box source JSON version must be 1")
+	if document.Version < 1 || document.Version > 3 {
+		return nil, fmt.Errorf("sing-box source JSON version must be 1, 2, or 3 (got %d)", document.Version)
 	}
 	if len(document.Rules) == 0 {
 		return nil, errors.New("sing-box source JSON must contain at least one rule")
@@ -322,13 +322,13 @@ func yamlSequenceEntries(node *yaml.Node) ([]mihomoEntry, error) {
 }
 
 func collectDomain(c *groupedRuleCollector, value string) error {
-	value = strings.TrimSpace(value)
+	value = strings.ToLower(strings.TrimSpace(value))
 	if strings.HasPrefix(value, "+.") {
 		value = strings.TrimPrefix(value, "+.")
 		if err := validateDomain(value); err != nil {
 			return err
 		}
-		c.addString("domain_suffix", "."+value)
+		c.addString("domain_suffix", value)
 		return nil
 	}
 	if strings.HasPrefix(value, ".") {
@@ -368,18 +368,21 @@ func collectClassical(c *groupedRuleCollector, value string) error {
 	target = strings.TrimSpace(target)
 	switch kind {
 	case "DOMAIN":
+		target = strings.ToLower(target)
 		if err := validateDomain(target); err != nil {
 			return err
 		}
 		c.addString("domain", target)
 		return nil
 	case "DOMAIN-SUFFIX":
+		target = strings.ToLower(target)
 		if err := validateDomain(target); err != nil {
 			return err
 		}
-		c.addString("domain_suffix", "."+target)
+		c.addString("domain_suffix", target)
 		return nil
 	case "DOMAIN-KEYWORD":
+		target = strings.ToLower(target)
 		if target == "" {
 			return errors.New("domain keyword is empty")
 		}
@@ -387,22 +390,10 @@ func collectClassical(c *groupedRuleCollector, value string) error {
 		return nil
 	case "URL-REGEX":
 		return errors.New("URL-REGEX is not a domain rule")
-	case "USER-AGENT", "PROCESS-NAME", "IP-ASN":
+	case "USER-AGENT", "PROCESS-NAME", "IP-ASN", "GEOIP", "GEOSITE":
 		return fmt.Errorf("rule type %q is not supported for domain routing", kind)
 	case "IP-CIDR", "IP-CIDR6":
 		return collectIPCIDR(c, target)
-	case "GEOIP":
-		if target == "" {
-			return errors.New("GeoIP code is empty")
-		}
-		c.addString("geoip", strings.ToLower(target))
-		return nil
-	case "GEOSITE":
-		if target == "" {
-			return errors.New("Geosite code is empty")
-		}
-		c.addString("geosite", strings.ToLower(target))
-		return nil
 	case "DST-PORT":
 		port, err := strconv.Atoi(target)
 		if err != nil || port < 1 || port > 65535 {

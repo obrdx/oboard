@@ -15,8 +15,11 @@ func Redact(value string, secrets ...string) string {
 }
 
 func Bounded(value string, limit int) string {
-	if limit <= 0 || len(value) <= limit {
+	if limit <= 0 {
 		return value
 	}
-	return value[:limit]
+	if runes := []rune(value); len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return value
 }

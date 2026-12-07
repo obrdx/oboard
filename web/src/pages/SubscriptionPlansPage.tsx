@@ -757,9 +757,12 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
+  const [excludingRuleKey, setExcludingRuleKey] = React.useState('')
+
   const saveDraggedOrder = async (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id || orderBusy) return
+    const targetPlanID = selectedID
     const oldIndex = workingNodes.findIndex(node => nodeKey(node) === planNodeKeyFromSortableId(String(active.id)))
     const newIndex = workingNodes.findIndex(node => nodeKey(node) === planNodeKeyFromSortableId(String(over.id)))
     if (oldIndex < 0 || newIndex < 0) return
@@ -769,11 +772,12 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
     setOrderBusy(true)
     setMessage('')
     try {
-      const ordering = await client.request<OrderingState>(`/subscription-plans/${selectedID}/ordering`)
+      const ordering = await client.request<OrderingState>(`/subscription-plans/${targetPlanID}/ordering`)
+      if (selectedIDRef.current !== targetPlanID) return
       const currentMode = ordering.policy.mode === 'entry' ? 'entry' : 'exit_region'
       const previousManualLength = (ordering.nodes || []).reduce((length, node) => Math.max(length, (node.manual_position ?? -1) + 1), 0)
       const manualLength = Math.max(oldIndex + 1, newIndex + 1, previousManualLength)
-      await client.request(`/subscription-plans/${selectedID}/ordering/versions`, {
+      await client.request(`/subscription-plans/${targetPlanID}/ordering/versions`, {
         method: 'POST',
         body: JSON.stringify({
           base_revision_id: ordering.base_revision_id,
@@ -783,23 +787,26 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
         }),
       })
       notify?.('节点顺序已保存', 'success')
-      await loadDetail(selectedID)
+      if (selectedIDRef.current === targetPlanID) await loadDetail(targetPlanID)
       await refreshPlans()
     } catch (reason: any) {
-      setWorkingNodes(previous)
-      const error = reason?.message || String(reason)
-      setMessage(error.includes('409') || error.includes('conflict') ? '排序保存失败：方案已发生变化，请重新加载后重试' : `排序保存失败：${error}`)
+      if (selectedIDRef.current === targetPlanID) {
+        setWorkingNodes(previous)
+        const error = reason?.message || String(reason)
+        setMessage(error.includes('409') || error.includes('conflict') ? '排序保存失败：方案已发生变化，请重新加载后重试' : `排序保存失败：${error}`)
+      }
     } finally {
       setOrderBusy(false)
     }
   }
 
   const excludeRuleNode = async (node: PlanNode) => {
-    if (!plan) return
+    if (!plan || excludingRuleKey || orderBusy) return
+    const key = nodeKey(node)
+    setExcludingRuleKey(key)
     setMessage('')
     try {
       const policy = await client.request<any>(`/subscription-plans/${plan.id}/membership-rules`)
-      const key = nodeKey(node)
       const exclusions = [...(policy.exclusions || []).filter((item: any) => `${item.node_type}:${item.node_id}` !== key), { node_type: node.node_type, node_id: node.node_id }]
       await client.request(`/subscription-plans/${plan.id}/membership-rules/versions`, {
         method: 'POST',
@@ -811,6 +818,8 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
     } catch (reason: any) {
       const text = reason?.message || String(reason)
       setMessage(text.includes('409') ? '保存失败：方案已发生变化，请重新加载后重试' : `保存失败：${text}`)
+    } finally {
+      setExcludingRuleKey('')
     }
   }
 

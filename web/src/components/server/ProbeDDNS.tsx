@@ -1,5 +1,5 @@
 import { useErrorToast, type ToastNotify } from "../ui/use-error-toast"
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useRegisterPageRefresh } from '../../page-refresh-context'
 import { makeUUID } from '../../shared/browser-utils'
@@ -245,22 +245,32 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
   credentials: Credential[]
   onChange: (record: ProbeDDNSRecord | null) => void
 }) {
-  const [records, setRecords] = useState<ProbeDDNSRecord[]>([])
+  const [allServerRecords, setAllServerRecords] = useState<ProbeDDNSRecord[]>([])
   const [creating, setCreating] = useState(false)
   const [, setError] = useErrorToast(notify)
   const [busy, setBusy] = useState(false)
+  const loadGenRef = useRef(0)
   const load = useCallback(async () => {
-    if (!serverID) { setRecords([]); return }
+    const gen = ++loadGenRef.current
+    if (!serverID) { setAllServerRecords([]); return }
     setError('')
     try {
       const result = await v2(client, '/probe-ddns')
-      setRecords((result.records || []).filter((record: ProbeDDNSRecord) => record.server_id === serverID && (!onlyEnabled || record.enabled || record.id === recordID)))
+      if (gen !== loadGenRef.current) return
+      setAllServerRecords((result.records || []).filter((record: ProbeDDNSRecord) => record.server_id === serverID))
       setError('')
     } catch (cause: any) {
-      setError(cause?.message || 'DDNS 记录加载失败')
+      if (gen === loadGenRef.current) setError(cause?.message || 'DDNS 记录加载失败')
     }
-  }, [client, serverID, onlyEnabled])
-  useEffect(() => { void load() }, [load])
+  }, [client, serverID])
+  useEffect(() => {
+    void load()
+    return () => { loadGenRef.current += 1 }
+  }, [load])
+  const records = useMemo(
+    () => allServerRecords.filter(record => !onlyEnabled || record.enabled || record.id === recordID),
+    [allServerRecords, onlyEnabled, recordID],
+  )
   const selected = records.find(record => record.id === recordID)
   const labelID = useId()
   const create = async (record: ProbeDDNSRecord) => {
@@ -269,8 +279,9 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
     try {
       await v2(client, '/probe-ddns', { method: 'POST', body: JSON.stringify({ action: 'save', request_id: makeUUID(), input: inputOf(record) }) })
       const result = await v2(client, '/probe-ddns')
-      const next = ((result.records || []) as ProbeDDNSRecord[]).filter(item => item.server_id === serverID && (!onlyEnabled || item.enabled))
-      setRecords(next)
+      const serverNext = ((result.records || []) as ProbeDDNSRecord[]).filter(item => item.server_id === serverID)
+      const next = serverNext.filter(item => !onlyEnabled || item.enabled || item.id === recordID)
+      setAllServerRecords(serverNext)
       const created = next.find(item => !records.some(previous => previous.id === item.id) && item.name === record.name.trim() && item.domain === record.domain.trim().toLowerCase().replace(/\.$/, ''))
       if (created) onChange(created)
       setCreating(false)
@@ -364,6 +375,14 @@ export function ProbeDDNSForm({ record, servers, credentials, client, busy, canM
   const [reading, setReading] = useState(false)
   const [formError, setFormError] = useState('')
   const [prefixMode, setPrefixMode] = useState(Boolean(record.interface_prefix))
+  const readGenRef = useRef(0)
+  useEffect(() => {
+    readGenRef.current += 1
+    setInterfaces([])
+    setReadStatus('')
+    setReading(false)
+    return () => { readGenRef.current += 1 }
+  }, [draft.server_id])
   const bound = bindInterface
   const usable = credentials.filter(item => item.enabled && item.verified_at)
   const provider = usable.find(item => item.id === Number(draft.dns_credential_id || 0))?.provider
@@ -375,27 +394,33 @@ export function ProbeDDNSForm({ record, servers, credentials, client, busy, canM
   const selectedChoice = choices.find(choice => choice.interfaceName === draft.interface_name && choice.address === draft.interface_address)
   const readInterfaces = async () => {
     if (!draft.server_id || reading) return
+    const gen = ++readGenRef.current
+    const targetServerID = draft.server_id
     setReading(true)
     setReadStatus('')
     try {
-      const created = await client.request(`/servers/${draft.server_id}/network-interfaces`, { method: 'POST', body: '{}' })
+      const created = await client.request(`/servers/${targetServerID}/network-interfaces`, { method: 'POST', body: '{}' })
+      if (gen !== readGenRef.current) return
       let task = created?.task || {}
       if (!task.id) throw new Error('主控未返回网卡读取任务')
       for (let attempt = 0; attempt < 30; attempt += 1) {
         if (['succeeded', 'failed', 'rollback_failed'].includes(String(task.status || ''))) break
         await new Promise(resolve => window.setTimeout(resolve, 1000))
+        if (gen !== readGenRef.current) return
         const response = await client.request(`/agent-tasks/${task.id}`)
+        if (gen !== readGenRef.current) return
         task = response?.task || task
       }
+      if (gen !== readGenRef.current) return
       if (task.status !== 'succeeded') throw new Error('Agent 读取网卡失败')
       const result = JSON.parse(String(task.result_json || '{}'))
       const next = Array.isArray(result.interfaces) ? result.interfaces : []
       setInterfaces(next)
       setReadStatus(next.length ? `已读取 ${next.length} 个网卡` : 'Agent 未返回网卡')
     } catch (cause: any) {
-      notify?.(cause?.message || '读取网卡失败', 'error')
+      if (gen === readGenRef.current) notify?.(cause?.message || '读取网卡失败', 'error')
     } finally {
-      setReading(false)
+      if (gen === readGenRef.current) setReading(false)
     }
   }
   const submit = (event: FormEvent) => {

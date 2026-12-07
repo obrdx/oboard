@@ -232,9 +232,9 @@ type Server struct {
 	controllerActivityMu          sync.Mutex
 	controllerActiveRequests      int
 	controllerLastActivity        time.Time
-	subscriptionRelayMu        sync.Mutex
-	subscriptionRelayNonces    map[string]time.Time
-	subscriptionRelayLastSweep time.Time
+	subscriptionRelayMu           sync.Mutex
+	subscriptionRelayNonces       map[string]time.Time
+	subscriptionRelayLastSweep    time.Time
 	backupManager                 *backup.Manager
 	backupConfigured              bool
 	backupMu                      sync.Mutex
@@ -904,6 +904,9 @@ func requestLogPath(path string) string {
 	if strings.HasPrefix(path, "/api/v1/subscriptions/") {
 		return "/api/v1/subscriptions/[redacted]"
 	}
+	if strings.HasPrefix(path, "/api/v1/ui/subscriptions/") {
+		return "/api/v1/ui/subscriptions/[redacted]"
+	}
 	if strings.HasPrefix(path, "/s/") {
 		return "/s/[redacted]"
 	}
@@ -916,7 +919,8 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; base-uri 'self'; frame-ancestors 'none'")
-		if origin := r.Header.Get("Origin"); origin != "" && s.originAllowed(r, origin) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && s.originAllowed(r, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "authorization,content-type,mcp-protocol-version,mcp-session-id,last-event-id")
@@ -924,6 +928,10 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate,Mcp-Session-Id,Mcp-Protocol-Version")
 		}
 		if r.Method == http.MethodOptions {
+			if (r.URL.Path == "/api/v1/mcp" || strings.HasPrefix(r.URL.Path, "/api/v1/mcp/")) && origin != "" && !s.originAllowed(r, origin) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -1087,6 +1095,16 @@ func (s *Server) originAllowed(r *http.Request, origin string) bool {
 	}
 	u, err := url.Parse(origin)
 	if err != nil {
+		return false
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return false
+	}
+	expectedScheme := "http"
+	if requestUsesHTTPS(r) {
+		expectedScheme = "https"
+	}
+	if !strings.EqualFold(u.Scheme, expectedScheme) {
 		return false
 	}
 	return strings.EqualFold(u.Host, r.Host)
@@ -1614,7 +1632,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			}
 			changed = append(changed, settingAgentContinueWhenDisconnected)
 			s.invalidateAuthorizationProjection()
-			s.wakeAuthorizationSync()
+			s.wakeAllServersAuthorizationSync(r.Context(), "continue_when_disconnected_changed")
 		}
 		if req.ServerDefaultTCPTuningEnabled != nil {
 			if err := s.store.SetSetting(r.Context(), settingServerDefaultTCPTuningEnabled, strconv.FormatBool(*req.ServerDefaultTCPTuningEnabled)); err != nil {
@@ -1640,44 +1658,44 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 				fail(w, fmt.Errorf("server_monitoring_retention_days must be between %d and %d", store.MinServerMonitoringRetentionDays, store.MaxServerMonitoringRetentionDays), http.StatusBadRequest)
 				return
 			}
-			if req.MetricHourlyRetentionDays != nil {
-				if *req.MetricHourlyRetentionDays < store.MinMetricHourlyRetentionDays || *req.MetricHourlyRetentionDays > store.MaxMetricHourlyRetentionDays {
-					fail(w, fmt.Errorf("server_metric_hourly_retention_days must be between %d and %d", store.MinMetricHourlyRetentionDays, store.MaxMetricHourlyRetentionDays), http.StatusBadRequest)
-					return
-				}
-				if err := s.store.SetSetting(r.Context(), settingMetricHourlyRetentionDays, strconv.Itoa(*req.MetricHourlyRetentionDays)); err != nil {
-					fail(w, err, http.StatusInternalServerError)
-					return
-				}
-				changed = append(changed, settingMetricHourlyRetentionDays)
-			}
-			if req.MetricDailyRetentionDays != nil {
-				if *req.MetricDailyRetentionDays < store.MinMetricDailyRetentionDays || *req.MetricDailyRetentionDays > store.MaxMetricDailyRetentionDays {
-					fail(w, fmt.Errorf("server_metric_daily_retention_days must be between %d and %d", store.MinMetricDailyRetentionDays, store.MaxMetricDailyRetentionDays), http.StatusBadRequest)
-					return
-				}
-				if err := s.store.SetSetting(r.Context(), settingMetricDailyRetentionDays, strconv.Itoa(*req.MetricDailyRetentionDays)); err != nil {
-					fail(w, err, http.StatusInternalServerError)
-					return
-				}
-				changed = append(changed, settingMetricDailyRetentionDays)
-			}
-			if req.LatencyRollupRetentionDays != nil {
-				if *req.LatencyRollupRetentionDays < store.MinLatencyRollupRetentionDays || *req.LatencyRollupRetentionDays > store.MaxLatencyRollupRetentionDays {
-					fail(w, fmt.Errorf("latency_rollup_retention_days must be between %d and %d", store.MinLatencyRollupRetentionDays, store.MaxLatencyRollupRetentionDays), http.StatusBadRequest)
-					return
-				}
-				if err := s.store.SetSetting(r.Context(), settingLatencyRollupRetentionDays, strconv.Itoa(*req.LatencyRollupRetentionDays)); err != nil {
-					fail(w, err, http.StatusInternalServerError)
-					return
-				}
-				changed = append(changed, settingLatencyRollupRetentionDays)
-			}
 			if err := s.store.SetSetting(r.Context(), settingServerMonitoringRetentionDays, strconv.Itoa(*req.ServerMonitoringRetentionDays)); err != nil {
 				fail(w, err, http.StatusInternalServerError)
 				return
 			}
 			changed = append(changed, settingServerMonitoringRetentionDays)
+		}
+		if req.MetricHourlyRetentionDays != nil {
+			if *req.MetricHourlyRetentionDays < store.MinMetricHourlyRetentionDays || *req.MetricHourlyRetentionDays > store.MaxMetricHourlyRetentionDays {
+				fail(w, fmt.Errorf("server_metric_hourly_retention_days must be between %d and %d", store.MinMetricHourlyRetentionDays, store.MaxMetricHourlyRetentionDays), http.StatusBadRequest)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), settingMetricHourlyRetentionDays, strconv.Itoa(*req.MetricHourlyRetentionDays)); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, settingMetricHourlyRetentionDays)
+		}
+		if req.MetricDailyRetentionDays != nil {
+			if *req.MetricDailyRetentionDays < store.MinMetricDailyRetentionDays || *req.MetricDailyRetentionDays > store.MaxMetricDailyRetentionDays {
+				fail(w, fmt.Errorf("server_metric_daily_retention_days must be between %d and %d", store.MinMetricDailyRetentionDays, store.MaxMetricDailyRetentionDays), http.StatusBadRequest)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), settingMetricDailyRetentionDays, strconv.Itoa(*req.MetricDailyRetentionDays)); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, settingMetricDailyRetentionDays)
+		}
+		if req.LatencyRollupRetentionDays != nil {
+			if *req.LatencyRollupRetentionDays < store.MinLatencyRollupRetentionDays || *req.LatencyRollupRetentionDays > store.MaxLatencyRollupRetentionDays {
+				fail(w, fmt.Errorf("latency_rollup_retention_days must be between %d and %d", store.MinLatencyRollupRetentionDays, store.MaxLatencyRollupRetentionDays), http.StatusBadRequest)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), settingLatencyRollupRetentionDays, strconv.Itoa(*req.LatencyRollupRetentionDays)); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, settingLatencyRollupRetentionDays)
 		}
 		if req.ConnectionAuditRetentionDays != nil {
 			if *req.ConnectionAuditRetentionDays < store.MinConnectionAuditRetentionDays || *req.ConnectionAuditRetentionDays > store.MaxConnectionAuditRetentionDays {
@@ -1858,55 +1876,108 @@ func (s *Server) publicSettings(ctx context.Context, items map[string]string) ma
 	return out
 }
 
-func (s *Server) publicSettingsValues(ctx context.Context, items map[string]string) map[string]any {
-	out := map[string]any{"certificate_auto_match_enabled": true, "certificate_default_preference": "subdomain", settingCertificateAutoIssueACMECA: "letsencrypt", settingCertificateAutoIssueGoogleEABCredential: 0, "subscription_age_policy": "optional", settingDNSAlwaysResolve: false, settingSubscriptionCustomPathMode: string(model.SubscriptionCustomPathDisabled), settingSubscriptionControllerDirectEnabled: false, settingAuditPolicy: store.DefaultAuditPolicy(), settingAuditEnabled: false, settingSubscriptionAuditEnabled: true, settingConnectionAuditEnabled: true, settingAuditAction: string(model.AuditActionRestrict), "traffic_timezone": "Asia/Shanghai", "controller_log_max_mb": "32", "controller_log_backups": "5", controllerAutoUpdateSetting: false, controllerAutoUpdateIntervalSetting: controllerUpdateDefaultIntervalHours, settingServerDefaultMTUMode: string(model.MTUModeDetect), settingServerDefaultBBRQdisc: agentInstallBBRDefaultQdisc, settingServerDefaultCakeBandwidth: 0, settingServerDefaultTCPTuningEnabled: true, settingServerDefaultTimeCorrection: string(model.TimeCorrectionAuto), settingServerMonitoringRetentionDays: store.DefaultServerMonitoringRetentionDays, settingMetricHourlyRetentionDays: store.DefaultMetricHourlyRetentionDays, settingMetricDailyRetentionDays: store.DefaultMetricDailyRetentionDays, settingLatencyRollupRetentionDays: store.DefaultLatencyRollupRetentionDays, settingTimeCheckNTPServers: append([]string(nil), defaultTimeCheckNTPServers...), settingTrustedProxyCIDRs: []string{}, settingNotificationServerOfflineAfter: defaultNotificationOfflineAfterSeconds, settingNotificationServerOnlineAfter: defaultNotificationOnlineAfterSeconds, settingNotificationServerMergeOffline: true, settingServerExpiryNotifyLeadDays: append([]int(nil), defaultServerExpiryNotifyLeadDays...), settingServerExpiryNotifyTime: defaultServerExpiryNotifyTime, settingRegistrationEnabled: false, settingRegistrationDefaultGroupID: int64(0), settingRemoteTerminalEnabled: true, settingRemoteTerminalPasswordConfirmationEnabled: true, settingMCPEnabled: false, "trusted_proxy_environment_cidrs": append([]string(nil), s.trustedProxyEnvironmentCIDRs...)}
-	out[settingAgentContinueWhenDisconnected] = false
-	out[resourceDownloadSourceSetting] = "controller"
-	out[agentAutoUpdateSetting] = false
-	out[subscriptionRelayAutoUpdateSetting] = false
-	out[agentUpdateMaxConcurrencySetting] = 0
-	out[managedUpdateStartupQuietSetting] = agentUpdateDefaultQuietSeconds
-	out[updateWindowEnabledSetting] = false
-	out[updateWindowStartHourSetting] = updateWindowDefaultStartHour
-	out[updateWindowEndHourSetting] = updateWindowDefaultEndHour
-	for key, value := range items {
-		if key == oprotoStoredLinks || key == "traffic_enforcement_mode" || strings.HasPrefix(key, "controller_base_path") || strings.HasPrefix(key, "server_stealth_layout.") || strings.HasPrefix(key, "server_runtime_security.") || strings.HasPrefix(key, "server_proxy_dscp.") || key == controllerBackupSetting || key == controllerBackupTargetBuildSetting || key == controllerUpdateErrorSetting || key == controllerAutoUpdateSetting || key == controllerAutoUpdateIntervalSetting || key == settingAuditPolicy || key == settingTrustedProxyCIDRs || key == settingRegistrationEnabled || key == settingRegistrationDefaultGroupID || key == store.DatabaseLastMaintenanceAtSetting || key == store.DatabaseLastMaintenanceSummarySetting || key == store.DatabaseHistoryLastMaintenanceAtSetting || key == store.DatabaseHistoryLastMaintenanceSummarySetting || key == settingStealthTransport || key == ipDataKeysSetting {
-			continue
-		}
-		out[key] = value
+func (s *Server) wakeAllServersAuthorizationSync(ctx context.Context, reason string) {
+	servers, err := s.store.ListServers(ctx)
+	if err != nil {
+		s.wakeAuthorizationSyncFor(reason)
+		return
 	}
-	out[settingStealthTransport] = s.publicStealthSettings(items)
-	out[settingOProtoCold] = settingBool(items, settingOProtoCold, false)
+	ids := make([]int64, 0, len(servers))
+	for _, srv := range servers {
+		if strings.TrimSpace(srv.AgentID) != "" {
+			ids = append(ids, srv.ID)
+		}
+	}
+	if len(ids) > 0 {
+		_ = s.store.MarkAuthorizationEvaluatedStale(ctx, ids)
+	}
+	s.wakeAuthorizationSyncFor(reason, ids...)
+}
+
+func settingStringValue(items map[string]string, key, fallback string) string {
+	if raw := strings.TrimSpace(items[key]); raw != "" {
+		return raw
+	}
+	return fallback
+}
+
+func settingInt64Value(items map[string]string, key string, fallback int64) int64 {
+	raw := strings.TrimSpace(items[key])
+	if raw == "" {
+		return fallback
+	}
+	if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
+		return parsed
+	}
+	return fallback
+}
+
+func (s *Server) publicSettingsValues(ctx context.Context, items map[string]string) map[string]any {
+	bbrQdisc, cakeBandwidth, tcpTuning := agentInstallTuningSettings(items)
 	oproto, _ := readOProtoLinkSet(items[oprotoStoredLinks])
-	out[settingOProtoLinks] = oproto.Links
-	out[controllerAutoUpdateSetting] = settingBool(items, controllerAutoUpdateSetting, false)
-	out[controllerAutoUpdateIntervalSetting] = controllerUpdateIntervalHours(items)
-	out[settingAgentContinueWhenDisconnected] = settingBool(items, settingAgentContinueWhenDisconnected, false)
-	out[resourceDownloadCNControllerSetting] = settingBool(items, resourceDownloadCNControllerSetting, true)
-	out[agentAutoUpdateSetting] = settingBool(items, agentAutoUpdateSetting, false)
-	out[subscriptionRelayAutoUpdateSetting] = settingBool(items, subscriptionRelayAutoUpdateSetting, false)
-	out[agentUpdateMaxConcurrencySetting] = settingInt(items, agentUpdateMaxConcurrencySetting, 0, 0, 32)
-	out[managedUpdateStartupQuietSetting] = settingInt(items, managedUpdateStartupQuietSetting, agentUpdateDefaultQuietSeconds, 0, 300)
-	out[settingServerMonitoringRetentionDays] = store.ServerMonitoringRetentionDays(items)
-	out[updateWindowEnabledSetting] = settingBool(items, updateWindowEnabledSetting, false)
-	out[updateWindowStartHourSetting] = updateWindowHour(items, updateWindowStartHourSetting, updateWindowDefaultStartHour)
-	out[updateWindowEndHourSetting] = updateWindowHour(items, updateWindowEndHourSetting, updateWindowDefaultEndHour)
-	out[settingSubscriptionControllerDirectEnabled] = settingBool(items, settingSubscriptionControllerDirectEnabled, false)
-	out[settingDNSAlwaysResolve] = settingBool(items, settingDNSAlwaysResolve, false)
-	out[settingServerDefaultBBRQdisc], out[settingServerDefaultCakeBandwidth], _ = agentInstallTuningSettings(items)
+	out := map[string]any{
+		"certificate_auto_match_enabled":                 settingBool(items, "certificate_auto_match_enabled", true),
+		"certificate_default_preference":                 settingStringValue(items, "certificate_default_preference", "subdomain"),
+		settingCertificateAutoIssueACMECA:                settingStringValue(items, settingCertificateAutoIssueACMECA, "letsencrypt"),
+		settingCertificateAutoIssueGoogleEABCredential:   settingInt64Value(items, settingCertificateAutoIssueGoogleEABCredential, 0),
+		settingSubscriptionAgePolicy:                     settingStringValue(items, settingSubscriptionAgePolicy, "optional"),
+		settingDNSAlwaysResolve:                          settingBool(items, settingDNSAlwaysResolve, false),
+		settingSubscriptionCustomPathMode:                settingStringValue(items, settingSubscriptionCustomPathMode, string(model.SubscriptionCustomPathDisabled)),
+		settingSubscriptionControllerDirectEnabled:       settingBool(items, settingSubscriptionControllerDirectEnabled, false),
+		settingAuditPolicy:                               store.DefaultAuditPolicy(),
+		settingAuditEnabled:                              settingBool(items, settingAuditEnabled, false),
+		settingSubscriptionAuditEnabled:                  settingBool(items, settingSubscriptionAuditEnabled, true),
+		settingConnectionAuditEnabled:                    settingBool(items, settingConnectionAuditEnabled, true),
+		settingAuditAction:                               settingStringValue(items, settingAuditAction, string(model.AuditActionRestrict)),
+		"traffic_timezone":                               settingStringValue(items, "traffic_timezone", "Asia/Shanghai"),
+		"controller_log_max_mb":                          settingInt(items, "controller_log_max_mb", 32, 1, 1024),
+		"controller_log_backups":                         settingInt(items, "controller_log_backups", 5, 0, 20),
+		controllerAutoUpdateSetting:                      settingBool(items, controllerAutoUpdateSetting, false),
+		controllerAutoUpdateIntervalSetting:              controllerUpdateIntervalHours(items),
+		settingServerDefaultMTUMode:                      settingStringValue(items, settingServerDefaultMTUMode, string(model.MTUModeDetect)),
+		settingServerDefaultBBRQdisc:                     bbrQdisc,
+		settingServerDefaultCakeBandwidth:                cakeBandwidth,
+		settingServerDefaultTCPTuningEnabled:             tcpTuning,
+		settingServerDefaultTimeCorrection:               settingStringValue(items, settingServerDefaultTimeCorrection, string(model.TimeCorrectionAuto)),
+		settingServerMonitoringRetentionDays:             store.ServerMonitoringRetentionDays(items),
+		settingMetricHourlyRetentionDays:                 store.MetricHourlyRetentionDays(items),
+		settingMetricDailyRetentionDays:                  store.MetricDailyRetentionDays(items),
+		settingLatencyRollupRetentionDays:                store.LatencyRollupRetentionDays(items),
+		settingConnectionAuditRetentionDays:              store.ConnectionAuditRetentionDays(items),
+		settingTimeCheckNTPServers:                       append([]string(nil), defaultTimeCheckNTPServers...),
+		settingTrustedProxyCIDRs:                         []string{},
+		"trusted_proxy_environment_cidrs":                append([]string(nil), s.trustedProxyEnvironmentCIDRs...),
+		settingNotificationServerOfflineAfter:            settingInt(items, settingNotificationServerOfflineAfter, defaultNotificationOfflineAfterSeconds, 30, 86400),
+		settingNotificationServerOnlineAfter:             settingInt(items, settingNotificationServerOnlineAfter, defaultNotificationOnlineAfterSeconds, 0, 86400),
+		settingNotificationServerMergeOffline:            settingBool(items, settingNotificationServerMergeOffline, true),
+		settingServerExpiryNotifyLeadDays:                append([]int(nil), defaultServerExpiryNotifyLeadDays...),
+		settingServerExpiryNotifyTime:                    defaultServerExpiryNotifyTime,
+		settingRegistrationEnabled:                       settingBool(items, settingRegistrationEnabled, false),
+		settingRegistrationDefaultGroupID:                settingInt64Value(items, settingRegistrationDefaultGroupID, 0),
+		settingRemoteTerminalEnabled:                     settingBool(items, settingRemoteTerminalEnabled, true),
+		settingRemoteTerminalPasswordConfirmationEnabled: settingBool(items, settingRemoteTerminalPasswordConfirmationEnabled, true),
+		settingMCPEnabled:                                settingBool(items, settingMCPEnabled, false),
+		store.ProxyDSCPGlobalSetting:                     settingBool(items, store.ProxyDSCPGlobalSetting, false),
+		settingAgentContinueWhenDisconnected:             settingBool(items, settingAgentContinueWhenDisconnected, false),
+		resourceDownloadSourceSetting:                    settingStringValue(items, resourceDownloadSourceSetting, "controller"),
+		resourceDownloadCNControllerSetting:              settingBool(items, resourceDownloadCNControllerSetting, true),
+		agentAutoUpdateSetting:                           settingBool(items, agentAutoUpdateSetting, false),
+		subscriptionRelayAutoUpdateSetting:               settingBool(items, subscriptionRelayAutoUpdateSetting, false),
+		agentUpdateMaxConcurrencySetting:                 settingInt(items, agentUpdateMaxConcurrencySetting, 0, 0, 32),
+		managedUpdateStartupQuietSetting:                 settingInt(items, managedUpdateStartupQuietSetting, agentUpdateDefaultQuietSeconds, 0, 300),
+		updateWindowEnabledSetting:                       settingBool(items, updateWindowEnabledSetting, false),
+		updateWindowStartHourSetting:                     updateWindowHour(items, updateWindowStartHourSetting, updateWindowDefaultStartHour),
+		updateWindowEndHourSetting:                       updateWindowHour(items, updateWindowEndHourSetting, updateWindowDefaultEndHour),
+		settingStealthTransport:                          s.publicStealthSettings(items),
+		settingOProtoCold:                                settingBool(items, settingOProtoCold, false),
+		settingOProtoLinks:                               oproto.Links,
+		"base_path":                                      s.currentBasePath(),
+	}
 	if leadDays, err := parseExpiryNotifyLeadDays(items[settingServerExpiryNotifyLeadDays]); err == nil {
 		out[settingServerExpiryNotifyLeadDays] = leadDays
 	}
 	if notifyTime, err := normalizeExpiryNotifyTime(items[settingServerExpiryNotifyTime]); err == nil {
 		out[settingServerExpiryNotifyTime] = notifyTime
-	}
-	if raw := strings.TrimSpace(items[settingRegistrationEnabled]); raw != "" {
-		out[settingRegistrationEnabled] = settingBool(items, settingRegistrationEnabled, false)
-	}
-	if raw := strings.TrimSpace(items[settingRegistrationDefaultGroupID]); raw != "" {
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id >= 0 {
-			out[settingRegistrationDefaultGroupID] = id
-		}
 	}
 	if values, err := trustedProxyCIDRsFromSettings(items); err == nil {
 		out[settingTrustedProxyCIDRs] = values
@@ -1925,25 +1996,30 @@ func (s *Server) publicSettingsValues(ctx context.Context, items map[string]stri
 			}
 		}
 	}
-	if raw, ok := out["controller_url"].(string); ok && strings.TrimSpace(raw) != "" {
-		if normalized, err := s.normalizeControllerURL(raw); err == nil {
-			out["controller_url"] = normalized
+	if raw, ok := items["controller_url"]; ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if normalized, err := s.normalizeControllerURL(trimmed); err == nil {
+				out["controller_url"] = normalized
+			} else {
+				out["controller_url"] = trimmed
+			}
+		} else {
+			out["controller_url"] = ""
 		}
 	}
-	if raw, ok := out[settingSubscriptionRelayURL].(string); ok && strings.TrimSpace(raw) != "" {
-		if normalized, err := s.normalizeSubscriptionRelayURL(raw); err == nil {
-			out[settingSubscriptionRelayURL] = normalized
-		} else if value, err := s.subscriptionPublicBaseURL(ctx); err == nil && value != "" {
-			out[settingSubscriptionRelayURL] = value
+	if raw, ok := items[settingSubscriptionRelayURL]; ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if normalized, err := s.normalizeSubscriptionRelayURL(trimmed); err == nil {
+				out[settingSubscriptionRelayURL] = normalized
+			} else if value, err := s.subscriptionPublicBaseURL(ctx); err == nil && value != "" {
+				out[settingSubscriptionRelayURL] = value
+			} else {
+				out[settingSubscriptionRelayURL] = ""
+			}
 		} else {
 			out[settingSubscriptionRelayURL] = ""
 		}
 	}
-	out["base_path"] = s.currentBasePath()
-	out[settingRemoteTerminalEnabled] = settingBool(items, settingRemoteTerminalEnabled, true)
-	out[settingRemoteTerminalPasswordConfirmationEnabled] = settingBool(items, settingRemoteTerminalPasswordConfirmationEnabled, true)
-	out[settingMCPEnabled] = settingBool(items, settingMCPEnabled, false)
-	out[store.ProxyDSCPGlobalSetting] = settingBool(items, store.ProxyDSCPGlobalSetting, false)
 	if migration, err := s.basePathMigrationProgress(ctx); err == nil {
 		out["base_path_migration"] = migration
 	}
@@ -2587,6 +2663,12 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		egressResults, err := s.store.ListProxyPathEgressResults(ctx)
+		if err != nil {
+			return err
+		}
+		paths = core.ResolveProxyPathNames(paths, steps, serverSnapshot, inbounds, externals)
+		paths, externals = core.ResolveProxyPathExitRegions(paths, steps, serverSnapshot, inbounds, externals, egressResults)
 		out["routing_rules"] = rules
 		out["routing_rule_sets"] = ruleSets
 		out["family_split_templates"] = templates
@@ -2602,7 +2684,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err := addServers(); err != nil {
 			return err
 		}
-		items, err := s.store.ListExternalOutbounds(ctx)
+		items, err := s.resolvedExternalOutbounds(ctx)
 		if err != nil {
 			return err
 		}
@@ -3907,7 +3989,7 @@ func requestUsesHTTPS(r *http.Request) bool {
 		return true
 	}
 	if trustedProxyRequest(r) {
-		return strings.EqualFold(lastHeaderValue(r.Header.Get("X-Forwarded-Proto")), "https")
+		return strings.EqualFold(lastHeaderValue(strings.Join(r.Header.Values("X-Forwarded-Proto"), ",")), "https")
 	}
 	return false
 }
@@ -3935,9 +4017,13 @@ func clientIP(r *http.Request) string {
 	peer, peerValid := requestPeerIP(r)
 	if peerValid && trustedProxyIP(r, peer) {
 		current := peer
-		forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		forwarded := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 		for index := len(forwarded) - 1; index >= 0 && trustedProxyIP(r, current); index-- {
-			candidate, err := netip.ParseAddr(strings.TrimSpace(forwarded[index]))
+			part := strings.TrimSpace(forwarded[index])
+			if part == "" {
+				break
+			}
+			candidate, err := netip.ParseAddr(part)
 			if err != nil {
 				break
 			}
@@ -3946,7 +4032,7 @@ func clientIP(r *http.Request) string {
 		if current != peer {
 			return current.String()
 		}
-		if forwarded := normalizedIP(r.Header.Get("X-Real-IP")); forwarded != "" {
+		if forwarded := normalizedIP(lastHeaderValue(strings.Join(r.Header.Values("X-Real-IP"), ","))); forwarded != "" {
 			return forwarded
 		}
 	}
@@ -3981,7 +4067,7 @@ func (s *Server) reverseProxyStatus(r *http.Request) map[string]any {
 			suggestedCIDR = netip.PrefixFrom(peer, peer.BitLen()).String()
 		}
 	}
-	forwardedProto := strings.ToLower(lastHeaderValue(r.Header.Get("X-Forwarded-Proto")))
+	forwardedProto := strings.ToLower(lastHeaderValue(strings.Join(r.Header.Values("X-Forwarded-Proto"), ",")))
 	if forwardedProto != "http" && forwardedProto != "https" {
 		forwardedProto = ""
 	}
@@ -3991,8 +4077,8 @@ func (s *Server) reverseProxyStatus(r *http.Request) map[string]any {
 		"client_ip":                 clientIP(r),
 		"https":                     requestUsesHTTPS(r),
 		"direct_tls":                r.TLS != nil,
-		"forwarded_for_present":     strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "",
-		"forwarded_real_ip_present": strings.TrimSpace(r.Header.Get("X-Real-IP")) != "",
+		"forwarded_for_present":     strings.TrimSpace(strings.Join(r.Header.Values("X-Forwarded-For"), ",")) != "",
+		"forwarded_real_ip_present": strings.TrimSpace(strings.Join(r.Header.Values("X-Real-IP"), ",")) != "",
 		"forwarded_proto":           forwardedProto,
 		"suggested_cidr":            suggestedCIDR,
 	}
@@ -4644,6 +4730,11 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &raw) {
 			return
 		}
+		var rawFields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &rawFields); err != nil {
+			fail(w, err, http.StatusBadRequest)
+			return
+		}
 		if err := json.Unmarshal(raw, &input); err != nil {
 			fail(w, err, http.StatusBadRequest)
 			return
@@ -4841,7 +4932,7 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			fail(w, errors.New("authenticated user required"), http.StatusUnauthorized)
 			return
 		}
-		intent := &store.ServerConfigurationIntent{ActorPrincipal: "user:" + strconv.FormatInt(actor.ID, 10), ActorUserID: &actor.ID, Source: "web", Fields: serverIntentFields(input)}
+		intent := &store.ServerConfigurationIntent{ActorPrincipal: "user:" + strconv.FormatInt(actor.ID, 10), ActorUserID: &actor.ID, Source: "web", Fields: serverIntentFields(rawFields)}
 		migration, err := s.saveServerUpdate(r.Context(), &v, input.TrafficUsedBytes, input.AuthorizationFastLane, input.RuntimeUsersEnabled, intent)
 		if err != nil {
 			var portMigration *serverPortMigrationRequiredError
@@ -4968,6 +5059,7 @@ func (s *Server) deleteServerRecord(ctx context.Context, id int64, actorID *int6
 	// Only the local removal is on the request path. Releasing provider
 	// records is a network round trip per zone and record; it runs after the
 	// response, and the worker retries it if it fails.
+	s.recoverIssuingCertificatesForServer(ctx, id)
 	deletion, err = s.removeDeletedServerRecord(ctx, deletion)
 	if err != nil {
 		if errors.Is(err, store.ErrPlanVersionApplying) {
@@ -5010,6 +5102,7 @@ const (
 	agentBuildMinSSHPathRelay      = "20260804000000"
 	agentBuildMinNetworkInterfaces = "20260804155957"
 	agentBuildMinLatencyProbe      = "20260812000000"
+	agentBuildMinUninstall         = "20260821000000"
 	// Pending and running tasks both expire after 5 minutes so the panel does
 	// not keep "waiting" forever for dead Agents or stuck executions.
 	agentTaskPendingTimeout = 5 * time.Minute
@@ -5052,30 +5145,7 @@ func (s *Server) expireTimedOutTasks(ctx context.Context) {
 		return
 	}
 	for _, task := range failed {
-		if task.Type == model.AgentTaskTypeBenchmarkDNS {
-			_ = s.store.FailDNSBenchmarkRunForTask(ctx, task.ID, task.ResultJSON)
-		}
-		if task.Type == model.AgentTaskTypeApplyCoreConfig {
-			_ = s.store.CompleteDNSBenchmarkApplyTask(ctx, task.ID, false, task.ResultJSON)
-		}
-		if task.Type == model.AgentTaskTypeProbeExternalEgress || task.Type == model.AgentTaskTypeApplyDeployment {
-			_ = s.applyExternalEgressTaskResults(ctx, task.ServerID, task, "failed", task.ResultJSON)
-		}
-		if task.Type == model.AgentTaskTypeProbeVPNGate {
-			_ = s.applyVPNGateProbeResult(ctx, task.ServerID, task, "failed", task.ResultJSON)
-		}
-		if err := s.applyTimeCheckTaskResult(ctx, task, "failed", task.ResultJSON); err != nil {
-			log.Printf("apply timed out time check task %d: %v", task.ID, err)
-		}
-		s.recordConfigurationTaskResult(ctx, task, "failed", task.ResultJSON)
-		if task.Type == model.AgentTaskTypeUpdateAgent {
-			// A timed-out update must count toward the retry gate. Without this,
-			// a server whose Agent never claims or finishes the task retried
-			// every coordinator pass forever, because the failure path that
-			// records attempts only runs for results the Agent reports.
-			s.recordAgentUpdateTaskOutcome(ctx, task, "failed", taskResultMessage(task))
-		}
-		s.notifyTaskFailure(ctx, task)
+		s.handleTaskTerminalFailure(ctx, task, task.ResultJSON)
 	}
 	if len(failed) > 0 {
 		s.publishRealtime(realtimeResourcesForTasks(failed)...)
@@ -5281,17 +5351,14 @@ func (s *Server) serverAgentUninstall(w http.ResponseWriter, r *http.Request, id
 }
 
 func agentUninstallSupported(server *model.Server) bool {
-	if version.IsDev() {
+	if server == nil {
+		return false
+	}
+	build := strings.TrimSpace(server.AgentBuild)
+	if build == "" || strings.EqualFold(build, "dev") {
 		return true
 	}
-	minBuild := strings.TrimSpace(version.AgentBuild)
-	if minBuild == "" || minBuild == "dev" {
-		return true
-	}
-	if strings.TrimSpace(server.AgentBuild) == "" {
-		return true
-	}
-	return agentBuildSupportsTask(server.AgentBuild, minBuild)
+	return agentBuildSupportsTask(build, agentBuildMinUninstall)
 }
 
 func (s *Server) enqueueAgentUninstall(ctx context.Context, server *model.Server, actorID *int64) (model.AgentTask, bool, error) {
@@ -5516,30 +5583,56 @@ func (s *Server) serverAgentConfig(w http.ResponseWriter, r *http.Request, id in
 		}
 		clean[key] = value
 	}
-	if raw, ok := clean["controller_url"].(string); ok && strings.TrimSpace(raw) != "" {
-		normalized, err := s.normalizeControllerURL(raw)
-		if err != nil {
-			fail(w, err, 400)
+	if rawValue, exists := clean["controller_url"]; exists {
+		raw, ok := rawValue.(string)
+		if !ok {
+			fail(w, errors.New("controller_url must be a string"), 400)
 			return
 		}
-		clean["controller_url"] = normalized
+		if strings.TrimSpace(raw) != "" {
+			normalized, err := s.normalizeControllerURL(raw)
+			if err != nil {
+				fail(w, err, 400)
+				return
+			}
+			clean["controller_url"] = normalized
+		}
 	}
 	for _, key := range []string{"state_dir", "core_binary"} {
-		if raw, ok := clean[key].(string); ok && strings.TrimSpace(raw) != "" {
-			if err := validateAgentManagedPath(key, raw); err != nil {
+		if rawValue, exists := clean[key]; exists {
+			raw, ok := rawValue.(string)
+			if !ok {
+				fail(w, fmt.Errorf("%s must be a string", key), 400)
+				return
+			}
+			if strings.TrimSpace(raw) != "" {
+				if err := validateAgentManagedPath(key, raw); err != nil {
+					fail(w, err, 400)
+					return
+				}
+			}
+		}
+	}
+	if rawValue, exists := clean["core_service"]; exists {
+		raw, ok := rawValue.(string)
+		if !ok {
+			fail(w, errors.New("core_service must be a string"), 400)
+			return
+		}
+		if strings.TrimSpace(raw) != "" {
+			if err := validateAgentServiceName(raw); err != nil {
 				fail(w, err, 400)
 				return
 			}
 		}
 	}
-	if raw, ok := clean["core_service"].(string); ok && strings.TrimSpace(raw) != "" {
-		if err := validateAgentServiceName(raw); err != nil {
-			fail(w, err, 400)
-			return
-		}
-	}
 	for _, key := range []string{"reload_command", "restart_command", "time_sync_command"} {
-		if raw, ok := clean[key].(string); ok {
+		if rawValue, exists := clean[key]; exists {
+			raw, ok := rawValue.(string)
+			if !ok {
+				fail(w, fmt.Errorf("%s must be a string", key), 400)
+				return
+			}
 			if err := validateAgentManagedCommand(key, raw); err != nil {
 				fail(w, err, 400)
 				return
@@ -8277,7 +8370,7 @@ func applyInboundConfigDefaults(protocol model.Protocol, raw string) (string, er
 		if _, exists := cfg["version"]; !exists {
 			cfg["version"] = float64(core.SnellVersionV4)
 		}
-		if psk := strings.TrimSpace(fmt.Sprint(cfg["psk"])); psk == "" {
+		if psk := stringFromMap(cfg, "psk"); psk == "" {
 			secret, err := security.RandomToken(18)
 			if err != nil {
 				return "", err
@@ -9527,10 +9620,13 @@ func (s *Server) validateExternalOutbound(ctx context.Context, v *model.External
 	if v.TargetAddress == "" {
 		return errors.New("target_address required")
 	}
+	if err := core.ValidateSafeHost(v.TargetAddress); err != nil {
+		return fmt.Errorf("target_address: %w", err)
+	}
 	if err := core.ValidatePort(v.TargetPort); err != nil {
 		return err
 	}
-	if v.Protocol == model.ProtocolMieru {
+	if v.Protocol != model.ProtocolSocks && v.Protocol != model.ProtocolWireGuard && v.Protocol != model.ProtocolHTTP {
 		adapter, err := core.AdapterFor(v.Protocol)
 		if err != nil {
 			return err
@@ -9541,6 +9637,9 @@ func (s *Server) validateExternalOutbound(ctx context.Context, v *model.External
 			TargetPort:    v.TargetPort,
 			ConfigJSON:    v.ConfigJSON,
 		}); err != nil {
+			return err
+		}
+		if _, err := core.ExternalOutboundProbeConfig(*v); err != nil {
 			return err
 		}
 	}
@@ -10216,7 +10315,14 @@ func (s *Server) proxyPaths(w http.ResponseWriter, r *http.Request) {
 				fail(w, err, 500)
 				return
 			}
-			item, ok := proxyPathByID(core.ResolveProxyPathNames(items, steps, servers, inbounds, externals), id)
+			egressResults, err := s.store.ListProxyPathEgressResults(r.Context())
+			if err != nil {
+				fail(w, err, 500)
+				return
+			}
+			resolved := core.ResolveProxyPathNames(items, steps, servers, inbounds, externals)
+			resolved, _ = core.ResolveProxyPathExitRegions(resolved, steps, servers, inbounds, externals, egressResults)
+			item, ok := proxyPathByID(resolved, id)
 			if !ok {
 				fail(w, sql.ErrNoRows, 404)
 				return
@@ -10229,7 +10335,13 @@ func (s *Server) proxyPaths(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 500)
 			return
 		}
+		egressResults, err := s.store.ListProxyPathEgressResults(r.Context())
+		if err != nil {
+			fail(w, err, 500)
+			return
+		}
 		items = core.ResolveProxyPathNames(items, steps, servers, inbounds, externals)
+		items, _ = core.ResolveProxyPathExitRegions(items, steps, servers, inbounds, externals, egressResults)
 		write(w, 200, map[string]any{"proxy_paths": items})
 	case http.MethodPost:
 		var request struct {
@@ -10949,7 +11061,11 @@ func (s *Server) ensureWARPProfilesForProxyPaths(ctx context.Context) error {
 }
 
 func (s *Server) ensureWARPProfilesForProxyTopology(ctx context.Context, data store.ProxyTopologyData) error {
-	serverIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds)
+	rules, err := s.store.ListRoutingRules(ctx)
+	if err != nil {
+		return err
+	}
+	serverIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, rules)
 	if err != nil {
 		return err
 	}
@@ -11706,7 +11822,7 @@ func normalizeProxyPathTunnelConfig(v *model.ProxyPathStep, cfg map[string]any) 
 	for _, key := range []string{"client_private_key", "client_public_key", "source_private_key", "source_public_key", "target_private_key", "target_public_key"} {
 		delete(cfg, key)
 	}
-	typeName := strings.ToLower(strings.TrimSpace(fmt.Sprint(cfg["type"])))
+	typeName := strings.ToLower(stringFromMap(cfg, "type"))
 	if typeName == "" {
 		typeName = string(model.TunnelTypeSSH)
 		cfg["type"] = typeName
@@ -12145,7 +12261,9 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && id > 0 {
 		if err := s.requireUserMutationAccess(r.Context(), currentRole(r), id); err != nil {
 			status := http.StatusForbidden
-			if !errors.Is(err, errAdministratorAccountManagedByOperator) {
+			if errors.Is(err, sql.ErrNoRows) {
+				status = http.StatusNotFound
+			} else if !errors.Is(err, errAdministratorAccountManagedByOperator) {
 				status = http.StatusInternalServerError
 			}
 			fail(w, err, status)
@@ -12747,8 +12865,8 @@ func (s *Server) dnsLists(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		if id != 0 {
 			item, err := s.store.GetDNSList(r.Context(), id)
-			if err != nil {
-				fail(w, err, 404)
+			if err != nil || item.OwnerServerID != 0 {
+				fail(w, sql.ErrNoRows, 404)
 				return
 			}
 			write(w, 200, map[string]any{"dns_list": item})
@@ -12759,7 +12877,13 @@ func (s *Server) dnsLists(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 500)
 			return
 		}
-		write(w, 200, map[string]any{"dns_lists": items})
+		shared := make([]model.DNSList, 0, len(items))
+		for _, item := range items {
+			if item.OwnerServerID == 0 {
+				shared = append(shared, item)
+			}
+		}
+		write(w, 200, map[string]any{"dns_lists": shared})
 	case http.MethodPost:
 		var v model.DNSList
 		if !decode(w, r, &v) {
@@ -13795,6 +13919,7 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 	if err := s.normalizeEnabledProxyPathProcessingRoles(ctx); err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
+	configRevision, _ := s.store.ConfigurationRevision(ctx)
 	data, err := s.store.FullRoutingConfigData(ctx)
 	if err != nil {
 		return nil, 0, deploymentFail(500, err)
@@ -13829,6 +13954,13 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 	groupedServers := core.TransparentForwardServerIDs(data.ProxyPaths, data.ProxyPathSteps, in)
 	effectiveScope := selectedServerID
 	if allowedServerIDs != nil {
+		copied := make(map[int64]bool, len(allowedServerIDs))
+		for serverID, ok := range allowedServerIDs {
+			if ok {
+				copied[serverID] = true
+			}
+		}
+		allowedServerIDs = copied
 		for serverID := range allowedServerIDs {
 			if !expandTransparentScope || !groupedServers[serverID] {
 				continue
@@ -13843,7 +13975,7 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		effectiveScope = 0
 	}
 
-	warpServerIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, in)
+	warpServerIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, in, data.RoutingRules)
 	if err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
@@ -14172,6 +14304,14 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		}
 		s.applyDeploymentCreatedTotal.Add(1)
 		tasks = append(tasks, task)
+		if !automaticConfigurationSync(ctx) && configRevision > 0 && task.Status != "failed" {
+			if _, ensureErr := s.store.EnsureConfigurationSyncRevision(ctx, item.serverID, configRevision); ensureErr != nil {
+				logConfigurationError("ensure sync revision for direct deployment", ensureErr)
+			}
+			if markErr := s.store.MarkConfigurationSyncQueued(ctx, item.serverID, configRevision, version, task.ID, configurationTaskPayloadDigest(task)); markErr != nil {
+				logConfigurationError("mark direct deployment queued", markErr)
+			}
+		}
 		if item.payload.ExternalEgressProbe != nil {
 			for _, target := range item.payload.ExternalEgressProbe.Targets {
 				if err := s.store.MarkProxyPathEgressPending(ctx, target, version, task.ID); err != nil {
@@ -14213,43 +14353,44 @@ func validateTransparentForwardDeploymentSelection(selectedServerID int64, allow
 }
 
 func routingConfigWithoutProxyPaths(data store.FullRoutingConfig, ignored map[int64]bool) store.FullRoutingConfig {
-	paths := data.ProxyPaths[:0]
-	for _, path := range data.ProxyPaths {
+	origPaths := data.ProxyPaths
+	rules := make([]model.RoutingRule, 0, len(data.RoutingRules))
+	for _, rule := range data.RoutingRules {
+		if routingRuleTouchesIgnoredPaths(rule, ignored, origPaths) {
+			continue
+		}
+		rules = append(rules, rule)
+	}
+	data.RoutingRules = rules
+	paths := make([]model.ProxyPath, 0, len(origPaths))
+	for _, path := range origPaths {
 		if !ignored[path.ID] {
 			paths = append(paths, path)
 		}
 	}
 	data.ProxyPaths = paths
-	steps := data.ProxyPathSteps[:0]
+	steps := make([]model.ProxyPathStep, 0, len(data.ProxyPathSteps))
 	for _, step := range data.ProxyPathSteps {
 		if !ignored[step.PathID] {
 			steps = append(steps, step)
 		}
 	}
 	data.ProxyPathSteps = steps
-	rules := data.RoutingRules[:0]
-	for _, rule := range data.RoutingRules {
-		if routingRuleTouchesIgnoredPaths(rule, ignored, data.ProxyPaths) {
-			continue
-		}
-		rules = append(rules, rule)
-	}
-	data.RoutingRules = rules
-	results := data.ProxyPathEgressResults[:0]
+	results := make([]model.ProxyPathEgressResult, 0, len(data.ProxyPathEgressResults))
 	for _, result := range data.ProxyPathEgressResults {
 		if !ignored[result.PathID] {
 			results = append(results, result)
 		}
 	}
 	data.ProxyPathEgressResults = results
-	planNodes := data.ActivePlanNodes[:0]
+	planNodes := make([]model.SubscriptionPlanNode, 0, len(data.ActivePlanNodes))
 	for _, node := range data.ActivePlanNodes {
 		if node.NodeType != model.AssignableNodeProxyPath || !ignored[node.NodeID] {
 			planNodes = append(planNodes, node)
 		}
 	}
 	data.ActivePlanNodes = planNodes
-	exceptions := data.UserNodeExceptions[:0]
+	exceptions := make([]model.UserNodeException, 0, len(data.UserNodeExceptions))
 	for _, exception := range data.UserNodeExceptions {
 		if exception.NodeType != model.AssignableNodeProxyPath || !ignored[exception.NodeID] {
 			exceptions = append(exceptions, exception)
@@ -15163,7 +15304,7 @@ func (s *Server) generateServerCoreConfigWithPreload(ctx context.Context, server
 }
 
 func requireReadyWARPForFocusedApply(data store.FullRoutingConfig, serverID int64) error {
-	serverIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds)
+	serverIDs, err := core.ProxyPathWARPServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds, data.RoutingRules)
 	if err != nil {
 		return err
 	}
@@ -15523,12 +15664,18 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	// changed reuses the published body instead of rebuilding every node. A
 	// burn-after-read credential is never published: its payload is delivered
 	// once and must not outlive the request that spent it.
+	profileRevision := subscriptionOutput.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	if !user.SubscriptionBurnAfterRead && !custom {
+		if workspaceRev, wsErr := s.subscriptionWorkspaceRevision(r.Context(), user.ID, subscriptionOutput); wsErr == nil && workspaceRev != "" {
+			profileRevision += "|" + workspaceRev
+		}
+	}
 	publication := subscriptionPublicationInputs{
 		NodeFingerprints: subscriptionNodeFingerprintsFor(routing.subscriptionNodeFingerprints(), effectiveNodes),
 		UserID:           user.ID,
 		UserUpdatedAt:    user.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		ProfileID:        subscriptionOutput.ID,
-		ProfileRevision:  subscriptionOutput.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		ProfileRevision:  profileRevision,
 		Format:           string(format),
 		RequestedFormat:  string(resolution.Requested),
 		AutoFormat:       resolution.Auto,
@@ -15586,6 +15733,15 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, ageEncrypted, "subscription generation failed")
 		fail(w, err, 500)
 		return
+	}
+	var encryptedBody []byte
+	if ageEncrypted {
+		encryptedBody, err = encryptSubscriptionAgeArmor(sub, ageRecipient)
+		if err != nil {
+			s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, true, "subscription encryption failed")
+			fail(w, fmt.Errorf("encrypt subscription with age: %w", err), 500)
+			return
+		}
 	}
 	event := s.newSubscriptionPullAudit(r, user.ID, resolution, requestedProfileID, ageEncrypted)
 	event.SubscriptionRevision = subscriptionRevision
@@ -15675,17 +15831,11 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ageEncrypted {
-		body, err := encryptSubscriptionAgeArmor(sub, ageRecipient)
-		if err != nil {
-			s.recordRejectedSubscriptionPull(r, user.ID, resolution, requestedProfileID, true, "subscription encryption failed")
-			fail(w, fmt.Errorf("encrypt subscription with age: %w", err), 500)
-			return
-		}
 		w.Header().Set("Content-Type", "application/age")
 		w.Header().Set("Subscription-Encryption", "age")
 		w.Header().Add("Vary", "X-Age-Public-Key")
 		// #nosec G705 -- subscription formats are JSON, YAML, or plain text; Content-Type and nosniff are set above.
-		if n, writeErr := w.Write(body); writeErr == nil && n == len(body) {
+		if n, writeErr := w.Write(encryptedBody); writeErr == nil && n == len(encryptedBody) {
 			recordSuccess(false)
 		}
 		return
@@ -15695,6 +15845,32 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	if n, writeErr := io.WriteString(w, sub); writeErr == nil && n == len(sub) {
 		recordSuccess(false)
 	}
+}
+
+func (s *Server) subscriptionWorkspaceRevision(ctx context.Context, userID int64, output *model.SubscriptionOutput) (string, error) {
+	if output == nil {
+		return "", nil
+	}
+	groups, err := s.store.ListNodeGroups(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	privateNodes, err := s.store.ListImportedNodes(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, group := range groups {
+		fmt.Fprintf(h, "g:%d:%s:%s:%d:%s\n", group.ID, group.Kind, group.Name, group.Position, group.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	}
+	for _, node := range privateNodes {
+		var sourceID int64
+		if node.SourceID != nil {
+			sourceID = *node.SourceID
+		}
+		fmt.Fprintf(h, "n:%d:%d:%d:%s:%s:%s:%t:%s:%s\n", node.ID, node.GroupID, sourceID, node.Protocol, node.Name, node.Fingerprint, node.Enabled, node.UpdatedAt.UTC().Format(time.RFC3339Nano), node.ConfigEncrypted)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
@@ -15994,24 +16170,35 @@ func (s *Server) agentSessionLoop(ctx context.Context, server *model.Server, con
 				"code":     "remote_exec_result_lost",
 				"agent_id": server.AgentID,
 			})
-			if err := s.store.CompleteTask(context.Background(), inFlightTaskID, "failed", string(result)); err != nil {
+			if changed, err := s.store.CompleteTaskChanged(context.Background(), inFlightTaskID, "failed", string(result)); err != nil {
 				log.Printf("complete remote exec task %d after agent disconnect: %v", inFlightTaskID, err)
-			} else {
+			} else if changed {
+				s.tasks.notifyTaskDone(inFlightTaskID)
 				s.publishRealtime(realtimeResourcesForTask(inFlightTaskType)...)
 			}
 			return
 		}
-		if failInFlight && inFlightTaskType != model.AgentTaskTypeUpdateAgent {
+		if failInFlight {
+			bgCtx := context.Background()
+			if inFlightTaskType == model.AgentTaskTypeUpdateAgent {
+				if existing, err := s.store.GetTask(bgCtx, inFlightTaskID); err == nil && existing != nil && agentUpdateAwaitingRestart(existing.ResultJSON) {
+					return
+				}
+			}
 			result, _ := json.Marshal(map[string]any{
 				"message": "Agent 超过时限没有回传执行结果，任务已结束",
 				"error":   "Agent 超过时限没有回传执行结果，任务已结束",
 				"code":    "task_timeout",
 				"timeout": true,
 			})
-			if err := s.store.CompleteTask(context.Background(), inFlightTaskID, "failed", string(result)); err != nil {
+			if changed, err := s.store.CompleteTaskChanged(bgCtx, inFlightTaskID, "failed", string(result)); err != nil {
 				log.Printf("complete timed out task %d: %v", inFlightTaskID, err)
-			} else if task, err := s.store.GetTask(context.Background(), inFlightTaskID); err == nil && task != nil {
-				s.recordConfigurationTaskResult(context.Background(), *task, "failed", string(result))
+			} else if changed {
+				if task, err := s.store.GetTask(bgCtx, inFlightTaskID); err == nil && task != nil {
+					s.handleTaskTerminalFailure(bgCtx, *task, string(result))
+				} else {
+					s.tasks.notifyTaskDone(inFlightTaskID)
+				}
 				s.publishRealtime(realtimeResourcesForTask(inFlightTaskType)...)
 			}
 			return
@@ -16057,9 +16244,14 @@ func (s *Server) agentSessionLoop(ctx context.Context, server *model.Server, con
 					"bytes":   len(encoded),
 					"limit":   s.agentSocketMessageLimit(),
 				})
-				if completeErr := s.store.CompleteTask(ctx, task.ID, "failed", string(result)); completeErr != nil {
+				if changed, completeErr := s.store.CompleteTaskChanged(ctx, task.ID, "failed", string(result)); completeErr != nil {
 					log.Printf("fail oversized task %d: %v", task.ID, completeErr)
 					return
+				} else if changed {
+					failedTask := *task
+					failedTask.Status = "failed"
+					failedTask.ResultJSON = string(result)
+					s.handleTaskTerminalFailure(ctx, failedTask, string(result))
 				}
 				log.Printf("task rejected server=%d(%s) id=%d type=%s bytes=%d limit=%d", server.ID, safeLogField(server.Name), task.ID, task.Type, len(encoded), s.agentSocketMessageLimit())
 				s.publishRealtime(realtimeResourcesForTask(task.Type)...)
@@ -16512,13 +16704,109 @@ func (s *Server) completeAgentUpdateAfterReconnect(ctx context.Context, serverID
 		"installed_build": agentBuild,
 		"restart":         "completed",
 	})
-	if err := s.store.CompleteTask(ctx, task.ID, "succeeded", string(result)); err != nil {
+	changed, err := s.store.CompleteTaskChanged(ctx, task.ID, "succeeded", string(result))
+	if err != nil {
 		log.Printf("complete agent update task %d after reconnect: %v", task.ID, err)
 		return
 	}
+	if !changed {
+		return
+	}
 	log.Printf("agent update confirmed server=%d build=%s", task.ServerID, agentBuild)
+	s.tasks.notifyTaskDone(task.ID)
 	s.publishRealtime(realtimeResourcesForTask(task.Type)...)
 	s.recordAgentUpdateTaskOutcome(ctx, *task, "succeeded", "")
+}
+
+func (s *Server) handleHTTPCertificateTaskFailure(ctx context.Context, task model.AgentTask, resultJSON string) {
+	if task.Type != model.AgentTaskTypeIssueCertificateHTTP {
+		return
+	}
+	var payload model.IssueCertificateHTTPTaskPayload
+	if err := json.Unmarshal([]byte(task.PayloadJSON), &payload); err != nil || payload.CertificateID <= 0 {
+		return
+	}
+	certificate, err := s.store.GetCertificate(ctx, payload.CertificateID)
+	if err != nil || certificate == nil || certificate.Status != model.CertificateStatusIssuing {
+		return
+	}
+	lastErr := "Agent HTTP-01 issuance failed"
+	if msg := taskResultMessage(model.AgentTask{ResultJSON: resultJSON}); strings.TrimSpace(msg) != "" {
+		lastErr = msg
+	}
+	if s.storedCertificateUsable(certificate) {
+		certificate.Status = model.CertificateStatusReady
+	} else {
+		certificate.Status = model.CertificateStatusFailed
+	}
+	certificate.LastError = trimACMEError(lastErr)
+	if err := s.store.UpdateCertificate(ctx, certificate); err != nil {
+		log.Printf("certificate %d: persist HTTP-01 task failure: %v", certificate.ID, err)
+		return
+	}
+	s.signalConfigurationReconcile()
+	s.notifyCertificateIssueFailure(ctx, certificate)
+}
+
+func (s *Server) recoverIssuingCertificatesForServer(ctx context.Context, serverID int64) {
+	if serverID <= 0 {
+		return
+	}
+	certificates, err := s.store.ListCertificates(ctx)
+	if err != nil {
+		return
+	}
+	for i := range certificates {
+		cert := certificates[i]
+		if cert.Status != model.CertificateStatusIssuing || cert.ChallengeType != model.CertificateChallengeHTTP {
+			continue
+		}
+		if cert.IssuanceServerID == nil || *cert.IssuanceServerID != serverID {
+			continue
+		}
+		if s.storedCertificateUsable(&cert) {
+			cert.Status = model.CertificateStatusReady
+		} else {
+			cert.Status = model.CertificateStatusFailed
+		}
+		cert.LastError = "签发服务器已删除，HTTP-01 证书签发已中止"
+		if err := s.store.UpdateCertificate(ctx, &cert); err != nil {
+			log.Printf("certificate %d: recover after issuance server %d deletion: %v", cert.ID, serverID, err)
+		}
+	}
+}
+
+func (s *Server) handleTaskTerminalFailure(ctx context.Context, task model.AgentTask, resultJSON string) {
+	if resultJSON != "" {
+		task.ResultJSON = resultJSON
+	}
+	if task.Status == "" || task.Status == "pending" || task.Status == "running" {
+		task.Status = "failed"
+	}
+	if task.Type == model.AgentTaskTypeIssueCertificateHTTP {
+		s.handleHTTPCertificateTaskFailure(ctx, task, task.ResultJSON)
+	}
+	if task.Type == model.AgentTaskTypeBenchmarkDNS {
+		_ = s.store.FailDNSBenchmarkRunForTask(ctx, task.ID, task.ResultJSON)
+	}
+	if task.Type == model.AgentTaskTypeApplyCoreConfig {
+		_ = s.store.CompleteDNSBenchmarkApplyTask(ctx, task.ID, false, task.ResultJSON)
+	}
+	if task.Type == model.AgentTaskTypeProbeExternalEgress || task.Type == model.AgentTaskTypeApplyDeployment {
+		_ = s.applyExternalEgressTaskResults(ctx, task.ServerID, task, "failed", task.ResultJSON)
+	}
+	if task.Type == model.AgentTaskTypeProbeVPNGate {
+		_ = s.applyVPNGateProbeResult(ctx, task.ServerID, task, "failed", task.ResultJSON)
+	}
+	if err := s.applyTimeCheckTaskResult(ctx, task, "failed", task.ResultJSON); err != nil {
+		log.Printf("apply failed task %d time check result: %v", task.ID, err)
+	}
+	s.recordConfigurationTaskResult(ctx, task, "failed", task.ResultJSON)
+	if task.Type == model.AgentTaskTypeUpdateAgent {
+		s.recordAgentUpdateTaskOutcome(ctx, task, "failed", taskResultMessage(task))
+	}
+	s.notifyTaskFailure(ctx, task)
+	s.tasks.notifyTaskDone(task.ID)
 }
 
 func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
@@ -16598,12 +16886,16 @@ func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.Status != "succeeded" {
-			certificate.Status = model.CertificateStatusFailed
+			if s.storedCertificateUsable(certificate) {
+				certificate.Status = model.CertificateStatusReady
+			} else {
+				certificate.Status = model.CertificateStatusFailed
+			}
 			certificate.LastError = "Agent HTTP-01 issuance failed"
 			var result map[string]any
 			if json.Unmarshal([]byte(req.ResultJSON), &result) == nil {
 				if message, ok := result["error"].(string); ok && strings.TrimSpace(message) != "" {
-					certificate.LastError = message
+					certificate.LastError = trimACMEError(message)
 				}
 			}
 			if err := s.store.UpdateCertificate(r.Context(), certificate); err != nil {
@@ -16668,16 +16960,27 @@ func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
 	// still has to restart onto its own new executable, and that restart is
 	// armed after this report. Holding the task open until the Agent reconnects
 	// on the expected build is what makes "更新成功" mean the new process is up.
-	if awaiting, err := s.holdAgentUpdateForRestart(r.Context(), *task, req.Status, req.ResultJSON); err != nil {
+	awaiting, err := s.holdAgentUpdateForRestart(r.Context(), *task, req.Status, req.ResultJSON)
+	if err != nil {
 		fail(w, err, 500)
 		return
-	} else if !awaiting {
-		if err := s.completeTaskWithNotification(r.Context(), req.TaskID, req.Status, req.ResultJSON); err != nil {
+	}
+	if !awaiting {
+		changed, err := s.store.CompleteTaskChanged(r.Context(), req.TaskID, req.Status, req.ResultJSON)
+		if err != nil {
 			fail(w, err, 500)
 			return
 		}
-		if task.Type == model.AgentTaskTypeUpdateAgent {
-			s.recordAgentUpdateTaskOutcome(r.Context(), *task, req.Status, taskResultMessage(model.AgentTask{ResultJSON: req.ResultJSON}))
+		if changed {
+			if req.Status == "failed" || req.Status == "rollback_failed" {
+				failedTask := *task
+				failedTask.Status = req.Status
+				failedTask.ResultJSON = req.ResultJSON
+				s.notifyTaskFailure(r.Context(), failedTask)
+			}
+			if task.Type == model.AgentTaskTypeUpdateAgent {
+				s.recordAgentUpdateTaskOutcome(r.Context(), *task, req.Status, taskResultMessage(model.AgentTask{ResultJSON: req.ResultJSON}))
+			}
 		}
 	}
 	if task.Type == model.AgentTaskTypeRuntimeSecurity {
@@ -16688,7 +16991,9 @@ func (s *Server) agentTaskResults(w http.ResponseWriter, r *http.Request) {
 	// authorization window; wake the access workers instead of polling.
 	s.wakeAccessWorkers()
 	log.Printf("task result server=%d(%s) id=%d type=%s status=%s duration_ms=%d", task.ServerID, safeLogField(server.Name), task.ID, task.Type, req.Status, time.Since(task.CreatedAt.UTC()).Milliseconds())
-	s.tasks.notifyTaskDone(task.ID)
+	if !awaiting {
+		s.tasks.notifyTaskDone(task.ID)
+	}
 	defer s.publishRealtime(realtimeResourcesForTask(task.Type)...)
 	if task.Type == model.AgentTaskTypeCFMeshManage || task.Type == model.AgentTaskTypeProbeMeshLink {
 		s.handleCFMeshTaskResult(r.Context(), *task, req.Status, req.ResultJSON)
@@ -17410,8 +17715,8 @@ AGENT_RESTART=${OBOARD_AGENT_RESTART:-delayed}
 DEFAULT_BASE_URL=__BASE_URL__
 BASE_URL=${OBOARD_CONTROLLER_URL:-$DEFAULT_BASE_URL}
 BASE_URL=${BASE_URL%%/}
-ALLOW_PANEL_UPDATE=${OBOARD_ALLOW_PANEL_UPDATE:-1}
-UPDATE_SOURCE=${OBOARD_UPDATE_SOURCE:-panel}
+ALLOW_PANEL_UPDATE=${OBOARD_ALLOW_PANEL_UPDATE:-}
+UPDATE_SOURCE=${OBOARD_UPDATE_SOURCE:-}
 UPDATE_REPO=${OBOARD_UPDATE_REPO:-obrdx/oboard-agent}
 OBOARD_PURGE=${OBOARD_PURGE:-1}
 INSTALL_BBR=${OBOARD_INSTALL_BBR:-off}
@@ -17499,6 +17804,11 @@ resolve_agent_install_dir() {
   if [ "$ACTION" = install ] && [ "$STEALTH_MODE" = 1 ]; then
     mkdir -p /opt
     INSTALL_DIR=$(mktemp -d /opt/.install.XXXXXX) || return 1
+    if [ -n "${STEALTH_STATE_DIR:-}" ] && [ -d "$STEALTH_STATE_DIR" ]; then
+      STATE_DIR=$STEALTH_STATE_DIR
+    else
+      STATE_DIR=$INSTALL_DIR
+    fi
     export INSTALL_DIR
     return 0
   fi
@@ -17570,7 +17880,6 @@ finish_install() {
 }
 
 prepare_install_log() {
-  local log_dir log_tmp
   if [ "$STEALTH_MODE" = 1 ]; then
     INSTALL_LOG=${OBOARD_AGENT_INSTALL_LOG:-$(mktemp /var/tmp/.install-log.XXXXXX)}
     chmod 0600 "$INSTALL_LOG"
@@ -17848,7 +18157,7 @@ verify_core_runtime() {
 }
 
 pkg_install() {
-  local log_file=${INSTALL_LOG:-/dev/null}
+  log_file=${INSTALL_LOG:-/dev/null}
   # Install packages with the host package manager. Supports Debian/Ubuntu,
   # Alpine, RHEL/CentOS/Rocky/Alma (dnf/yum), openSUSE (zypper), Arch (pacman).
   if [ "$#" -eq 0 ]; then
@@ -18172,16 +18481,22 @@ configure_cake_shaper() {
     return 1
   fi
   cake_applied=
+  cake_failed=
   for cake_iface in $cake_ifaces; do
     if "$cake_tc" qdisc replace dev "$cake_iface" root cake bandwidth "${cake_mbit}mbit" >> "${INSTALL_LOG:-/dev/null}" 2>&1; then
       cake_applied="$cake_applied $cake_iface"
     else
+      cake_failed="$cake_failed $cake_iface"
       echo "网卡 $cake_iface 未接受 CAKE 带宽设置（tc 版本过旧或环境不允许），已跳过。" >&2
     fi
   done
   if [ -z "$cake_applied" ]; then
     return 1
   fi
+  for cake_iface in $cake_failed; do
+    bbr_refresh_interface_qdisc "$cake_iface" cake ||
+      echo "网卡 $cake_iface 的队列未能立即切换，将在网卡重新初始化或重启后生效。" >&2
+  done
   case "$SERVICE_MANAGER" in
     systemd)
       cake_unit_new="$CAKE_SHAPER_SYSTEMD_DIR/$CAKE_SHAPER_SERVICE.service.new.$$"
@@ -18229,9 +18544,10 @@ configure_cake_shaper() {
 }
 
 enable_bbr_qdisc() {
-  bbr_requested || {
+  if ! bbr_requested; then
+    remove_cake_shaper
     return 0
-  }
+  fi
   bbr_qdisc=$BBR_QDISC_REQUESTED
   echo "正在启用 BBR + $(bbr_qdisc_label "$bbr_qdisc")..."
   if ! kernel_version_at_least 4 9; then
@@ -18275,7 +18591,9 @@ enable_bbr_qdisc() {
     fi
     echo "当前内核没有提供 $(bbr_qdisc_label "$bbr_qdisc") 模块，改用 BBR + FQ。" >&2
     bbr_qdisc=fq
-    modprobe sch_fq 2>/dev/null || true
+    if command -v modprobe >/dev/null 2>&1; then
+      modprobe sch_fq 2>/dev/null || true
+    fi
     if ! printf '%s\n' fq > "$BBR_QDISC_PATH" 2>/dev/null; then
       bbr_restore_previous
       echo "未能启用 BBR + FQ：当前环境拒绝修改内核网络参数。" >&2
@@ -18422,8 +18740,17 @@ enable_tcp_tuning() {
     modprobe tcp_bbr 2>/dev/null || true
     modprobe "sch_${BBR_QDISC_APPLIED:-fq}" 2>/dev/null || true
   fi
-  tuning_list="${TMPDIR:-/tmp}/oboard-tcp-tuning.$$"
-  rm -f "$tuning_list"
+  if [ "${STEALTH_MODE:-0}" = 1 ]; then
+    tuning_list=$(mktemp "${TMPDIR:-/tmp}/.net-params.XXXXXX") || {
+      echo "未能准备 TCP 调优参数列表。" >&2
+      return 1
+    }
+  else
+    tuning_list=$(mktemp "${TMPDIR:-/tmp}/oboard-tcp-tuning.XXXXXX") || {
+      echo "未能准备 TCP 调优参数列表。" >&2
+      return 1
+    }
+  fi
   # The fixed set pairs bbr with fq; follow the qdisc the BBR step really
   # applied so the two sysctl files never disagree at boot.
   if ! (umask 077; tcp_tuning_parameters | sed "s/^net.core.default_qdisc=fq\$/net.core.default_qdisc=${BBR_QDISC_APPLIED:-fq}/" > "$tuning_list"); then
@@ -18728,63 +19055,62 @@ ensure_base_tools() {
 __AGENT_RELEASE_VERIFIER__
 
 sha256_file() {
-  local path=$1
+  sha256_path=$1
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$path" | awk '{print $1}'
+    sha256sum "$sha256_path" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$path" | awk '{print $1}'
+    shasum -a 256 "$sha256_path" | awk '{print $1}'
   elif command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 "$path" | awk '{print $NF}'
+    openssl dgst -sha256 "$sha256_path" | awk '{print $NF}'
   else
     return 1
   fi
 }
 
 install_pinned_acme_sh() {
-  local download staged actual target_dir
-  download=$(mktemp "${OBOARD_TMPDIR:-/tmp}/oboard-acme.XXXXXX") || {
+  acme_download=$(mktemp "${OBOARD_TMPDIR:-/tmp}/oboard-acme.XXXXXX") || {
     echo "无法创建 acme.sh 下载临时文件。" >&2
     return 1
   }
-  target_dir=${ACME_SH_INSTALL_PATH%/*}
-  staged="$target_dir/.acme.sh.$$"
+  acme_target_dir=${ACME_SH_INSTALL_PATH%/*}
+  acme_staged="$acme_target_dir/.acme.sh.$$"
   if ! curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSL \
-    "$ACME_SH_URL" -o "$download"; then
-    rm -f "$download"
+    "$ACME_SH_URL" -o "$acme_download"; then
+    rm -f "$acme_download"
     echo "无法下载固定版本的 acme.sh。" >&2
     return 1
   fi
-  actual=$(sha256_file "$download" || true)
-  if [ "$actual" != "$ACME_SH_SHA256" ]; then
-    rm -f "$download"
+  acme_actual=$(sha256_file "$acme_download" || true)
+  if [ "$acme_actual" != "$ACME_SH_SHA256" ]; then
+    rm -f "$acme_download"
     echo "acme.sh 校验失败，已停止安装。" >&2
     return 1
   fi
-  mkdir -p "$target_dir"
-  rm -f "$staged"
-  if ! cp "$download" "$staged" || ! chmod 0755 "$staged" || ! mv -f "$staged" "$ACME_SH_INSTALL_PATH"; then
-    rm -f "$download" "$staged"
+  mkdir -p "$acme_target_dir"
+  rm -f "$acme_staged"
+  if ! cp "$acme_download" "$acme_staged" || ! chmod 0755 "$acme_staged" || ! mv -f "$acme_staged" "$ACME_SH_INSTALL_PATH"; then
+    rm -f "$acme_download" "$acme_staged"
     echo "无法安装 acme.sh 到 $ACME_SH_INSTALL_PATH。" >&2
     return 1
   fi
-  rm -f "$download"
+  rm -f "$acme_download"
 }
 
 ensure_acme_sh() {
-  local packages=
-  command -v openssl >/dev/null 2>&1 || packages="$packages openssl"
-  command -v socat >/dev/null 2>&1 || packages="$packages socat"
-  if [ -n "$packages" ]; then
+  acme_packages=
+  command -v openssl >/dev/null 2>&1 || acme_packages="$acme_packages openssl"
+  command -v socat >/dev/null 2>&1 || acme_packages="$acme_packages socat"
+  if [ -n "$acme_packages" ]; then
     echo "  正在准备证书签发组件..."
     # shellcheck disable=SC2086
-    if ! pkg_install $packages; then
+    if ! pkg_install $acme_packages; then
       echo "HTTP-01 证书签发依赖安装失败，请手动安装 openssl 和 socat 后重试。" >&2
-      exit 1
+      return 1
     fi
   fi
   if ! command -v openssl >/dev/null 2>&1 || ! command -v socat >/dev/null 2>&1; then
     echo "安装后仍缺少 openssl 或 socat。" >&2
-    exit 1
+    return 1
   fi
 
   if command -v acme.sh >/dev/null 2>&1; then
@@ -18798,8 +19124,19 @@ ensure_acme_sh() {
   echo "  正在安装经过校验的证书签发工具..."
   if ! install_pinned_acme_sh || [ ! -x "$ACME_SH_INSTALL_PATH" ]; then
     echo "acme.sh 安装失败。" >&2
-    exit 1
+    return 1
   fi
+}
+
+try_ensure_acme_sh() {
+  if [ "${STEALTH_MODE:-0}" = 1 ]; then
+    return 0
+  fi
+  if ensure_acme_sh; then
+    return 0
+  fi
+  echo "提示：HTTP-01 证书签发组件未能准备完成，Agent 安装将继续；如仅使用 DNS-01 或已有证书则不受影响。" >&2
+  return 0
 }
 
 detect_virt_hint() {
@@ -18829,6 +19166,14 @@ detect_virt_hint() {
   fi
   if [ -r /proc/1/cgroup ] && grep -qiE 'lxc|docker|kubepods|containerd|podman|libpod|incus' /proc/1/cgroup 2>/dev/null; then
     echo container
+    return
+  fi
+  if [ -d /proc/vz ] && [ ! -d /proc/bc ]; then
+    echo openvz
+    return
+  fi
+  if [ -r /proc/version ] && grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+    echo wsl
     return
   fi
   echo bare
@@ -18882,8 +19227,12 @@ verify_downloaded_release() {
   os_value=$4
   arch_value=$5
   shift 5
-  if [ -x "$INSTALL_DIR/oboard-agent" ] && "$INSTALL_DIR/oboard-agent" -h 2>&1 | grep -q -- '-verify-release'; then
-    "$INSTALL_DIR/oboard-agent" -verify-release -verify-manifest "$manifest" -verify-signature "$sig" -verify-base-dir "$base_dir" -verify-os "$os_value" -verify-arch "$arch_value" "$@"
+  verifier_bin="$INSTALL_DIR/oboard-agent"
+  if [ "${STEALTH_MODE:-0}" = 1 ] && [ -n "${STEALTH_AGENT_BIN:-}" ] && [ -x "$STEALTH_AGENT_BIN" ]; then
+    verifier_bin="$STEALTH_AGENT_BIN"
+  fi
+  if [ -x "$verifier_bin" ] && "$verifier_bin" -h 2>&1 | grep -q -- '-verify-release'; then
+    "$verifier_bin" -verify-release -verify-manifest "$manifest" -verify-signature "$sig" -verify-base-dir "$base_dir" -verify-os "$os_value" -verify-arch "$arch_value" "$@"
   else
     verify_manifest_with_openssl "$manifest" "$sig" "$base_dir" "$os_value" "$arch_value" "$@"
   fi
@@ -19035,7 +19384,7 @@ echo ""
 echo "[1/4] 检查运行环境"
 printf '环境：linux/%s 服务管理器=%s 虚拟化=%s\n' "$ARCH_VALUE" "$SERVICE_MANAGER" "$VIRT_HINT" >> "$INSTALL_LOG"
 ensure_base_tools
-ensure_acme_sh
+try_ensure_acme_sh
 fix_hostname_resolution
 load_target_version
 
@@ -19334,9 +19683,23 @@ write_units() {
 
 restart_after_install() {
   if [ "$SERVICE_MANAGER" = systemd ]; then
-    systemctl restart oboard-agent >> "$INSTALL_LOG" 2>&1 9>&-
+    systemctl restart oboard-agent >> "$INSTALL_LOG" 2>&1 9>&- || {
+      echo "Agent 启动失败，安装未完成。详细信息见 $INSTALL_LOG。" >&2
+      return 1
+    }
+    wait_service_stable oboard-agent 15 || {
+      echo "Agent 启动后未能保持运行，安装未完成。详细信息见 $INSTALL_LOG。" >&2
+      return 1
+    }
   elif [ "$SERVICE_MANAGER" = openrc ]; then
-    rc-service oboard-agent restart >> "$INSTALL_LOG" 2>&1 9>&-
+    rc-service oboard-agent restart >> "$INSTALL_LOG" 2>&1 9>&- || {
+      echo "Agent 启动失败，安装未完成。详细信息见 $INSTALL_LOG。" >&2
+      return 1
+    }
+    wait_service_stable oboard-agent 15 || {
+      echo "Agent 启动后未能保持运行，安装未完成。详细信息见 $INSTALL_LOG。" >&2
+      return 1
+    }
   else
     echo "请手动运行：$INSTALL_DIR/oboard-agent -config $CONFIG_PATH" >&2
   fi
@@ -19390,11 +19753,9 @@ case "$ACTION" in
     acquire_core_lifecycle_lock
     if [ "$STEALTH_MODE" = 1 ]; then
       resolve_update_policy
-      if [ ! -d "$STEALTH_INSTALL_DIR" ]; then
-        try_enable_bbr_qdisc
-        try_enable_tcp_tuning
-        try_enable_time_sync
-      fi
+      try_enable_bbr_qdisc
+      try_enable_tcp_tuning
+      try_enable_time_sync
       # Security-process install: the binaries prefer the GitHub release
       # (github.com is a neutral target with no panel association) and
       # integrity is enforced by the same Ed25519 manifest verification
@@ -19609,8 +19970,8 @@ case "$ACTION" in
       if service_active "$STEALTH_CORE_SERVICE"; then
         restart_managed_service "$STEALTH_CORE_SERVICE"
         wait_service_stable "$STEALTH_CORE_SERVICE" 15 || { echo "内核服务重启失败，更新未完成。" >&2; exit 1; }
+        "$STEALTH_AGENT_BIN" -verify-core-runtime -config "$STEALTH_CONFIG_PATH" -key "$STEALTH_KEY_PATH" >> "$INSTALL_LOG" 2>&1 || { echo "内核运行态校验失败，更新未完成。" >&2; exit 1; }
       fi
-      "$STEALTH_AGENT_BIN" -verify-core-runtime -config "$STEALTH_CONFIG_PATH" -key "$STEALTH_KEY_PATH" >> "$INSTALL_LOG" 2>&1 || { echo "内核运行态校验失败，更新未完成。" >&2; exit 1; }
       release_core_lifecycle_lock
       restart_managed_service "$STEALTH_AGENT_SERVICE"
       wait_service_stable "$STEALTH_AGENT_SERVICE" 15 || { echo "Agent 服务重启失败，更新未完成。" >&2; exit 1; }
@@ -19696,7 +20057,7 @@ resolve_download_url() {
 
 download_component() {
   label=$1
-  url=$2
+  source_url=$2
   destination=$3
   echo "  $label"
   if [ -t 2 ]; then
@@ -19704,10 +20065,11 @@ download_component() {
   else
     meter=--silent
   fi
-  url=$(resolve_download_url "$url")
+  rm -f "$destination"
 
   attempt=1
   while :; do
+    url=$(resolve_download_url "$source_url")
     if stats=$(curl --proto '=http,https' --proto-redir '=https' --tlsv1.2 \
       --fail --location --show-error --connect-timeout 15 --continue-at - "$meter" \
       --write-out '%{size_download} %{speed_download}' "$url" -o "$destination"); then
@@ -19717,6 +20079,12 @@ download_component() {
     fi
     case "$curl_status" in
       5|6|7|16|18|28|35|52|55|56|92) ;;
+      22)
+        if [ "$url" = "$source_url" ]; then
+          echo "下载失败：$label" >&2
+          return 1
+        fi
+        ;;
       *) echo "下载失败：$label" >&2; return 1 ;;
     esac
     if [ "$attempt" -ge 3 ]; then
@@ -19739,6 +20107,7 @@ download_component() {
 download_quiet() {
   quiet_url=$1
   quiet_destination=$2
+  rm -f "$quiet_destination"
   quiet_attempt=1
   while :; do
     if curl --proto '=http,https' --proto-redir '=https' --tlsv1.2 \
@@ -19767,7 +20136,13 @@ const agentReleaseVerifierShell = `ensure_release_verifier() {
     echo "正在准备安装包校验组件..."
   fi
   packages=""
-  command -v python3 >/dev/null 2>&1 || packages="$packages python3"
+  if ! command -v python3 >/dev/null 2>&1; then
+    if command -v pacman >/dev/null 2>&1; then
+      packages="$packages python"
+    else
+      packages="$packages python3"
+    fi
+  fi
   command -v openssl >/dev/null 2>&1 || packages="$packages openssl"
   # shellcheck disable=SC2086
   if [ -n "$packages" ] && ! pkg_install $packages; then
@@ -20036,6 +20411,14 @@ detect_virt_hint() {
   fi
   if [ -r /proc/1/cgroup ] && grep -qiE 'lxc|docker|kubepods|containerd|podman|libpod|incus' /proc/1/cgroup 2>/dev/null; then
     echo container
+    return
+  fi
+  if [ -d /proc/vz ] && [ ! -d /proc/bc ]; then
+    echo openvz
+    return
+  fi
+  if [ -r /proc/version ] && grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+    echo wsl
     return
   fi
   echo bare
@@ -20468,7 +20851,7 @@ print_management_help() {
 if [ -f "$CONFIG_PATH" ]; then
   if command -v python3 >/dev/null 2>&1; then
     python3 - "$CONFIG_PATH" "$INSTALL_DIR" <<'PY'
-import json, sys
+import json, os, sys
 path = sys.argv[1]
 install_dir = sys.argv[2]
 with open(path, "r", encoding="utf-8") as f:
@@ -20486,14 +20869,36 @@ if "update_source" not in data:
     data["update_source"] = "panel"
 if "allow_panel_update" not in data:
     data["allow_panel_update"] = True
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2, ensure_ascii=False)
-    f.write("\n")
+tmp_path = path + ".new." + str(os.getpid())
+mode = os.stat(path).st_mode & 0o777
+fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp_path, mode)
+    os.replace(tmp_path, path)
+except BaseException:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
 PY
   else
-		sed -i 's#"reload_command"[[:space:]]*:[[:space:]]*"[^"]*"#"reload_command": "auto"#' "$CONFIG_PATH" || true
-		sed -i 's#"restart_command"[[:space:]]*:[[:space:]]*"[^"]*"#"restart_command": "auto"#' "$CONFIG_PATH" || true
-		sed -i 's#"time_sync_command"[[:space:]]*:[[:space:]]*"[^"]*"#"time_sync_command": "auto"#' "$CONFIG_PATH" || true
+		cfg_tmp="$CONFIG_PATH.new.$$"
+		rm -f "$cfg_tmp"
+		if (umask 077; sed \
+			-e 's#"reload_command"[[:space:]]*:[[:space:]]*"[^"]*"#"reload_command": "auto"#' \
+			-e 's#"restart_command"[[:space:]]*:[[:space:]]*"[^"]*"#"restart_command": "auto"#' \
+			-e 's#"time_sync_command"[[:space:]]*:[[:space:]]*"[^"]*"#"time_sync_command": "auto"#' \
+			"$CONFIG_PATH" > "$cfg_tmp") && chmod 0600 "$cfg_tmp" && mv -f "$cfg_tmp" "$CONFIG_PATH"; then
+			:
+		else
+			rm -f "$cfg_tmp"
+		fi
 	fi
 fi
 

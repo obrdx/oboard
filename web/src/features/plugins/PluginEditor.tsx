@@ -54,6 +54,7 @@ export function PluginEditor({ pluginID, initialManifest, initialSource, request
   const [dirty, setDirty] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
   const [confirmPublish, setConfirmPublish] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
   const [trialOpen, setTrialOpen] = useState(false)
   const [trialInstance, setTrialInstance] = useState('')
   const wide = useWideLayout()
@@ -156,15 +157,21 @@ export function PluginEditor({ pluginID, initialManifest, initialSource, request
     </section>
   </div>
 
+  const requestClose = () => {
+    if (busy) return
+    if (!dirty) { onClose(); return }
+    setConfirmClose(true)
+  }
+
   const footer = <>
     {!wide && <Button variant="outline" onClick={() => setPanelOpen(true)}><PanelRight size={15} />配置面板</Button>}
-    <Button variant="ghost" onClick={onClose}>关闭</Button>
+    <Button variant="ghost" disabled={busy} onClick={requestClose}>关闭</Button>
     <Button variant="outline" busy={busy} disabled={!dirty && Boolean(id)} onClick={() => void save()}>保存草稿</Button>
     {canPublish && id && instances.length > 0 && <Button variant="outline" busy={busy} disabled={!diagnostics?.valid} onClick={() => { setTrialInstance(current => current || String(instances[0].id)); setTrialOpen(true) }}><FlaskConical size={15} />试运行</Button>}
     {canPublish && <Button busy={busy} disabled={!diagnostics?.valid} onClick={() => setConfirmPublish(true)}><Upload size={15} />发布</Button>}
   </>
 
-  return <Dialog isOpen onClose={onClose} size="xl" className="plugin-editor-dialog" footer={footer}
+  return <Dialog isOpen onClose={requestClose} size="xl" className="plugin-editor-dialog" footer={footer}
     title={<span className="plugin-dialog-title">{diagnostics?.manifest?.name || '插件编辑器'}{dirty && <Badge variant="warning">未保存</Badge>}</span>}>
     <div className="plugin-editor">
       <div className="plugin-editor-main">
@@ -208,6 +215,10 @@ export function PluginEditor({ pluginID, initialManifest, initialSource, request
     <Dialog isOpen={confirmPublish} onClose={() => setConfirmPublish(false)} title="发布新版本" size="sm"
       footer={<><Button variant="ghost" onClick={() => setConfirmPublish(false)}>取消</Button><Button busy={busy} onClick={() => void publish()}>发布</Button></>}>
       <p className="text-sm">发布后成为本地插件的新版本（发布者为本地、未签名）。若申请了新权限，现有实例在管理员审核授权前不会运行。</p>
+    </Dialog>
+    <Dialog isOpen={confirmClose} onClose={() => setConfirmClose(false)} title="放弃未保存的修改？" size="sm"
+      footer={<><Button variant="ghost" onClick={() => setConfirmClose(false)}>继续编辑</Button><Button variant="destructive" onClick={() => { setConfirmClose(false); onClose() }}>放弃并关闭</Button></>}>
+      <p className="text-sm">关闭后将丢弃当前草稿中尚未保存的代码或清单修改。</p>
     </Dialog>
   </Dialog>
 }

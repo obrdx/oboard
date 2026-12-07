@@ -92,3 +92,23 @@ func TestAnthropicModelPageLimitAndMalformedContent(t *testing.T) {
 		t.Fatalf("missing credential err=%v", err)
 	}
 }
+
+func TestAnthropicPreservesRequestedModelAlias(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`))
+	}))
+	defer server.Close()
+	client := NewMessagesClient(aiprovider.NewHTTPClient())
+	endpoint := aiprovider.RuntimeEndpoint{BaseURL: server.URL, AuthMode: aiprovider.AuthModeXAPIKey, Credential: "key", AllowPrivateNetwork: true, TimeoutMS: 2000}
+	resp, err := client.Complete(context.Background(), endpoint, aiprovider.Request{
+		Model:           "claude-sonnet-4-0",
+		Messages:        []aiprovider.Message{{Role: "user", Content: "hi"}},
+		MaxOutputTokens: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Model != "claude-sonnet-4-0" {
+		t.Fatalf("resp.Model = %q, want requested alias claude-sonnet-4-0", resp.Model)
+	}
+}

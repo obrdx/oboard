@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -572,5 +573,102 @@ func TestS3MultipartUpload(t *testing.T) {
 	}
 	if initiated != 1 || completed != 1 || len(parts) != 1 || !bytes.Equal(parts["1"], payload) {
 		t.Fatalf("initiated=%d completed=%d parts=%v", initiated, completed, parts)
+	}
+}
+
+func TestCanonicalQueryRFC3986(t *testing.T) {
+	values := url.Values{}
+	values.Set("uploadId", "abc~123 def/ghi")
+	values.Set("partNumber", "1")
+	values.Add("a~b", "x~y")
+	parsed := &url.URL{RawQuery: values.Encode()}
+	got := canonicalQuery(parsed)
+	want := "a~b=x~y&partNumber=1&uploadId=abc~123%20def%2Fghi"
+	if got != want {
+		t.Fatalf("canonicalQuery = %q, want %q", got, want)
+	}
+}
+
+func TestApplyPendingRestoreRemovesStaleSQLiteSidecars(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	sourcePath := filepath.Join(root, "source.sqlite")
+	source, err := store.Open(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.SetSetting(ctx, "restore-sidecar-key", "from-backup"); err != nil {
+		t.Fatal(err)
+	}
+	backupRoot := filepath.Join(root, "backups")
+	manager, err := New(Config{
+		Root:                backupRoot,
+		DatabasePath:        sourcePath,
+		HistoryDatabasePath: source.HistoryPath(),
+		ACMEHome:            filepath.Join(root, "source-acme"),
+		MasterSecret:        "source-secret-with-at-least-thirty-two-characters",
+		SourceVersion:       "1.2.3",
+		Snapshot: func(ctx context.Context, dest string) error {
+			return source.Backup(ctx, dest, store.BackupOptions{})
+		},
+		HistorySnapshot: func(ctx context.Context, dest string) error {
+			return source.BackupHistory(ctx, dest, store.BackupOptions{})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := manager.Create(ctx, "recovery-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	targetPath := filepath.Join(root, "target.sqlite")
+	target, err := store.Open(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyPath := target.HistoryPath()
+	if err := target.SetSetting(ctx, "restore-sidecar-key", "stale-target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Plant corrupt stale -wal/-shm sidecars on target DB and target history DB.
+	for _, sidecar := range []string{targetPath + "-wal", targetPath + "-shm", historyPath + "-wal", historyPath + "-shm"} {
+		if err := os.WriteFile(sidecar, []byte("stale-uncheckpointed-wal-garbage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manager.config.DatabasePath = targetPath
+	manager.config.HistoryDatabasePath = historyPath
+	manager.config.MasterSecret = "target-secret-with-at-least-thirty-two-characters"
+	if _, err := manager.StageRestore(ctx, created.Path, "recovery-password", "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyPendingRestore(Config{Root: backupRoot, DatabasePath: targetPath, HistoryDatabasePath: historyPath, ACMEHome: filepath.Join(root, "target-acme")}); err != nil {
+		t.Fatalf("ApplyPendingRestore: %v", err)
+	}
+	for _, sidecar := range []string{targetPath + "-wal", targetPath + "-shm", historyPath + "-wal", historyPath + "-shm"} {
+		if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+			t.Fatalf("stale sidecar %s survived restore: %v", sidecar, err)
+		}
+	}
+	reopened, err := store.Open(targetPath)
+	if err != nil {
+		t.Fatalf("reopen restored DB: %v", err)
+	}
+	defer reopened.Close()
+	settings, err := reopened.ListSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings["restore-sidecar-key"] != "from-backup" {
+		t.Fatalf("restored value = %q, want from-backup", settings["restore-sidecar-key"])
 	}
 }

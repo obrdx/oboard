@@ -164,87 +164,38 @@ var serverHistoryPurgeTables = []string{
 
 // PurgeServerHistoryBatch removes at most limit rows of per-server history in
 // total across those tables and reports how many it removed. Zero means the
-// history is drained.
+// history is drained. Even when the history database is unavailable, core
+// server_connectivity_events are still purged before returning the history error.
 func (s *Store) PurgeServerHistoryBatch(ctx context.Context, serverID int64, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, errors.New("purge batch limit must be positive")
 	}
 	removed := 0
-	history, err := s.historyDB()
-	if err != nil {
-		return 0, err
-	}
-	for _, table := range serverHistoryPurgeTables {
-		remaining := limit - removed
-		if remaining <= 0 {
-			break
-		}
-		if table == "connection_audit_reports" {
-			tx, err := history.BeginTx(ctx, nil)
-			if err != nil {
-				return removed, err
+	history, historyErr := s.historyDB()
+	if historyErr == nil {
+		for _, table := range serverHistoryPurgeTables {
+			remaining := limit - removed
+			if remaining <= 0 {
+				break
 			}
-			ids := []any{}
-			rows, err := tx.QueryContext(ctx, `select report_id,user_id,started_at,ended_at from connection_audit_reports where server_id=? limit ?`, serverID, remaining)
-			if err != nil {
-				_ = tx.Rollback()
-				return removed, err
-			}
-			for rows.Next() {
-				var reportID, userID, startedAt, endedAt any
-				if err := rows.Scan(&reportID, &userID, &startedAt, &endedAt); err != nil {
-					_ = rows.Close()
-					_ = tx.Rollback()
+			if table == "connection_audit_reports" {
+				count, err := s.purgeServerConnectionAuditBatch(ctx, history, serverID, remaining)
+				if err != nil {
 					return removed, err
 				}
-				ids = append(ids, reportID)
-				for _, value := range []any{startedAt, endedAt} {
-					if hour := connectionAuditHourKeyFromAny(value); hour != "" {
-						if _, err := tx.ExecContext(ctx, `insert into connection_audit_hourly_dirty(user_id,utc_hour,dirty_at) values(?,?,?) on conflict(user_id,utc_hour) do update set dirty_at=excluded.dirty_at`, userID, hour, now()); err != nil {
-							_ = rows.Close()
-							_ = tx.Rollback()
-							return removed, err
-						}
-					}
-				}
-			}
-			if err := rows.Close(); err != nil {
-				_ = tx.Rollback()
-				return removed, err
-			}
-			if err := rows.Err(); err != nil {
-				_ = tx.Rollback()
-				return removed, err
-			}
-			if len(ids) == 0 {
-				_ = tx.Rollback()
+				removed += count
 				continue
 			}
-			result, err := tx.ExecContext(ctx, `delete from connection_audit_reports where report_id in (`+inClause(len(ids))+`)`, ids...)
+			result, err := history.ExecContext(ctx, `delete from `+table+` where rowid in (select rowid from `+table+` where server_id=? limit ?)`, serverID, remaining)
 			if err != nil {
-				_ = tx.Rollback()
 				return removed, err
 			}
 			count, err := result.RowsAffected()
 			if err != nil {
-				_ = tx.Rollback()
-				return removed, err
-			}
-			if err := tx.Commit(); err != nil {
 				return removed, err
 			}
 			removed += int(count)
-			continue
 		}
-		result, err := history.ExecContext(ctx, `delete from `+table+` where rowid in (select rowid from `+table+` where server_id=? limit ?)`, serverID, remaining)
-		if err != nil {
-			return removed, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return removed, err
-		}
-		removed += int(count)
 	}
 	if removed < limit {
 		result, err := s.db.ExecContext(ctx, `delete from server_connectivity_events where rowid in (select rowid from server_connectivity_events where server_id=? limit ?)`, serverID, limit-removed)
@@ -257,7 +208,76 @@ func (s *Store) PurgeServerHistoryBatch(ctx context.Context, serverID int64, lim
 		}
 		removed += int(count)
 	}
+	if historyErr != nil {
+		return removed, historyErr
+	}
 	return removed, nil
+}
+
+func (s *Store) purgeServerConnectionAuditBatch(ctx context.Context, history *countingDB, serverID int64, remaining int) (int, error) {
+	tx, err := history.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `select report_id,user_id,started_at,ended_at from connection_audit_reports where server_id=? limit ?`, serverID, remaining)
+	if err != nil {
+		return 0, err
+	}
+	type dirtyKey struct {
+		userID int64
+		hour   string
+	}
+	ids := make([]any, 0, min(remaining, 256))
+	dirtySeen := make(map[dirtyKey]struct{})
+	dirtyPairs := make([]dirtyKey, 0, 32)
+	for rows.Next() {
+		var reportID string
+		var userID int64
+		var startedAt, endedAt any
+		if err := rows.Scan(&reportID, &userID, &startedAt, &endedAt); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		ids = append(ids, reportID)
+		for _, value := range []any{startedAt, endedAt} {
+			if hour := connectionAuditHourKeyFromAny(value); hour != "" {
+				key := dirtyKey{userID: userID, hour: hour}
+				if _, ok := dirtySeen[key]; !ok {
+					dirtySeen[key] = struct{}{}
+					dirtyPairs = append(dirtyPairs, key)
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	ts := now()
+	for _, key := range dirtyPairs {
+		if _, err := tx.ExecContext(ctx, `insert into connection_audit_hourly_dirty(user_id,utc_hour,dirty_at) values(?,?,?) on conflict(user_id,utc_hour) do update set dirty_at=excluded.dirty_at`, key.userID, key.hour, ts); err != nil {
+			return 0, err
+		}
+	}
+	result, err := tx.ExecContext(ctx, `delete from connection_audit_reports where report_id in (`+inClause(len(ids))+`)`, ids...)
+	if err != nil {
+		return 0, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(count), nil
 }
 
 func connectionAuditHourKeyFromAny(value any) string {

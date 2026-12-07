@@ -125,6 +125,7 @@ func NormalizeInboundConfig(v model.Inbound) (InboundRepairResult, error) {
 	if err != nil {
 		return InboundRepairResult{}, err
 	}
+	candidate.ConfigJSON = encoded
 	result.ConfigJSON = encoded
 	result.RemovedPaths = removed
 	if validationErr := ValidateStoredInbound(candidate); validationErr != nil {
@@ -140,6 +141,9 @@ func NormalizeInboundConfig(v model.Inbound) (InboundRepairResult, error) {
 func removablePath(v model.Inbound, document map[string]any, validationErr error) (string, bool) {
 	var fieldErr *ConfigFieldError
 	if errors.As(validationErr, &fieldErr) {
+		if !fieldErr.Removable {
+			return "", false
+		}
 		path := strings.TrimPrefix(fieldErr.Path, configJSONPathPrefix)
 		if path == "" || path == "config_json" {
 			return "", false

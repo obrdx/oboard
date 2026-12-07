@@ -81,16 +81,18 @@ func TestCertificateRenewalRetryWindow(t *testing.T) {
 
 func TestCertificateRenewalSkipRequiresUsableMaterial(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		expiry  time.Duration
-		missing bool
-		failure string
-		want    string
+		name      string
+		expiry    time.Duration
+		missing   bool
+		failure   string
+		want      string
+		wantError bool
 	}{
-		{"valid existing certificate", 10 * 24 * time.Hour, false, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusReady},
-		{"expired existing certificate", -time.Hour, false, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusFailed},
-		{"missing material", 10 * 24 * time.Hour, true, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusFailed},
-		{"real failure stays visible", 10 * 24 * time.Hour, false, "DNS validation failed", model.CertificateStatusFailed},
+		{"valid existing certificate", 10 * 24 * time.Hour, false, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusReady, false},
+		{"expired existing certificate", -time.Hour, false, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusFailed, true},
+		{"missing material", 10 * 24 * time.Hour, true, "Skipping. Next renewal time is: 2099-01-01T00:00:00Z", model.CertificateStatusFailed, true},
+		{"real failure on still-valid certificate preserves ready with error", 10 * 24 * time.Hour, false, "DNS validation failed", model.CertificateStatusReady, true},
+		{"real failure on expired certificate marks failed", -time.Hour, false, "DNS validation failed", model.CertificateStatusFailed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -116,12 +118,12 @@ func TestCertificateRenewalSkipRequiresUsableMaterial(t *testing.T) {
 				t.Fatal(err)
 			}
 			if stored.Status != tc.want || stored.Revision != revision {
-				t.Fatalf("status=%s revision=%s", stored.Status, stored.Revision)
+				t.Fatalf("status=%s want=%s revision=%s", stored.Status, tc.want, stored.Revision)
 			}
-			if tc.want == model.CertificateStatusReady && stored.LastError != "" {
+			if !tc.wantError && stored.LastError != "" {
 				t.Fatalf("skip reported failure: %s", stored.LastError)
 			}
-			if tc.want == model.CertificateStatusFailed && !strings.Contains(stored.LastError, tc.failure) {
+			if tc.wantError && !strings.Contains(stored.LastError, tc.failure) {
 				t.Fatalf("failure was lost: %s", stored.LastError)
 			}
 			if stored.LastRenewalAttemptAt == nil || !stored.LastRenewalAttemptAt.Equal(now) {

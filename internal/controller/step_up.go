@@ -2,6 +2,7 @@ package controller
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,9 @@ func (s *Server) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 		failCode(w, "terminal_auth_expired", "invalid session", http.StatusUnauthorized)
 		return
 	}
+	if !s.allowRate(w, r, fmt.Sprintf("step-up-password:%d:%s", user.ID, clientIP(r)), 10, 5*time.Minute) {
+		return
+	}
 	var req struct {
 		ChallengeID string `json:"challenge_id"`
 		Password    string `json:"password"`
@@ -136,8 +140,12 @@ func (s *Server) stepUpPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	if user == nil {
+	claims, ok := r.Context().Value(claimsKey).(security.TokenClaims)
+	if user == nil || !ok {
 		failCode(w, "terminal_auth_expired", "invalid session", http.StatusUnauthorized)
+		return
+	}
+	if !s.allowRate(w, r, fmt.Sprintf("step-up-passkey:%d:%s", user.ID, clientIP(r)), 20, 5*time.Minute) {
 		return
 	}
 	var req struct {
@@ -152,7 +160,11 @@ func (s *Server) stepUpPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 		failCode(w, "terminal_auth_expired", "step-up challenge expired", http.StatusUnauthorized)
 		return
 	}
-	if challenge.UserID != user.ID || len(challenge.WebAuthnSessionJSON) == 0 {
+	if challenge.UserID != user.ID || challenge.SessionID != claims.SessionID || challenge.SessionVersion != claims.SessionVersion {
+		fail(w, errors.New("step-up challenge does not match this session"), http.StatusForbidden)
+		return
+	}
+	if len(challenge.WebAuthnSessionJSON) == 0 {
 		fail(w, errors.New("passkey step-up is not available"), http.StatusBadRequest)
 		return
 	}
@@ -176,7 +188,18 @@ func (s *Server) stepUpPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("invalid passkey assertion"), http.StatusBadRequest)
 		return
 	}
-	if _, err := handler.ValidateLogin(webUser, session, parsed); err != nil {
+	credential, err := handler.ValidateLogin(webUser, session, parsed)
+	if err != nil || credential == nil {
+		fail(w, errors.New("passkey verification failed"), http.StatusForbidden)
+		return
+	}
+	encoded, err := json.Marshal(credential)
+	if err != nil {
+		fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
+	if err := s.store.UpdatePasskeyCredential(r.Context(), user.ID, credentialID, string(encoded)); err != nil {
 		fail(w, errors.New("passkey verification failed"), http.StatusForbidden)
 		return
 	}

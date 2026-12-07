@@ -1,14 +1,10 @@
 #!/sbin/openrc-run
 
 description="OBoard AI Worker"
-if [ -f /opt/oboard/config/controller.env ]; then
-	set -a
-	. /opt/oboard/config/controller.env
-	set +a
-fi
+export OBOARD_AI_WORKER_SOCKET=/run/oboard/ai-worker/rpc.sock
 command="/opt/oboard/oboard-ai-worker"
 command_args="--poll-interval 10s"
-command_user="oboard:oboard"
+command_user="nobody:oboard"
 pidfile="/run/${RC_SVCNAME}.pid"
 supervisor="supervise-daemon"
 respawn_delay=5

@@ -62,16 +62,18 @@ func userDashboardAnnouncements(items []model.NotificationAnnouncement) []userDa
 
 func (s *Server) userDashboardOverview(ctx context.Context, user model.User) (userDashboardOverview, error) {
 	overview := userDashboardOverview{AccountStatus: userDashboardStatusNormal, StatusReasons: []string{}}
-	data, err := s.store.FullRoutingConfigData(ctx)
+	routing, err := s.routingSnapshot(ctx)
 	if err != nil {
 		return overview, err
 	}
+	data := routing.data
+	now := time.Now()
 	snapshot, err := s.buildAccessSnapshot(ctx, data)
 	if err != nil {
 		return overview, err
 	}
 	overview.AssignedNodeCount = len(snapshot.EffectiveNodeKeys(user.ID))
-	overview.HasActivePlan = hasEffectiveDashboardPlan(data.PlanBindings, data.SubscriptionPlans, user.ID)
+	overview.HasActivePlan = hasEffectiveDashboardPlanAt(data.PlanBindings, data.SubscriptionPlans, user.ID, now)
 
 	limit, ok := snapshot.UserLimitPolicyMap()[user.ID]
 	if !ok {
@@ -108,12 +110,22 @@ func (s *Server) userDashboardOverview(ctx context.Context, user model.User) (us
 }
 
 func hasEffectiveDashboardPlan(bindings []model.UserPlanBinding, plans []model.SubscriptionPlan, userID int64) bool {
+	return hasEffectiveDashboardPlanAt(bindings, plans, userID, time.Now())
+}
+
+func hasEffectiveDashboardPlanAt(bindings []model.UserPlanBinding, plans []model.SubscriptionPlan, userID int64, now time.Time) bool {
 	planByID := make(map[int64]model.SubscriptionPlan, len(plans))
 	for _, plan := range plans {
 		planByID[plan.ID] = plan
 	}
 	for _, binding := range bindings {
 		if binding.UserID != userID || !binding.Enabled {
+			continue
+		}
+		if binding.StartsAt != nil && binding.StartsAt.After(now) {
+			continue
+		}
+		if binding.ExpiresAt != nil && !binding.ExpiresAt.After(now) {
 			continue
 		}
 		plan, ok := planByID[binding.PlanID]

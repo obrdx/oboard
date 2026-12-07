@@ -4,6 +4,7 @@ import { AnimatePresence } from 'motion/react'
 import { FormField } from '../../components/ui/form-field'
 import { MotionDialogPanel } from '../../components/ui/motion'
 import { createClient, deleteClient, listClients, updateClient, type RequestV2 } from './api'
+import { copyText } from '../../shared/browser-utils'
 import type { OAuthClient, ToastTone } from './types'
 
 interface OAuthClientListProps {
@@ -92,6 +93,7 @@ export function OAuthClientList({ requestV2, notify, confirm }: OAuthClientListP
   }
 
   const toggle = async (client: OAuthClient) => {
+    if (working) return
     setWorking(`oauth-${client.id}`)
     try {
       await updateClient(requestV2, client.id, { enabled: !client.enabled })
@@ -104,6 +106,7 @@ export function OAuthClientList({ requestV2, notify, confirm }: OAuthClientListP
   }
 
   const remove = async (client: OAuthClient) => {
+    if (working) return
     const confirmed = await confirm({
       title: `删除 ${client.name}？`,
       message: '已签发的授权码和访问令牌会立即失效，此操作不能撤销。',
@@ -128,7 +131,7 @@ export function OAuthClientList({ requestV2, notify, confirm }: OAuthClientListP
     <>
       <section className="settings-card">
         <div className="settings-card-head automation-section-head"><div><h3>MCP 客户端</h3><p className="muted">管理可以接入的应用与回调地址。</p></div><button type="button" className="ghost" onClick={() => openDialog()}><Plus size={14} />注册</button></div>
-        <div className="automation-list">{clients.length ? clients.map((item) => <div className="automation-row" key={item.id}><div><div className="automation-row-title"><strong>{item.name}</strong><span className={`automation-state ${item.enabled ? 'is-enabled' : ''}`}>{item.enabled ? '已启用' : '已停用'}</span>{item.identity_type === 'cimd' && <span className="automation-state">CIMD</span>}</div><span>{item.id}</span><small>{item.identity_type === 'cimd' && item.metadata_uri ? `CIMD · ${item.metadata_uri}` : '预注册客户端'} · {item.redirect_uris.join(', ')}</small></div><div><button className="ghost icon-button" onClick={() => openDialog(item)} title="编辑" aria-label={`编辑 ${item.name}`}><Edit3 size={15} /></button><button className="ghost icon-button" onClick={() => void toggle(item)} title={item.enabled ? '禁用' : '启用'} aria-label={item.enabled ? '禁用' : '启用'}>{item.enabled ? <PauseCircle size={15} /> : <Play size={15} />}</button><button className="ghost icon-button danger-text" onClick={() => void remove(item)} title="删除" aria-label={`删除 ${item.name}`}><Trash2 size={15} /></button></div></div>) : <div className="automation-empty"><Globe size={20} /><span>还没有 MCP 客户端</span><button type="button" className="ghost" onClick={() => openDialog()}>注册客户端</button></div>}</div>
+        <div className="automation-list">{clients.length ? clients.map((item) => <div className="automation-row" key={item.id}><div><div className="automation-row-title"><strong>{item.name}</strong><span className={`automation-state ${item.enabled ? 'is-enabled' : ''}`}>{item.enabled ? '已启用' : '已停用'}</span>{item.identity_type === 'cimd' && <span className="automation-state">CIMD</span>}</div><span>{item.id}</span><small>{item.identity_type === 'cimd' && item.metadata_uri ? `CIMD · ${item.metadata_uri}` : '预注册客户端'} · {item.redirect_uris.join(', ')}</small></div><div><button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => openDialog(item)} title="编辑" aria-label={`编辑 ${item.name}`}><Edit3 size={15} /></button><button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => void toggle(item)} title={item.enabled ? '禁用' : '启用'} aria-label={item.enabled ? '禁用' : '启用'}>{item.enabled ? <PauseCircle size={15} /> : <Play size={15} />}</button><button type="button" className="ghost icon-button danger-text" disabled={Boolean(working)} onClick={() => void remove(item)} title="删除" aria-label={`删除 ${item.name}`}><Trash2 size={15} /></button></div></div>) : <div className="automation-empty"><Globe size={20} /><span>还没有 MCP 客户端</span><button type="button" className="ghost" onClick={() => openDialog()}>注册客户端</button></div>}</div>
       </section>
 
       <AnimatePresence>{dialogOpen && <MotionDialogPanel onCancel={() => void closeDialog()} className="automation-dialog">
@@ -139,7 +142,7 @@ export function OAuthClientList({ requestV2, notify, confirm }: OAuthClientListP
             {editingID && <FormField label="Client ID" hint="MCP 客户端配置时使用的 client_id。">
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input readOnly value={editingID} onFocus={event => event.target.select()} />
-                <button type="button" className="ghost" onClick={() => void navigator.clipboard?.writeText(editingID).then(() => notify?.('Client ID 已复制', 'success'))} title="复制 Client ID">复制</button>
+                <button type="button" className="ghost" onClick={() => void copyText(editingID).then(ok => notify?.(ok ? 'Client ID 已复制' : '复制失败，请手动复制', ok ? 'success' : 'error'))} title="复制 Client ID">复制</button>
               </div>
             </FormField>}
             <FormField label="名称" required><input autoFocus required value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder="例如：Hermes MCP" /></FormField>

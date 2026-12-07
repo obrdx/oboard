@@ -40,10 +40,77 @@ func (r *routingSnapshot) subscriptionNodeFingerprints() map[string]string {
 	return r.nodeFingerprints
 }
 
+// subscriptionServerFingerprint keeps only the model.Server fields that can
+// affect rendered subscriptions. Excluding heartbeat timestamps, resource
+// telemetry, live rates, and online status prevents routine Agent heartbeats
+// from thrashing every user's published subscription cache whenever any
+// unrelated routing revision bumps.
+type subscriptionServerFingerprint struct {
+	ID                     int64
+	Name                   string
+	EntryAddress           string
+	PublicIPv4             string
+	PublicIPv6             string
+	InterfaceIPv6          string
+	RegionCode             string
+	DetectedRegionCode     string
+	RegionMode             string
+	EntryIPMode            model.EntryIPMode
+	EntryDDNSRecordID      *int64
+	EntryDDNSDomain        string
+	ListenIP               string
+	ListenMode             model.ListenMode
+	IPStack                model.IPStack
+	UDPInboundMode         model.UDPInboundMode
+	MTUMode                model.MTUMode
+	MTUValue               int
+	PortRangeStart         int
+	PortRangeEnd           int
+	InternalPortRangeStart int
+	InternalPortRangeEnd   int
+	PortPolicyRevision     int64
+	TCPFastOpenState       string
+	TCPFastOpenValue       int
+	DisplayTags            []model.ServerDisplayTag
+	KernelCapabilities     []string
+}
+
+func subscriptionServerFingerprintOf(server model.Server) subscriptionServerFingerprint {
+	return subscriptionServerFingerprint{
+		ID:                     server.ID,
+		Name:                   server.Name,
+		EntryAddress:           server.EntryAddress,
+		PublicIPv4:             server.PublicIPv4,
+		PublicIPv6:             server.PublicIPv6,
+		InterfaceIPv6:          server.InterfaceIPv6,
+		RegionCode:             server.RegionCode,
+		DetectedRegionCode:     server.DetectedRegionCode,
+		RegionMode:             server.RegionMode,
+		EntryIPMode:            server.EntryIPMode,
+		EntryDDNSRecordID:      server.EntryDDNSRecordID,
+		EntryDDNSDomain:        server.EntryDDNSDomain,
+		ListenIP:               server.ListenIP,
+		ListenMode:             server.ListenMode,
+		IPStack:                server.IPStack,
+		UDPInboundMode:         server.UDPInboundMode,
+		MTUMode:                server.MTUMode,
+		MTUValue:               server.MTUValue,
+		PortRangeStart:         server.PortRangeStart,
+		PortRangeEnd:           server.PortRangeEnd,
+		InternalPortRangeStart: server.InternalPortRangeStart,
+		InternalPortRangeEnd:   server.InternalPortRangeEnd,
+		PortPolicyRevision:     server.PortPolicyRevision,
+		TCPFastOpenState:       server.TCPFastOpenState,
+		TCPFastOpenValue:       server.TCPFastOpenValue,
+		DisplayTags:            server.DisplayTags,
+		KernelCapabilities:     server.KernelCapabilities,
+	}
+}
+
 func buildSubscriptionNodeFingerprints(data store.FullRoutingConfig) map[string]string {
-	serversByID := make(map[int64]model.Server, len(data.Servers))
+	serversByID := make(map[int64]subscriptionServerFingerprint, len(data.Servers))
 	for _, server := range data.Servers {
-		serversByID[server.ID] = server
+		serversByID[server.ID] = subscriptionServerFingerprintOf(server)
 	}
 	inboundsByID := make(map[int64]model.Inbound, len(data.Inbounds))
 	for _, inbound := range data.Inbounds {
@@ -92,7 +159,7 @@ func buildSubscriptionNodeFingerprints(data store.FullRoutingConfig) map[string]
 		}
 	}
 
-	out := make(map[string]string, len(data.Inbounds)+len(data.ProxyPaths))
+	out := make(map[string]string, len(data.Inbounds)+len(data.ProxyPaths)+len(data.ExternalOutbounds))
 	for _, inbound := range data.Inbounds {
 		// A standalone inbound node renders from the inbound and the server it
 		// is advertised on.
@@ -101,9 +168,18 @@ func buildSubscriptionNodeFingerprints(data store.FullRoutingConfig) map[string]
 			"server":  serversByID[inbound.ServerID],
 		})
 	}
+	for _, external := range data.ExternalOutbounds {
+		payload := map[string]any{
+			"external": external,
+		}
+		if external.ServerID != nil {
+			payload["server"] = serversByID[*external.ServerID]
+		}
+		out[core.NodeKeyOf(model.AssignableNodeExternalOutbound, external.ID)] = digestSubscriptionInputs(payload)
+	}
 	for _, path := range data.ProxyPaths {
 		steps := stepsByPath[path.ID]
-		stepServers := make([]model.Server, 0, len(steps)+1)
+		stepServers := make([]subscriptionServerFingerprint, 0, len(steps)+1)
 		stepInbounds := make([]model.Inbound, 0, len(steps)+1)
 		externals := make([]model.ExternalOutbound, 0, len(steps))
 		// The entry the path is rooted at, and the server that advertises it.

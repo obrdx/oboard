@@ -186,6 +186,20 @@ func TestRedirectsAreRevalidated(t *testing.T) {
 	if err != nil || response.Status != http.StatusFound {
 		t.Fatalf("secret-bearing request followed a redirect: %+v %v", response, err)
 	}
+
+	// HTTP 303 converts POST to GET; redirect must be rejected if GET is not in policy.Methods.
+	seeOtherNet := newTestNetwork(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/submit" {
+			http.Redirect(w, r, "https://example.com/result", http.StatusSeeOther)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	seeOtherNet.answers["example.com"] = [][]netip.Addr{public("93.184.216.34")}
+	postOnly := Policy{Hosts: []string{"example.com"}, Methods: []string{"POST"}}
+	if _, err := do(context.Background(), Request{URL: "https://example.com/submit", Method: "POST", FollowRedirects: true}, postOnly, seeOtherNet.deps()); !errors.Is(err, ErrMethodDenied) {
+		t.Fatalf("303 redirect from POST to GET was not denied by POST-only policy: %v", err)
+	}
 }
 
 func TestSizeTimeoutAndHeaderLimits(t *testing.T) {

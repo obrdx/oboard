@@ -55,7 +55,7 @@ when old.state='preparing' and new.state='failed'
 begin
  update task_operation_targets set state='failed',updated_at=new.updated_at
  where target_type='server' and target_id=cast(new.server_id as text) and desired_revision<=new.wanted_revision
- and state in ('pending','queued','evidence_insufficient')
+ and state in ('pending','queued')
  and exists (select 1 from task_operations o where o.id=task_operation_targets.operation_id and o.kind='servers.update');
 end;
 create trigger if not exists configuration_operations_superseded after update of state on configuration_sync_states
@@ -75,7 +75,7 @@ when new.state='synced' and new.sync_strategy='semantic_noop'
 begin
  update task_operation_targets set state='evidence_insufficient',updated_at=new.updated_at
  where target_type='server' and target_id=cast(new.server_id as text) and desired_revision<=new.wanted_revision
- and state in ('pending','queued','failed','evidence_insufficient')
+ and state in ('pending','queued')
  and exists (select 1 from task_operations o where o.id=task_operation_targets.operation_id and o.kind='servers.update');
 end;`)
 	return err
@@ -211,7 +211,7 @@ func bindConfigurationOperations(ctx context.Context, tx *sql.Tx, serverID int64
 		}
 	}
 	hashes := configurationFieldHashes(&v)
-	rows, err := tx.QueryContext(ctx, `select t.operation_id,t.desired_revision,f.field,f.value_hash from task_operation_targets t join configuration_operation_fields f on f.operation_id=t.operation_id where t.target_type='server' and t.target_id=? and t.desired_revision<=? and t.cause_code!='server_deleted' and t.state in ('pending','failed','queued','evidence_insufficient')
+	rows, err := tx.QueryContext(ctx, `select t.operation_id,t.desired_revision,f.field,f.value_hash from task_operation_targets t join configuration_operation_fields f on f.operation_id=t.operation_id where t.target_type='server' and t.target_id=? and t.desired_revision<=? and t.cause_code!='server_deleted' and t.state in ('pending','failed','queued')
  and (? or exists(select 1 from configuration_operation_attempts a join task_operation_links l
  on l.operation_id=a.operation_id and l.target_type=a.target_type and l.target_id=a.target_id and l.attempt=a.attempt
  where a.operation_id=t.operation_id and a.target_type=t.target_type and a.target_id=t.target_id

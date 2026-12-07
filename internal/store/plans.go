@@ -1456,7 +1456,7 @@ func trafficPeriodAliasesTx(ctx context.Context, tx *sql.Tx, userID int64, targe
 		}
 		candidates = append(candidates, source)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
 	aliases := make([]string, 0, len(candidates))
@@ -1987,7 +1987,8 @@ func (s *Store) ListActiveUserPlanBindings(ctx context.Context) ([]model.UserPla
 // contains at (starts_at <= at AND (expires_at IS NULL OR expires_at > at)).
 // This is the binding set the plan authorization snapshot resolves from.
 func (s *Store) ListEffectiveUserPlanBindings(ctx context.Context, at time.Time) ([]model.UserPlanBinding, error) {
-	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and status='active' and (starts_at is null or starts_at <= ?) and (expires_at is null or expires_at > ?) order by user_id`, at.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+	atText := at.UTC().Format(time.RFC3339Nano)
+	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and status='active' and (starts_at is null or starts_at = '' or julianday(starts_at) <= julianday(?)) and (expires_at is null or expires_at = '' or julianday(expires_at) > julianday(?)) order by user_id`, atText, atText)
 	if err != nil {
 		return nil, err
 	}
@@ -2225,15 +2226,18 @@ func (s *Store) SetUserPlanBindingsActiveForUsers(ctx context.Context, userIDs [
 func (s *Store) AccessLifecycleNextDue(ctx context.Context, at time.Time) (*time.Time, error) {
 	nowText := at.UTC().Format(time.RFC3339Nano)
 	var raw sql.NullString
-	err := s.db.QueryRowContext(ctx, `select min(due) from (
-		select min(coalesce(starts_at,?)) as due from user_plan_bindings where enabled=1 and deployed_at is null
+	err := s.db.QueryRowContext(ctx, `select due from (
+		select coalesce(nullif(starts_at,''),?) as due from user_plan_bindings where enabled=1 and deployed_at is null
 		union all
-		select min(expires_at) from user_plan_bindings where enabled=1 and expires_at is not null and expires_at != '' and deployed_at is not null and expiry_synced_at is null
+		select expires_at as due from user_plan_bindings where enabled=1 and expires_at is not null and expires_at != '' and deployed_at is not null and expiry_synced_at is null
 		union all
-		select min(coalesce(starts_at,?)) from user_node_exceptions where status='pending' and change_id is null and (expires_at is null or expires_at = '' or expires_at>?)
+		select coalesce(nullif(starts_at,''),?) as due from user_node_exceptions where status='pending' and change_id is null and (expires_at is null or expires_at = '' or julianday(expires_at)>julianday(?))
 		union all
-		select min(expires_at) from user_node_exceptions where status='active' and expires_at is not null and expires_at != '' and expiry_synced_at is null
-	)`, nowText, nowText, nowText).Scan(&raw)
+		select expires_at as due from user_node_exceptions where status='active' and expires_at is not null and expires_at != '' and expiry_synced_at is null
+	) where due is not null and due != '' order by julianday(due) asc limit 1`, nowText, nowText, nowText).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2289,7 +2293,8 @@ func (s *Store) ListEnabledUserPlanBindings(ctx context.Context, userIDs []int64
 // contains at but whose runtime state was never synced (deployed_at is NULL).
 // The lifecycle worker turns each of them into an access change.
 func (s *Store) ListBindingsDueForDeploy(ctx context.Context, at time.Time) ([]model.UserPlanBinding, error) {
-	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and deployed_at is null and (starts_at is null or starts_at <= ?) and (expires_at is null or expires_at > ?) order by id`, at.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+	atText := at.UTC().Format(time.RFC3339Nano)
+	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and deployed_at is null and (starts_at is null or starts_at = '' or julianday(starts_at) <= julianday(?)) and (expires_at is null or expires_at = '' or julianday(expires_at) > julianday(?)) order by id`, atText, atText)
 	if err != nil {
 		return nil, err
 	}
@@ -2318,7 +2323,7 @@ func (s *Store) ClaimBindingsDeployed(ctx context.Context, ids []int64) error {
 // runtime state was deployed, and whose removal was never finalized. The
 // lifecycle worker creates removal changes for them.
 func (s *Store) ListExpiredBindingsNeedingSync(ctx context.Context, at time.Time) ([]model.UserPlanBinding, error) {
-	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and expires_at is not null and expires_at <= ? and deployed_at is not null and expiry_synced_at is null order by id`, at.UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.QueryContext(ctx, userPlanBindingSelect+` where enabled=1 and expires_at is not null and expires_at != '' and julianday(expires_at) <= julianday(?) and deployed_at is not null and expiry_synced_at is null order by id`, at.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -2476,7 +2481,7 @@ func (s *Store) ListUserNodeExceptionsForNode(ctx context.Context, nodeType stri
 // Permanent rows with NULL or empty expires_at are never deleted. It returns the number
 // of removed rows.
 func (s *Store) DeleteExpiredUserNodeExceptions(ctx context.Context, at time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `delete from user_node_exceptions where expires_at is not null and expires_at != '' and expires_at <= ?`, at.UTC().Format(time.RFC3339Nano))
+	res, err := s.db.ExecContext(ctx, `delete from user_node_exceptions where expires_at is not null and expires_at != '' and julianday(expires_at) <= julianday(?)`, at.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, err
 	}
@@ -2521,7 +2526,7 @@ func (s *Store) ListUserNodeExceptionsByStatus(ctx context.Context, at time.Time
 		args = append(args, string(status))
 	}
 	args = append(args, at.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
-	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status in (`+strings.Join(placeholders, ",")+`) and (starts_at is null or starts_at <= ?) and (expires_at is null or expires_at = '' or expires_at > ?) order by id`, args...) // #nosec G202 -- placeholders contains only generated question marks.
+	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status in (`+strings.Join(placeholders, ",")+`) and (starts_at is null or starts_at = '' or julianday(starts_at) <= julianday(?)) and (expires_at is null or expires_at = '' or julianday(expires_at) > julianday(?)) order by id`, args...) // #nosec G202 -- placeholders contains only generated question marks.
 	if err != nil {
 		return nil, err
 	}
@@ -2533,7 +2538,7 @@ func (s *Store) ListUserNodeExceptionsByStatus(ctx context.Context, at time.Time
 // and that still need a removal change (expiry_synced_at is NULL). Permanent
 // rows with NULL or empty expires_at are never considered expired.
 func (s *Store) ListActiveExceptionsExpired(ctx context.Context, at time.Time) ([]model.UserNodeException, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status='active' and expires_at is not null and expires_at != '' and expires_at <= ? and expiry_synced_at is null order by id`, at.UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status='active' and expires_at is not null and expires_at != '' and julianday(expires_at) <= julianday(?) and expiry_synced_at is null order by id`, at.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -2569,7 +2574,8 @@ func (s *Store) SetUserNodeExceptionChange(ctx context.Context, id, changeID int
 // window is open and that no access change owns yet (crash recovery fallback).
 // Nil or empty ExpiresAt means permanent and passes the expiry check.
 func (s *Store) ListPendingExceptionsWithoutChange(ctx context.Context, at time.Time) ([]model.UserNodeException, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status='pending' and change_id is null and (starts_at is null or starts_at <= ?) and (expires_at is null or expires_at = '' or expires_at > ?) order by id`, at.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+	atText := at.UTC().Format(time.RFC3339Nano)
+	rows, err := s.db.QueryContext(ctx, `select id,user_id,node_type,node_id,effect,reason,status,starts_at,expires_at,created_by,created_at from user_node_exceptions where status='pending' and change_id is null and (starts_at is null or starts_at = '' or julianday(starts_at) <= julianday(?)) and (expires_at is null or expires_at = '' or julianday(expires_at) > julianday(?)) order by id`, atText, atText)
 	if err != nil {
 		return nil, err
 	}
@@ -2632,7 +2638,7 @@ func (s *Store) migratePlanRevisions(ctx context.Context) error {
 		}
 		pending = append(pending, v)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	if len(pending) == 0 {

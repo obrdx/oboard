@@ -20,15 +20,29 @@ function Invoke-OBoardAgentInstaller {
     $BaseUrl = if ($env:OBOARD_CONTROLLER_URL) { $env:OBOARD_CONTROLLER_URL.Trim() } else { $DefaultBaseUrl }
     $BaseUrl = $BaseUrl.TrimEnd('/')
     $EnrollToken = $env:OBOARD_ENROLL_TOKEN
-    # The command runs in the operator's own session; clear what it set so a
-    # later command in the same window does not inherit a stale action or
-    # token.
-    Remove-Item Env:\OBOARD_ENROLL_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:\OBOARD_ACTION -ErrorAction SilentlyContinue
     $Purge = $env:OBOARD_PURGE -ne '0'
     $AllowPanelUpdate = $env:OBOARD_ALLOW_PANEL_UPDATE
     $UpdateSource = $env:OBOARD_UPDATE_SOURCE
     $UpdateRepo = if ($env:OBOARD_UPDATE_REPO) { $env:OBOARD_UPDATE_REPO } else { 'obrdx/oboard-agent' }
+    $InstallStealth = $env:OBOARD_INSTALL_STEALTH
+    $InstallBBR = $env:OBOARD_INSTALL_BBR
+    $InstallTCPTuning = $env:OBOARD_INSTALL_TCP_TUNING
+    $AllowUnsignedDevUpdate = $env:OBOARD_ALLOW_UNSIGNED_DEV_UPDATE
+    # The command runs in the operator's own session; clear what it set so a
+    # later command in the same window does not inherit a stale action, flag,
+    # or token.
+    Remove-Item Env:\OBOARD_ENROLL_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_ACTION -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_PURGE -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_INSTALL_STEALTH -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_INSTALL_BBR -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_INSTALL_BBR_CAKE_BANDWIDTH -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_INSTALL_TCP_TUNING -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_ALLOW_PANEL_UPDATE -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_UPDATE_SOURCE -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_UPDATE_REPO -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_CONTROLLER_URL -ErrorAction SilentlyContinue
+    Remove-Item Env:\OBOARD_ALLOW_UNSIGNED_DEV_UPDATE -ErrorAction SilentlyContinue
 
     if ($Action -notin @('install', 'update', 'uninstall')) {
         throw "不支持的操作：$Action（可用：install、update、uninstall）"
@@ -38,7 +52,7 @@ function Invoke-OBoardAgentInstaller {
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw '请在“以管理员身份运行”的 PowerShell 中执行此命令。'
     }
-    if ($env:OBOARD_INSTALL_STEALTH -eq '1') {
+    if ($InstallStealth -eq '1') {
         throw 'Windows Agent 暂不支持安全进程布局，请在面板关闭该服务器的安全进程后重新复制安装命令。'
     }
     if ($UpdateRepo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
@@ -86,6 +100,7 @@ function Invoke-OBoardAgentInstaller {
     $CoreService = 'oboard-sb'
     $script:InstallLog = Join-Path $LogDir 'install.log'
     $script:LockStream = $null
+    $script:ReplacedBinaries = New-Object System.Collections.ArrayList
 
     function Write-Step([string]$Message) { Write-Host $Message }
 
@@ -169,19 +184,26 @@ function Invoke-OBoardAgentInstaller {
         }
     }
 
-    function Invoke-Download([string]$Label, [string]$Url, [string]$Destination) {
+    function Invoke-Download([string]$Label, [string]$Url, [string]$Destination, [int]$TimeoutSec = 300) {
         Write-Step "  $Label"
-        foreach ($candidate in @($Url, "$Url" + '?source=controller')) {
+        $fallbackUrl = if ($Url -match '\?') { "$Url&source=controller" } else { "$Url?source=controller" }
+        $candidates = @($Url, $fallbackUrl)
+        for ($index = 0; $index -lt $candidates.Count; $index++) {
+            $candidate = $candidates[$index]
             for ($attempt = 1; $attempt -le 3; $attempt++) {
                 try {
-                    Invoke-WebRequest -UseBasicParsing -Uri $candidate -OutFile $Destination -TimeoutSec 300
+                    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                    Invoke-WebRequest -UseBasicParsing -Uri $candidate -OutFile $Destination -TimeoutSec $TimeoutSec
                     return
                 } catch {
+                    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
                     Write-InstallLog "download $candidate attempt $attempt failed: $($_.Exception.Message)"
                     Start-Sleep -Seconds $attempt
                 }
             }
-            Write-Host '  下载未完成，尝试直接从主控下载...'
+            if ($index -eq 0) {
+                Write-Host '  下载未完成，尝试直接从主控下载...'
+            }
         }
         throw "下载失败：$Label"
     }
@@ -309,10 +331,10 @@ namespace OBoard {
         $manifestPath = Join-Path $Directory 'release-manifest.json'
         $signaturePath = Join-Path $Directory 'release-manifest.json.sig'
         $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
-        $signatureText = [IO.File]::ReadAllText($signaturePath).Trim()
+        $signatureText = if (Test-Path -LiteralPath $signaturePath) { [IO.File]::ReadAllText($signaturePath).Trim() } else { '' }
         if (-not $ReleasePublicKey -or -not $signatureText) {
             $targetDev = $script:TargetVersion -and $script:TargetVersion.dev
-            if (-not ($targetDev -and $env:OBOARD_ALLOW_UNSIGNED_DEV_UPDATE -eq '1')) {
+            if (-not ($targetDev -and $AllowUnsignedDevUpdate -eq '1')) {
                 throw '缺少 release 公钥或签名，拒绝安装未验证的 Agent。'
             }
             Write-Host '开发模式：跳过 unsigned manifest 校验。'
@@ -368,7 +390,10 @@ namespace OBoard {
     function Stop-ManagedService([string]$Name) {
         if (-not (Get-ServiceState $Name)) { return }
         Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
-        (Get-Service -Name $Name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if ($service) {
+            $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        }
     }
 
     function Stop-ManagedRealm {
@@ -412,8 +437,8 @@ namespace OBoard {
             Invoke-Download 'Agent' "$BaseUrl/downloads/$agentName" (Join-Path $tmp $agentName)
             Invoke-Download '优化内核' "$BaseUrl/downloads/$coreName" (Join-Path $tmp $coreName)
             Invoke-Download '端口转发组件' "$BaseUrl/downloads/$realmName" (Join-Path $tmp $realmName)
-            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/downloads/release-manifest.json" -OutFile (Join-Path $tmp 'release-manifest.json') -TimeoutSec 60
-            Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/downloads/release-manifest.json.sig" -OutFile (Join-Path $tmp 'release-manifest.json.sig') -TimeoutSec 60
+            Invoke-Download '发布清单' "$BaseUrl/downloads/release-manifest.json" (Join-Path $tmp 'release-manifest.json') 60
+            Invoke-Download '清单签名' "$BaseUrl/downloads/release-manifest.json.sig" (Join-Path $tmp 'release-manifest.json.sig') 60
             Write-Step '[3/4] 校验并安装组件'
             [void](Test-DownloadedRelease $tmp @($agentName, $coreName, $realmName))
             $stagedAgent = Join-Path $tmp 'oboard-agent.exe'
@@ -432,26 +457,79 @@ namespace OBoard {
                 }
             }
             # A running image can be renamed but not overwritten. Move each
-            # live binary aside, then move the verified one into place; the
-            # old copy is removed once nothing runs it any more.
-            foreach ($pair in @(@($stagedAgent, $AgentExe), @($stagedCore, $CoreExe), @($stagedRealm, $RealmExe))) {
-                $target = $pair[1]
-                $backup = "$target.old"
-                Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-                if (Test-Path -LiteralPath $target) {
-                    Move-Item -LiteralPath $target -Destination $backup -Force
+            # live binary aside, then move the verified one into place; roll
+            # back all swapped binaries if any step fails so versions never
+            # end up mixed or missing.
+            $script:ReplacedBinaries = New-Object System.Collections.ArrayList
+            try {
+                foreach ($pair in @(@($stagedAgent, $AgentExe), @($stagedCore, $CoreExe), @($stagedRealm, $RealmExe))) {
+                    $staged = $pair[0]
+                    $target = $pair[1]
+                    $backup = "$target.old"
+                    $hadOriginal = Test-Path -LiteralPath $target
+                    if (Test-Path -LiteralPath $backup) {
+                        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+                        if (Test-Path -LiteralPath $backup) {
+                            $backup = "$target.old." + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+                        }
+                    }
+                    if ($hadOriginal) {
+                        Move-Item -LiteralPath $target -Destination $backup -Force
+                    }
+                    [void]$script:ReplacedBinaries.Add([PSCustomObject]@{
+                        Target      = $target
+                        Backup      = $backup
+                        HadOriginal = $hadOriginal
+                    })
+                    Move-Item -LiteralPath $staged -Destination $target -Force
                 }
-                Move-Item -LiteralPath $pair[0] -Destination $target -Force
+            } catch {
+                $swapError = $_
+                Restore-ReplacedBinaries
+                throw $swapError
             }
         } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
+    function Restore-ReplacedBinaries {
+        if (-not $script:ReplacedBinaries -or $script:ReplacedBinaries.Count -eq 0) { return }
+        for ($i = $script:ReplacedBinaries.Count - 1; $i -ge 0; $i--) {
+            $entry = $script:ReplacedBinaries[$i]
+            $target = $entry.Target
+            $backup = $entry.Backup
+            $hadOriginal = $entry.HadOriginal
+            try {
+                if (Test-Path -LiteralPath $target) {
+                    try {
+                        Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+                    } catch {
+                        $failedPath = "$target.failed." + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+                        Move-Item -LiteralPath $target -Destination $failedPath -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if ($hadOriginal -and (Test-Path -LiteralPath $backup)) {
+                    Move-Item -LiteralPath $backup -Destination $target -Force
+                }
+            } catch {
+                Write-InstallLog "rollback failed for ${target}: $($_.Exception.Message)"
+            }
+        }
+        $script:ReplacedBinaries = New-Object System.Collections.ArrayList
+    }
+
     function Remove-ReplacedBinaries {
         foreach ($target in @($AgentExe, $CoreExe, $RealmExe)) {
-            Remove-Item -LiteralPath "$target.old" -Force -ErrorAction SilentlyContinue
+            $dir = Split-Path -Parent $target
+            $leaf = Split-Path -Leaf $target
+            if ($dir -and (Test-Path -LiteralPath $dir)) {
+                Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like "$leaf.old*" -or $_.Name -like "$leaf.failed.*" } |
+                    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+            }
         }
+        $script:ReplacedBinaries = New-Object System.Collections.ArrayList
     }
 
     function Test-InstalledVersions($Target) {
@@ -493,23 +571,66 @@ namespace OBoard {
         return @{ Allow = $allowBool; Source = $source }
     }
 
+    function Remove-PathWithRetry([string]$Path, [int]$Attempts = 3) {
+        if (-not (Test-Path -LiteralPath $Path)) { return $true }
+        for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $Path)) { return $true }
+            Start-Sleep -Seconds 1
+        }
+        return (-not (Test-Path -LiteralPath $Path))
+    }
+
     function Uninstall-Agent {
         Write-Step '停止并删除 OBoard 服务'
         $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
-        foreach ($name in @($AgentService, $CoreService)) {
-            if (Get-ServiceState $name) {
-                Stop-ManagedService $name
-                [void](Invoke-Native $sc @('delete', $name))
+        $stopWarnings = New-Object System.Collections.ArrayList
+        $locked = $false
+        if (Test-Path -LiteralPath $StateDir) {
+            Enter-CoreLifecycleLock
+            $locked = $true
+        }
+        try {
+            foreach ($name in @($AgentService, $CoreService)) {
+                if (Get-ServiceState $name) {
+                    try {
+                        Stop-ManagedService $name
+                    } catch {
+                        [void]$stopWarnings.Add("停止服务 $name 超时或失败：$($_.Exception.Message)")
+                        Write-InstallLog "failed stopping service ${name}: $($_.Exception.Message)"
+                    }
+                    [void](Invoke-Native $sc @('delete', $name))
+                }
+            }
+            Stop-ManagedRealm
+            Start-Sleep -Seconds 2
+        } finally {
+            if ($locked) {
+                Exit-CoreLifecycleLock
             }
         }
-        Stop-ManagedRealm
-        Start-Sleep -Seconds 2
+        $remaining = New-Object System.Collections.ArrayList
         if ($Purge) {
-            Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Remove-PathWithRetry $Root 3)) {
+                [void]$remaining.Add($Root)
+            }
+        } else {
+            foreach ($dir in @($BinDir, $RunDir)) {
+                if (-not (Remove-PathWithRetry $dir 3)) {
+                    [void]$remaining.Add($dir)
+                }
+            }
+        }
+        foreach ($warning in $stopWarnings) {
+            Write-Host "警告：$warning" -ForegroundColor Yellow
+        }
+        if ($remaining.Count -gt 0) {
+            $joined = ($remaining.ToArray()) -join '、'
+            throw "部分文件仍被占用，未能完全删除：$joined。请确认相关进程已退出后重试卸载。"
+        }
+        if ($Purge) {
             Write-Host 'OBoard Agent、oboard-sb 和本机配置已卸载。'
         } else {
-            Remove-Item -LiteralPath $BinDir -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $RunDir -Recurse -Force -ErrorAction SilentlyContinue
             Write-Host "OBoard Agent 与 oboard-sb 已卸载，配置与状态保留在 $Root。"
         }
     }
@@ -527,7 +648,7 @@ namespace OBoard {
     Write-Step '[1/4] 检查运行环境'
     Protect-Root
     Write-InstallLog "==== $(Get-Date -Format o) $Action windows/$ArchValue ===="
-    if (($env:OBOARD_INSTALL_BBR -and $env:OBOARD_INSTALL_BBR -ne 'off') -or $env:OBOARD_INSTALL_TCP_TUNING -eq '1') {
+    if (($InstallBBR -and $InstallBBR -ne 'off') -or $InstallTCPTuning -eq '1') {
         Write-Host 'BBR 与 TCP 调优仅适用于 Linux 服务器，Windows 安装已跳过。'
     }
     $target = Get-TargetVersion
@@ -578,26 +699,56 @@ namespace OBoard {
     Enter-CoreLifecycleLock
     try {
         Install-Components
-        Register-ManagedServices
-        Write-Step '[4/4] 刷新 Agent 服务'
-        Stop-ManagedRealm
-        if ((Test-Path -LiteralPath (Join-Path $StateDir 'sing-box.json'))) {
-            Stop-ManagedService $CoreService
-            Start-Service -Name $CoreService
-            if (-not (Wait-ServiceStable $CoreService 15)) {
-                throw "内核 oboard-sb 重启后未能保持运行，更新未完成。详细信息见 $(Join-Path $LogDir 'oboard-sb.log')。"
+        try {
+            Register-ManagedServices
+            Write-Step '[4/4] 刷新 Agent 服务'
+            Stop-ManagedRealm
+            if ((Test-Path -LiteralPath (Join-Path $StateDir 'sing-box.json'))) {
+                Stop-ManagedService $CoreService
+                Start-Service -Name $CoreService
+                if (-not (Wait-ServiceStable $CoreService 15)) {
+                    throw "内核 oboard-sb 重启后未能保持运行，更新未完成。详细信息见 $(Join-Path $LogDir 'oboard-sb.log')。"
+                }
+                Test-CoreRuntime
             }
-            Test-CoreRuntime
+        } catch {
+            $updateError = $_
+            try { Stop-ManagedService $CoreService } catch { }
+            Restore-ReplacedBinaries
+            if ((Test-Path -LiteralPath (Join-Path $StateDir 'sing-box.json')) -and (Get-ServiceState $CoreService)) {
+                try { Start-Service -Name $CoreService -ErrorAction SilentlyContinue } catch { }
+            }
+            throw $updateError
         }
     } finally {
         # The Agent restarts after the lock is released so its first task on
         # reconnect does not collide with this installer still holding it.
         Exit-CoreLifecycleLock
     }
-    Stop-ManagedService $AgentService
-    Start-Service -Name $AgentService
-    if (-not (Wait-ServiceStable $AgentService 15)) {
-        throw "Agent 重启后未能保持运行，更新未完成。详细信息见 $(Join-Path $LogDir 'oboard-agent.log')。"
+    try {
+        Stop-ManagedService $AgentService
+        Start-Service -Name $AgentService
+        if (-not (Wait-ServiceStable $AgentService 15)) {
+            throw "Agent 重启后未能保持运行，更新未完成。详细信息见 $(Join-Path $LogDir 'oboard-agent.log')。"
+        }
+    } catch {
+        $agentError = $_
+        Enter-CoreLifecycleLock
+        try {
+            try { Stop-ManagedService $AgentService } catch { }
+            try { Stop-ManagedService $CoreService } catch { }
+            Stop-ManagedRealm
+            Restore-ReplacedBinaries
+            if ((Test-Path -LiteralPath (Join-Path $StateDir 'sing-box.json')) -and (Get-ServiceState $CoreService)) {
+                try { Start-Service -Name $CoreService -ErrorAction SilentlyContinue } catch { }
+            }
+        } finally {
+            Exit-CoreLifecycleLock
+        }
+        if (Get-ServiceState $AgentService) {
+            try { Start-Service -Name $AgentService -ErrorAction SilentlyContinue } catch { }
+        }
+        throw $agentError
     }
     Remove-ReplacedBinaries
     Test-InstalledVersions $target
@@ -611,7 +762,9 @@ try {
     Write-Host ''
     Write-Host ('操作未完成：' + $_.Exception.Message) -ForegroundColor Red
     if ($script:LockStream) {
+        try { $script:LockStream.Unlock(0, 1) } catch { }
         try { $script:LockStream.Dispose() } catch { }
+        $script:LockStream = $null
     }
     $global:LASTEXITCODE = 1
 }

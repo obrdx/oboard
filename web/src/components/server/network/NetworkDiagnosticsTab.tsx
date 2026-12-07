@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { Server } from '../../proxy-path/types'
 import { summarizeNetworkDiagnostics, type DiagnosticState } from './networkDiagnosticsSummary'
 
@@ -7,18 +7,33 @@ export function NetworkDiagnosticsTab({ server, client, notify, disabled, disabl
   const [task, setTask]=useState<any>(null)
   const [result, setResult]=useState<any>(null)
   const [error, setError]=useState('')
+  const pollGenRef = useRef(0)
+
+  useEffect(() => {
+    pollGenRef.current += 1
+    setRunning(false)
+    setTask(null)
+    setResult(null)
+    setError('')
+    return () => { pollGenRef.current += 1 }
+  }, [server.id])
 
   const start=async()=>{
     if(running|| disabled) return
+    const gen = ++pollGenRef.current
+    const targetServerID = server.id
     setRunning(true); setTask(null); setResult(null); setError('')
     try{
-      const created = await client.request(`/servers/${server.id}/diagnose`, { method:'POST', body:'{}' })
+      const created = await client.request(`/servers/${targetServerID}/diagnose`, { method:'POST', body:'{}' })
+      if(gen !== pollGenRef.current) return
       const taskID = created.task?.id
       setTask(created.task)
       if(!taskID){ setRunning(false); return }
       for(let i=0;i<60;i++){
         await new Promise(r=> setTimeout(r,1000))
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
+        const res = await client.request(`/servers/${targetServerID}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
         const next = (res.tasks||[]).find((x:any)=> Number(x.id)===Number(taskID))
         if(next){
           setTask(next)
@@ -36,9 +51,13 @@ export function NetworkDiagnosticsTab({ server, client, notify, disabled, disabl
         }
       }
     } catch(e:any){
-      setError(e?.message||String(e))
-      notify?.(e?.message||String(e),'error')
-    } finally{ setRunning(false) }
+      if(gen === pollGenRef.current) {
+        setError(e?.message||String(e))
+        notify?.(e?.message||String(e),'error')
+      }
+    } finally{
+      if(gen === pollGenRef.current) setRunning(false)
+    }
   }
 
   const checks = summarizeNetworkDiagnostics(result)

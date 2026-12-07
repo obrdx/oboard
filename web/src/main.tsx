@@ -42,6 +42,7 @@ import {
   readStoredValue,
   readTabViewNumber,
   readTabViewOption,
+  removeSessionValue,
   SETTINGS_LOCATION_KEY,
   writeSessionValue,
   writeStoredValue,
@@ -1060,7 +1061,7 @@ function sessionInitials(username?: string) {
 
 function storedSessionUser(): SessionUser | null {
   try {
-    const value = JSON.parse(sessionStorage.getItem('oboard.user') || 'null')
+    const value = JSON.parse(readSessionValue('oboard.user') || 'null')
     return value && value.username && value.role ? value as SessionUser : null
   } catch {
     return null
@@ -1613,7 +1614,7 @@ function sleep(ms: number) {
 const api = createAPIClientFactory(appPath, apiRequestError)
 
 export function App() {
-  const [token, setToken] = useState(sessionStorage.getItem('oboard.token') || '')
+  const [token, setToken] = useState(() => readSessionValue('oboard.token') || '')
   const { advance: advanceSessionBoundary, isCurrentSession } = useSessionBoundary()
   const activeTokenRef = useRef(token)
   activeTokenRef.current = token
@@ -1624,15 +1625,15 @@ export function App() {
   const [theme, setTheme] = useState<ThemePreference>(getThemePreference)
   const [toast, setToast] = useState<ToastState>(null)
   const notifyToast = useMemo(() => (message: unknown, kind?: ToastKind) => showToast(setToast, message, kind), [])
-  const [controllerUpdateInProgress, setControllerUpdateInProgress] = useState(() => sessionStorage.getItem(CONTROLLER_UPDATE_IN_PROGRESS_KEY) === '1')
+  const [controllerUpdateInProgress, setControllerUpdateInProgress] = useState(() => readSessionValue(CONTROLLER_UPDATE_IN_PROGRESS_KEY) === '1')
   const controllerUpdateInProgressRef = useRef(controllerUpdateInProgress)
   controllerUpdateInProgressRef.current = controllerUpdateInProgress
   const controllerUpdateRestartPhaseRef = useRef<string | undefined>(undefined)
   const handleControllerUpdateInProgressChange = (value: boolean, phase?: string) => {
     setControllerUpdateInProgress(value)
     controllerUpdateRestartPhaseRef.current = value ? phase : undefined
-    if (value) sessionStorage.setItem(CONTROLLER_UPDATE_IN_PROGRESS_KEY, '1')
-    else sessionStorage.removeItem(CONTROLLER_UPDATE_IN_PROGRESS_KEY)
+    if (value) writeSessionValue(CONTROLLER_UPDATE_IN_PROGRESS_KEY, '1')
+    else removeSessionValue(CONTROLLER_UPDATE_IN_PROGRESS_KEY)
   }
   const [loading, setLoading] = useState(false)
   const [pageRefreshing, setPageRefreshing] = useState(false)
@@ -1641,8 +1642,9 @@ export function App() {
   const [data, setData] = useState<any>({})
   const activeSubscriptionRelay = (data.subscription_relays || []).find((relay: any) => relay.active)
   subscriptionPublicBaseURL = subscriptionBaseURL(String(data.subscription_public_base_url || data.settings?.subscription_relay_url || activeSubscriptionRelay?.public_url || ''), appControllerURL())
-  const [restoringSession, setRestoringSession] = useState(() => !sessionStorage.getItem('oboard.token'))
+  const [restoringSession, setRestoringSession] = useState(() => !readSessionValue('oboard.token'))
   const [restoreError, setRestoreError] = useState('')
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const loadSeq = useRef(0)
   const pageRequestsRef = useRef(new PageDataRequestCoordinator<any>())
   // Per-tab page-data cache so tab switches can crossfade into last-known content
@@ -1677,29 +1679,34 @@ export function App() {
     mutationActivityRef.current = new MutationActivityTracker()
     setMutationSaving(false)
   }, [advanceSessionBoundary])
+  const clearLocalSession = React.useCallback((toastMessage?: string) => {
+    document.body.style.overflow = ''
+    clearLatencyWindowCache()
+    advanceSession()
+    activeTokenRef.current = ''
+    loadSeq.current++
+    removeSessionValue('oboard.token')
+    removeSessionValue('oboard.user')
+    removeSessionValue('oboard.csrf')
+    clearTabViewState()
+    setToken('')
+    setSessionUser(null)
+    setData({})
+    pageCacheRef.current = {}
+    latestTelemetryRef.current = []
+    pageRequestsRef.current.reset()
+    dirtyPagesRef.current.clear()
+    prefetchSchedulerRef.current?.clear()
+    setIsSidebarOpen(false)
+    if (toastMessage) showToast(setToast, toastMessage)
+  }, [advanceSession])
   const client = useMemo(() => {
     return api(token, failedToken => {
       if (failedToken !== activeTokenRef.current) return false
-      clearLatencyWindowCache()
-      advanceSession()
-      activeTokenRef.current = ''
-      loadSeq.current++
-      sessionStorage.removeItem('oboard.token')
-      sessionStorage.removeItem('oboard.user')
-      sessionStorage.removeItem('oboard.csrf')
-      clearTabViewState()
-      setToken('')
-      setSessionUser(null)
-      setData({})
-      pageCacheRef.current = {}
-      latestTelemetryRef.current = []
-      pageRequestsRef.current.reset()
-      dirtyPagesRef.current.clear()
-      prefetchSchedulerRef.current?.clear()
-      showToast(setToast, '登录已过期，请重新登录')
+      clearLocalSession('登录已过期，请重新登录')
       return true
     }, mergeMutationResponse, isCurrentSession)
-  }, [token, mergeMutationResponse, advanceSession, isCurrentSession])
+  }, [token, mergeMutationResponse, clearLocalSession, isCurrentSession])
 
   useEffect(() => {
     if (!token) return
@@ -1708,7 +1715,7 @@ export function App() {
       const now = Date.now()
       if (now - lastSentAt < 30_000) return
       lastSentAt = now
-      void client.request('/controller-update/activity', { method: 'POST', body: '{}' }).catch(() => undefined)
+      void client.request('/controller-update/activity', { method: 'POST', body: '{}', readOnly: true }).catch(() => undefined)
     }
     const initialTimer = window.setTimeout(reportActivity, 2000)
     document.addEventListener('pointerdown', reportActivity, true)
@@ -1733,18 +1740,18 @@ export function App() {
         const result = await response.json().catch(() => ({})) as { csrf_token?: string; user?: SessionUser; error?: string }
         if (cancelled) return
         if (response.status === 401) {
-          sessionStorage.removeItem('oboard.token')
-          sessionStorage.removeItem('oboard.user')
-          sessionStorage.removeItem('oboard.csrf')
+          removeSessionValue('oboard.token')
+          removeSessionValue('oboard.user')
+          removeSessionValue('oboard.csrf')
           return
         }
         if (!response.ok) throw new Error(localizeErrorMessage(result.error || response.statusText))
         if (!result.user || !result.csrf_token) throw new Error('登录恢复响应无效')
         advanceSession()
         activeTokenRef.current = 'cookie'
-        sessionStorage.setItem('oboard.token', 'cookie')
-        sessionStorage.setItem('oboard.user', JSON.stringify(result.user))
-        sessionStorage.setItem('oboard.csrf', result.csrf_token)
+        writeSessionValue('oboard.token', 'cookie')
+        writeSessionValue('oboard.user', JSON.stringify(result.user))
+        writeSessionValue('oboard.csrf', result.csrf_token)
         const oauthReturn = pendingOAuthReturn()
         if (oauthReturn) {
           window.location.replace(oauthReturn)
@@ -1763,7 +1770,6 @@ export function App() {
     return () => { cancelled = true }
   }, [])
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => readStoredValue('oboard.sidebar.collapsed') === 'true')
   const [isMobile, setIsMobile] = useState(false)
   const [proxyPathTopbarTarget, setProxyPathTopbarTarget] = useState<HTMLDivElement | null>(null)
@@ -1869,7 +1875,7 @@ export function App() {
       if (requestToken !== activeTokenRef.current) return
       if (next.current_user && seq === loadSeq.current) {
         setSessionUser(next.current_user)
-        sessionStorage.setItem('oboard.user', JSON.stringify(next.current_user))
+        writeSessionValue('oboard.user', JSON.stringify(next.current_user))
       }
       const merged = mergeServerTelemetryData({ ...next, load_errors: [] as string[] }, latestTelemetryRef.current)
       // Always warm the per-tab cache, even if the user has already navigated away.
@@ -2220,24 +2226,7 @@ export function App() {
       } catch (e: any) {
         showToast(setToast, `未能撤销服务端会话：${localizeErrorMessage(e?.message || e)}`, 'warning')
       }
-      document.body.style.overflow = ""
-      clearLatencyWindowCache()
-      advanceSession()
-      activeTokenRef.current = ''
-      loadSeq.current++
-      sessionStorage.removeItem('oboard.token')
-      sessionStorage.removeItem('oboard.user')
-      sessionStorage.removeItem('oboard.csrf')
-      clearTabViewState()
-      setToken('')
-      setSessionUser(null)
-      setData({})
-      pageCacheRef.current = {}
-      latestTelemetryRef.current = []
-      pageRequestsRef.current.reset()
-      dirtyPagesRef.current.clear()
-      prefetchSchedulerRef.current?.clear()
-      setIsSidebarOpen(false)
+      clearLocalSession()
     }
   }
 
@@ -2253,9 +2242,9 @@ export function App() {
     advanceSession()
     activeTokenRef.current = v
     loadSeq.current++
-    sessionStorage.setItem('oboard.token', v)
-    sessionStorage.setItem('oboard.user', JSON.stringify(user))
-    sessionStorage.setItem('oboard.csrf', csrfToken)
+    writeSessionValue('oboard.token', v)
+    writeSessionValue('oboard.user', JSON.stringify(user))
+    writeSessionValue('oboard.csrf', csrfToken)
     setSessionUser(user)
     setData({})
     pageCacheRef.current = {}
@@ -2460,7 +2449,7 @@ export function App() {
             <div className="page-stage">
               <AnimatePresence initial={false} mode="popLayout">
                 <MotionPage key={chromeTab}>
-                  {renderTab(tab, data, client, load, loading, notifyToast, sessionUser, proxyPathTopbarTarget, realtimeStatus, serverTelemetryStatus, realtimeRevision, realtimeResources, handleControllerUpdateInProgressChange, patchPageData, proxyInboundFocus, theme, changeTheme)}
+                  {renderTab(tab, data, client, load, loading, notifyToast, sessionUser, proxyPathTopbarTarget, realtimeStatus, serverTelemetryStatus, realtimeRevision, realtimeResources, handleControllerUpdateInProgressChange, patchPageData, proxyInboundFocus, theme, changeTheme, () => clearLocalSession())}
                 </MotionPage>
               </AnimatePresence>
             </div>
@@ -2780,13 +2769,14 @@ $ _`}</pre>
   )
 }
 
-function renderTab(tab: string, data: any, client: ReturnType<typeof api>, load: PageLoad, loading?: boolean, notify: (message: string, tone?: ToastKind) => void = () => {}, sessionUser?: SessionUser | null, proxyPathTopbarTarget?: HTMLDivElement | null, realtimeStatus: RealtimeStatus = 'fallback', serverTelemetryStatus: RealtimeStatus = 'fallback', realtimeRevision = 0, realtimeResources: string[] = [], onControllerUpdateInProgressChange?: ControllerUpdateInProgressChange, patchPageData?: PageDataPatch, proxyInboundFocus?: ProxyInboundFocusRequest | null, theme?: ThemePreference, onThemeChange?: (theme: ThemePreference) => void) {
+function renderTab(tab: string, data: any, client: ReturnType<typeof api>, load: PageLoad, loading?: boolean, notify: (message: string, tone?: ToastKind) => void = () => {}, sessionUser?: SessionUser | null, proxyPathTopbarTarget?: HTMLDivElement | null, realtimeStatus: RealtimeStatus = 'fallback', serverTelemetryStatus: RealtimeStatus = 'fallback', realtimeRevision = 0, realtimeResources: string[] = [], onControllerUpdateInProgressChange?: ControllerUpdateInProgressChange, patchPageData?: PageDataPatch, proxyInboundFocus?: ProxyInboundFocusRequest | null, theme?: ThemePreference, onThemeChange?: (theme: ThemePreference) => void, onSessionRevoked?: () => void) {
   if (tab === 'account') return (
     <AccountPage
       data={data}
       client={client}
       load={load}
       notify={notify}
+      onSessionRevoked={onSessionRevoked}
       useDialogs={useDialogs}
       passkeyAvailable={passkeyAvailable}
       createPasskeyCredential={createPasskeyCredential}
@@ -2900,17 +2890,23 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
   const [connectDialogOpen, setConnectDialogOpen] = useState(false)
   const [controllerURL, setControllerURL] = useState(() => data?.settings?.controller_url || '')
   const [aiRawLogOpen, setAiRawLogOpen] = useState(false)
+  const refreshSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const refresh = async () => {
+    const seq = ++refreshSeqRef.current
     try {
       const knownURL = String(data?.settings?.controller_url || controllerURL || '')
       const [changesets, providers, audits, settings] = await Promise.all([
         client.requestV2('/changesets'), client.requestV2('/ai/providers'), client.requestV2('/tool-audits'),
         knownURL ? Promise.resolve(null) : client.request('/settings'),
       ])
+      if (seq !== refreshSeqRef.current || !mountedRef.current) return
       setSnapshot({ changesets, providers, audits })
       if (settings?.settings?.controller_url) setControllerURL(settings.settings.controller_url)
       else if (data?.settings?.controller_url) setControllerURL(data.settings.controller_url)
     } catch (error: any) {
+      if (seq !== refreshSeqRef.current || !mountedRef.current) return
       notify?.(localizeErrorMessage(error?.message || error), 'error')
     }
   }
@@ -2933,6 +2929,7 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
     setConnectDialogOpen(true)
   }
   const changesetAction = async (item: any, action: 'approve' | 'apply' | 'validate') => {
+    if (working) return
     setWorking(`${action}-${item.id}`)
     try {
       await client.requestV2(`/changesets/${item.id}/${action}`, { method: 'POST', body: JSON.stringify(action === 'approve' ? { comment: '由 OBoard 管理员审批' } : {}) })
@@ -2972,7 +2969,7 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
     {!isPluginsView && view === 'changes' && <div className="automation-grid automation-changes-grid">
       <section className="settings-card automation-changesets">
         <div className="settings-card-head"><div><h3>Changeset</h3><p className="muted">校验计划哈希、影响范围并执行已批准变更。</p></div></div>
-        <div className="automation-list">{snapshot.changesets.length ? snapshot.changesets.map((item: any) => <div className="automation-row" key={item.id}><div><strong>{item.reason || item.id}</strong><span>{item.operations.map((operation: any) => operation.capability).join(' · ')}</span><small>{item.status} · 风险 {item.risk_class} · {formatTableTime(item.created_at)}</small></div><div>{item.status === 'draft' && <button className="ghost icon-button" onClick={() => void changesetAction(item, 'validate')} title="校验" aria-label="校验"><ShieldCheck size={15} /></button>}{item.status === 'awaiting_approval' && <button className="ghost icon-button" onClick={() => void changesetAction(item, 'approve')} title="批准" aria-label="批准"><BadgeCheck size={15} /></button>}{item.status === 'approved' && <button className="ghost icon-button" onClick={() => void changesetAction(item, 'apply')} title="执行" aria-label="执行"><Play size={15} /></button>}</div></div>) : <p className="muted">暂无变更集</p>}</div>
+        <div className="automation-list">{snapshot.changesets.length ? snapshot.changesets.map((item: any) => <div className="automation-row" key={item.id}><div><strong>{item.reason || item.id}</strong><span>{item.operations.map((operation: any) => operation.capability).join(' · ')}</span><small>{item.status} · 风险 {item.risk_class} · {formatTableTime(item.created_at)}</small></div><div>{item.status === 'draft' && <button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => void changesetAction(item, 'validate')} title="校验" aria-label="校验"><ShieldCheck size={15} /></button>}{item.status === 'awaiting_approval' && <button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => void changesetAction(item, 'approve')} title="批准" aria-label="批准"><BadgeCheck size={15} /></button>}{item.status === 'approved' && <button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => void changesetAction(item, 'apply')} title="执行" aria-label="执行"><Play size={15} /></button>}</div></div>) : <p className="muted">暂无变更集</p>}</div>
       </section>
       <section className="settings-card automation-tool-audits">
         <div className="settings-card-head"><div><h3>Agent 调用审计</h3><p className="muted">记录主体、来源、能力和结果，不保存请求参数正文。</p></div></div>
@@ -3004,25 +3001,31 @@ function AutomationWorkspace({ tab, data, role, client, notify, realtimeRevision
       </div>
       <footer className="dialog-actions"><button type="button" onClick={closeConnectDialog}>完成</button></footer>
     </MotionDialogPanel>}</AnimatePresence>
-    <AnimatePresence>{aiRawLogOpen && <AIProviderRawLogDialog client={client} onClose={() => setAiRawLogOpen(false)} />}</AnimatePresence>
+    <AnimatePresence>{aiRawLogOpen && <AIProviderRawLogDialog client={client} notify={notify} onClose={() => setAiRawLogOpen(false)} />}</AnimatePresence>
   </Panel>
 }
 
-function AIProviderRawLogDialog({ client, onClose }: { client: ReturnType<typeof api>; onClose: () => void }) {
+function AIProviderRawLogDialog({ client, notify, onClose }: { client: ReturnType<typeof api>; notify?: (message: string, tone?: ToastKind) => void; onClose: () => void }) {
   const [lines, setLines] = useState(500)
   const [content, setContent] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const loadSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const load = async (count = lines) => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError('')
     try {
       const result = await client.requestV2(`/ai/provider-test-logs?lines=${count}`)
+      if (seq !== loadSeqRef.current || !mountedRef.current) return
       setContent(String(result?.logs?.content || ''))
     } catch (e: any) {
+      if (seq !== loadSeqRef.current || !mountedRef.current) return
       setError(localizeErrorMessage(e?.message || e))
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && mountedRef.current) setLoading(false)
     }
   }
   useEffect(() => { void load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -3042,7 +3045,7 @@ function AIProviderRawLogDialog({ client, onClose }: { client: ReturnType<typeof
           <option value={1000}>最近 1000 行</option>
         </Select>
         <button type="button" className="ghost" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-        <button type="button" className="ghost" onClick={() => copyText(content)} disabled={!content}><Copy size={15} />复制</button>
+        <button type="button" className="ghost" onClick={() => void copyText(content).then(ok => notify?.(ok ? '日志已复制' : '复制失败，请手动复制', ok ? 'success' : 'error'))} disabled={!content}><Copy size={15} />复制</button>
       </div>
       {error
         ? <div className="notification-raw-log-empty danger-text">{error}</div>
@@ -3205,6 +3208,9 @@ function SubscriptionRelayManager({ data, client, load, notify }: { data: any; c
       return
     }
     notify?.(describeMutationOutcome(outcome, '删除中继记录'), outcome.outcome === 'unknown' ? 'warning' : 'error')
+    if (outcome.outcome === 'unknown') {
+      await reloadRelays().then(() => mutations.clearUnknown(outcome.id)).catch(() => undefined)
+    }
     reload()
   }
 
@@ -3449,7 +3455,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
     try {
       const result = await client.request('/settings', { method: 'POST', body: JSON.stringify({ base_path: normalizedBasePathDraft }) }) as { redirect_path?: string }
       notify?.('面板路径迁移已开始', 'success')
-      window.location.assign(result.redirect_path || '/settings')
+      window.location.assign(result.redirect_path || appPath('/settings'))
     } catch (error: any) {
       notify?.(localizeErrorMessage(error?.message || error), 'error')
       setSaving('')
@@ -3557,17 +3563,28 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
     }, nextValue ? '已开启始终解析' : '单栈入口将不再创建解析')
   }
   const saveControllerLogs = async () => {
+    const maxMB = Math.max(1, Math.min(1024, Number(controllerLogMaxMB) || 1))
+    const backups = Math.max(0, Math.min(20, Number(controllerLogBackups) || 0))
+    setControllerLogMaxMB(maxMB)
+    setControllerLogBackups(backups)
     await runSave('controller-logs', async () => {
-      await client.request('/settings', { method: 'POST', body: JSON.stringify({ controller_log_max_mb: controllerLogMaxMB, controller_log_backups: controllerLogBackups }) })
+      await client.request('/settings', { method: 'POST', body: JSON.stringify({ controller_log_max_mb: maxMB, controller_log_backups: backups }) })
     }, '主控日志保留策略已保存')
   }
   const saveNotificationSettings = async () => {
+    const offlineAfter = Math.max(30, Math.min(86400, Number(notificationOfflineAfter) || 120))
+    const onlineAfter = Math.max(0, Math.min(86400, Number(notificationOnlineAfter) || 0))
+    const firstLead = Math.max(1, Math.min(365, Number(expiryNotifyLeadDays[0]) || 7))
+    const dailyLead = Math.max(1, Math.min(firstLead, Number(expiryNotifyLeadDays[1]) || 1))
+    setNotificationOfflineAfter(offlineAfter)
+    setNotificationOnlineAfter(onlineAfter)
+    setExpiryNotifyLeadDays([firstLead, dailyLead])
     await runSave('notifications', async () => {
       await client.request('/settings', { method: 'POST', body: JSON.stringify({
-        notification_server_offline_after_seconds: notificationOfflineAfter,
-        notification_server_online_after_seconds: notificationOnlineAfter,
+        notification_server_offline_after_seconds: offlineAfter,
+        notification_server_online_after_seconds: onlineAfter,
         notification_server_merge_offline: notificationMergeOffline,
-        server_expiry_notify_lead_days: [expiryNotifyLeadDays[0], expiryNotifyLeadDays[1]],
+        server_expiry_notify_lead_days: [firstLead, dailyLead],
         server_expiry_notify_time: expiryNotifyTime,
       }) })
     }, '通知提醒设置已保存')
@@ -3786,7 +3803,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
               onChange={event => setNotificationOnlineAfter(event.target.value === '' ? ('' as any) : Number(event.target.value))}
               onBlur={event => {
                 const n = Number(event.target.value)
-                if (event.target.value !== '' && (isNaN(n) || n < 0)) setNotificationOnlineAfter(0)
+                if (event.target.value === '' || isNaN(n) || n < 0) setNotificationOnlineAfter(0)
                 else if (n > 86400) setNotificationOnlineAfter(86400)
               }}
               aria-label="恢复提醒延迟"
@@ -3797,7 +3814,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
         </SettingsGroup>
         <SettingsGroup collapsible title="服务器到期提醒" description="需在服务器中开启到期提醒，并为通知渠道勾选“服务器到期”。">
           <SettingsRow label="第一次提醒提前天数" description="剩余天数等于该值时提醒一次，默认 7 天。">
-            <input type="number" min={1} max={365} value={expiryNotifyLeadDays[0]} onChange={event => setExpiryNotifyLeadDays(current => [Math.max(1, Math.min(365, Number(event.target.value) || 1)), current[1]])} aria-label="第一次提醒提前天数" />
+            <input type="number" min={1} max={365} value={expiryNotifyLeadDays[0]} onChange={event => setExpiryNotifyLeadDays(current => { const nextFirst = Math.max(1, Math.min(365, Number(event.target.value) || 1)); return [nextFirst, Math.min(nextFirst, current[1])] })} aria-label="第一次提醒提前天数" />
           </SettingsRow>
           <SettingsRow label="每日提醒提前天数" description="进入该天数后每天提醒到到期当天，默认 3 天。">
             <input type="number" min={1} max={365} value={expiryNotifyLeadDays[1]} onChange={event => setExpiryNotifyLeadDays(current => [current[0], Math.max(1, Math.min(current[0], Number(event.target.value) || 1))])} aria-label="每日提醒提前天数" />
@@ -3821,10 +3838,12 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
   const [failure, setFailure] = useState('')
   const [connectionInterrupted, setConnectionInterrupted] = useState(false)
   const [working, setWorking] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [skipBackup, setSkipBackup] = useState(true)
   const targetBuildRef = useRef('')
   const ownsInstallRef = useRef(false)
   const installRequestPendingRef = useRef(false)
+  const cancelExpectedRef = useRef(false)
   const statusRequestGuardRef = useRef(createControllerUpdateRequestGuard())
   const statusRefreshInFlightRef = useRef(false)
 
@@ -3832,8 +3851,10 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
     if (tab === 'settings') {
       setDismissed(true)
       ownsInstallRef.current = false
+      cancelExpectedRef.current = false
       setDialogOpen(false)
       setWorking(false)
+      setCancelling(false)
       setPhase('confirm')
     }
   }, [tab])
@@ -3841,10 +3862,24 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
   const applyStatus = (result: ControllerUpdateStatus) => {
     setSnapshot(result)
     if (!ownsInstallRef.current) return
-    const targetReached = Boolean(targetBuildRef.current) && result.current?.build === targetBuildRef.current
-    if (result.status === 'installed' || (result.status === 'current' && !result.update_available) || (targetReached && !result.update_available)) {
+    if (result.status === 'cancelled' && !result.last_error) {
+      cancelExpectedRef.current = false
       ownsInstallRef.current = false
       setWorking(false)
+      setCancelling(false)
+      setConnectionInterrupted(false)
+      setPhase('cancelled')
+      setDialogOpen(true)
+      onControllerUpdateInProgressChange?.(false)
+      notify?.('更新已中断', 'success')
+      return
+    }
+    const targetReached = Boolean(targetBuildRef.current) && result.current?.build === targetBuildRef.current
+    if (result.status === 'installed' || (result.status === 'current' && !result.update_available) || (targetReached && !result.update_available)) {
+      cancelExpectedRef.current = false
+      ownsInstallRef.current = false
+      setWorking(false)
+      setCancelling(false)
       setConnectionInterrupted(false)
       setPhase('complete')
       setDialogOpen(true)
@@ -3852,16 +3887,30 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
       return
     }
     if (isControllerUpdateFailedStatus(result.status, result.last_error)) {
+      cancelExpectedRef.current = false
       ownsInstallRef.current = false
       setWorking(false)
+      setCancelling(false)
       setFailure(localizeErrorMessage(result.last_error || '主控更新未能完成，请检查更新状态。'))
       setPhase('failed')
       setDialogOpen(true)
       onControllerUpdateInProgressChange?.(false)
       return
     }
+    const taskExpired = result.status === 'idle' || result.status === 'pinned' || (result.status === 'available' && !installRequestPendingRef.current)
+    if (taskExpired) {
+      cancelExpectedRef.current = false
+      ownsInstallRef.current = false
+      setWorking(false)
+      setCancelling(false)
+      setConnectionInterrupted(false)
+      setPhase('force_finished')
+      setDialogOpen(true)
+      onControllerUpdateInProgressChange?.(false)
+      return
+    }
     const display = controllerUpdateDisplayPhase(result)
-    if (isControllerUpdateInProgressStatus(display) || ['checking', 'preflight', 'backing_up', 'restarting', 'verifying'].includes(display)) {
+    if (isControllerUpdateInProgressStatus(display) || ['checking', 'preflight', 'backing_up', 'restarting', 'verifying', 'cancelling'].includes(display)) {
       setPhase(display as ControllerUpdateInstallPhase)
       onControllerUpdateInProgressChange?.(true, display)
     }
@@ -3874,7 +3923,7 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
     try {
       const result = await client.request('/controller-update') as ControllerUpdateStatus
       if (!statusRequestGuardRef.current.isLatest(request)) return
-      if (shouldDeferControllerUpdateTerminalStatus(result.status, installRequestPendingRef.current, false)) return
+      if (shouldDeferControllerUpdateTerminalStatus(result.status, installRequestPendingRef.current, cancelExpectedRef.current)) return
       applyStatus(result)
     } catch (error: any) {
       if (!statusRequestGuardRef.current.isLatest(request)) return
@@ -3899,20 +3948,11 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
       }
       if (cancelled) return
       const now = Date.now()
-      let lastChecked = 0
-      try {
-        lastChecked = Number(sessionStorage.getItem('oboard.update.last_checked_at') || '0')
-      } catch {
-        lastChecked = 0
-      }
+      const lastChecked = Number(readSessionValue('oboard.update.last_checked_at') || '0')
       if (now - lastChecked < 30 * 60 * 1000) return
       remoteCheckTimer = window.setTimeout(async () => {
         if (cancelled) return
-        try {
-          sessionStorage.setItem('oboard.update.last_checked_at', String(Date.now()))
-        } catch {
-          // Proceed even when sessionStorage is unavailable.
-        }
+        writeSessionValue('oboard.update.last_checked_at', String(Date.now()))
         const checkRequest = statusRequestGuardRef.current.beginRequest()
         try {
           const result = await client.request('/controller-update/check', { method: 'POST' }) as ControllerUpdateStatus
@@ -3940,6 +3980,7 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
   const install = async (skipBackup = true) => {
     if (working || ownsInstallRef.current || !snapshot?.update_available) return
     ownsInstallRef.current = true
+    cancelExpectedRef.current = false
     statusRequestGuardRef.current.invalidate()
     targetBuildRef.current = snapshot.available?.build || ''
     setFailure('')
@@ -3970,6 +4011,38 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
       }
     } finally {
       installRequestPendingRef.current = false
+    }
+  }
+
+  const interruptInstall = async () => {
+    if (cancelling || !snapshot?.can_cancel) return
+    statusRequestGuardRef.current.invalidate()
+    setCancelling(true)
+    cancelExpectedRef.current = true
+    try {
+      const result = await client.request('/controller-update/cancel', { method: 'POST' }) as ControllerUpdateStatus
+      statusRequestGuardRef.current.invalidate()
+      const terminal = result.status === 'cancelled'
+        || isControllerUpdateFailedStatus(result.status, result.last_error)
+        || result.status === 'installed'
+        || (result.status === 'current' && !result.update_available)
+        || result.status === 'idle'
+        || result.status === 'pinned'
+        || result.status === 'available'
+      if (terminal) {
+        applyStatus(result)
+      } else {
+        setSnapshot(result)
+        setPhase('cancelling')
+        notify?.('正在中断更新', 'success')
+      }
+    } catch (error: any) {
+      statusRequestGuardRef.current.invalidate()
+      cancelExpectedRef.current = false
+      notify?.(localizeErrorMessage(error?.message || error), 'error')
+      await refresh()
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -4012,7 +4085,7 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
       connectionInterrupted={connectionInterrupted}
       failure={failure}
       canCancel={Boolean(snapshot.can_cancel)}
-      cancelling={false}
+      cancelling={cancelling}
       skipBackup={skipBackup}
       progressPercent={snapshot.operation?.progress_percent}
       backupBytes={snapshot.operation?.backup?.size_bytes}
@@ -4024,7 +4097,7 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
       fetchDiagnostics={() => client.request('/controller-update/diagnostics') as Promise<ControllerUpdateDiagnostics>}
       onCancel={() => setDialogOpen(false)}
       onInstall={nextSkipBackup => void install(Boolean(nextSkipBackup))}
-      onInterrupt={() => undefined}
+      onInterrupt={() => void interruptInstall()}
       onHide={() => setDialogOpen(false)}
       onReload={() => window.location.reload()}
     />}</AnimatePresence>
@@ -4246,8 +4319,19 @@ function ControllerUpdatePanel({ data, client, load, notify, dialogs, realtimeSt
       const result = await client.request('/controller-update/cancel', { method: 'POST' }) as ControllerUpdateStatus
       statusRequestGuardRef.current.invalidate()
       setSnapshot(result)
-      setInstallPhase('cancelling')
-      notify?.('正在中断更新', 'success')
+      const terminal = result.status === 'cancelled'
+        || isControllerUpdateFailedStatus(result.status, result.last_error)
+        || result.status === 'installed'
+        || (result.status === 'current' && !result.update_available)
+        || result.status === 'idle'
+        || result.status === 'pinned'
+        || result.status === 'available'
+      if (terminal) {
+        applyInstallStatus(result)
+      } else {
+        setInstallPhase('cancelling')
+        notify?.('正在中断更新', 'success')
+      }
     } catch (error: any) {
       statusRequestGuardRef.current.invalidate()
       cancelExpectedRef.current = false
@@ -5020,6 +5104,9 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
   const [editingRecord, setEditingRecord] = useState<DNSRecord | null>(null)
   const [working, setWorking] = useState('')
   const [deleting, setDeleting] = useState('')
+  const recordsLoadSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const [recordQuery, setRecordQuery] = useState('')
   const [recordTypeFilters, setRecordTypeFilters] = useState<string[]>([])
   const [recordSourceFilters, setRecordSourceFilters] = useState<string[]>([])
@@ -5115,7 +5202,7 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       if (shouldAutoVerify && savedID) {
         setWorking(`verify-${savedID}`)
         try {
-          await client.request(`/dns-credentials/${savedID}/verify`, { method: 'POST', body: '{}' })
+          await client.request(`/dns-credentials/${savedID}/verify`, { method: 'POST', body: '{}', readOnly: true })
           await load()
           notify?.('域名服务账号已验证并可用', 'success')
         } catch (verifyError: any) {
@@ -5131,9 +5218,10 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
     } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
   }
   const verifyCredential = async (credential: DNSCredential) => {
+    if (working || deleting) return
     setWorking(`verify-${credential.id}`)
     try {
-      await client.request(`/dns-credentials/${credential.id}/verify`, { method: 'POST', body: '{}' })
+      await client.request(`/dns-credentials/${credential.id}/verify`, { method: 'POST', body: '{}', readOnly: true })
       await load()
       notify?.(`${credential.name} 验证成功`, 'success')
     } catch (error: any) { await load(); notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
@@ -5152,16 +5240,28 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       if (outcome.outcome === 'applied') { await load(); notify?.('域名服务账号已删除', 'success'); return }
       if (outcome.outcome === 'superseded') return
       await load()
+      if (outcome.outcome === 'unknown') mutations.clearUnknown(outcome.id)
       notify?.(describeMutationOutcome(outcome, '删除域名服务账号'), outcome.outcome === 'unknown' ? 'warning' : 'error')
     } finally { setDeleting('') }
   }
   const loadRecords = async (zoneID = selectedZoneID) => {
-    if (!zoneID) { setRecords([]); return }
+    const seq = ++recordsLoadSeqRef.current
+    if (!zoneID) {
+      setRecords([])
+      setWorking(current => current === 'records-load' ? '' : current)
+      return
+    }
     setWorking('records-load')
     try {
       const result = await client.request(`/dns-records?dns_zone_id=${zoneID}`) as { dns_records?: DNSRecord[] }
+      if (seq !== recordsLoadSeqRef.current || !mountedRef.current) return
       setRecords(result.dns_records || [])
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
+    } catch (error: any) {
+      if (seq !== recordsLoadSeqRef.current || !mountedRef.current) return
+      notify?.(localizeErrorMessage(error?.message || error), 'error')
+    } finally {
+      if (seq === recordsLoadSeqRef.current && mountedRef.current) setWorking(current => current === 'records-load' ? '' : current)
+    }
   }
   useEffect(() => { if (selectedZoneID) void loadRecords(); else setRecords([]) }, [selectedZoneID])
   const saveRecord = async () => {
@@ -5197,6 +5297,7 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       if (outcome.outcome === 'applied') { await loadRecords(); notify?.('解析记录已删除', 'success'); return }
       if (outcome.outcome === 'superseded') return
       await loadRecords()
+      if (outcome.outcome === 'unknown') mutations.clearUnknown(outcome.id)
       notify?.(describeMutationOutcome(outcome, '删除解析记录'), outcome.outcome === 'unknown' ? 'warning' : 'error')
     } finally { setDeleting('') }
   }
@@ -5254,7 +5355,7 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       <div className="settings-card-head"><div><h3>域名与解析服务商</h3></div><button className="ghost" onClick={openCreateCredential}><Plus size={14} />新建账号</button></div>
       {credentials.length ? <div className="dns-record-list">{credentials.map(credential => {
         const isDeleting = deleting === `credential-${credential.id}`
-        return <div className={`dns-record-row dns-credential-row${isDeleting ? ' is-pending-delete' : ''}`} key={credential.id}><div className="dns-provider-logo-box" title={dnsProviderLabels[credential.provider]}><DNSProviderIcon provider={credential.provider} size={22} /></div><div className="record-main"><strong>{credential.name}</strong><span><small className="dns-provider-sublabel">{dnsProviderLabels[credential.provider]}</small>{(credential.zones || []).length ? ` · ${(credential.zones || []).map(zone => `${zone.zone_name}${zone.server_id ? `（${serverName(zone.server_id)}）` : ''}`).join(' · ')}` : ''}</span><small>{credential.last_error || (credential.verified_at ? `${credential.zones.length} 个域名 · 已验证 ${formatTableTime(credential.verified_at)}` : `${credential.zones.length} 个域名 · 待验证`)}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}</div><span className={`status-pill ${credential.verified_at ? 'ok' : credential.last_error ? 'warning' : ''}`}>{credential.verified_at ? '可用' : '待验证'}</span><div className="record-actions"><button className="ghost icon-button" onClick={() => verifyCredential(credential)} disabled={Boolean(deleting)} title="验证" aria-label={`验证 ${credential.name}`}><RefreshCw size={14} className={working === `verify-${credential.id}` ? 'spin' : ''} aria-hidden="true" /></button><button className="ghost icon-button" onClick={() => editCredential(credential)} disabled={Boolean(deleting)} title="编辑" aria-label={`编辑 ${credential.name}`}><Edit3 size={14} aria-hidden="true" /></button><button className="ghost icon-button danger-text" onClick={() => deleteCredential(credential)} disabled={Boolean(deleting)} aria-busy={isDeleting} title={isDeleting ? '删除中' : '删除'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${credential.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} />}</button></div></div>
+        return <div className={`dns-record-row dns-credential-row${isDeleting ? ' is-pending-delete' : ''}`} key={credential.id}><div className="dns-provider-logo-box" title={dnsProviderLabels[credential.provider]}><DNSProviderIcon provider={credential.provider} size={22} /></div><div className="record-main"><strong>{credential.name}</strong><span><small className="dns-provider-sublabel">{dnsProviderLabels[credential.provider]}</small>{(credential.zones || []).length ? ` · ${(credential.zones || []).map(zone => `${zone.zone_name}${zone.server_id ? `（${serverName(zone.server_id)}）` : ''}`).join(' · ')}` : ''}</span><small>{credential.last_error || (credential.verified_at ? `${credential.zones.length} 个域名 · 已验证 ${formatTableTime(credential.verified_at)}` : `${credential.zones.length} 个域名 · 待验证`)}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}</div><span className={`status-pill ${credential.verified_at ? 'ok' : credential.last_error ? 'warning' : ''}`}>{credential.verified_at ? '可用' : '待验证'}</span><div className="record-actions"><button className="ghost icon-button" onClick={() => verifyCredential(credential)} disabled={Boolean(deleting) || Boolean(working)} title="验证" aria-label={`验证 ${credential.name}`}><RefreshCw size={14} className={working === `verify-${credential.id}` ? 'spin' : ''} aria-hidden="true" /></button><button className="ghost icon-button" onClick={() => editCredential(credential)} disabled={Boolean(deleting)} title="编辑" aria-label={`编辑 ${credential.name}`}><Edit3 size={14} aria-hidden="true" /></button><button className="ghost icon-button danger-text" onClick={() => deleteCredential(credential)} disabled={Boolean(deleting)} aria-busy={isDeleting} title={isDeleting ? '删除中' : '删除'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${credential.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} />}</button></div></div>
       })}</div> : <div className="dns-credential-empty">还没有解析服务账号。</div>}
     </section>}
     <AnimatePresence>{recordDialogOpen && <DNSRecordDialog zoneOptions={zoneOptions} zoneID={recordDialogZoneID} setZoneID={setRecordDialogZoneID} draft={recordDraft} setDraft={setRecordDraft} serverName={serverName} editing={Boolean(editingRecord)} saving={working === 'record-save'} onCancel={closeRecordDialog} onSubmit={saveRecord} />}</AnimatePresence>
@@ -5432,16 +5533,19 @@ function CertificateSettings({ data, client, load, notify }: any) {
       if (outcome.outcome === 'applied') { await load(); notify?.('证书已删除', 'success'); return }
       if (outcome.outcome === 'superseded') return
       await load()
+      if (outcome.outcome === 'unknown') mutations.clearUnknown(outcome.id)
       notify?.(describeMutationOutcome(outcome, '删除证书'), outcome.outcome === 'unknown' ? 'warning' : 'error')
     } finally { setDeletingCertificateID(null) }
   }
   const saveMatching = async () => {
-    if (autoIssueCA === 'google' && !autoIssueEABCredentialID) return
-    try { await client.request('/settings', { method: 'POST', body: JSON.stringify({ certificate_auto_match_enabled: autoMatch, certificate_default_preference: preference, certificate_auto_issue_acme_ca: autoIssueCA, certificate_auto_issue_google_eab_credential_id: autoIssueCA === 'google' ? autoIssueEABCredentialID : 0 }) }); await load(); notify?.('证书自动匹配与签发设置已保存', 'success') } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') }
+    if (working || (autoIssueCA === 'google' && !autoIssueEABCredentialID)) return
+    setWorking('matching')
+    try { await client.request('/settings', { method: 'POST', body: JSON.stringify({ certificate_auto_match_enabled: autoMatch, certificate_default_preference: preference, certificate_auto_issue_acme_ca: autoIssueCA, certificate_auto_issue_google_eab_credential_id: autoIssueCA === 'google' ? autoIssueEABCredentialID : 0 }) }); await load(); notify?.('证书自动匹配与签发设置已保存', 'success') } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
   }
   const importCertificate = async () => {
-    if (!importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()) return false
-    try { await client.request('/certificates/import', { method: 'POST', body: JSON.stringify(importDraft) }); setImportDraft({ name: '', certificate_pem: '', fullchain_pem: '', private_key_pem: '' }); await load(); notify?.('证书已导入', 'success'); return true } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error'); return false }
+    if (working || !importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()) return false
+    setWorking('import')
+    try { await client.request('/certificates/import', { method: 'POST', body: JSON.stringify(importDraft) }); setImportDraft({ name: '', certificate_pem: '', fullchain_pem: '', private_key_pem: '' }); await load(); notify?.('证书已导入', 'success'); return true } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error'); return false } finally { setWorking('') }
   }
   const openDraftEAB = () => {
     setEABDraft({ keyID: String(draft.eab_key_id || ''), hmacKey: String(draft.eab_hmac_key || ''), remark: '', retain: false })
@@ -5557,7 +5661,7 @@ function CertificateSettings({ data, client, load, notify }: any) {
         <FormField label="签发机构"><Select value={autoIssueCA} onChange={e => { setAutoIssueCA(e.target.value); if (e.target.value !== 'google') setAutoIssueEABCredentialID(0) }}><option value="letsencrypt">Let's Encrypt</option><option value="zerossl">ZeroSSL</option><option value="buypass">Buypass</option><option value="google">Google Trust Services</option></Select></FormField>
         {autoIssueCA === 'google' && <div className="certificate-eab-row"><div className="certificate-eab-state"><KeyRound size={16} /><span><strong>默认 Google EAB</strong><small>{autoIssueEABCredentialID ? '新建自动证书时使用此 EAB' : 'Google Trust Services 自动签发必须选择 EAB'}</small></span></div><div className="certificate-eab-controls"><Select value={autoIssueEABCredentialID || 0} onChange={event => setAutoIssueEABCredentialID(Number(event.target.value) || 0)}><option value={0}>选择已保存的 EAB</option>{eabCredentials.map(credential => <option key={credential.id} value={credential.id}>{credential.key_id}{credential.remark ? ` · ${credential.remark}` : ''}</option>)}</Select><button type="button" className="ghost" onClick={openAutoIssueEAB}><Plus size={14} />新增 EAB</button></div></div>}
       </div>
-      <div className="settings-actions"><button onClick={saveMatching} disabled={autoIssueCA === 'google' && !autoIssueEABCredentialID}>保存策略</button></div>
+      <div className="settings-actions"><button onClick={saveMatching} disabled={working === 'matching' || (autoIssueCA === 'google' && !autoIssueEABCredentialID)}>{working === 'matching' ? '保存中...' : '保存策略'}</button></div>
       </SettingsGroup>
       <div className="dns-record-list certificate-record-list">{certificates.map(certificate => {
         const ready = certificate.status === 'ready'
@@ -5590,7 +5694,7 @@ function CertificateSettings({ data, client, load, notify }: any) {
           <FormField label="私钥 PEM" required><textarea rows={4} value={importDraft.private_key_pem} onChange={e => setImportDraft({ ...importDraft, private_key_pem: e.target.value })} /></FormField>
         </div>
       </form>
-      <footer className="dialog-actions"><button type="button" className="ghost" onClick={() => setImportDialogOpen(false)}>取消</button><button type="submit" form="certificate-import-form" disabled={!importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()}>导入</button></footer>
+      <footer className="dialog-actions"><button type="button" className="ghost" onClick={() => setImportDialogOpen(false)} disabled={working === 'import'}>取消</button><button type="submit" form="certificate-import-form" disabled={working === 'import' || !importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()}>{working === 'import' ? '导入中...' : '导入'}</button></footer>
     </MotionDialogPanel>}</AnimatePresence>
     <AnimatePresence>{createDialogOpen && <MotionDialogPanel onCancel={() => setCreateDialogOpen(false)} className="certificate-create-dialog">
       <header className="dialog-head"><div><h2>手动申请证书</h2><p className="muted">填写域名与验证方式，提交后会立即开始签发。</p></div><button type="button" className="ghost dialog-close icon-button" onClick={() => setCreateDialogOpen(false)} aria-label="关闭" title="关闭"><XIcon /></button></header>
@@ -5709,7 +5813,7 @@ function ControllerLogsPanel({ client, dialogs, notify, maxMB, backups, setMaxMB
             onChange={e => setBackups(e.target.value === '' ? ('' as any) : Number(e.target.value))}
             onBlur={e => {
               const n = Number(e.target.value)
-              if (e.target.value !== '' && (isNaN(n) || n < 0)) setBackups(0)
+              if (e.target.value === '' || isNaN(n) || n < 0) setBackups(0)
               else if (n > 20) setBackups(20)
             }}
           />
@@ -5721,7 +5825,7 @@ function ControllerLogsPanel({ client, dialogs, notify, maxMB, backups, setMaxMB
       <label className="log-search"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void loadLogs() }} placeholder="搜索日志内容" /></label>
       <Select value={lines} onChange={e => setLines(Number(e.target.value))}><option value={200}>最近 200 行</option><option value={500}>最近 500 行</option><option value={1000}>最近 1000 行</option><option value={2000}>最近 2000 行</option><option value={5000}>最近 5000 行</option></Select>
       <button className="ghost" onClick={loadLogs} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-      <button className="ghost" onClick={() => copyText(content)} disabled={!content}><Copy size={15} />复制</button>
+      <button className="ghost" onClick={() => void copyText(content).then(ok => notify?.(ok ? '日志已复制' : '复制失败，请手动复制', ok ? 'success' : 'error'))} disabled={!content}><Copy size={15} />复制</button>
       <button className="ghost" onClick={downloadLogs} disabled={Boolean(working)}><Download size={15} />下载</button>
       <button className="ghost" onClick={() => operate('rotate')} disabled={Boolean(working)}><RefreshCw size={15} />轮转</button>
       <button className="ghost danger-text" onClick={() => operate('clear')} disabled={Boolean(working)}><Eraser size={15} />清空</button>
@@ -5959,6 +6063,9 @@ function AIAuditReviews({ data, client, notify }: any) {
       return
     }
     notify?.(describeMutationOutcome(outcome, '删除 辅助分析记录'), outcome.outcome === 'unknown' ? 'warning' : 'error')
+    if (outcome.outcome === 'unknown') {
+      await refresh(true).then(() => mutations.clearUnknown(outcome.id)).catch(() => undefined)
+    }
   }
   const toggleEvidence = (value: string) => setDraft(current => ({ ...current, evidenceTypes: current.evidenceTypes.includes(value) ? current.evidenceTypes.filter(item => item !== value) : [...current.evidenceTypes, value] }))
   const selectedProvider = providers.find(item => item.id === draft.providerID)
@@ -6721,7 +6828,12 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     const submitted = draft
     setCreateOpen(false)
     try {
-      const payload = { ...submitted, service_start_at: submitted.service_start_at ? serverExpiryOutputValue(submitted.service_start_at) : null, expires_at: submitted.expires_at ? serverExpiryOutputValue(submitted.expires_at) : null }
+      const payload = {
+        ...submitted,
+        ...(submitted.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
+        service_start_at: submitted.service_start_at ? serverExpiryOutputValue(submitted.service_start_at) : null,
+        expires_at: submitted.expires_at ? serverExpiryOutputValue(submitted.expires_at) : null,
+      }
       const result = await createServerRecord<Server>(client, payload, servers)
       localServerSnapshotsRef.current.set(result.server.id, result.server as Server)
       setServers(current => upsertServerSnapshot(current, result.server as Server))
@@ -6736,11 +6848,13 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       await dialogs.alert({ title: uncertain ? '服务器状态待确认' : '添加服务器失败', message: localizeErrorMessage(error?.message || error) })
     }
   }
-  const updateServer = async (next: any) => {
+  const updateServer = async (next: any, previousServer?: Server | null) => {
     try {
-      const modeChanged = editServer?.time_correction_mode !== next.time_correction_mode
+      const previous = previousServer ?? editServer ?? servers.find(item => item.id === next.id) ?? null
+      const modeChanged = Boolean(next.time_correction_mode) && previous?.time_correction_mode !== next.time_correction_mode
       const payload = {
         ...next,
+        ...(next.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
         service_start_at: next.service_start_at ? serverExpiryOutputValue(next.service_start_at) : null,
         clear_service_start_at: !next.service_start_at,
         expires_at: next.expires_at ? serverExpiryOutputValue(next.expires_at) : null,
@@ -6751,7 +6865,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       localServerSnapshotsRef.current.set(result.server.id, result.server)
       setServers(current => upsertServerSnapshot(current, result.server as Server))
       patchPageData?.((current: any) => ({ ...current, servers: upsertServerSnapshot(current.servers || [], result.server as Server) }))
-      setEditServer(null)
+      if (editServer?.id === next.id) setEditServer(null)
       void refreshServers()
       if (modeChanged) notify?.(result.time_check_error ? `时间校准设置已保存，但检测未能启动：${result.time_check_error}` : '时间校准设置已保存，已开始检测', result.time_check_error ? 'warning' : 'success')
       else notify?.('服务器设置已保存', 'success')
@@ -6906,9 +7020,12 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   const waitForUninstallTask = async (serverID: number, confirmName: string) => {
     const deadline = Date.now() + 180_000
     for (let delay = 400; Date.now() < deadline; delay = Math.min(1500, Math.round(delay * 1.5))) {
+      if (!serversMountedRef.current) return
       await sleep(delay)
+      if (!serversMountedRef.current) return
       try {
         const res = await client.request(`/servers/${serverID}/tasks?limit=20`)
+        if (!serversMountedRef.current) return
         const task = (res.tasks || []).find((item: any) => item.type === 'uninstall_agent')
         if (!task) {
           await client.request(`/servers/${serverID}`)
@@ -6928,6 +7045,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
           throw new Error(String(result?.error || result?.message || `卸载任务${task.status}`))
         }
       } catch (error: any) {
+        if (!serversMountedRef.current) return
         if (error?.status === 404) return
         throw error
       }
@@ -7001,7 +7119,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       if (serversMountedRef.current) setDeleteServerBusy(false)
     }
   }
-  const clearServerWorkspaces = () => { setAboutServer(null); setBasicServer(null); setNetworkServer(null); setSystemServer(null); setTasksServer(null) }
+  const clearServerWorkspaces = () => { setAboutServer(null); setBasicServer(null); setExtendServer(null); setNetworkServer(null); setSystemServer(null); setTasksServer(null) }
   const handleServerActionImpl = async (type: string, s: Server) => {
     if (type === 'about' || type === 'details') { clearServerWorkspaces(); setAboutServer(s) }
     else if (type === 'full-about') {
@@ -7018,7 +7136,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     else if (type === 'resource-details') setConnectivityServer({ server: s })
     else if (type === 'time-details') setTimeDetailServer(s)
     else if (type === 'connectivity-details') setConnectivityServer({ server: s })
-    else if (type === 'extend-expiry') { clearServerWorkspaces(); setBasicServer(s) }
+    else if (type === 'extend-expiry') { clearServerWorkspaces(); setExtendServer(s) }
     else if (type === 'reset-traffic') { clearServerWorkspaces(); setNetworkServer({ server: s, tab: 'traffic' }) }
     else if (type === 'mtu') { clearServerWorkspaces(); setNetworkServer({ server: s, tab: 'mtu' }) }
     else if (type === 'network') { clearServerWorkspaces(); setNetworkServer({ server: s, tab: 'overview' }) }
@@ -7234,7 +7352,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     <AnimatePresence>{extendServer && <ServerExtendExpiryDialog server={extendServer} onCancel={() => setExtendServer(null)} onSubmit={extendServerExpiry} />}</AnimatePresence>
     <AnimatePresence>{detailServer && <ServerDetailDialog server={liveServer(detailServer)!} role={role} onResetTraffic={() => void resetServerTraffic(liveServer(detailServer)!)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
     <AnimatePresence>{aboutServer && <ServerAboutDialog server={liveServer(aboutServer)!} onClose={() => setAboutServer(null)} />}</AnimatePresence>
-    <AnimatePresence>{basicServer && <ServerBasicSettingsDialog server={basicServer} onCancel={() => setBasicServer(null)} onSubmit={async (patch) => { if (await updateServer(patch)) setBasicServer(null) }} />}</AnimatePresence>
+    <AnimatePresence>{basicServer && <ServerBasicSettingsDialog server={basicServer} onCancel={() => setBasicServer(null)} onSubmit={async (patch) => { if (await updateServer(patch, basicServer)) setBasicServer(null) }} />}</AnimatePresence>
     <AnimatePresence>{networkServer && <ServerNetworkDialog server={liveServer(networkServer.server)!} initialTab={networkServer.tab} data={data} client={client} notify={notify} role={role} onClose={() => setNetworkServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{systemServer && <ServerSystemDialog server={liveServer(systemServer.server)!} initialTab={systemServer.tab} data={data} client={client} notify={notify} controllerURL={effectiveControllerURL(data)} role={role} onClose={() => setSystemServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{tasksServer && <ServerTasksDialog server={liveServer(tasksServer)!} client={client} onClose={() => setTasksServer(null)} />}</AnimatePresence>
@@ -7955,7 +8073,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
               <SettingRow label="负载历史" description="关闭后清除并停止记录历史，只保留实时读数。">
                 <Switch checked={Boolean(draft.resource_history_enabled)} onChange={checked => update({ resource_history_enabled: checked })} ariaLabel="负载历史" />
               </SettingRow>
-              <SettingRow label="连接审计" description={connectionAuditGated ? '全局审计已关闭，该设置暂不生效，Agent 不会采集或上报。' : '记录来源 IP、目标与出口摘要；关闭后 Agent 停止采集与上报。'}>
+              <SettingRow label="连接审计" description={connectionAuditGated ? '全局审计已关闭，该设置暂不生效，Agent 不会采集或上报。' : '记录连接来源与审计摘要；关闭后 Agent 停止采集与上报。'}>
                 <Switch checked={Boolean(draft.connection_audit_enabled)} onChange={checked => update({ connection_audit_enabled: checked })} ariaLabel="连接审计" />
               </SettingRow>
               <div className="access-note"><strong>拨测任务</strong><span>测试目标、周期与自动测试开关在独立的“拨测任务”页面统一配置。</span></div>
@@ -7975,7 +8093,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                   onChange={e => update({ offline_after_seconds: e.target.value === '' ? '' : Number(e.target.value) })}
                   onBlur={e => {
                     const n = Number(e.target.value)
-                    if (e.target.value !== '' && (isNaN(n) || n < 0)) update({ offline_after_seconds: 0 })
+                    if (e.target.value === '' || isNaN(n) || n < 0) update({ offline_after_seconds: 0 })
                     else if (n > 86400) update({ offline_after_seconds: 86400 })
                   }}
                 />
@@ -8373,6 +8491,13 @@ function parsePortRangeInput(value: string): ParsedPortRange {
 function PortRangeInput({ start, end, onChange, onValidityChange }: { start: number; end: number; onChange: (start: number, end: number) => void; onValidityChange: (valid: boolean) => void }) {
   const [value, setValue] = useState(`${start}-${end}`)
   const messageID = React.useId()
+  useEffect(() => {
+    setValue(current => {
+      const parsedCurrent = parsePortRangeInput(current)
+      if (parsedCurrent.valid && parsedCurrent.start === start && parsedCurrent.end === end) return current
+      return `${start}-${end}`
+    })
+  }, [start, end])
   const parsed = parsePortRangeInput(value)
 
   useEffect(() => onValidityChange(parsed.valid), [onValidityChange, parsed.valid])
@@ -12334,7 +12459,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
 	  currentMode={transportRequest.currentMode}
 	  inheritedAddressFamily={transportRequest.inheritedAddressFamily}
 	  chainMethods={proxyPathChainMethods}
-	  onPreview={request => client.request('/proxy-paths/reuse-preview', { method: 'POST', body: JSON.stringify(request) }) as Promise<ProxyPathReusePreview>}
+	  onPreview={request => client.request('/proxy-paths/reuse-preview', { method: 'POST', body: JSON.stringify(request), readOnly: true }) as Promise<ProxyPathReusePreview>}
 	  onCancel={() => { transportRequest.resolve(null); setTransportRequest(null) }}
 		  onSubmit={selection => { transportRequest.resolve(selection); setTransportRequest(null) }}
 		/>}</AnimatePresence>
@@ -15005,7 +15130,7 @@ function MieruConfigFields({ config, updateConfig, rangeKey, udpAllowed = true, 
   const presetClass = presetApplied ? ' is-preset-applied' : ''
   return <div className={`preset-fields${presetApplied ? ' is-preset' : ''}`}>
     <div className="form-section-title"><Layers size={14} aria-hidden="true" />Mieru 设置</div>
-    <FormField label="传输协议" className={presetClass} hint={presetHint}><Select variant="segmented" value={String(config.transport || 'TCP').toUpperCase()} onChange={event => updateConfig({ transport: event.target.value })}><option value="TCP">TCP</option><option value="UDP" disabled={!udpAllowed}>UDP</option></Select></FormField>
+    <FormField label="传输协议" className={presetClass} hint={presetHint}><Select variant="segmented" value={String(config.transport || 'TCP').toUpperCase()} onChange={event => { const next = event.target.value; updateConfig({ transport: next, ...(next.toUpperCase() === 'UDP' ? { tcp_fast_open: undefined } : {}) }) }}><option value="TCP">TCP</option><option value="UDP" disabled={!udpAllowed}>UDP</option></Select></FormField>
     <FormField label="额外端口范围" className={presetClass} hint={presetHint}><input value={rangeText} onChange={event => updateRanges(event.target.value)} placeholder="8965-8970, 9000-9002" /></FormField>
     <FormField label="复用级别" className={presetClass} hint={presetHint}><Select value={String(config.multiplexing || 'MULTIPLEXING_DEFAULT')} onChange={event => updateConfig({ multiplexing: event.target.value })}>{mieruMultiplexingLevels.map(level => <option key={level.value} value={level.value}>{level.label}</option>)}</Select></FormField>
     <FormField label="流量模式" className={presetClass} hint={presetHint}><input value={String(config.traffic_pattern || '')} onChange={event => updateConfig({ traffic_pattern: event.target.value || undefined })} /></FormField>
@@ -15208,18 +15333,23 @@ function RelatedPathsInspector({ data, client, target, onLocate }: {
   const [plans, setPlans] = useState<Record<number, ProxyPathPlan>>({})
   const [loadingPlans, setLoadingPlans] = useState<Set<number>>(() => new Set())
   const [planErrors, setPlanErrors] = useState<Record<number, string>>({})
+  const planGenerationRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const dataFingerprint = `${((data.proxy_paths || []) as ProxyPath[]).map(path => `${path.id}:${path.enabled}`).join(',')}|${((data.proxy_path_steps || []) as ProxyPathStep[]).map(step => `${step.id}:${step.path_id}:${step.position}:${step.transport_mode || ''}:${step.processing_role === true}`).join(',')}`
 
   useEffect(() => {
     setExpanded(new Set())
   }, [target.entity.type, target.entity.id, target.relation.kind])
   useEffect(() => {
+    planGenerationRef.current += 1
     setPlans({})
     setPlanErrors({})
     setLoadingPlans(new Set())
   }, [dataFingerprint])
 
   const loadPlan = async (pathID: number) => {
+    const generation = planGenerationRef.current
     setLoadingPlans(current => new Set(current).add(pathID))
     setPlanErrors(current => {
       const next = { ...current }
@@ -15228,15 +15358,19 @@ function RelatedPathsInspector({ data, client, target, onLocate }: {
     })
     try {
       const response = await client.request(`/proxy-paths/${pathID}/plan`) as { plan: ProxyPathPlan }
+      if (generation !== planGenerationRef.current || !mountedRef.current) return
       setPlans(current => ({ ...current, [pathID]: response.plan }))
     } catch (error: any) {
+      if (generation !== planGenerationRef.current || !mountedRef.current) return
       setPlanErrors(current => ({ ...current, [pathID]: localizeErrorMessage(error.message || error) }))
     } finally {
-      setLoadingPlans(current => {
-        const next = new Set(current)
-        next.delete(pathID)
-        return next
-      })
+      if (generation === planGenerationRef.current && mountedRef.current) {
+        setLoadingPlans(current => {
+          const next = new Set(current)
+          next.delete(pathID)
+          return next
+        })
+      }
     }
   }
   const togglePath = (item: RelatedProxyPath) => {
@@ -18589,6 +18723,9 @@ function DNSListSettings({ data, client, load, notify, patchPageData }: any) {
         return
       }
       notify?.(describeMutationOutcome(outcome, '删除解析服务列表'), outcome.outcome === 'unknown' ? 'warning' : 'error')
+      if (outcome.outcome === 'unknown') {
+        await Promise.resolve(load()).then(() => mutations.clearUnknown(outcome.id)).catch(() => undefined)
+      }
     } finally { setListAction('') }
   }
   const listMenuGroups = (list: DNSList): OverflowMenuGroup[] => [
@@ -19029,11 +19166,11 @@ function DNSPolicyManagerDialog({ rows, servers, lists, client, initialStatus, o
         </Select>
         <Select value={encryptedListID} onChange={event => setEncryptedListID(Number(event.target.value))} aria-label="按加密解析列表筛选">
           <option value={0}>全部加密解析</option>
-          {lists.filter(list => list.kind === 'encrypted').map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
+          {lists.filter(list => list.kind === 'encrypted' && isSharedDNSList(list)).map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
         </Select>
         <Select value={bootstrapListID} onChange={event => setBootstrapListID(Number(event.target.value))} aria-label="按基础解析列表筛选">
           <option value={0}>全部基础解析</option>
-          {lists.filter(list => list.kind === 'bootstrap').map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
+          {lists.filter(list => list.kind === 'bootstrap' && isSharedDNSList(list)).map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
         </Select>
         <button type="button" className={selectionMode ? '' : 'ghost'} onClick={() => selectionMode ? exitSelection() : setSelectionMode(true)}><CheckSquare size={14} />{selectionMode ? '退出批量' : '批量操作'}</button>
       </div>
@@ -19478,6 +19615,9 @@ function Subscriptions({ data, client, load, notify }: any) {
   const [subscriptionFormat, setSubscriptionFormat] = useState<SubscriptionFormat>(defaultSubscriptionFormat)
   const [includeUnsupported, setIncludeUnsupported] = useState(true)
   const [customPathMode, setCustomPathMode] = useState<SubscriptionCustomPathMode>((data.settings?.subscription_custom_path_mode || 'disabled') as SubscriptionCustomPathMode)
+  useEffect(() => {
+    setCustomPathMode((data.settings?.subscription_custom_path_mode || 'disabled') as SubscriptionCustomPathMode)
+  }, [data.settings?.subscription_custom_path_mode])
 
   useEffect(() => {
     let active = true
@@ -20043,7 +20183,7 @@ function Notifications({ data, client, load, notify, sessionUser }: any) {
   const testTelegramBot = async () => {
     setBotTesting(true)
     try {
-      const result = await client.request('/telegram-bot/test', { method: 'POST', body: JSON.stringify({ bot_token: botToken.trim() }) })
+      const result = await client.request('/telegram-bot/test', { method: 'POST', body: JSON.stringify({ bot_token: botToken.trim() }), readOnly: true })
       notify?.(`Bot 验证成功${result.username ? ` · @${result.username}` : ''}`, 'success')
     } catch (error: any) {
       await dialogs.alert({ title: '验证失败', message: localizeErrorMessage(error?.message || error) })
@@ -20085,8 +20225,10 @@ function Notifications({ data, client, load, notify, sessionUser }: any) {
     const key = channel?.id || 'draft'
     setTestingID(key)
     try {
-      if (channel?.id) {
-        await client.request(`/notification-channels/${channel.id}/test`, { method: 'POST', body: '{}' })
+      const savedChannel = channel?.id ? channels.find(item => item.id === channel.id) : undefined
+      const useSavedEndpoint = Boolean(channel?.id) && (!draft || (target.type === 'telegram' && savedChannel?.type === 'telegram'))
+      if (useSavedEndpoint) {
+        await client.request(`/notification-channels/${channel!.id}/test`, { method: 'POST', body: '{}' })
       } else {
         await client.request('/notification-channels/test', { method: 'POST', body: JSON.stringify(notificationPayloadFromDraft(target)) })
       }
@@ -20123,9 +20265,9 @@ function Notifications({ data, client, load, notify, sessionUser }: any) {
     setSendingAnnouncement(true)
     try {
       const filter = {
-        user_ids: announcementAll ? [] : announcementUserIDs,
-        group_ids: announcementGroupIDs,
-        plan_ids: announcementPlanIDs,
+        user_ids: announcementAll ? [] : announcementUserIDs.filter(id => Number.isSafeInteger(id) && id > 0),
+        group_ids: announcementGroupIDs.filter(id => Number.isSafeInteger(id) && id > 0),
+        plan_ids: announcementPlanIDs.filter(id => Number.isSafeInteger(id) && id > 0),
         user_status: announcementUserStatus,
         subscription_status: announcementSubscriptionStatus,
         telegram_bound: announcementTelegramBound === '' ? undefined : announcementTelegramBound === 'true',
@@ -20133,6 +20275,7 @@ function Notifications({ data, client, load, notify, sessionUser }: any) {
       const preview = await client.request('/notification-broadcasts/preview', {
         method: 'POST',
         body: JSON.stringify({ title: announcementTitle.trim(), body: announcementBody.trim(), filter }),
+        readOnly: true,
       })
       const confirmed = await dialogs.confirm({
         title: '确认发送广播？',
@@ -20277,7 +20420,7 @@ function Notifications({ data, client, load, notify, sessionUser }: any) {
           ownerUserID={ownerUserID}
         />
       )}
-      {isAdmin && rawLogOpen && <NotificationRawLogDialog client={client} onClose={() => setRawLogOpen(false)} />}
+      {isAdmin && rawLogOpen && <NotificationRawLogDialog client={client} notify={notify} onClose={() => setRawLogOpen(false)} />}
     </AnimatePresence>
   </Panel>
 }
@@ -20467,8 +20610,8 @@ function NotificationAnnouncementDialog({
         </FormField>
         <FormField label="筛选条件" hint="条件同时生效；广播只向仍有效的 Telegram 绑定投递。">
           <div className="form-grid-2">
-            <label><span>用户组</span><select multiple size={3} value={selectedGroupIDs.map(String)} onChange={event => setSelectedGroupIDs(Array.from(event.target.selectedOptions, option => Number(option.value)))}><option value="">全部用户组</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-            <label><span>套餐/分组</span><select multiple size={3} value={selectedPlanIDs.map(String)} onChange={event => setSelectedPlanIDs(Array.from(event.target.selectedOptions, option => Number(option.value)))}><option value="">全部套餐</option>{plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</select></label>
+            <label><span>用户组</span><select multiple size={3} value={selectedGroupIDs.length ? selectedGroupIDs.map(String) : ['']} onChange={event => { const raw = Array.from(event.target.selectedOptions, option => option.value); const ids = raw.map(Number).filter(id => Number.isSafeInteger(id) && id > 0); setSelectedGroupIDs(raw.includes('') && (ids.length === 0 || selectedGroupIDs.length > 0) ? [] : ids) }}><option value="">全部用户组</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+            <label><span>套餐/分组</span><select multiple size={3} value={selectedPlanIDs.length ? selectedPlanIDs.map(String) : ['']} onChange={event => { const raw = Array.from(event.target.selectedOptions, option => option.value); const ids = raw.map(Number).filter(id => Number.isSafeInteger(id) && id > 0); setSelectedPlanIDs(raw.includes('') && (ids.length === 0 || selectedPlanIDs.length > 0) ? [] : ids) }}><option value="">全部套餐</option>{plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</select></label>
             <label><span>用户状态</span><Select value={userStatus} onChange={event => setUserStatus(event.target.value)} aria-label="用户状态"><option value="">全部状态</option><option value="active">正常</option><option value="disabled">已停用</option></Select></label>
             <label><span>订阅状态</span><Select value={subscriptionStatus} onChange={event => setSubscriptionStatus(event.target.value)} aria-label="订阅状态"><option value="">全部订阅</option><option value="active">有效</option><option value="inactive">无有效订阅</option></Select></label>
             <label><span>Telegram 绑定</span><Select value={telegramBound} onChange={event => setTelegramBound(event.target.value)} aria-label="Telegram 绑定"><option value="true">已绑定</option><option value="false">未绑定</option><option value="">不限</option></Select></label>
@@ -20487,7 +20630,7 @@ function NotificationAnnouncementDialog({
   </MotionDialogPanel>
 }
 
-function NotificationRawLogDialog({ client, onClose }: { client: ReturnType<typeof api>; onClose: () => void }) {
+function NotificationRawLogDialog({ client, notify, onClose }: { client: ReturnType<typeof api>; notify?: (message: string, tone?: ToastKind) => void; onClose: () => void }) {
   const [lines, setLines] = useState(500)
   const [content, setContent] = useState('')
   const [loading, setLoading] = useState(true)
@@ -20521,7 +20664,7 @@ function NotificationRawLogDialog({ client, onClose }: { client: ReturnType<type
           <option value={1000}>最近 1000 行</option>
         </Select>
         <button type="button" className="ghost" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-        <button type="button" className="ghost" onClick={() => copyText(content)} disabled={!content}><Copy size={15} />复制</button>
+        <button type="button" className="ghost" onClick={() => void copyText(content).then(ok => notify?.(ok ? '日志已复制' : '复制失败，请手动复制', ok ? 'success' : 'error'))} disabled={!content}><Copy size={15} />复制</button>
       </div>
       {error
         ? <div className="notification-raw-log-empty danger-text">{error}</div>

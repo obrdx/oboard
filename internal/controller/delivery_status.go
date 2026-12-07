@@ -201,18 +201,148 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+func (s *Server) attachAggregatedLaneFields(ctx context.Context, item map[string]any, serverIDs []int64) {
+	if item == nil || len(serverIDs) == 0 {
+		return
+	}
+	var (
+		anyDesired        bool
+		anyPending        bool
+		allConfirmed      = true
+		anyConfirmed      bool
+		pendingReason     string
+		lastError         string
+		minAuthRev        int64
+		minUsersRev       int64
+		hasRev            bool
+		earliestLeaseEnds *time.Time
+		retryable         bool
+	)
+	for _, serverID := range serverIDs {
+		if serverID <= 0 {
+			continue
+		}
+		auth, _ := s.store.AuthorizationState(ctx, serverID)
+		users, _ := s.store.RuntimeUserState(ctx, serverID)
+		if auth.DesiredRevision > 0 || users.DesiredRevision > 0 {
+			anyDesired = true
+		}
+		if lanePending(auth, users) {
+			anyPending = true
+		}
+		eff := laneEffectiveState(auth, users)
+		if eff != "confirmed" {
+			allConfirmed = false
+		}
+		if eff == "confirmed" || eff == "partial" {
+			anyConfirmed = true
+		}
+		if pendingReason == "" {
+			pendingReason = firstNonEmpty(auth.PendingReason, users.PendingReason)
+		}
+		if lastError == "" {
+			lastError = firstNonEmpty(auth.LastError, users.LastError)
+		}
+		if !hasRev {
+			minAuthRev = auth.ConfirmedRevision
+			minUsersRev = users.ConfirmedRevision
+			hasRev = true
+		} else {
+			if auth.ConfirmedRevision < minAuthRev {
+				minAuthRev = auth.ConfirmedRevision
+			}
+			if users.ConfirmedRevision < minUsersRev {
+				minUsersRev = users.ConfirmedRevision
+			}
+		}
+		if auth.Retryable || users.Retryable {
+			retryable = true
+		}
+		if auth.LastIssuedExpiresAt != nil {
+			if earliestLeaseEnds == nil || auth.LastIssuedExpiresAt.Before(*earliestLeaseEnds) {
+				ts := *auth.LastIssuedExpiresAt
+				earliestLeaseEnds = &ts
+			}
+		}
+	}
+	if !hasRev {
+		return
+	}
+	desiredState := "applied"
+	if !anyDesired {
+		desiredState = "none"
+	} else if anyPending {
+		desiredState = "pending"
+	}
+	effectiveState := "unconfirmed"
+	if allConfirmed {
+		effectiveState = "confirmed"
+	} else if anyConfirmed {
+		effectiveState = "partial"
+	}
+	item["desired_state"] = desiredState
+	item["effective_state"] = effectiveState
+	item["pending_reason"] = pendingReason
+	item["applied_authorization_revision"] = minAuthRev
+	item["applied_users_revision"] = minUsersRev
+	item["last_error"] = lastError
+	item["retryable"] = retryable
+	if earliestLeaseEnds != nil {
+		item["lease_valid_until"] = earliestLeaseEnds.UTC().Format(time.RFC3339Nano)
+	}
+}
+
 func (s *Server) accessChangeDeliveryView(ctx context.Context, change *model.AccessChange) map[string]any {
 	if change == nil {
 		return map[string]any{"change_id": 0, "retryable": false, "pending_servers": []int64{}, "completion": "confirmed"}
 	}
+	switch change.Status {
+	case model.AccessChangeFinalized:
+		return map[string]any{
+			"change_id":       change.ID,
+			"desired_state":   "applied",
+			"effective_state": "confirmed",
+			"pending_reason":  "",
+			"last_error":      "",
+			"retryable":       false,
+			"pending_servers": []int64{},
+			"completion":      "confirmed",
+		}
+	case model.AccessChangeCancelled:
+		return map[string]any{
+			"change_id":       change.ID,
+			"desired_state":   "cancelled",
+			"effective_state": "cancelled",
+			"pending_reason":  "",
+			"last_error":      change.Error,
+			"retryable":       false,
+			"pending_servers": []int64{},
+			"completion":      "cancelled",
+		}
+	case model.AccessChangeFailed:
+		return map[string]any{
+			"change_id":       change.ID,
+			"desired_state":   "failed",
+			"effective_state": "failed",
+			"pending_reason":  "",
+			"last_error":      change.Error,
+			"retryable":       s.accessChangeRetryable(ctx, change),
+			"pending_servers": []int64{},
+			"completion":      "failed",
+		}
+	}
 	out := map[string]any{
 		"change_id":       change.ID,
-		"retryable":       change.Status == model.AccessChangeFailed,
+		"retryable":       false,
 		"pending_servers": []int64{},
-		"completion":      "confirmed",
+		"completion":      "pending",
 	}
 	targets, err := s.store.ListAccessChangeTargets(ctx, change.ID)
 	if err != nil || len(targets) == 0 {
+		out["desired_state"] = "pending"
+		out["effective_state"] = "unconfirmed"
+		out["pending_reason"] = ""
+		out["last_error"] = change.Error
 		return out
 	}
 	serverIDs := make([]int64, 0, len(targets))
@@ -222,12 +352,11 @@ func (s *Server) accessChangeDeliveryView(ctx context.Context, change *model.Acc
 	status := s.deliveryCompletionForServers(ctx, serverIDs)
 	out["pending_servers"] = status.pendingServers
 	out["completion"] = status.completion
-	if len(serverIDs) == 1 {
-		s.attachLaneFields(ctx, out, serverIDs[0])
-	} else if len(status.pendingServers) == 1 {
-		s.attachLaneFields(ctx, out, status.pendingServers[0])
-	} else if len(serverIDs) > 0 {
-		s.attachLaneFields(ctx, out, serverIDs[0])
+	s.attachAggregatedLaneFields(ctx, out, serverIDs)
+	// An in-flight access change is not retryable regardless of server lane defaults.
+	out["retryable"] = false
+	if change.Error != "" && out["last_error"] == "" {
+		out["last_error"] = change.Error
 	}
 	return out
 }

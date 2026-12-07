@@ -64,7 +64,7 @@ export function NodeGroupsPanel({ workspace, nodes, busy, mutate, subjectQuery, 
     setPreviewBusy(true)
     setFormError('')
     try {
-      const result = await client.request<ImportPreview>(`/node-import-preview${subjectQuery}`, { method: 'POST', body: JSON.stringify(kind === 'remote' ? { url: value } : { content: value }) })
+      const result = await client.request<ImportPreview>(`/node-import-preview${subjectQuery}`, { method: 'POST', readOnly: true, body: JSON.stringify(kind === 'remote' ? { url: value } : { content: value }) })
       if (sequence === previewSequence.current && latestDraft.current.kind === kind && latestDraft.current.value === value) setImportPreview(result)
     } catch (error) {
       if (sequence !== previewSequence.current || latestDraft.current.kind !== kind || latestDraft.current.value !== value) return

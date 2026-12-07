@@ -148,7 +148,7 @@ func (s *Store) scanSLAProjectionEvents(ctx context.Context, at time.Time, limit
 	}
 	if count == 0 {
 		var hasNewServer int
-		if err := s.db.QueryRowContext(ctx, `select exists(select 1 from servers where id>? limit 1)`, state.enrolled).Scan(&hasNewServer); err != nil {
+		if err := s.db.QueryRowContext(ctx, `select exists(select 1 from servers s left join sla_projection_servers q on q.server_id=s.id where q.server_id is null limit 1)`).Scan(&hasNewServer); err != nil {
 			return 0, err
 		}
 		if hasNewServer == 0 {
@@ -171,7 +171,7 @@ func (s *Store) scanSLAProjectionEvents(ctx context.Context, at time.Time, limit
 	if n != 1 {
 		return 0, ErrSLAProjectionChanged
 	}
-	enrolled, err := queryInt64sTx(ctx, tx, `select id from servers where id>? order by id limit 32`, state.enrolled)
+	enrolled, err := queryInt64sTx(ctx, tx, `select s.id from servers s left join sla_projection_servers q on q.server_id=s.id where q.server_id is null order by s.id limit 32`)
 	if err != nil {
 		return 0, err
 	}
@@ -179,7 +179,9 @@ func (s *Store) scanSLAProjectionEvents(ctx context.Context, at time.Time, limit
 		if marks[server] == nil {
 			marks[server] = []int64{}
 		}
-		state.enrolled = server
+		if server > state.enrolled {
+			state.enrolled = server
+		}
 	}
 	for server, times := range marks {
 		if _, err := tx.ExecContext(ctx, `insert into sla_projection_servers(server_id,coverage_from,frontier,updated_at,details_version) select id,max(?,cast(unixepoch(created_at)/300 as integer)*300),max(?,cast(unixepoch(created_at)/300 as integer)*300),?,1 from servers where id=? on conflict(server_id) do nothing`, state.start, state.start, now(), server); err != nil {
@@ -340,7 +342,11 @@ func (s *Store) prepareSLAProjectionWork(ctx context.Context, at time.Time, limi
 		return work, sql.ErrNoRows
 	}
 	if work.From == work.CoverageFrom {
-		work.Checkpoint = json.RawMessage(seed)
+		if work.CoverageChanged && len(work.CoverageCheckpoint) > 0 {
+			work.Checkpoint = work.CoverageCheckpoint
+		} else {
+			work.Checkpoint = json.RawMessage(seed)
+		}
 	} else {
 		var checkpoint string
 		err := s.db.QueryRowContext(ctx, `select end_checkpoint from sla_projection_buckets where server_id=? and bucket_start=? and algorithm_version=?`, work.ServerID, work.From-300, SLAProjectionVersion).Scan(&checkpoint)
@@ -351,9 +357,13 @@ func (s *Store) prepareSLAProjectionWork(ctx context.Context, at time.Time, limi
 		work.Checkpoint = json.RawMessage(checkpoint)
 	}
 	if len(work.Checkpoint) == 0 {
-		work.Baseline, err = s.slaProjectionBaseline(ctx, work.ServerID, time.Unix(work.From, 0), state.cursor)
-		if err != nil {
-			return work, err
+		if work.CoverageChanged && work.From == work.CoverageFrom && work.CoverageBaseline != nil {
+			work.Baseline = work.CoverageBaseline
+		} else {
+			work.Baseline, err = s.slaProjectionBaseline(ctx, work.ServerID, time.Unix(work.From, 0), state.cursor)
+			if err != nil {
+				return work, err
+			}
 		}
 	}
 	if resumed, err := s.prepareSLAPartial(ctx, &work, limit, false); err != nil {

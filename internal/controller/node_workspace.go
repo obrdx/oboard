@@ -862,7 +862,18 @@ func (s *Server) workspaceAllNodes(ctx context.Context, user model.User) ([]core
 
 func (s *Server) mergeWorkspaceOutputNodes(ctx context.Context, user model.User, output *model.SubscriptionOutput, oboardNodes []core.SubscriptionNode) ([]core.SubscriptionNode, error) {
 	nodes, _, _, err := s.mergeWorkspaceOutputNodesWithStats(ctx, user, output, oboardNodes)
-	return nodes, err
+	if err != nil {
+		return nil, err
+	}
+	orderPolicy, _, _, err := s.store.GetEffectiveSubscriptionNodePresentation(ctx, user.ID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	effectivePolicy := model.DefaultSubscriptionNodeOrderPolicy()
+	if orderPolicy != nil {
+		effectivePolicy = *orderPolicy
+	}
+	return core.OrderSubscriptionNodes(nodes, effectivePolicy), nil
 }
 
 func (s *Server) mergeWorkspaceOutputNodesWithStats(ctx context.Context, user model.User, output *model.SubscriptionOutput, oboardNodes []core.SubscriptionNode) ([]core.SubscriptionNode, int, core.SubscriptionFilterStats, error) {

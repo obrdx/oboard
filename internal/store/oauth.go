@@ -98,6 +98,9 @@ func (s *Store) DeleteOAuthClient(ctx context.Context, id string) error {
 		principalIDs = append(principalIDs, principalID)
 		profileIDs = append(profileIDs, profileID)
 	}
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -232,6 +235,9 @@ func (s *Store) RevokeOAuthGrantReason(ctx context.Context, id string, at time.T
 		return sql.ErrNoRows
 	}
 	if _, err := tx.ExecContext(ctx, `update api_principals set enabled=0,updated_at=? where id=?`, ts, principalID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `delete from approval_policies where principal_id=?`, principalID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `update oauth_access_tokens set revoked_at=? where grant_id=? and revoked_at is null`, ts, id); err != nil {

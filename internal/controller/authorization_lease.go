@@ -125,7 +125,7 @@ func (s *Server) reconcileProxyCredentials(ctx context.Context) error {
 	}
 	s.proxyCredentialRevision.Store(revision)
 	s.invalidateRoutingSnapshot()
-	s.invalidateAuthorizationProjection()
+	s.invalidateAuthorizationProjectionOnly()
 	s.wakeAuthorizationSyncFor("credentials")
 	s.wakeRuntimeUsersSyncFor("credentials")
 	return nil
@@ -475,13 +475,18 @@ type authorizationProjectionCache struct {
 	built      chan struct{}
 }
 
-func (s *Server) invalidateAuthorizationProjection() {
+func (s *Server) invalidateAuthorizationProjectionOnly() {
 	s.authorizationProjections.mu.Lock()
 	s.authorizationProjections.current = nil
 	s.authorizationProjections.generation++
 	s.authorizationProjections.mu.Unlock()
 	// Cached leases need no separate sweep: a hit requires the exact projection
 	// the lease was derived from, and that projection is now unreachable.
+}
+
+func (s *Server) invalidateAuthorizationProjection() {
+	s.invalidateAuthorizationProjectionOnly()
+	s.authorizationHints.noteFull()
 }
 
 // authorizationProjection returns the projection for the current routing

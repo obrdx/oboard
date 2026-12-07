@@ -229,6 +229,7 @@ type aliDNSResponse struct {
 	Code          string `json:"Code"`
 	Message       string `json:"Message"`
 	RecordID      string `json:"RecordId"`
+	TotalCount    int    `json:"TotalCount"`
 	DomainRecords struct {
 		Records []struct {
 			ID     string `json:"RecordId"`
@@ -291,15 +292,32 @@ func (p *aliDNSProvider) Verify(ctx context.Context) error {
 }
 
 func (p *aliDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord, error) {
-	response, err := p.call(ctx, "DescribeDomainRecords", map[string]string{"DomainName": p.credential.ZoneName, "PageSize": "500"})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]model.DNSRecord, 0, len(response.DomainRecords.Records))
-	for _, item := range response.DomainRecords.Records {
-		record := p.record(item.ID, item.Type, absoluteDNSName(item.RR, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
-		record.Comment = item.Remark
-		out = append(out, record)
+	const pageSize = 500
+	var out []model.DNSRecord
+	for page := 1; page <= 200; page++ {
+		response, err := p.call(ctx, "DescribeDomainRecords", map[string]string{
+			"DomainName": p.credential.ZoneName,
+			"PageNumber": strconv.Itoa(page),
+			"PageSize":   strconv.Itoa(pageSize),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range response.DomainRecords.Records {
+			record := p.record(item.ID, item.Type, absoluteDNSName(item.RR, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
+			record.Comment = item.Remark
+			out = append(out, record)
+		}
+		if len(response.DomainRecords.Records) == 0 {
+			break
+		}
+		if response.TotalCount > 0 {
+			if len(out) >= response.TotalCount {
+				break
+			}
+		} else if len(response.DomainRecords.Records) < pageSize {
+			break
+		}
 	}
 	return out, nil
 }
@@ -309,10 +327,11 @@ func (p *aliDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRecor
 	if err != nil {
 		return model.DNSRecord{}, err
 	}
+	created := record.ID == ""
 	params := map[string]string{"RR": rr, "Type": strings.ToUpper(record.Type), "Value": record.Content, "TTL": strconv.Itoa(normalizeDNSTTL(record.TTL))}
 	action := "AddDomainRecord"
 	params["DomainName"] = p.credential.ZoneName
-	if record.ID != "" {
+	if !created {
 		action = "UpdateDomainRecord"
 		delete(params, "DomainName")
 		params["RecordId"] = record.ID
@@ -321,16 +340,17 @@ func (p *aliDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRecor
 	if err != nil {
 		return model.DNSRecord{}, err
 	}
-	if record.ID == "" {
+	if created {
 		record.ID = response.RecordID
-	}
-	if record.Comment != "" {
-		if _, err := p.call(ctx, "UpdateDomainRecordRemark", map[string]string{"RecordId": record.ID, "Remark": record.Comment}); err != nil {
-			return model.DNSRecord{}, err
-		}
 	}
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, p.credential.ZoneID
 	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	if !created || record.Comment != "" {
+		if _, err := p.call(ctx, "UpdateDomainRecordRemark", map[string]string{"RecordId": record.ID, "Remark": record.Comment}); err != nil {
+			record.Comment = ""
+			return record, err
+		}
+	}
 	return record, nil
 }
 
@@ -376,27 +396,47 @@ func (p *tencentDNSProvider) Verify(ctx context.Context) error {
 }
 
 func (p *tencentDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord, error) {
-	var response struct {
-		Response struct {
-			Records []struct {
-				ID     int64  `json:"RecordId"`
-				Name   string `json:"Name"`
-				Type   string `json:"Type"`
-				Value  string `json:"Value"`
-				TTL    int    `json:"TTL"`
-				Status string `json:"Status"`
-				Remark string `json:"Remark"`
-			} `json:"RecordList"`
-		} `json:"Response"`
-	}
-	if err := p.call(ctx, "DescribeRecordList", map[string]any{"Domain": p.credential.ZoneName, "Limit": 3000}, &response); err != nil {
-		return nil, err
-	}
-	out := make([]model.DNSRecord, 0, len(response.Response.Records))
-	for _, item := range response.Response.Records {
-		record := p.record(strconv.FormatInt(item.ID, 10), item.Type, absoluteDNSName(item.Name, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
-		record.Comment = item.Remark
-		out = append(out, record)
+	const pageSize = 3000
+	var out []model.DNSRecord
+	for page := 0; page < 200; page++ {
+		var response struct {
+			Response struct {
+				RecordCountInfo struct {
+					TotalCount int `json:"TotalCount"`
+				} `json:"RecordCountInfo"`
+				Records []struct {
+					ID     int64  `json:"RecordId"`
+					Name   string `json:"Name"`
+					Type   string `json:"Type"`
+					Value  string `json:"Value"`
+					TTL    int    `json:"TTL"`
+					Status string `json:"Status"`
+					Remark string `json:"Remark"`
+				} `json:"RecordList"`
+			} `json:"Response"`
+		}
+		payload := map[string]any{"Domain": p.credential.ZoneName, "Limit": pageSize}
+		if page > 0 {
+			payload["Offset"] = len(out)
+		}
+		if err := p.call(ctx, "DescribeRecordList", payload, &response); err != nil {
+			return nil, err
+		}
+		for _, item := range response.Response.Records {
+			record := p.record(strconv.FormatInt(item.ID, 10), item.Type, absoluteDNSName(item.Name, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
+			record.Comment = item.Remark
+			out = append(out, record)
+		}
+		if len(response.Response.Records) == 0 {
+			break
+		}
+		if total := response.Response.RecordCountInfo.TotalCount; total > 0 {
+			if len(out) >= total {
+				break
+			}
+		} else if len(response.Response.Records) < pageSize {
+			break
+		}
 	}
 	return out, nil
 }
@@ -406,9 +446,10 @@ func (p *tencentDNSProvider) UpsertRecord(ctx context.Context, record model.DNSR
 	if err != nil {
 		return model.DNSRecord{}, err
 	}
+	created := record.ID == ""
 	payload := map[string]any{"Domain": p.credential.ZoneName, "SubDomain": relative, "RecordType": strings.ToUpper(record.Type), "RecordLine": "默认", "Value": record.Content, "TTL": normalizeDNSTTL(record.TTL)}
 	var response map[string]any
-	if record.ID == "" {
+	if created {
 		if err := p.call(ctx, "CreateRecord", payload, &response); err != nil {
 			return model.DNSRecord{}, err
 		}
@@ -423,14 +464,15 @@ func (p *tencentDNSProvider) UpsertRecord(ctx context.Context, record model.DNSR
 			return model.DNSRecord{}, err
 		}
 	}
-	if record.Comment != "" {
-		recordID, _ := strconv.ParseInt(record.ID, 10, 64)
-		if err := p.call(ctx, "ModifyRecordRemark", map[string]any{"Domain": p.credential.ZoneName, "RecordId": recordID, "Remark": record.Comment}, &response); err != nil {
-			return model.DNSRecord{}, err
-		}
-	}
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, p.credential.ZoneID
 	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	if !created || record.Comment != "" {
+		recordID, _ := strconv.ParseInt(record.ID, 10, 64)
+		if err := p.call(ctx, "ModifyRecordRemark", map[string]any{"Domain": p.credential.ZoneName, "RecordId": recordID, "Remark": record.Comment}, &response); err != nil {
+			record.Comment = ""
+			return record, err
+		}
+	}
 	return record, nil
 }
 
@@ -463,34 +505,64 @@ func (p *tencentESAProvider) Verify(ctx context.Context) error {
 }
 
 func (p *tencentESAProvider) ListRecords(ctx context.Context) ([]model.DNSRecord, error) {
-	var response map[string]any
-	if err := p.call(ctx, "DescribeDnsRecords", map[string]any{"ZoneId": p.credential.ZoneID, "Limit": 200}, &response); err != nil {
-		return nil, err
-	}
-	items, _ := nestedValue(response, "Response", "DnsRecords").([]any)
-	out := make([]model.DNSRecord, 0, len(items))
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		out = append(out, p.record(jsonNumberString(item["RecordId"]), stringValueAny(item["Type"]), stringValueAny(item["Name"]), stringValueAny(item["Content"]), intValueAny(item["TTL"]), false, !strings.EqualFold(stringValueAny(item["Status"]), "disable")))
+	const pageSize = 200
+	var out []model.DNSRecord
+	for page := 0; page < 200; page++ {
+		payload := map[string]any{"ZoneId": p.credential.ZoneID, "Limit": pageSize}
+		if page > 0 {
+			payload["Offset"] = len(out)
+		}
+		var response map[string]any
+		if err := p.call(ctx, "DescribeDnsRecords", payload, &response); err != nil {
+			return nil, err
+		}
+		items, _ := nestedValue(response, "Response", "DnsRecords").([]any)
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			out = append(out, p.record(jsonNumberString(item["RecordId"]), stringValueAny(item["Type"]), stringValueAny(item["Name"]), stringValueAny(item["Content"]), intValueAny(item["TTL"]), false, !strings.EqualFold(stringValueAny(item["Status"]), "disable")))
+		}
+		if len(items) == 0 {
+			break
+		}
+		if total := intValueAny(nestedValue(response, "Response", "TotalCount")); total > 0 {
+			if len(out) >= total {
+				break
+			}
+		} else if len(items) < pageSize {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (p *tencentESAProvider) UpsertRecord(ctx context.Context, record model.DNSRecord) (model.DNSRecord, error) {
+	name := normalizeDomainName(record.Name)
+	recordType := strings.ToUpper(record.Type)
+	ttl := normalizeDNSTTL(record.TTL)
+	var response map[string]any
 	if record.ID != "" {
-		if err := p.DeleteRecord(ctx, record.ID); err != nil {
+		payload := map[string]any{
+			"ZoneId": p.credential.ZoneID,
+			"DnsRecords": []map[string]any{{
+				"RecordId": record.ID,
+				"Name":     name,
+				"Type":     recordType,
+				"Content":  record.Content,
+				"TTL":      ttl,
+			}},
+		}
+		if err := p.call(ctx, "ModifyDnsRecords", payload, &response); err != nil {
 			return model.DNSRecord{}, err
 		}
-		record.ID = ""
+	} else {
+		payload := map[string]any{"ZoneId": p.credential.ZoneID, "Name": name, "Type": recordType, "Content": record.Content, "TTL": ttl}
+		if err := p.call(ctx, "CreateDnsRecord", payload, &response); err != nil {
+			return model.DNSRecord{}, err
+		}
+		record.ID = jsonNumberString(nestedValue(response, "Response", "RecordId"))
 	}
-	payload := map[string]any{"ZoneId": p.credential.ZoneID, "Name": normalizeDomainName(record.Name), "Type": strings.ToUpper(record.Type), "Content": record.Content, "TTL": normalizeDNSTTL(record.TTL)}
-	var response map[string]any
-	if err := p.call(ctx, "CreateDnsRecord", payload, &response); err != nil {
-		return model.DNSRecord{}, err
-	}
-	record.ID = jsonNumberString(nestedValue(response, "Response", "RecordId"))
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, p.credential.ZoneID
-	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	record.Name, record.Type, record.TTL, record.Enabled = name, recordType, ttl, true
 	return record, nil
 }
 
@@ -664,27 +736,43 @@ func (p *huaweiDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord,
 	if err != nil {
 		return nil, err
 	}
-	var response struct {
-		Recordsets []struct {
-			ID          string   `json:"id"`
-			Name        string   `json:"name"`
-			Type        string   `json:"type"`
-			TTL         int      `json:"ttl"`
-			Records     []string `json:"records"`
-			Status      string   `json:"status"`
-			Description string   `json:"description"`
-		} `json:"recordsets"`
-	}
-	if err := p.dnsRequest(ctx, http.MethodGet, "/v2/zones/"+url.PathEscape(zoneID)+"/recordsets?limit=500", nil, &response); err != nil {
-		return nil, err
-	}
+	const pageSize = 500
 	var out []model.DNSRecord
-	for _, set := range response.Recordsets {
-		for _, value := range set.Records {
-			record := p.record(set.ID, set.Type, strings.TrimSuffix(set.Name, "."), normalizeHuaweiRecordValue(set.Type, value), set.TTL, false, strings.EqualFold(set.Status, "ACTIVE"))
-			record.Comment = set.Description
-			out = append(out, record)
+	marker := ""
+	for page := 0; page < 200; page++ {
+		query := url.Values{"limit": {strconv.Itoa(pageSize)}}
+		if marker != "" {
+			query.Set("marker", marker)
 		}
+		var response struct {
+			Recordsets []struct {
+				ID          string   `json:"id"`
+				Name        string   `json:"name"`
+				Type        string   `json:"type"`
+				TTL         int      `json:"ttl"`
+				Records     []string `json:"records"`
+				Status      string   `json:"status"`
+				Description string   `json:"description"`
+			} `json:"recordsets"`
+		}
+		if err := p.dnsRequest(ctx, http.MethodGet, "/v2/zones/"+url.PathEscape(zoneID)+"/recordsets?"+query.Encode(), nil, &response); err != nil {
+			return nil, err
+		}
+		for _, set := range response.Recordsets {
+			for _, value := range set.Records {
+				record := p.record(set.ID, set.Type, strings.TrimSuffix(set.Name, "."), normalizeHuaweiRecordValue(set.Type, value), set.TTL, false, strings.EqualFold(set.Status, "ACTIVE"))
+				record.Comment = set.Description
+				out = append(out, record)
+			}
+		}
+		if len(response.Recordsets) < pageSize {
+			break
+		}
+		nextMarker := response.Recordsets[len(response.Recordsets)-1].ID
+		if nextMarker == "" || nextMarker == marker {
+			break
+		}
+		marker = nextMarker
 	}
 	return out, nil
 }

@@ -392,18 +392,91 @@ func safeSSHUser(user string) bool {
 	return true
 }
 
+func parseSSHForwardSpec(spec string) (bindAddr string, bindPort int, targetHost string, targetPort int, err error) {
+	v := strings.TrimSpace(spec)
+	if v == "" {
+		return "", 0, "", 0, errors.New("forward spec is empty")
+	}
+	if unsafeScalar(v, 512) || strings.HasPrefix(v, "-") || strings.ContainsAny(v, " \t") {
+		return "", 0, "", 0, errors.New("forward spec contains unsafe characters")
+	}
+	tokens, err := splitSSHForwardTokens(v)
+	if err != nil || (len(tokens) != 3 && len(tokens) != 4) {
+		return "", 0, "", 0, errors.New("forward spec must be [bind:]port:host:hostport")
+	}
+	idx := 0
+	if len(tokens) == 4 {
+		bindAddr = tokens[0]
+		idx = 1
+		if bindAddr != "" && bindAddr != "*" {
+			if _, parseErr := netip.ParseAddr(bindAddr); parseErr != nil {
+				if hostErr := ValidateSafeHost(bindAddr); hostErr != nil {
+					return "", 0, "", 0, fmt.Errorf("invalid forward bind address %q", bindAddr)
+				}
+			}
+		}
+	}
+	bindPort, err = strconv.Atoi(tokens[idx])
+	if err != nil || ValidatePort(bindPort) != nil {
+		return "", 0, "", 0, fmt.Errorf("invalid forward listen port %q", tokens[idx])
+	}
+	targetHost = tokens[idx+1]
+	if targetHost == "" {
+		return "", 0, "", 0, errors.New("forward target host is required")
+	}
+	if _, parseErr := netip.ParseAddr(targetHost); parseErr != nil {
+		if hostErr := ValidateSafeHost(targetHost); hostErr != nil {
+			return "", 0, "", 0, fmt.Errorf("invalid forward target host %q", targetHost)
+		}
+	}
+	targetPort, err = strconv.Atoi(tokens[idx+2])
+	if err != nil || ValidatePort(targetPort) != nil {
+		return "", 0, "", 0, fmt.Errorf("invalid forward target port %q", tokens[idx+2])
+	}
+	return bindAddr, bindPort, targetHost, targetPort, nil
+}
+
+func splitSSHForwardTokens(v string) ([]string, error) {
+	tokens := make([]string, 0, 4)
+	for i := 0; i < len(v); {
+		if v[i] == '[' {
+			end := strings.IndexByte(v[i+1:], ']')
+			if end < 0 {
+				return nil, errors.New("unclosed bracket")
+			}
+			tokens = append(tokens, v[i+1:i+1+end])
+			i += end + 2
+			if i < len(v) {
+				if v[i] != ':' {
+					return nil, errors.New("expected ':' after ']'")
+				}
+				i++
+				if i == len(v) {
+					tokens = append(tokens, "")
+				}
+			}
+			continue
+		}
+		colon := strings.IndexByte(v[i:], ':')
+		if colon < 0 {
+			tokens = append(tokens, v[i:])
+			break
+		}
+		tokens = append(tokens, v[i:i+colon])
+		i += colon + 1
+		if i == len(v) {
+			tokens = append(tokens, "")
+		}
+	}
+	return tokens, nil
+}
+
 func validateSSHForward(v string) error {
 	if v == "" {
 		return nil
 	}
-	if unsafeScalar(v, 512) || strings.HasPrefix(v, "-") || strings.ContainsAny(v, " \t") {
-		return errors.New("forward spec contains unsafe characters")
-	}
-	parts := strings.Split(v, ":")
-	if len(parts) < 3 || len(parts) > 4 {
-		return errors.New("forward spec must be [bind:]port:host:hostport")
-	}
-	return nil
+	_, _, _, _, err := parseSSHForwardSpec(v)
+	return err
 }
 
 func ValidateTunnelEndpoint(raw string) error {
@@ -456,8 +529,11 @@ func BuildTunnelPlan(version int64, server model.Server, servers []model.Server,
 				if err := ValidateTunnelConfig(projected); err != nil {
 					return model.TunnelPlan{}, err
 				}
-				out = append(out, projected)
-				continue
+				if server.ID == t.TargetServerID {
+					out = append(out, projected)
+					continue
+				}
+				t = projected
 			}
 		}
 		if t.SourceServerID != server.ID {

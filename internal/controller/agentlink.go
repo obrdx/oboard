@@ -115,13 +115,17 @@ func (s *Server) handleStealthConnection(session *agentlink.Session) {
 	case "", "control":
 		s.runStealthSession(session, server, remoteIP)
 	case "rpc":
+		s.registerAgentSession(server.ID, server.AgentID, session)
+		defer s.unregisterAgentSession(server.ID, session)
 		_ = session.Run(func(map[string]json.RawMessage) error { return errors.New("RPC sessions cannot send control messages") }, func(req *agentlink.RequestFrame) *agentlink.ResponseFrame {
-			if req.Path == "/download" {
-				return s.handleStealthDownloadRequest(req)
+			if strings.TrimSpace(req.Path) == "/download" {
+				return s.handleAuthenticatedStealthDownloadRequest(server, req)
 			}
 			return s.handleStealthRequest(server, req, remoteIP)
 		})
 	case "interactive":
+		s.registerAgentSession(server.ID, server.AgentID, session)
+		defer s.unregisterAgentSession(server.ID, session)
 		s.attachAgentLinkTerminal(session, server, auth)
 	default:
 		_ = session.Close()
@@ -271,6 +275,7 @@ func (s *Server) handleStealthEnroll(session *agentlink.Session, auth *agentlink
 func (s *Server) runStealthSession(session *agentlink.Session, server *model.Server, remoteIP string) {
 	log.Printf("agent connected (stealth transport) server=%d(%s) agent_id=%s remote=%s", server.ID, safeLogField(server.Name), safeLogField(server.AgentID), safeLogField(remoteIP))
 	connectedAt := time.Now()
+	s.registerAgentSession(server.ID, server.AgentID, session)
 	s.trackAgentConnection(context.Background(), server.ID, true, connectedAt.UTC())
 	controlCh := make(chan any, 16)
 	s.registerAgentLive(server.ID, controlCh)
@@ -279,6 +284,7 @@ func (s *Server) runStealthSession(session *agentlink.Session, server *model.Ser
 	s.wakeAuthorizationSyncFor(accessSyncReasonReconnect, server.ID)
 	s.wakeRuntimeUsersSyncFor(accessSyncReasonReconnect, server.ID)
 	defer func() {
+		s.unregisterAgentSession(server.ID, session)
 		s.unregisterAgentLive(server.ID, controlCh)
 		s.trackAgentDisconnection(server)
 		log.Printf("agent disconnected (stealth transport) server=%d(%s) connected_for=%s", server.ID, safeLogField(server.Name), time.Since(connectedAt).Round(time.Second))
@@ -286,7 +292,7 @@ func (s *Server) runStealthSession(session *agentlink.Session, server *model.Ser
 	mode, _ := serverMonitoringPolicy(server)
 	auditEnabled := s.effectiveConnectionAuditEnabled(context.Background(), server)
 	s.syncConnectionAuditPresence(context.Background(), server, auditEnabled)
-	hello := map[string]any{"type": "hello", "server_id": server.ID, "monitoring_mode": mode, "connection_audit_enabled": auditEnabled}
+	hello := map[string]any{"type": "hello", "server_id": server.ID, "monitoring_mode": mode, "connection_audit_enabled": auditEnabled, "audit_collection": s.effectiveAuditCollection(context.Background(), server.ID)}
 	for key, value := range s.configurationHeartbeatFields(context.Background(), server.ID) {
 		hello[key] = value
 	}
@@ -297,35 +303,47 @@ func (s *Server) runStealthSession(session *agentlink.Session, server *model.Ser
 		return session.WriteMessage(s.withControllerTime(payload))
 	}
 	_ = writeAgentJSON(hello)
+	sessionCtx, cancelSession := context.WithCancel(context.Background())
+	defer cancelSession()
 	reads := make(chan agentSocketRead, 64)
-	sessionDone := make(chan error, 1)
 	sessionDownload := func(req *agentlink.RequestFrame) *agentlink.ResponseFrame {
 		if strings.TrimSpace(req.Path) == "/download" {
-			return s.handleStealthDownloadRequest(req)
+			return s.handleAuthenticatedStealthDownloadRequest(server, req)
 		}
 		return s.handleStealthRequest(server, req, remoteIP)
 	}
 	go func() {
-		sessionDone <- session.Run(func(envelope map[string]json.RawMessage) error {
+		defer cancelSession()
+		err := session.Run(func(envelope map[string]json.RawMessage) error {
 			select {
 			case reads <- agentSocketRead{message: envelope}:
 				return nil
 			case <-session.Closed():
 				return agentlink.ErrClosed
+			case <-sessionCtx.Done():
+				return agentlink.ErrClosed
 			}
 		}, sessionDownload)
-	}()
-	// RPC responses and data streams are written from the session goroutine;
-	// the shared loop only sees message envelopes.
-	go func() {
-		<-session.Closed()
-		// Unblock a pending write into the reads channel.
+		if err == nil {
+			err = agentlink.ErrClosed
+		}
 		select {
-		case reads <- agentSocketRead{err: agentlink.ErrClosed}:
+		case reads <- agentSocketRead{err: err}:
 		default:
 		}
 	}()
-	s.agentSessionLoop(context.Background(), server, connectedAgentID, remoteIP, controlCh, reads, writeAgentJSON, stealthTransportPing{session: session}, stealthKeepalivePingInterval)
+	// RPC responses and data streams are written from the session goroutine;
+	// cancelling sessionCtx guarantees agentSessionLoop exits immediately on
+	// session close even when the reads channel buffer is full.
+	go func() {
+		select {
+		case <-session.Closed():
+			cancelSession()
+		case <-sessionCtx.Done():
+		}
+	}()
+	s.agentSessionLoop(sessionCtx, server, connectedAgentID, remoteIP, controlCh, reads, writeAgentJSON, stealthTransportPing{session: session}, stealthKeepalivePingInterval)
+	_ = session.Close()
 }
 
 // stealthTransportPing adapts the binary session to the loop's keepalive.
@@ -374,6 +392,33 @@ func (s *Server) stealthAgentHandler(path string) (http.HandlerFunc, bool) {
 	}
 }
 
+func (s *Server) verifyStealthAgentSession(server *model.Server, reqID int64, path string) (*model.Server, *agentlink.ResponseFrame) {
+	if server == nil {
+		return nil, agentIdentityFrame(reqID, agentpresence.AuthIdentityUnknown, "invalid agent credentials")
+	}
+	current, err := s.agentCallbackServer(context.Background(), server.AgentID, path)
+	if err != nil || current == nil || current.ID != server.ID {
+		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityUnknown)
+		return nil, agentIdentityFrame(reqID, agentpresence.AuthIdentityUnknown, "invalid agent credentials")
+	}
+	if !current.CreatedAt.Equal(server.CreatedAt) {
+		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityReplaced)
+		return nil, agentIdentityFrame(reqID, agentpresence.AuthIdentityReplaced, agentpresence.AuthReason(agentpresence.AuthIdentityReplaced))
+	}
+	if current.AgentTokenHash != server.AgentTokenHash {
+		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthTokenMismatch)
+		return nil, agentIdentityFrame(reqID, agentpresence.AuthTokenMismatch, agentpresence.AuthReason(agentpresence.AuthTokenMismatch))
+	}
+	return current, nil
+}
+
+func (s *Server) handleAuthenticatedStealthDownloadRequest(server *model.Server, req *agentlink.RequestFrame) *agentlink.ResponseFrame {
+	if _, denied := s.verifyStealthAgentSession(server, req.ID, "/download"); denied != nil {
+		return denied
+	}
+	return s.handleStealthDownloadRequest(req)
+}
+
 // handleStealthDownloadRequest serves one download chunk over the transport.
 // The request body is {stream, offset, length}; the response body is the
 // JSON-encoded chunk; the agent requests only the next needed offset.
@@ -413,7 +458,10 @@ func (s *Server) handleStealthDownloadRequest(req *agentlink.RequestFrame) *agen
 	}
 	buf := make([]byte, request.Length)
 	n, readErr := file.Read(buf)
-	if n == 0 && readErr != nil {
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return &agentlink.ResponseFrame{ID: req.ID, Status: 500, Error: readErr.Error()}
+	}
+	if n == 0 {
 		return &agentlink.ResponseFrame{ID: req.ID, Status: 200, Body: []byte("null")}
 	}
 	chunk := buf[:n]
@@ -429,18 +477,9 @@ func (s *Server) handleStealthDownloadRequest(req *agentlink.RequestFrame) *agen
 // pre-authenticated.
 func (s *Server) handleStealthRequest(server *model.Server, req *agentlink.RequestFrame, remoteIP string) *agentlink.ResponseFrame {
 	path := strings.TrimSpace(req.Path)
-	current, err := s.agentCallbackServer(context.Background(), server.AgentID, path)
-	if err != nil || current == nil || current.ID != server.ID {
-		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityUnknown)
-		return agentIdentityFrame(req.ID, agentpresence.AuthIdentityUnknown, "invalid agent credentials")
-	}
-	if !current.CreatedAt.Equal(server.CreatedAt) {
-		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthIdentityReplaced)
-		return agentIdentityFrame(req.ID, agentpresence.AuthIdentityReplaced, agentpresence.AuthReason(agentpresence.AuthIdentityReplaced))
-	}
-	if current.AgentTokenHash != server.AgentTokenHash {
-		s.noteAgentIdentityRejection(server.ID, agentpresence.AuthTokenMismatch)
-		return agentIdentityFrame(req.ID, agentpresence.AuthTokenMismatch, agentpresence.AuthReason(agentpresence.AuthTokenMismatch))
+	current, denied := s.verifyStealthAgentSession(server, req.ID, path)
+	if denied != nil {
+		return denied
 	}
 	server = current
 	handler, ok := s.stealthAgentHandler(path)

@@ -24,7 +24,7 @@ func NormalizeEndpointBaseURL(raw string, allowPrivate bool) (string, error) {
 		if blockedProviderIP(ip, true) {
 			return "", errors.New("endpoint base URL uses a prohibited address")
 		}
-		privateTarget = ip.IsPrivate() || ip.IsLoopback()
+		privateTarget = isPrivateOrSpecialProviderIP(ip)
 	}
 	if privateTarget && !allowPrivate {
 		return "", errors.New("private or loopback endpoint requires explicit private network access")

@@ -57,11 +57,11 @@ func TestInboundNeedsCoreConfigFallback(t *testing.T) {
 	if inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolHY2, Enabled: true}) {
 		t.Fatal("capable HY2 should stay on the runtime-users lane")
 	}
-	if !inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolSS, Enabled: true, ConfigJSON: `{}`}) {
+	if !inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolSS, Enabled: true, ConfigJSON: `{"method":"aes-256-gcm"}`}) {
 		t.Fatal("single-user Shadowsocks should fall back to apply_core_config")
 	}
-	if inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolSS, Enabled: true, ConfigJSON: `{"users":[{"name":"a"},{"name":"b"}]}`}) {
-		t.Fatal("multi-user Shadowsocks should stay on the runtime-users lane")
+	if inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolSS, Enabled: true, ConfigJSON: `{"method":"2022-blake3-aes-128-gcm"}`}) {
+		t.Fatal("multi-user Shadowsocks-2022 should stay on the runtime-users lane")
 	}
 	if !inboundNeedsCoreConfigFallback(capable, model.Inbound{Protocol: model.ProtocolSSH, Enabled: true}) {
 		t.Fatal("SSH still needs the signed ssh_inbounds plan")

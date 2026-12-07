@@ -157,6 +157,10 @@ var deferredIndexes = []deferredIndex{
 func (s *Store) PendingDeferredIndexes(ctx context.Context) ([]string, error) {
 	pending := []string{}
 	for _, item := range deferredIndexes {
+		if deferredIndexIsHistory(item) && !s.HistoryAvailable() {
+			pending = append(pending, item.name)
+			continue
+		}
 		done, err := s.deferredIndexApplied(ctx, item)
 		if err != nil {
 			return nil, err
@@ -196,19 +200,26 @@ func (s *Store) indexExistsIn(ctx context.Context, db *countingDB, name string) 
 }
 
 func (s *Store) indexExists(ctx context.Context, name string) (bool, error) {
-	if s.history != nil {
-		if present, err := s.indexExistsIn(ctx, s.history, name); err != nil || present {
+	if history, err := s.historyDB(); err == nil {
+		if present, err := s.indexExistsIn(ctx, history, name); err != nil || present {
 			return present, err
 		}
 	}
 	return s.indexExistsIn(ctx, s.db, name)
 }
 
-func (s *Store) deferredIndexDB(item deferredIndex) (*countingDB, error) {
+func deferredIndexIsHistory(item deferredIndex) bool {
 	for _, table := range historyTables {
 		if item.table == table {
-			return s.historyDB()
+			return true
 		}
+	}
+	return false
+}
+
+func (s *Store) deferredIndexDB(item deferredIndex) (*countingDB, error) {
+	if deferredIndexIsHistory(item) {
+		return s.historyDB()
 	}
 	return s.db, nil
 }
@@ -217,17 +228,18 @@ func (s *Store) deferredIndexDB(item deferredIndex) (*countingDB, error) {
 // idempotent and safe to call on every start: an index that is already in place
 // costs one lookup.
 //
-// Each pair is created before its predecessor is dropped, and each step commits
-// on its own, so an interruption leaves a state a later call completes rather
-// than one it has to undo.
+// Core indexes always run first so a degraded history database never stalls
+// core indexing or core retention maintenance. Each pair is created before its
+// predecessor is dropped, and each step commits on its own, so an interruption
+// leaves a state a later call completes rather than one it has to undo.
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
-	for _, item := range deferredIndexes {
+	applyItem := func(item deferredIndex) error {
 		done, err := s.deferredIndexApplied(ctx, item)
 		if err != nil {
 			return err
 		}
 		if done {
-			continue
+			return nil
 		}
 		db, err := s.deferredIndexDB(item)
 		if err != nil {
@@ -249,6 +261,26 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 			if _, err := db.ExecContext(ctx, `drop index if exists `+item.replaces); err != nil {
 				return fmt.Errorf("drop superseded index %s: %w", item.replaces, err)
 			}
+		}
+		return nil
+	}
+	for _, item := range deferredIndexes {
+		if deferredIndexIsHistory(item) {
+			continue
+		}
+		if err := applyItem(item); err != nil {
+			return err
+		}
+	}
+	if !s.HistoryAvailable() {
+		return s.lastHistoryError()
+	}
+	for _, item := range deferredIndexes {
+		if !deferredIndexIsHistory(item) {
+			continue
+		}
+		if err := applyItem(item); err != nil {
+			return err
 		}
 	}
 	return nil

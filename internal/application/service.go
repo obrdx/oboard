@@ -123,20 +123,42 @@ func (s *Service) ListUsers(ctx context.Context, principal Principal) ([]UserDTO
 	return out, nil
 }
 
+func (s *Service) resolvedTopologyData(ctx context.Context) ([]model.Server, []model.Inbound, []model.ProxyPath, []model.ProxyPathStep, []model.ExternalOutbound, error) {
+	servers, err := s.store.ListServers(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	inbounds, err := s.store.ListInbounds(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	paths, err := s.store.ListProxyPaths(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	steps, err := s.store.ListProxyPathSteps(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	externals, err := s.store.ListExternalOutbounds(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	egressResults, err := s.store.ListProxyPathEgressResults(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	paths = core.ResolveProxyPathNames(paths, steps, servers, inbounds, externals)
+	paths, externals = core.ResolveProxyPathExitRegions(paths, steps, servers, inbounds, externals, egressResults)
+	return servers, inbounds, paths, steps, externals, nil
+}
+
 func (s *Service) Topology(ctx context.Context, principal Principal) (TopologyDTO, error) {
 	servers, err := s.ListServers(ctx, principal)
 	if err != nil {
 		return TopologyDTO{}, err
 	}
-	inbounds, err := s.store.ListInbounds(ctx)
-	if err != nil {
-		return TopologyDTO{}, err
-	}
-	paths, err := s.store.ListProxyPaths(ctx)
-	if err != nil {
-		return TopologyDTO{}, err
-	}
-	steps, err := s.store.ListProxyPathSteps(ctx)
+	_, inbounds, paths, steps, _, err := s.resolvedTopologyData(ctx)
 	if err != nil {
 		return TopologyDTO{}, err
 	}
@@ -317,7 +339,7 @@ func (s *Service) ListFamilySplitTemplates(ctx context.Context, principal Princi
 // ListExternalOutbounds returns redacted imported-node views. The node auth
 // config (config_json) is never included.
 func (s *Service) ListExternalOutbounds(ctx context.Context, principal Principal) ([]map[string]any, error) {
-	items, err := s.store.ListExternalOutbounds(ctx)
+	_, _, _, _, items, err := s.resolvedTopologyData(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +431,9 @@ func (s *Service) ListSnellProfiles(ctx context.Context, principal Principal) ([
 	return s.store.ListSnellProfiles(ctx)
 }
 
-// ListDNSLists returns DNS lists (encrypted and bootstrap) with candidates.
+// ListDNSLists returns shared DNS lists (encrypted and bootstrap) with candidates.
+// Per-server custom DNS lists (OwnerServerID != 0) are private to each server's
+// DNS policy and are excluded from the shared list.
 func (s *Service) ListDNSLists(ctx context.Context, principal Principal) ([]model.DNSList, error) {
 	items, err := s.store.ListDNSLists(ctx, false)
 	if err != nil {
@@ -417,6 +441,9 @@ func (s *Service) ListDNSLists(ctx context.Context, principal Principal) ([]mode
 	}
 	out := make([]model.DNSList, 0, len(items))
 	for _, item := range items {
+		if item.OwnerServerID != 0 {
+			continue
+		}
 		out = append(out, item)
 	}
 	return out, nil

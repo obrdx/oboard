@@ -143,8 +143,16 @@ func (s *Store) runLatencyRollupLane(ctx context.Context, at time.Time, limit in
 		}
 	}
 	result.Processed, result.Expired, result.Buckets, result.Cursor = batch.processed, batch.expired, len(batch.deltas), batch.through
+	history, err := s.historyDB()
+	if err != nil {
+		return result, err
+	}
+	if historical {
+		result.PendingIDSpan = max(0, result.Cursor)
+		return result, nil
+	}
 	var newest int64
-	if err := s.history.QueryRowContext(ctx, `select coalesce(max(id),0) from server_latency_probe_results`).Scan(&newest); err != nil {
+	if err := history.QueryRowContext(ctx, `select coalesce(max(id),0) from server_latency_probe_results`).Scan(&newest); err != nil {
 		return result, err
 	}
 	result.PendingIDSpan = max(0, newest-result.Cursor)

@@ -172,7 +172,19 @@ func (s *Server) reconcileProxyDSCP(ctx context.Context, server *model.Server, r
 		return
 	}
 	// Binary capabilities alone do not mean the kernel local API is ready.
-	if !reportValid {
+	// When no fresh report accompanied this call (e.g., an operator just
+	// updated server or global DSCP), reuse the persisted report if the node
+	// has already proven kernel API readiness.
+	ready := reportValid
+	if !ready {
+		if stored, storedErr := s.store.ProxyDSCPReport(ctx, server.ID); storedErr == nil && validProxyDSCPReport(stored) && stored.State != "unsupported" {
+			if stored.Revision == desired.Revision && stored.Enabled == desired.Enabled {
+				return
+			}
+			ready = true
+		}
+	}
+	if !ready {
 		return
 	}
 	if _, err = s.store.ActiveTaskByServerType(ctx, server.ID, model.AgentTaskTypeProxyDSCP); err == nil || !errors.Is(err, sql.ErrNoRows) {

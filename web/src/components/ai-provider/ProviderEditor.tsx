@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { Bot, ClipboardList, Edit3, PauseCircle, Play, Plus, Send, Trash2, X } from 'lucide-react'
 import { apiStyleLabel, formatTokenLimit, providerEndpointTemplate, tokenDisplayToLimit, tokenLimitToDisplay, type AIProviderKind, type TokenDisplayUnit } from '../../ai-provider'
@@ -16,9 +16,22 @@ function localID() {
   return `endpoint-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+function parseHeadersJSONSafe(raw?: string): string {
+  if (!raw) return ''
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    return Object.entries(parsed as Record<string, unknown>)
+      .map(([name, value]) => `${name}: ${String(value ?? '')}`)
+      .join('\n')
+  } catch {
+    return ''
+  }
+}
+
 function draftEndpoint(endpoint?: AIProviderEndpoint, kind: AIProviderKind = 'openai'): EndpointDraft {
   const template = providerEndpointTemplate(kind)
-  const headers = endpoint?.headers_json ? Object.entries(JSON.parse(endpoint.headers_json) as Record<string, string>).map(([name, value]) => `${name}: ${value}`).join('\n') : ''
+  const headers = parseHeadersJSONSafe(endpoint?.headers_json)
   return {
     localID: endpoint?.id || localID(), id: endpoint?.id || '', name: endpoint?.name || template.name,
     baseURL: endpoint?.base_url || template.baseURL, apiStyle: endpoint?.api_style || template.apiStyle,
@@ -50,11 +63,17 @@ export function parseCustomHeaders(raw: string): Record<string, string> {
 }
 
 export function endpointRequestPayload(endpoint: EndpointDraft) {
+  const rawPriority = Number(endpoint.priority)
+  const priority = Number.isFinite(rawPriority) && rawPriority >= 1 ? Math.trunc(rawPriority) : 1
+  const rawTimeout = Number(endpoint.timeoutMS)
+  const timeoutMS = Number.isFinite(rawTimeout) && rawTimeout >= 1000 ? Math.min(600000, Math.trunc(rawTimeout)) : 60000
+  const rawRetries = Number(endpoint.maxRetries)
+  const maxRetries = (endpoint.maxRetries as unknown) === '' || !Number.isFinite(rawRetries) || rawRetries < 0 ? 0 : Math.min(10, Math.trunc(rawRetries))
   const payload: Record<string, unknown> = {
     name: endpoint.name, base_url: endpoint.baseURL, api_style: endpoint.apiStyle, auth_mode: endpoint.authMode,
     anthropic_version: endpoint.apiStyle === 'anthropic_messages' ? endpoint.anthropicVersion : '', headers: parseCustomHeaders(endpoint.headers),
     models_path: endpoint.modelsPath, generate_path: endpoint.generatePath, model_override: endpoint.modelOverride,
-    priority: endpoint.priority, enabled: endpoint.enabled, timeout_ms: endpoint.timeoutMS, max_retries: endpoint.maxRetries,
+    priority, enabled: endpoint.enabled, timeout_ms: timeoutMS, max_retries: maxRetries,
     allow_private_network: endpoint.allowPrivateNetwork,
   }
   if (endpoint.apiKey.trim()) payload.api_key = endpoint.apiKey.trim()
@@ -91,8 +110,10 @@ export function ProviderEditor({ providers, requestV2, refresh, notify, confirm,
   const [testResult, setTestResult] = useState<AIProviderTestResult | null>(null)
   const [testing, setTesting] = useState(false)
   const [testOpen, setTestOpen] = useState(false)
+  const deletedEndpointIDsRef = useRef(new Set<string>())
 
   const open = (provider?: AIProvider) => {
+    deletedEndpointIDsRef.current = new Set()
     setEditing(provider || null)
     setDraft(provider ? providerDraft(provider) : newProviderDraft())
     setModels([])
@@ -121,7 +142,7 @@ export function ProviderEditor({ providers, requestV2, refresh, notify, confirm,
     setModelStatus('')
     try {
       const payload = endpointDiscoveryRequest(editing?.id || '', draft.providerKind, endpoint)
-      const result = await requestV2<{ models: string[] }>('/ai/provider-models', { method: 'POST', body: JSON.stringify(payload) })
+      const result = await requestV2<{ models: string[] }>('/ai/provider-models', { method: 'POST', readOnly: true, body: JSON.stringify(payload) })
       const values = Array.isArray(result?.models) ? result.models.filter(value => typeof value === 'string') : []
       setModels(values)
       setModelStatus(`已加载 ${values.length} 个模型`)
@@ -138,7 +159,7 @@ export function ProviderEditor({ providers, requestV2, refresh, notify, confirm,
     try {
       const model = endpoint.modelOverride.trim() || (provider?.default_model || draft.defaultModel).trim()
       const payload = provider && endpoint.id ? { provider_id: provider.id, endpoint_id: endpoint.id, model } : endpointRequest(endpoint)
-      const result = await requestV2<AIProviderTestResult>('/ai/provider-test', { method: 'POST', body: JSON.stringify(payload) })
+      const result = await requestV2<AIProviderTestResult>('/ai/provider-test', { method: 'POST', readOnly: true, body: JSON.stringify(payload) })
       setTestResult(result)
       await refresh()
     } catch (error: any) { setTestResult({ ok: false, message: String(error?.message || error) }) } finally { setTesting(false) }
@@ -158,12 +179,26 @@ export function ProviderEditor({ providers, requestV2, refresh, notify, confirm,
         await requestV2('/ai/providers', { method: 'POST', body: JSON.stringify({ ...providerPayload, endpoints }) })
       } else {
         await requestV2(`/ai/providers/${editing.id}`, { method: 'PATCH', body: JSON.stringify(providerPayload) })
-        const retained = new Set(draft.endpoints.map(endpoint => endpoint.id).filter(Boolean))
-        for (const endpoint of editing.endpoints) if (!retained.has(endpoint.id)) await requestV2(`/ai/providers/${editing.id}/endpoints/${endpoint.id}`, { method: 'DELETE' })
-        for (let index = 0; index < draft.endpoints.length; index++) {
-          const endpoint = draft.endpoints[index]
+        const updatedDraftEndpoints = [...draft.endpoints]
+        for (let index = 0; index < updatedDraftEndpoints.length; index++) {
+          const endpoint = updatedDraftEndpoints[index]
           const path = endpoint.id ? `/ai/providers/${editing.id}/endpoints/${endpoint.id}` : `/ai/providers/${editing.id}/endpoints`
-          await requestV2(path, { method: endpoint.id ? 'PATCH' : 'POST', body: JSON.stringify(endpoints[index]) })
+          const saved = await requestV2<{ endpoint?: { id?: string }; id?: string } | undefined>(path, { method: endpoint.id ? 'PATCH' : 'POST', body: JSON.stringify(endpoints[index]) })
+          const createdID = saved?.endpoint?.id || saved?.id
+          if (!endpoint.id && createdID) {
+            updatedDraftEndpoints[index] = { ...endpoint, id: createdID }
+            setDraft(current => ({
+              ...current,
+              endpoints: current.endpoints.map(item => item.localID === endpoint.localID ? { ...item, id: createdID } : item),
+            }))
+          }
+        }
+        const retained = new Set(updatedDraftEndpoints.map(endpoint => endpoint.id).filter(Boolean))
+        for (const endpoint of editing.endpoints) {
+          if (!retained.has(endpoint.id) && !deletedEndpointIDsRef.current.has(endpoint.id)) {
+            await requestV2(`/ai/providers/${editing.id}/endpoints/${endpoint.id}`, { method: 'DELETE' })
+            deletedEndpointIDsRef.current.add(endpoint.id)
+          }
         }
       }
       setDialogOpen(false)

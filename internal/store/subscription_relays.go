@@ -86,7 +86,11 @@ func (s *Store) DeleteSubscriptionRelay(ctx context.Context, id int64) error {
 	if count, _ := result.RowsAffected(); count == 0 {
 		return sql.ErrNoRows
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsRevision.Add(1)
+	return nil
 }
 
 func (s *Store) ClaimSubscriptionRelayEnrollment(ctx context.Context, enrollmentHash, tokenHash, signingSecretEncrypted string) (*model.SubscriptionRelay, error) {

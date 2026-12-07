@@ -79,7 +79,7 @@ export function EndpointEditor({ endpoint, index, canDelete, testing, onChange, 
               onChange={event => update('maxRetries', event.target.value === '' ? ('' as any) : Number(event.target.value))}
               onBlur={event => {
                 const n = Number(event.target.value)
-                if (event.target.value !== '' && (isNaN(n) || n < 0)) update('maxRetries', 0)
+                if (event.target.value === '' || isNaN(n) || n < 0) update('maxRetries', 0)
                 else if (n > 10) update('maxRetries', 10)
               }}
             />

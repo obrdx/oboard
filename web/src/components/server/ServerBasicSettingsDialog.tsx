@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
-import { applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryQuickExtensions } from '../../server-expiry'
+import { applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions } from '../../server-expiry'
 import { FormField } from '../ui/form-field'
 import type { Server, RegionMode } from '../proxy-path/types'
 
@@ -49,32 +49,30 @@ const regionOptions = (() => {
   } catch { return [] }
 })()
 
-function serverExpiryInputValue(value?: string) {
-  if (!value) return ''
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return String(value).slice(0,10)
-  const pad=(n:number)=>String(n).padStart(2,'0')
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`
-}
-function serverExpiryOutputValue(value: string) {
-  if (!value) return null
-  const d = new Date(value + 'T00:00:00')
-  if (Number.isNaN(d.getTime())) return value
-  return d.toISOString()
-}
 function ServerRegionField({ draft, update, servers }: { draft:any; update:(p:any)=>void; servers?: Server[] }) {
   // simplify: use Select
   return (
     <>
       <FormField label="地区模式">
-        <Select value={draft.region_mode || 'auto'} onChange={e=>update({ region_mode: e.target.value as RegionMode })}>
+        <Select
+          value={draft.region_mode || 'auto'}
+          onChange={e => {
+            const nextMode = e.target.value as RegionMode
+            update({
+              region_mode: nextMode,
+              ...(nextMode === 'manual' && !normalizeRegionCode(draft.region_code)
+                ? { region_code: normalizeRegionCode(draft.detected_region_code) || 'US' }
+                : {}),
+            })
+          }}
+        >
           <option value="auto">自动识别</option>
           <option value="manual">手动指定</option>
         </Select>
       </FormField>
       { (draft.region_mode||'auto')==='manual' ? (
         <FormField label="手动地区">
-          <Select value={normalizeRegionCode(draft.region_code)||'US'} onChange={e=>update({ region_code: e.target.value })}>
+          <Select value={normalizeRegionCode(draft.region_code) || normalizeRegionCode(draft.detected_region_code) || 'US'} onChange={e=>update({ region_code: e.target.value })}>
             {regionOptions.map(o=> <option key={o.code} value={o.code}>{o.label} ({o.code})</option>)}
           </Select>
         </FormField>
@@ -105,7 +103,17 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
     if(!String(draft.name||'').trim()) return
     setSaving(true)
     try{
-      const payload={ ...draft, service_start_at: draft.service_start_at ? serverExpiryOutputValue(draft.service_start_at): null, clear_service_start_at: !draft.service_start_at, expires_at: draft.expires_at ? serverExpiryOutputValue(draft.expires_at): null, clear_expires_at: !draft.expires_at }
+      const manualRegionCode = draft.region_mode === 'manual'
+        ? (normalizeRegionCode(draft.region_code) || normalizeRegionCode(draft.detected_region_code) || 'US')
+        : draft.region_code
+      const payload = {
+        ...draft,
+        region_code: manualRegionCode,
+        service_start_at: draft.service_start_at ? (serverExpiryOutputValue(draft.service_start_at) ?? null) : null,
+        clear_service_start_at: !draft.service_start_at,
+        expires_at: draft.expires_at ? (serverExpiryOutputValue(draft.expires_at) ?? null) : null,
+        clear_expires_at: !draft.expires_at,
+      }
       await onSubmit(payload)
     } finally{ setSaving(false) }
   }

@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/OboardProject/oboard/internal/model"
 )
@@ -37,13 +39,15 @@ func (m ServerPortPolicyMigration) Empty() bool {
 // PortPolicyMigrationInput is the desired state a migration plan projects. The
 // servers slice must already carry the proposed policy for the changed server.
 type PortPolicyMigrationInput struct {
-	Server      model.Server
-	Servers     []model.Server
-	Inbounds    []model.Inbound
-	Paths       []model.ProxyPath
-	Steps       []model.ProxyPathStep
-	Forwards    []model.PortForward
-	Allocations []model.ProxyPathPortAllocation
+	Server            model.Server
+	Servers           []model.Server
+	Inbounds          []model.Inbound
+	Paths             []model.ProxyPath
+	Steps             []model.ProxyPathStep
+	Forwards          []model.PortForward
+	Tunnels           []model.Tunnel
+	ServerMeshMembers []model.ServerMeshMember
+	Allocations       []model.ProxyPathPortAllocation
 }
 
 // portPolicyReservationIDBase keeps the synthetic occupancy rows far from real
@@ -63,10 +67,19 @@ func PlanServerPortPolicyMigration(preview ServerPortPolicyChangePreview, input 
 	if !preview.RequiresMigration() {
 		return plan, nil
 	}
+	inboundByID := make(map[int64]model.Inbound, len(input.Inbounds))
+	for _, inbound := range input.Inbounds {
+		inboundByID[inbound.ID] = inbound
+	}
 	affected := map[proxyPathPortKey]PortPolicyAffectedItem{}
 	for _, item := range preview.AffectedManaged {
 		if item.Kind == model.ProxyPathPortKindSnellUser {
-			return plan, fmt.Errorf("Snell 独立用户监听 %s 无法自动迁移", item.ScopeKey)
+			if snellUserAllocationStillActive(item.ScopeKey, input.Server.ID, inboundByID) {
+				return plan, fmt.Errorf("Snell 独立用户监听 %s 无法自动迁移", item.ScopeKey)
+			}
+			// Stale snell_user allocation (inbound deleted, disabled, or switched to shared-port): release cleanly.
+			affected[proxyPathPortKey{Kind: item.Kind, ScopeKey: item.ScopeKey, ServerID: item.ServerID}] = item
+			continue
 		}
 		affected[proxyPathPortKey{Kind: item.Kind, ScopeKey: item.ScopeKey, ServerID: item.ServerID}] = item
 	}
@@ -98,12 +111,34 @@ func PlanServerPortPolicyMigration(preview ServerPortPolicyChangePreview, input 
 		}
 		inbounds = append(inbounds, portPolicyReservation(len(inbounds), input.Server.ID, forward.ListenIP, forward.ListenPort, protocol))
 	}
+	for _, tunnel := range input.Tunnels {
+		if !tunnel.Enabled {
+			continue
+		}
+		switch tunnel.Type {
+		case model.TunnelTypeWireGuard:
+			if tunnel.TargetServerID == input.Server.ID && tunnel.TargetPort > 0 {
+				inbounds = append(inbounds, portPolicyReservation(len(inbounds), input.Server.ID, "*", tunnel.TargetPort, model.ProtocolHY2))
+			}
+		case model.TunnelTypeSSH:
+			if tunnel.SourceServerID == input.Server.ID && tunnel.ListenPort > 0 {
+				inbounds = append(inbounds, portPolicyReservation(len(inbounds), input.Server.ID, "127.0.0.1", tunnel.ListenPort, model.ProtocolVLESS))
+			}
+			if tunnel.TargetServerID == input.Server.ID && tunnel.TargetPort > 0 {
+				inbounds = append(inbounds, portPolicyReservation(len(inbounds), input.Server.ID, "*", tunnel.TargetPort, model.ProtocolVLESS))
+			}
+		}
+	}
 	ledger := NewProxyPathPortLedger(retained)
-	if _, err := BuildProxyPathPlansWithLedger(input.Paths, input.Steps, input.Servers, inbounds, ledger); err != nil {
+	if _, err := BuildProxyPathPlansWithLedger(input.Paths, input.Steps, input.Servers, inbounds, ledger, input.ServerMeshMembers); err != nil {
 		return plan, err
 	}
 	policy := ServerPortPolicyFor(input.Server)
-	claimed := map[int]proxyPathPortKey{}
+	type claimedSlot struct {
+		key proxyPathPortKey
+		res listenResource
+	}
+	claimed := make([]claimedSlot, 0)
 	for _, row := range ledger.Pending() {
 		key := proxyPathPortKey{Kind: row.Kind, ScopeKey: row.ScopeKey, ServerID: row.ServerID}
 		item, ok := affected[key]
@@ -113,10 +148,22 @@ func PlanServerPortPolicyMigration(preview ServerPortPolicyChangePreview, input 
 		if !policy.contains(item.Pool, row.Port) {
 			return plan, fmt.Errorf("%s %s 重新分配的端口 %d 不在新范围内", item.Kind, item.ScopeKey, row.Port)
 		}
-		if other, taken := claimed[row.Port]; taken && other != key {
-			return plan, fmt.Errorf("%s %s 与 %s %s 被分配到同一端口 %d", item.Kind, item.ScopeKey, other.Kind, other.ScopeKey, row.Port)
+		netProto := model.ForwardProtocol(row.Network)
+		if netProto != model.ForwardProtocolTCP && netProto != model.ForwardProtocolUDP {
+			netProto = model.ForwardProtocolTCPUDP
 		}
-		claimed[row.Port] = key
+		candidate := listenResource{
+			serverID: row.ServerID,
+			address:  normalizeListenAddress(row.ListenIP),
+			port:     row.Port,
+			protocol: portForwardListenTransport(netProto),
+		}
+		for _, other := range claimed {
+			if other.key != key && candidate.conflicts(other.res) {
+				return plan, fmt.Errorf("%s %s 与 %s %s 被分配到同一端口 %d", item.Kind, item.ScopeKey, other.key.Kind, other.key.ScopeKey, row.Port)
+			}
+		}
+		claimed = append(claimed, claimedSlot{key: key, res: candidate})
 		plan.Added = append(plan.Added, row)
 		plan.Moves = append(plan.Moves, PortPolicyMove{Kind: item.Kind, ScopeKey: item.ScopeKey, ServerID: item.ServerID, Pool: item.Pool, FromPort: item.Port, ToPort: row.Port})
 		delete(affected, key)
@@ -144,6 +191,26 @@ func PlanServerPortPolicyMigration(preview ServerPortPolicyChangePreview, input 
 // portPolicyReservation is a disabled synthetic inbound that only occupies a
 // listen resource. The allocator reserves disabled inbounds, while implicit
 // inbound binding and config generation ignore them.
+func snellUserAllocationStillActive(scopeKey string, serverID int64, inboundByID map[int64]model.Inbound) bool {
+	if !strings.HasPrefix(scopeKey, "inbound:") {
+		return true
+	}
+	rest := strings.TrimPrefix(scopeKey, "inbound:")
+	idText, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return true
+	}
+	inboundID, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || inboundID <= 0 {
+		return true
+	}
+	inbound, exists := inboundByID[inboundID]
+	if !exists || inbound.ServerID != serverID || !inbound.Enabled || inbound.Protocol != model.ProtocolSnell {
+		return false
+	}
+	return !SnellSharedPort(inbound)
+}
+
 func portPolicyReservation(index int, serverID int64, listenIP string, port int, protocol model.Protocol) model.Inbound {
 	return model.Inbound{
 		ID:         -(portPolicyReservationIDBase + int64(index)),

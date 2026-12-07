@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/capability"
+	"github.com/OboardProject/oboard/internal/mcpauth"
 	"github.com/OboardProject/oboard/internal/store"
 )
 
@@ -66,11 +68,31 @@ func (s *Server) addMCPCapabilityReadTool(server *mcp.Server, descriptor capabil
 		payload, err := s.queryManagementCapability(ctx, principal, descriptor.Name, raw)
 		if err != nil {
 			s.recordToolCall(ctx, principal, descriptor.Name, arguments, "failed", descriptor.DataClassification)
-			return mcpPlainFailureResult("", err.Error()), nil
+			return mcpQueryErrorResult(err), nil
 		}
 		s.recordToolCall(ctx, principal, descriptor.Name, arguments, "succeeded", descriptor.DataClassification)
 		return mcpEnvelopeResult(newToolEnvelope("succeeded", "", payload))
 	})
+}
+
+func mcpQueryErrorResult(err error) *mcp.CallToolResult {
+	if err == nil {
+		return mcpPlainFailureResult("", "query failed")
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, errMCPForbidden), errors.Is(err, errDeviceRetirementForbidden),
+		strings.Contains(lower, "administrator required"), strings.Contains(lower, "administrator access required"):
+		return mcpPlainFailureResult(mcpauth.CodeRoleDenied, err.Error())
+	case errors.Is(err, errMCPResourceDenied), strings.Contains(lower, "outside the authorized"),
+		strings.Contains(lower, "not authorized"):
+		return mcpPlainFailureResult(mcpauth.CodeResourceDenied, err.Error())
+	case errors.Is(err, errMCPResourceNotFound), errors.Is(err, sql.ErrNoRows),
+		strings.Contains(lower, "not found"):
+		return mcpPlainFailureResult(mcpauth.CodeNotFound, err.Error())
+	default:
+		return mcpPlainFailureResult(mcpauth.CodeInvalidInput, err.Error())
+	}
 }
 
 type mcpCapabilityWriteInput struct {
@@ -346,6 +368,44 @@ func (s *Server) queryMCPCapabilityFallback(ctx context.Context, principal appli
 			view["error"] = "配置同步未完成，请查看受控任务诊断"
 		}
 		return view, nil
+	}
+	if capabilityName == "agent_tasks.list" {
+		var input struct {
+			ServerID *int64 `json:"server_id"`
+			Limit    int64  `json:"limit"`
+		}
+		if err := strictAutomationInput(arguments, &input); err != nil {
+			return nil, err
+		}
+		var serverID int64
+		if input.ServerID != nil {
+			serverID = *input.ServerID
+		}
+		return s.listAgentTasksFilteredMCP(ctx, principal, 0, serverID, input.Limit)
+	}
+	if capabilityName == "tool_audits.list" {
+		var input struct {
+			Limit int `json:"limit"`
+		}
+		if err := strictAutomationInput(arguments, &input); err != nil {
+			return nil, err
+		}
+		return s.listToolAuditsMCP(ctx, input.Limit)
+	}
+	if capabilityName == "audit.ai_reviews.list" {
+		var input struct {
+			Limit int `json:"limit"`
+		}
+		if err := strictAutomationInput(arguments, &input); err != nil {
+			return nil, err
+		}
+		limit := input.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 100 {
+			limit = 100
+		}
+		return s.mcpAuditAIReviews(ctx, principal, limit)
 	}
 	if def, ok := s.mcpExistingResourceDef(capabilityName, false); ok {
 		if !strings.Contains(def.uri, "{id}") {

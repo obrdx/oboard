@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
@@ -636,7 +640,7 @@ func (s *Store) ListPluginState(ctx context.Context, instanceID int64, prefix st
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	rows, err := s.db.QueryContext(ctx, `select instance_id,key,value_json,version,updated_at from plugin_state where instance_id=? and substr(key,1,?)=? order by key limit ?`, instanceID, len(prefix), prefix, limit)
+	rows, err := s.db.QueryContext(ctx, `select instance_id,key,value_json,version,updated_at from plugin_state where instance_id=? and substr(key,1,?)=? order by key limit ?`, instanceID, utf8.RuneCountInString(prefix), prefix, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -665,7 +669,7 @@ func (s *Store) PutPluginState(ctx context.Context, instanceID int64, key string
 	defer tx.Rollback()
 	var current int64
 	var currentSize int
-	err = tx.QueryRowContext(ctx, `select version,length(value_json)+length(key) from plugin_state where instance_id=? and key=?`, instanceID, key).Scan(&current, &currentSize)
+	err = tx.QueryRowContext(ctx, `select version,length(cast(value_json as blob))+length(cast(key as blob)) from plugin_state where instance_id=? and key=?`, instanceID, key).Scan(&current, &currentSize)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return model.PluginStateEntry{}, err
@@ -674,7 +678,7 @@ func (s *Store) PutPluginState(ctx context.Context, instanceID int64, key string
 		return model.PluginStateEntry{}, ErrPluginStateConflict
 	}
 	var keys, total int
-	if err := tx.QueryRowContext(ctx, `select count(*),coalesce(sum(length(value_json)+length(key)),0) from plugin_state where instance_id=?`, instanceID).Scan(&keys, &total); err != nil {
+	if err := tx.QueryRowContext(ctx, `select count(*),coalesce(sum(length(cast(value_json as blob))+length(cast(key as blob))),0) from plugin_state where instance_id=?`, instanceID).Scan(&keys, &total); err != nil {
 		return model.PluginStateEntry{}, err
 	}
 	if !exists && keys+1 > maxKeys || total-currentSize+len(value)+len(key) > maxTotalBytes {
@@ -721,7 +725,7 @@ func (s *Store) DeletePluginState(ctx context.Context, instanceID int64, key str
 
 func (s *Store) PluginStateUsage(ctx context.Context, instanceID int64) (int, int, error) {
 	var keys, total int
-	err := s.db.QueryRowContext(ctx, `select count(*),coalesce(sum(length(value_json)+length(key)),0) from plugin_state where instance_id=?`, instanceID).Scan(&keys, &total)
+	err := s.db.QueryRowContext(ctx, `select count(*),coalesce(sum(length(cast(value_json as blob))+length(cast(key as blob))),0) from plugin_state where instance_id=?`, instanceID).Scan(&keys, &total)
 	return keys, total, err
 }
 
@@ -837,6 +841,23 @@ func (s *Store) GetPluginRun(ctx context.Context, id int64) (model.PluginRun, er
 
 func (s *Store) GetPluginRunByUUID(ctx context.Context, uuid string) (model.PluginRun, error) {
 	return scanPluginRun(s.db.QueryRowContext(ctx, `select `+pluginRunColumns+` from plugin_runs where uuid=?`, uuid))
+}
+
+// GetPluginRunByRef resolves a plugin run by either its positive numeric ID or
+// its prun_... UUID string.
+func (s *Store) GetPluginRunByRef(ctx context.Context, ref string) (model.PluginRun, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return model.PluginRun{}, sql.ErrNoRows
+	}
+	if strings.HasPrefix(ref, "prun_") {
+		return s.GetPluginRunByUUID(ctx, ref)
+	}
+	id, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil || id <= 0 {
+		return model.PluginRun{}, sql.ErrNoRows
+	}
+	return s.GetPluginRun(ctx, id)
 }
 
 type PluginRunFilter struct {
@@ -1015,7 +1036,11 @@ func (s *Store) ExpirePluginRunLeases(ctx context.Context, at time.Time) ([]mode
 		}
 		expired = append(expired, item)
 	}
+	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
 	out := []model.PluginRun{}
 	for _, run := range expired {
 		if _, err := s.FinishPluginRun(ctx, run.UUID, run.LeaseGeneration, model.PluginRunFailed, "RUNTIME_UNAVAILABLE", "执行服务未按时回报结果", nil); err == nil {
@@ -1165,7 +1190,7 @@ func (s *Store) PrunePluginHistory(ctx context.Context, logsBefore, runsBefore t
 		}
 		return nil
 	}
-	if err := runBatched(`delete from plugin_run_logs where id in (select l.id from plugin_run_logs l join plugin_runs r on r.id=l.run_id where r.finished_at is not null and r.finished_at<? limit ?)`, logsCutoff); err != nil {
+	if err := runBatched(`delete from plugin_run_logs where rowid in (select l.rowid from plugin_run_logs l join plugin_runs r on r.id=l.run_id where r.finished_at is not null and r.finished_at<? limit ?)`, logsCutoff); err != nil {
 		return err
 	}
 	if err := runBatched(`delete from plugin_runs where id in (select id from plugin_runs where finished_at is not null and finished_at<? limit ?)`, runsCutoff); err != nil {
@@ -1222,8 +1247,10 @@ type EventOutboxItem struct {
 
 func (s *Store) EnqueuePluginEventTx(ctx context.Context, tx *sql.Tx, topic, aggregateID string, payload json.RawMessage) error {
 	ts := now()
+	var suffix [8]byte
+	_, _ = rand.Read(suffix[:])
 	_, err := tx.ExecContext(ctx, `insert into event_outbox(id,topic,aggregate_id,payload_json,status,available_at,created_at) values(?,?,?,?,'pending',?,?)`,
-		fmt.Sprintf("evt_%d_%s", time.Now().UTC().UnixNano(), aggregateID), topic, aggregateID, string(payload), ts, ts)
+		fmt.Sprintf("evt_%d_%s_%s", time.Now().UTC().UnixNano(), hex.EncodeToString(suffix[:]), aggregateID), topic, aggregateID, string(payload), ts, ts)
 	return err
 }
 

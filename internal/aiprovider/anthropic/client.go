@@ -146,6 +146,9 @@ func (c *Client) Complete(ctx context.Context, endpoint aiprovider.RuntimeEndpoi
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(input.Model) != "" {
+		result.Model = input.Model
+	}
 	result.ProviderRequestID = response.Header.Get("request-id")
 	if result.ProviderRequestID == "" {
 		result.ProviderRequestID = response.Header.Get("x-request-id")

@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -120,13 +121,53 @@ func singBoxTransportForSubscription(transport subscriptionTransport) map[string
 	return out
 }
 
-func singBoxOutbounds(proxies []subscriptionProxy) []map[string]any {
-	outbounds := make([]map[string]any, 0, len(proxies)+1)
-	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
+func singBoxOutbounds(proxies []subscriptionProxy) ([]map[string]any, string) {
+	if len(proxies) == 0 {
+		return []map[string]any{{"type": "direct", "tag": "direct"}}, "direct"
+	}
+	usedTags := map[string]bool{"direct": true}
+	for _, proxy := range proxies {
+		if tag := stringFromAny(proxy.Native["tag"]); tag != "" {
+			usedTags[tag] = true
+		}
+	}
+	_, groups := subscriptionGroupPlan(proxies)
+	selectors := make([]map[string]any, 0, len(groups))
+	primaryTag := "direct"
+	for _, group := range groups {
+		selectorTag := group.Name
+		if usedTags[selectorTag] {
+			candidate := selectorTag + " (select)"
+			for suffix := 2; usedTags[candidate]; suffix++ {
+				candidate = fmt.Sprintf("%s (select %d)", selectorTag, suffix)
+			}
+			selectorTag = candidate
+		}
+		usedTags[selectorTag] = true
+		if primaryTag == "direct" {
+			primaryTag = selectorTag
+		}
+		members := make([]string, 0, len(group.Proxies))
+		for _, member := range group.Proxies {
+			if member == "DIRECT" {
+				members = append(members, "direct")
+			} else {
+				members = append(members, member)
+			}
+		}
+		selectors = append(selectors, map[string]any{
+			"type":      "selector",
+			"tag":       selectorTag,
+			"outbounds": members,
+		})
+	}
+	outbounds := make([]map[string]any, 0, len(selectors)+len(proxies)+1)
+	outbounds = append(outbounds, selectors...)
 	for _, proxy := range proxies {
 		outbounds = append(outbounds, proxy.Native)
 	}
-	return outbounds
+	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
+	return outbounds, primaryTag
 }
 
 func encodeSingBoxOutboundFragment(proxy subscriptionProxy) (string, error) {
@@ -137,12 +178,13 @@ func encodeSingBoxOutboundFragment(proxy subscriptionProxy) (string, error) {
 	return string(data), nil
 }
 
-func encodeSingBoxOutboundsJSON(proxies []subscriptionProxy) (string, error) {
-	data, err := json.MarshalIndent(singBoxOutbounds(proxies), "", "  ")
+func encodeSingBoxOutboundsJSON(proxies []subscriptionProxy) (string, string, error) {
+	outbounds, primaryTag := singBoxOutbounds(proxies)
+	data, err := json.MarshalIndent(outbounds, "", "  ")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return string(data), nil
+	return string(data), primaryTag, nil
 }
 
 func encodeSingBoxRouteRulesJSON() string {

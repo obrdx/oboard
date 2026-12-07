@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/automation"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
 	"github.com/OboardProject/oboard/internal/store"
@@ -55,11 +56,18 @@ func (s *Server) registerUserAutomationOperations() {
 			}
 		}
 		s.applyChangePlan(ctx, user.ID, ClassifyUserCreated())
-		result := map[string]any{"user": automationUserView(user)}
+		public := s.attachDeliveryCompletion(ctx, map[string]any{"user": automationUserView(user)}, user.ID, 0)
 		if generatedPassword != "" {
-			result["generated_password"] = generatedPassword
+			oneTime := map[string]any{"generated_password": generatedPassword}
+			for key, value := range public {
+				oneTime[key] = value
+			}
+			return automation.MutationResult{
+				Public:  public,
+				OneTime: oneTime,
+			}, nil
 		}
-		return s.attachDeliveryCompletion(ctx, result, user.ID, 0), nil
+		return public, nil
 	})
 
 	// ---- users.update ----
@@ -301,9 +309,17 @@ func (s *Server) registerUserAutomationOperations() {
 		if err != nil {
 			return nil, err
 		}
+		user, err := s.store.GetUser(ctx, member.UserID)
+		if err != nil {
+			return nil, err
+		}
+		group, err := s.store.GetUserGroup(ctx, member.GroupID)
+		if err != nil {
+			return nil, err
+		}
 		revisions := map[string]string{
-			"user:" + strconv.FormatInt(member.UserID, 10):        member.UpdatedAt.UTC().Format(time.RFC3339Nano),
-			"user_group:" + strconv.FormatInt(member.GroupID, 10): member.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			"user:" + strconv.FormatInt(user.ID, 10):        user.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			"user_group:" + strconv.FormatInt(group.ID, 10): group.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		}
 		return revisions, nil
 	})

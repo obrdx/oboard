@@ -148,6 +148,10 @@ function RemoteAccessServerDialog({
   const [busy, setBusy] = useState(false)
   const [globalTerminal, setGlobalTerminal] = useState(initialGlobalTerminal)
   const [globalMcp, setGlobalMcp] = useState(initialGlobalMcp)
+  const globalTerminalRef = React.useRef(globalTerminal)
+  const globalMcpRef = React.useRef(globalMcp)
+  globalTerminalRef.current = globalTerminal
+  globalMcpRef.current = globalMcp
   const [savingGlobal, setSavingGlobal] = useState('')
   const [listOpen, setListOpen] = useState(false)
 
@@ -174,12 +178,18 @@ function RemoteAccessServerDialog({
         const loaded = await Promise.all(servers.map(async server => {
           try {
             const result = await client.request(`/servers/${server.id}/remote-access`)
-            return serverPolicy(result.remote_access, server, globalTerminal, globalMcp)
+            return serverPolicy(result.remote_access, server, globalTerminalRef.current, globalMcpRef.current)
           } catch (error: any) {
-            return { ...server, remote: true, mcp: false, effectiveRemote: false, effectiveMcp: false, error: error?.message || '读取失败' }
+            return { ...server, remote: false, mcp: false, effectiveRemote: false, effectiveMcp: false, error: error?.message || '读取失败' }
           }
         }))
-        const recomputed = loaded
+        const recomputed = loaded.map(row => row.error
+          ? row
+          : {
+              ...row,
+              effectiveRemote: globalTerminalRef.current || row.remote,
+              effectiveMcp: globalMcpRef.current || row.mcp,
+            })
         if (!cancelled) {
           setRows(recomputed)
           setLoading(false)
@@ -198,7 +208,7 @@ function RemoteAccessServerDialog({
 
   // Keep effective in sync when global switches change locally, without refetch.
   useEffect(() => {
-    setRows(current => current.map(row => ({
+    setRows(current => current.map(row => (row.error ? row : {
       ...row,
       effectiveRemote: globalTerminal || row.remote,
       effectiveMcp: globalMcp || row.mcp,

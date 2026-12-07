@@ -107,7 +107,7 @@ func (s *Store) UpdateSnellProfile(ctx context.Context, v *model.SnellProfile) (
 // of inbounds referencing each one.
 func (s *Store) ListSnellProfiles(ctx context.Context) ([]model.SnellProfile, error) {
 	query := `select p.id,p.name,p.version,p.psk,p.obfs_mode,p.obfs_host,p.mode,p.reuse,p.tcp_fast_open,p.shaping_json,p.remark,p.builtin,p.enabled,p.created_at,p.updated_at,
-		(select count(*) from inbounds i where i.protocol='snell' and i.config_json like '%"snell_profile_id":'||p.id||'%' or (i.protocol='snell' and i.config_json like '%"snell_profile_id": '||p.id||'%'))
+		(select count(*) from inbounds i where i.protocol='snell' and json_valid(i.config_json) and json_extract(i.config_json, '$.snell_profile_id') = p.id)
 		from snell_profiles p order by p.builtin desc,p.enabled desc,p.name,p.id`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -154,10 +154,15 @@ func (s *Store) GetSnellProfile(ctx context.Context, id int64) (*model.SnellProf
 // DeleteSnellProfile refuses to remove protected (builtin) profiles or
 // profiles still referenced by inbounds.
 func (s *Store) DeleteSnellProfile(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var builtin, usage int
-	if err := s.db.QueryRowContext(ctx, `select builtin,
-		(select count(*) from inbounds i where i.protocol='snell' and (i.config_json like '%"snell_profile_id":'||?||'%' or i.config_json like '%"snell_profile_id": '||?||'%'))
-		from snell_profiles where id=?`, id, id, id).Scan(&builtin, &usage); err != nil {
+	if err := tx.QueryRowContext(ctx, `select builtin,
+		(select count(*) from inbounds i where i.protocol='snell' and json_valid(i.config_json) and json_extract(i.config_json, '$.snell_profile_id') = ?)
+		from snell_profiles where id=?`, id, id).Scan(&builtin, &usage); err != nil {
 		return err
 	}
 	if builtin == 1 {
@@ -166,6 +171,8 @@ func (s *Store) DeleteSnellProfile(ctx context.Context, id int64) error {
 	if usage > 0 {
 		return fmt.Errorf("Snell 预设正被 %d 个入站引用，请先解绑", usage)
 	}
-	_, err := s.db.ExecContext(ctx, `delete from snell_profiles where id=?`, id)
-	return err
+	if _, err := tx.ExecContext(ctx, `delete from snell_profiles where id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

@@ -195,9 +195,12 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
     }
   })
 
-  const openScopeMenu = (node: CatalogNode, x: number, y: number) => setMenu({ x, y, node })
+  const openScopeMenu = (node: CatalogNode, x: number, y: number) => {
+    if (!isAdmin) return
+    setMenu({ x, y, node })
+  }
   const handleScopeSelect = (scope: NodeScopeRequest) => {
-    if (!menu) return
+    if (!menu || !isAdmin) return
     setScopeAction({ node: menu.node, scope })
     void ensureUsers()
   }
@@ -208,7 +211,7 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
   const rowActions = (node: CatalogNode, labelled = false) => <div className="nw-row-actions">
     {isAdmin && <button type="button" className="ghost icon-button" onClick={() => setRenameNode(node)} aria-label={`重命名 ${node.name}`} title="修改全局名称"><Pencil size={15} />{labelled && <span>重命名</span>}</button>}
     <button type="button" className="ghost icon-button" onClick={() => void openDetail(node)} aria-label={`查看详情 ${node.name}`} title="查看详情"><Info size={15} />{labelled && <span>详情</span>}</button>
-    <button type="button" className="ghost icon-button" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openScopeMenu(node, rect.right, rect.bottom + 4) }} aria-label={`节点操作 ${node.name}`} title="按范围授权或调整套餐"><MoreHorizontal size={15} />{labelled && <span>操作</span>}</button>
+    {isAdmin && <button type="button" className="ghost icon-button" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openScopeMenu(node, rect.right, rect.bottom + 4) }} aria-label={`节点操作 ${node.name}`} title="按范围授权或调整套餐"><MoreHorizontal size={15} />{labelled && <span>操作</span>}</button>}
   </div>
   const groupStarts = (index: number) => grouped && (index === 0 || (nodes[index - 1].group || '') !== (nodes[index].group || ''))
   const groupSize = (group: string) => nodes.filter(node => (node.group || '') === group).length
@@ -284,7 +287,7 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
     <div className={`nw-table-wrap nw-catalog-table-wrap${loading ? ' is-loading' : ''}`} aria-busy={loading || undefined}>
       <table className="nw-table nw-catalog-table">
         <colgroup>
-          <col className="nw-col-check" />
+          {isAdmin && <col className="nw-col-check" />}
           <col className="nw-col-node" />
           <col className="nw-col-entry" />
           <col className="nw-col-status" />
@@ -294,7 +297,7 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
         </colgroup>
         <thead>
           <tr>
-            <th><input type="checkbox" checked={allSelected} onChange={e => toggleAll(e.target.checked)} aria-label="全选本页" /></th>
+            {isAdmin && <th><input type="checkbox" checked={allSelected} onChange={e => toggleAll(e.target.checked)} aria-label="全选本页" /></th>}
             <th>节点</th>
             <th>入口</th>
             <th>状态</th>
@@ -305,9 +308,9 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
         </thead>
         <tbody>
           {nodes.map((node, index) => <React.Fragment key={node.key}>
-            {groupStarts(index) && <tr className="nw-group-row"><th colSpan={7} scope="colgroup">{node.group || '未分组'}<span>{groupSize(node.group || '')}</span></th></tr>}
-            <tr className={selected[node.key] ? 'is-selected' : undefined} onContextMenu={e => { e.preventDefault(); openScopeMenu(node, e.clientX, e.clientY) }}>
-              <td><input type="checkbox" checked={Boolean(selected[node.key])} onChange={e => toggleNode(node, e.target.checked)} aria-label={`选择 ${node.name}`} /></td>
+            {groupStarts(index) && <tr className="nw-group-row"><th colSpan={isAdmin ? 7 : 6} scope="colgroup">{node.group || '未分组'}<span>{groupSize(node.group || '')}</span></th></tr>}
+            <tr className={isAdmin && selected[node.key] ? 'is-selected' : undefined} onContextMenu={isAdmin ? e => { e.preventDefault(); openScopeMenu(node, e.clientX, e.clientY) } : undefined}>
+              {isAdmin && <td><input type="checkbox" checked={Boolean(selected[node.key])} onChange={e => toggleNode(node, e.target.checked)} aria-label={`选择 ${node.name}`} /></td>}
               <td><NodeIdentity node={node} showGroup={!grouped} /></td>
               <td><span className="nw-cell-title nw-cell-plain">{node.entry_server_name || '—'}</span><span className="nw-cell-sub nw-mono">{node.entry_protocol || '—'}{node.entry_port ? `:${node.entry_port}` : ''}</span></td>
               <td><Badge variant={nodeStatusVariant(node.status)}>{nodeStatusLabels[node.status] || node.status}</Badge></td>
@@ -316,18 +319,18 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
               <td>{rowActions(node)}</td>
             </tr>
           </React.Fragment>)}
-          {nodes.length === 0 && !loading && <tr><td colSpan={7} className="nw-table-empty">{anyFilter ? '没有符合条件的节点' : '还没有可分配的节点。添加入口、代理拓扑或导入节点后会出现在这里。'}</td></tr>}
+          {nodes.length === 0 && !loading && <tr><td colSpan={isAdmin ? 7 : 6} className="nw-table-empty">{anyFilter ? '没有符合条件的节点' : '还没有可分配的节点。添加入口、代理拓扑或导入节点后会出现在这里。'}</td></tr>}
         </tbody>
       </table>
     </div>
 
     <div className="nw-card-list" aria-label="节点列表">
-      {nodes.length > 0 && <label className="nw-card-select-all"><input type="checkbox" checked={allSelected} onChange={e => toggleAll(e.target.checked)} />全选本页<span>{selectedCount} 个已选</span></label>}
+      {isAdmin && nodes.length > 0 && <label className="nw-card-select-all"><input type="checkbox" checked={allSelected} onChange={e => toggleAll(e.target.checked)} />全选本页<span>{selectedCount} 个已选</span></label>}
       {nodes.map((node, index) => <React.Fragment key={node.key}>
         {groupStarts(index) && <h4 className="nw-card-group">{node.group || '未分组'}<span>{groupSize(node.group || '')}</span></h4>}
-        <article className={`nw-node-card${selected[node.key] ? ' is-selected' : ''}`}>
+        <article className={`nw-node-card${isAdmin && selected[node.key] ? ' is-selected' : ''}`}>
           <header>
-            <input type="checkbox" checked={Boolean(selected[node.key])} onChange={e => toggleNode(node, e.target.checked)} aria-label={`选择 ${node.name}`} />
+            {isAdmin && <input type="checkbox" checked={Boolean(selected[node.key])} onChange={e => toggleNode(node, e.target.checked)} aria-label={`选择 ${node.name}`} />}
             <div><NodeIdentity node={node} showGroup={!grouped} /></div>
             <Badge variant={nodeStatusVariant(node.status)}>{nodeStatusLabels[node.status] || node.status}</Badge>
           </header>
@@ -356,7 +359,7 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
 
     <NodeDetailDrawer detail={detail} onClose={() => { detailRead.current++; setDetail(null) }} />
 
-    {menu && <NodeScopeMenu x={menu.x} y={menu.y} node={menu.node} onSelect={handleScopeSelect} onClose={() => setMenu(null)} />}
+    {isAdmin && menu && <NodeScopeMenu x={menu.x} y={menu.y} node={menu.node} onSelect={handleScopeSelect} onClose={() => setMenu(null)} />}
 
     <NodeScopeActionDialog
       open={scopeAction !== null}

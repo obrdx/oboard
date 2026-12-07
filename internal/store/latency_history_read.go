@@ -91,7 +91,7 @@ func (a *latencyReadAccumulator) add(d latencyRollupDelta, at time.Time) {
 	if d.basis != "measurement_v1" {
 		a.legacy = true
 	}
-	if last := time.Unix(0, d.last); last.After(a.observed) {
+	if last := time.Unix(0, d.last).UTC(); last.After(a.observed) {
 		a.observed = last
 	}
 }

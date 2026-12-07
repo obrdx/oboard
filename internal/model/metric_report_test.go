@@ -22,3 +22,22 @@ func TestMetricReportJSONContract(t *testing.T) {
 		t.Fatalf("metric report JSON widened contract: %s", text)
 	}
 }
+
+func TestDeriveHostBootedAtRejectsUint64Overflow(t *testing.T) {
+	seen := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	prev := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	// Values that wrap time.Duration(uptimeSeconds)*time.Second negative must not produce future boot times.
+	for _, bogus := range []uint64{0, uint64(MaxReportedHostUptime/time.Second) + 1, 1 << 40, (1 << 63) / uint64(time.Second), ^uint64(0)} {
+		got := DeriveHostBootedAt(&prev, bogus, seen)
+		if got == nil || !got.Equal(prev) {
+			t.Fatalf("uptime=%d returned %v, want preserved previous %v", bogus, got, prev)
+		}
+		if gotNil := DeriveHostBootedAt(nil, bogus, seen); gotNil != nil {
+			t.Fatalf("uptime=%d with nil previous returned %v, want nil", bogus, gotNil)
+		}
+	}
+	valid := DeriveHostBootedAt(nil, 3600, seen)
+	if valid == nil || !valid.Equal(seen.Add(-time.Hour)) {
+		t.Fatalf("valid uptime returned %v", valid)
+	}
+}

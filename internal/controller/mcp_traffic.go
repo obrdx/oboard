@@ -896,8 +896,9 @@ func (s *Server) externalOutboundAutomationValidate(ctx context.Context, princip
 			}
 			count++
 		}
-		views := make([]any, 0, len(items))
-		for _, item := range items {
+		resolved := s.resolveExternalOutboundsForView(ctx, items)
+		views := make([]any, 0, len(resolved))
+		for _, item := range resolved {
 			views = append(views, automationExternalOutboundView(item))
 		}
 		return map[string]any{"external_outbounds": views, "created_count": count}, nil
@@ -905,6 +906,9 @@ func (s *Server) externalOutboundAutomationValidate(ctx context.Context, princip
 		external, changed, err := s.externalOutboundAutomationCandidate(ctx, principal, input, name)
 		if err != nil {
 			return nil, err
+		}
+		if resolved := s.resolveExternalOutboundsForView(ctx, []model.ExternalOutbound{external}); len(resolved) == 1 {
+			external = resolved[0]
 		}
 		return automationExternalOutboundResult(external, changed)
 	}
@@ -1086,7 +1090,6 @@ func (s *Server) applyExternalOutboundOperation(ctx context.Context, principal a
 		if scope == "" {
 			scope = model.ExternalOutboundScopeGlobal
 		}
-		views := make([]any, 0, len(items))
 		for index := range items {
 			items[index].ServerID = request.ServerID
 			items[index].Scope = scope
@@ -1098,7 +1101,11 @@ func (s *Server) applyExternalOutboundOperation(ctx context.Context, principal a
 			if err := s.store.CreateExternalOutbound(ctx, &items[index]); err != nil {
 				return nil, err
 			}
-			views = append(views, automationExternalOutboundView(items[index]))
+		}
+		resolved := s.resolveExternalOutboundsForView(ctx, items)
+		views := make([]any, 0, len(resolved))
+		for _, item := range resolved {
+			views = append(views, automationExternalOutboundView(item))
 		}
 		return map[string]any{"external_outbounds": views, "created_count": len(views)}, nil
 	default:
@@ -1122,8 +1129,24 @@ func (s *Server) applyExternalOutboundOperation(ctx context.Context, principal a
 			_ = s.store.AddAudit(ctx, model.AuditLog{ActorID: principal.UserID, Action: "delete", Target: "external_outbound", Detail: fmt.Sprintf("id=%d name=%s source=mcp", external.ID, strconv.Quote(external.Name)), IP: "mcp"})
 			return map[string]any{"deleted": true, "external_outbound_id": external.ID}, nil
 		}
+		if resolved := s.resolveExternalOutboundsForView(ctx, []model.ExternalOutbound{external}); len(resolved) == 1 {
+			external = resolved[0]
+		}
 		return automationExternalOutboundResult(external, changed)
 	}
+}
+
+func (s *Server) resolveExternalOutboundsForView(ctx context.Context, items []model.ExternalOutbound) []model.ExternalOutbound {
+	if len(items) == 0 {
+		return items
+	}
+	data, err := s.store.FullRoutingConfigData(ctx)
+	if err != nil {
+		_, resolved := core.ResolveProxyPathExitRegions(nil, nil, nil, nil, items, nil)
+		return resolved
+	}
+	_, resolved := core.ResolveProxyPathExitRegions(data.ProxyPaths, data.ProxyPathSteps, data.Servers, data.Inbounds, items, data.ProxyPathEgressResults)
+	return resolved
 }
 
 func automationExternalOutboundView(external model.ExternalOutbound) map[string]any {

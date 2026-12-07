@@ -63,7 +63,7 @@ func replaceDNSCredentialZones(ctx context.Context, tx *sql.Tx, credentialID int
 		}
 		existing[id] = true
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for i := range zones {

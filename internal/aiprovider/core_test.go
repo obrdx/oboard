@@ -3,11 +3,14 @@ package aiprovider
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 )
@@ -263,4 +266,74 @@ func TestCapabilityAuditReadyAcceptsEverySupportedOutputMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProviderAddressPolicyDualStackFallbackConcurrentRouterAndUTF8Bounded(t *testing.T) {
+	// 1. CGNAT, reserved, NAT64, benchmark prefixes must be blocked when !allowPrivate.
+	for _, raw := range []string{"100.64.0.1", "100.96.1.2", "192.0.0.1", "198.18.0.1", "240.0.0.1", "64:ff9b::1.2.3.4"} {
+		addr := netip.MustParseAddr(raw)
+		if !blockedProviderIP(addr, false) {
+			t.Errorf("%s should be blocked when allowPrivate=false", raw)
+		}
+	}
+	if _, err := NormalizeEndpointBaseURL("https://100.64.0.1/v1", false); err == nil {
+		t.Fatal("CGNAT URL accepted when allowPrivate=false")
+	}
+
+	// 2. dialResolvedAddresses must try subsequent resolved IPs after first IP dial error.
+	var dialed []string
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	conn, err := dialResolvedAddresses(
+		context.Background(),
+		"tcp",
+		"api.example.com:443",
+		func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("1.1.1.1")}, nil
+		},
+		func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			if strings.HasPrefix(addr, "[2606:") {
+				return nil, errors.New("ipv6 unreachable")
+			}
+			return c1, nil
+		},
+	)
+	if err != nil || conn == nil || len(dialed) != 2 || dialed[1] != "1.1.1.1:443" {
+		t.Fatalf("dual-stack fallback failed: conn=%v err=%v dialed=%v", conn, err, dialed)
+	}
+
+	// 3. Concurrent retry jitter in Router must be race-free.
+	flaky := &scriptedClient{results: []error{}}
+	router := NewRouter(Registry{APIStyleOpenAIResponses: &concurrentRetryClient{}})
+	router.sleep = func(context.Context, time.Duration) error { return nil }
+	_ = flaky
+	provider := RuntimeProvider{ID: "p", Model: "m", Endpoints: []RuntimeEndpoint{{ID: "e", APIStyle: APIStyleOpenAIResponses, Enabled: true, MaxRetries: 2}}}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = router.Complete(context.Background(), provider, Request{}, false)
+		}()
+	}
+	wg.Wait()
+
+	// 4. Bounded must truncate on rune boundaries.
+	if got := Bounded("中文测试内容", 3); !utf8.ValidString(got) || got != "中文测" {
+		t.Fatalf("Bounded UTF-8 = %q", got)
+	}
+}
+
+type concurrentRetryClient struct{}
+
+func (*concurrentRetryClient) ListModels(context.Context, RuntimeEndpoint) ([]ModelInfo, error) {
+	return nil, nil
+}
+func (*concurrentRetryClient) Complete(context.Context, RuntimeEndpoint, Request) (*Response, error) {
+	return nil, NewError(ErrorTimeout, true, 0, "retryable", nil)
+}
+func (*concurrentRetryClient) Stream(context.Context, RuntimeEndpoint, Request, func(StreamEvent) error) error {
+	return nil
 }

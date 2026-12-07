@@ -190,3 +190,24 @@ func TestGenerateSelfSignedCertShape(t *testing.T) {
 		t.Fatalf("pins must be unique per generation: %s vs %s (%v)", pin, second, err)
 	}
 }
+
+func TestRequestWithHeadersCleansUpPendingOnMarshalError(t *testing.T) {
+	session := &Session{
+		pending: map[int64]chan *ResponseFrame{},
+		closed:  make(chan struct{}),
+	}
+	// Passing an unmarshalable body fails json.Marshal(body).
+	if _, err := session.RequestWithHeaders(context.Background(), "/test", make(chan int), nil, nil); err == nil {
+		t.Fatal("expected marshal error for chan body")
+	}
+	// Passing invalid raw JSON fails json.Marshal(req) after body was skipped.
+	if _, err := session.RequestWithHeaders(context.Background(), "/test", json.RawMessage("{invalid"), nil, nil); err == nil {
+		t.Fatal("expected marshal error for invalid json.RawMessage")
+	}
+	session.pendingMu.Lock()
+	leaked := len(session.pending)
+	session.pendingMu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("session.pending leaked %d entries after marshal error", leaked)
+	}
+}

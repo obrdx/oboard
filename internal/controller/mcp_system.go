@@ -286,6 +286,7 @@ var settingsAutomationFields = map[string]bool{
 	"agent_continue_when_disconnected": true, "server_default_mtu_mode": true, "server_default_bbr_qdisc": true, "server_default_bbr_cake_bandwidth_mbit": true, "server_default_tcp_tuning_enabled": true,
 	"server_default_time_correction_mode": true, "time_check_ntp_servers": true,
 	"server_monitoring_retention_days":          true,
+	"connection_audit_retention_days":           true,
 	"server_metric_hourly_retention_days":       true,
 	"server_metric_daily_retention_days":        true,
 	"latency_rollup_retention_days":             true,
@@ -489,14 +490,6 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 		updates[key] = strconv.FormatBool(v)
 		return nil
 	}
-	setString := func(key string, value json.RawMessage) error {
-		var v string
-		if err := json.Unmarshal(value, &v); err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-		updates[key] = strings.TrimSpace(v)
-		return nil
-	}
 	if value, ok := fields["audit_enabled"]; ok {
 		if err := setBool(settingAuditEnabled, value); err != nil {
 			return nil, err
@@ -635,9 +628,17 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 		updates[managedUpdateStartupQuietSetting] = strconv.Itoa(n)
 	}
 	if value, ok := fields["server_default_mtu_mode"]; ok {
-		if err := setString(settingServerDefaultMTUMode, value); err != nil {
-			return nil, err
+		var raw string
+		if err := json.Unmarshal(value, &raw); err != nil {
+			return nil, fmt.Errorf("server_default_mtu_mode: %w", err)
 		}
+		mode := model.MTUMode(strings.ToLower(strings.TrimSpace(raw)))
+		switch mode {
+		case model.MTUModeDisabled, model.MTUModeDetect, model.MTUModeApply:
+		default:
+			return nil, errors.New("server_default_mtu_mode must be disabled, detect, or apply")
+		}
+		updates[settingServerDefaultMTUMode] = string(mode)
 	}
 	if value, ok := fields[settingServerDefaultBBRQdisc]; ok {
 		var raw string
@@ -670,9 +671,22 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 		}
 	}
 	if value, ok := fields["server_default_time_correction_mode"]; ok {
-		if err := setString(settingServerDefaultTimeCorrection, value); err != nil {
-			return nil, err
+		var raw string
+		if err := json.Unmarshal(value, &raw); err != nil {
+			return nil, fmt.Errorf("server_default_time_correction_mode: %w", err)
 		}
+		trimmed := model.TimeCorrectionMode(strings.ToLower(strings.TrimSpace(raw)))
+		if normalizeControllerTimeCorrectionMode(trimmed) != trimmed {
+			return nil, errors.New("server_default_time_correction_mode must be off, auto, or ntp")
+		}
+		updates[settingServerDefaultTimeCorrection] = string(trimmed)
+	}
+	if value, ok := fields["connection_audit_retention_days"]; ok {
+		var days int
+		if err := json.Unmarshal(value, &days); err != nil || days < store.MinConnectionAuditRetentionDays || days > store.MaxConnectionAuditRetentionDays {
+			return nil, fmt.Errorf("connection_audit_retention_days must be between %d and %d", store.MinConnectionAuditRetentionDays, store.MaxConnectionAuditRetentionDays)
+		}
+		updates[settingConnectionAuditRetentionDays] = strconv.Itoa(days)
 	}
 	if value, ok := fields["server_monitoring_retention_days"]; ok {
 		var days int
@@ -1145,12 +1159,15 @@ type serviceAccountAutomationFields struct {
 }
 
 func (s *Server) serviceAccountCandidate(ctx context.Context, actor application.Principal, input json.RawMessage, capabilityName string) (*model.APIPrincipal, error) {
-	if actor.UserID == nil {
+	if actor.Role != model.RoleAdmin || actor.UserID == nil {
 		return nil, errors.New("an administrator user identity is required")
 	}
 	owner, err := s.store.GetUser(ctx, *actor.UserID)
 	if err != nil {
 		return nil, err
+	}
+	if owner.Role != model.RoleAdmin || owner.Status != "active" {
+		return nil, errors.New("an active administrator user identity is required")
 	}
 	if capabilityName == "api_principals.create" {
 		var request struct {
@@ -1442,23 +1459,25 @@ func (s *Server) registerNotificationOperations() {
 			return s.applyNotificationChannelOperation(ctx, principal, input, name)
 		})
 	}
-	for _, name := range []string{"notification_channels.delete", "notification_channels.test"} {
+	for _, capabilityName := range []string{"notification_channels.delete", "notification_channels.test"} {
+		name := capabilityName
+		requireConfirm := name == "notification_channels.delete"
 		s.automation.RegisterValidator(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-			channel, err := s.notificationChannelByID(ctx, principal, input)
+			channel, err := s.notificationChannelByID(ctx, principal, input, requireConfirm)
 			if err != nil {
 				return nil, err
 			}
 			return map[string]any{"channel_id": channel.ID}, nil
 		})
 		s.automation.RegisterRevisionResolver(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
-			channel, err := s.notificationChannelByID(ctx, principal, input)
+			channel, err := s.notificationChannelByID(ctx, principal, input, requireConfirm)
 			if err != nil {
 				return nil, err
 			}
 			return map[string]string{"notification_channel:" + strconv.FormatInt(channel.ID, 10): channel.UpdatedAt.UTC().Format(time.RFC3339Nano)}, nil
 		})
 		s.automation.Register(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-			channel, err := s.notificationChannelByID(ctx, principal, input)
+			channel, err := s.notificationChannelByID(ctx, principal, input, requireConfirm)
 			if err != nil {
 				return nil, err
 			}
@@ -1539,12 +1558,16 @@ func (s *Server) registerNotificationOperations() {
 	})
 }
 
-func (s *Server) notificationChannelByID(ctx context.Context, principal application.Principal, input json.RawMessage) (*model.NotificationChannel, error) {
+func (s *Server) notificationChannelByID(ctx context.Context, principal application.Principal, input json.RawMessage, requireConfirm bool) (*model.NotificationChannel, error) {
 	var request struct {
 		ChannelID int64 `json:"channel_id"`
+		Confirm   bool  `json:"confirm,omitempty"`
 	}
-	if err := json.Unmarshal(input, &request); err != nil || request.ChannelID <= 0 {
+	if err := strictAutomationInput(input, &request); err != nil || request.ChannelID <= 0 {
 		return nil, errors.New("channel_id must be a positive integer")
+	}
+	if requireConfirm && !request.Confirm {
+		return nil, errors.New("confirm=true is required to delete a notification channel")
 	}
 	if principal.UserID == nil {
 		return nil, errors.New("authentication required")

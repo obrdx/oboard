@@ -97,7 +97,7 @@ func (s *Server) pluginRPCHeartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported plugin worker protocol", http.StatusConflict)
 		return
 	}
-	s.pluginWorker.record(pluginsandbox.IsolationStatus{Available: request.IsolationAvailable, Mode: request.IsolationMode, Reason: request.IsolationReason})
+	s.pluginWorker.recordFor(request.WorkerID, pluginsandbox.IsolationStatus{Available: request.IsolationAvailable, Mode: request.IsolationMode, Reason: request.IsolationReason})
 	writeJSON(w, http.StatusOK, pluginrpc.HeartbeatResponse{Enabled: s.plugins.Settings(r.Context()).Enabled})
 }
 
@@ -106,7 +106,7 @@ func (s *Server) pluginRPCLease(w http.ResponseWriter, r *http.Request) {
 	if !pluginRPCDecode(w, r, &request) {
 		return
 	}
-	if connected, isolation := s.pluginWorker.snapshot(); !connected || !isolation.Available {
+	if connected, isolation := s.pluginWorker.snapshotFor(request.WorkerID); !connected || !isolation.Available {
 		writeJSON(w, http.StatusOK, pluginrpc.LeaseResponse{RetryAfterMS: 2000})
 		return
 	}

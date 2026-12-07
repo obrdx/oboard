@@ -15,7 +15,9 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/authorization"
+	"github.com/OboardProject/oboard/internal/mcpauth"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/pluginhttp"
 	"github.com/OboardProject/oboard/internal/store"
 )
 
@@ -165,6 +167,7 @@ type Service struct {
 	disabledSwept   bool
 	manifestCacheMu sync.RWMutex
 	manifestCache   map[int64]Manifest
+	httpDo          func(context.Context, pluginhttp.Request, pluginhttp.Policy) (pluginhttp.Response, error)
 }
 
 func NewService(db *store.Store, rbac *authorization.RBAC, host Host) *Service {
@@ -322,9 +325,22 @@ func (s *Service) require(actor application.Principal, permission string) error 
 		if s.rbac == nil || !s.rbac.Allows(actor.Role, permission) {
 			return ErrPermissionDenied
 		}
-		if actor.AccessLevel != "" || actor.Interactive {
+		if actor.Interactive {
 			return nil
 		}
+		if actor.AccessLevel != "" {
+			required := mcpauth.AccessOperate
+			if permission == PermRead {
+				required = mcpauth.AccessRead
+			}
+			if !actor.AccessLevel.Allows(required) {
+				return ErrPermissionDenied
+			}
+			return nil
+		}
+	}
+	if actor.AccessLevel != "" {
+		return ErrPermissionDenied
 	}
 	if actor.HasScope(permissionScope(permission)) {
 		return nil
@@ -337,15 +353,15 @@ func (s *Service) require(actor application.Principal, permission string) error 
 // updating, switching versions and uninstalling packages, publishing a draft,
 // granting or revoking an instance, enabling or disabling an instance, writing
 // instance secrets and trial-running a draft. The caller must hold the
-// administrator role either interactively or through an OAuth grant that
-// inherits that role; service accounts and other machine principals stay
+// administrator role either interactively or through an operate OAuth grant
+// that inherits that role; service accounts and other machine principals stay
 // refused. Plugin-wide enable, instance deletion and runtime settings keep
 // require().
 func (s *Service) requireDelegable(actor application.Principal, permission string) error {
 	if actor.Role != model.RoleAdmin {
 		return Fail(CodePermissionDenied, "仅管理员账号或其授权的 MCP 可执行该插件安全操作")
 	}
-	if !actor.Interactive && (actor.Type != model.APIPrincipalOAuth || actor.AccessLevel == "") {
+	if !actor.Interactive && (actor.Type != model.APIPrincipalOAuth || !actor.AccessLevel.Allows(mcpauth.AccessOperate)) {
 		return Fail(CodePermissionDenied, "仅管理员账号或其授权的 MCP 可执行该插件安全操作")
 	}
 	if s.rbac == nil || !s.rbac.Allows(actor.Role, permission) {

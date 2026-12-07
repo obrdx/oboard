@@ -143,7 +143,7 @@ export function SubscriptionOutputsPanel({ workspace, data, client, subjectQuery
     const previewSession = session.current
     setPreviewBusy(true)
     try {
-      const result = await client.request<PreviewResult>(`/subscription-outputs/${selected.id}/preview${subjectQuery}`, { method: 'POST', body: JSON.stringify({ format }) })
+      const result = await client.request<PreviewResult>(`/subscription-outputs/${selected.id}/preview${subjectQuery}`, { method: 'POST', readOnly: true, body: JSON.stringify({ format }) })
       if (previewSession === session.current) setPreview(result)
     } catch (error) { if (previewSession === session.current) message(errorText(error), 'error') } finally { setPreviewBusy(false) }
   }
@@ -166,10 +166,9 @@ export function SubscriptionOutputsPanel({ workspace, data, client, subjectQuery
     const basePath = new URL(document.querySelector('base')?.getAttribute('href') || '/', window.location.origin).pathname.replace(/\/$/, '')
     const base = String(data.subscription_public_base_url || data.settings?.subscription_relay_url || activeRelay?.public_url || `${window.location.origin}${basePath}`).replace(/\/$/, '')
     const query = new URLSearchParams({ format, profile_id: String(selected.id) })
-    try {
-      await copyText(`${base}/api/v1/subscriptions/${user.subscription_token}?${query}`)
-      message('组合订阅链接已复制')
-    } catch { message('未能复制订阅链接，请检查浏览器剪贴板权限后重试。', 'warning') }
+    const ok = await copyText(`${base}/api/v1/subscriptions/${user.subscription_token}?${query}`)
+    if (ok) message('组合订阅链接已复制')
+    else message('未能复制订阅链接，请检查浏览器剪贴板权限后重试。', 'warning')
   }
 
   const savedGroupIDs = selected.group_ids || []
@@ -254,7 +253,15 @@ export function SubscriptionOutputsPanel({ workspace, data, client, subjectQuery
           {filters.length === 0 && <p className="nw-muted">未设置过滤规则，输出全部节点。</p>}
           {filters.map((rule, index) => <div className="nw-output-filter-row" key={index}>
             <span className="nw-filter-position">{index + 1}</span>
-            <select value={rule.type} aria-label={`第 ${index + 1} 条规则类型`} onChange={event => updateFilter(index, { type: event.target.value, value: event.target.value === rule.type ? rule.value : '' })}>{Object.entries(filterTypeLabels).map(([type, label]) => <option key={type} value={type}>{label}</option>)}</select>
+            <select value={rule.type} aria-label={`第 ${index + 1} 条规则类型`} onChange={event => {
+              const nextType = event.target.value
+              const nextValue = nextType === rule.type
+                ? rule.value
+                : (nextType === 'keep_protocol' || nextType === 'drop_protocol')
+                  ? (filterProtocols[0] || '')
+                  : ''
+              updateFilter(index, { type: nextType, value: nextValue })
+            }}>{Object.entries(filterTypeLabels).map(([type, label]) => <option key={type} value={type}>{label}</option>)}</select>
             {filterValueControl(rule, index)}
             <div className="nw-order-buttons" aria-label={`第 ${index + 1} 条规则顺序`}>
               <button type="button" className="ghost icon-button" title="上移" aria-label={`上移规则 ${index + 1}`} disabled={index === 0} onClick={() => moveFilter(index, -1)}><ArrowUp size={14} /></button>

@@ -10,6 +10,7 @@ import (
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/controllerupdate"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 	"github.com/OboardProject/oboard/internal/version"
 )
 
@@ -56,6 +57,9 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 		}
 		return s.readProxyDSCP(ctx, principal, req.ServerID)
 	case "servers.agent_policy.read":
+		if principal.Role != model.RoleAdmin {
+			return nil, errMCPForbidden
+		}
 		var req struct {
 			ServerID int64 `json:"server_id"`
 		}
@@ -138,6 +142,50 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 			return nil, err
 		}
 		return s.mcpAuditLogs(ctx, principal, request.Limit, request.Offset, strings.TrimSpace(request.Action))
+	case "audit.ai_reviews.list":
+		var request struct {
+			Limit int `json:"limit"`
+		}
+		if err := strictAutomationInput(input, &request); err != nil {
+			return nil, err
+		}
+		limit := request.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 100 {
+			limit = 100
+		}
+		return s.mcpAuditAIReviews(ctx, principal, limit)
+	case "agent_tasks.list":
+		var request struct {
+			ServerID *int64 `json:"server_id"`
+			Limit    int64  `json:"limit"`
+		}
+		if err := strictAutomationInput(input, &request); err != nil {
+			return nil, err
+		}
+		var serverID int64
+		if request.ServerID != nil {
+			if *request.ServerID <= 0 {
+				return nil, errors.New("server_id must be a positive integer")
+			}
+			serverID = *request.ServerID
+		}
+		if request.Limit < 0 || request.Limit > 500 {
+			return nil, errors.New("limit must be between 1 and 500")
+		}
+		return s.listAgentTasksFilteredMCP(ctx, principal, 0, serverID, request.Limit)
+	case "tool_audits.list":
+		var request struct {
+			Limit int `json:"limit"`
+		}
+		if err := strictAutomationInput(input, &request); err != nil {
+			return nil, err
+		}
+		if request.Limit < 0 || request.Limit > 500 {
+			return nil, errors.New("limit must be between 1 and 500")
+		}
+		return s.listToolAuditsMCP(ctx, request.Limit)
 	case "user_devices.list_all":
 		var request struct{}
 		if err := strictAutomationInput(input, &request); err != nil {
@@ -147,7 +195,13 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"devices": items, "count": len(items)}, nil
+		filtered := make([]model.UserDevice, 0, len(items))
+		for _, item := range items {
+			if principal.AllowsInt64("user_ids", item.UserID) {
+				filtered = append(filtered, item)
+			}
+		}
+		return map[string]any{"devices": filtered, "count": len(filtered)}, nil
 	case "node_library.list", "node_groups.list", "node_sources.list", "subscription_outputs.list", "subscription_outputs.preview":
 		return s.queryNodeWorkspaceCapability(ctx, principal, capabilityName, input)
 	case "user_node_authorizations.list":
@@ -277,9 +331,11 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 			return result, nil
 		}
 		if strings.Contains(err.Error(), "unsupported query capability") {
-			if fallback, fallbackErr := s.queryMCPCapabilityFallback(ctx, principal, capabilityName, input); fallbackErr == nil {
+			fallback, fallbackErr := s.queryMCPCapabilityFallback(ctx, principal, capabilityName, input)
+			if fallbackErr == nil {
 				return fallback, nil
 			}
+			return nil, fallbackErr
 		}
 		return nil, err
 	}
@@ -318,19 +374,42 @@ func (s *Server) registerControllerUpdateOperations() {
 					err = controllerUpdateOperationError("检查主控更新失败", status, err)
 				}
 			case "controller_update.set_channel":
-				status, err = s.controllerUpdater.SetChannel(ctx, request.Channel)
-				if err != nil {
-					err = controllerUpdateOperationError("切换更新通道失败", status, err)
+				if !s.controllerUpdateRunMu.TryLock() {
+					err = errControllerUpdateBusy
+				} else {
+					func() {
+						defer s.controllerUpdateRunMu.Unlock()
+						status, err = s.controllerUpdater.SetChannel(ctx, request.Channel)
+						if err != nil {
+							err = controllerUpdateOperationError("切换更新通道失败", status, err)
+						}
+					}()
 				}
 			case "controller_update.install":
 				status, accepted, err = s.beginManualControllerUpdate(ctx, controllerUpdateSkipBackup(request.SkipBackup))
 			case "controller_update.cancel":
-				status, err = s.controllerUpdater.Cancel(ctx)
-				if err != nil {
-					if strings.TrimSpace(status.LastError) != "" {
-						err = errors.New(status.LastError)
-					} else {
-						err = errors.New("当前没有可以中断的更新")
+				run, _ := s.store.GetActiveControllerUpdateRun(ctx)
+				if run != nil && controllerUpdatePhaseCancellable(run.Phase) {
+					s.cancelControllerUpdateContext()
+					s.cancelPreparedControllerUpdate()
+					s.cancelControllerUpdateRun(ctx, run)
+					_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
+					status, err = s.controllerUpdater.Status(ctx)
+					if err != nil {
+						status = s.fallbackControllerUpdateStatus()
+						err = nil
+					}
+					status.State = store.ControllerUpdatePhaseCancelled
+				} else {
+					status, err = s.controllerUpdater.Cancel(ctx)
+					if err != nil {
+						if strings.TrimSpace(status.LastError) != "" {
+							err = errors.New(status.LastError)
+						} else {
+							err = errors.New("当前没有可以中断的更新")
+						}
+					} else if run != nil {
+						s.cancelControllerUpdateRun(ctx, run)
 					}
 				}
 			case "controller_update.force_finish":

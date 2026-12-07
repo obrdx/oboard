@@ -16,6 +16,9 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		if proxy.TLS.Insecure {
 			out["skip_tls_verify"] = true
 		}
+		if len(proxy.TLS.ALPN) > 0 {
+			out["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
+		}
 		setNonEmpty(out, "port_hopping", hoppingPorts(proxy))
 		setNonEmpty(out, "port_hopping_interval", proxy.HopInterval)
 		setNonEmpty(out, "obfs", proxy.ObfsType)
@@ -29,6 +32,9 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		setNonEmpty(out, "sni", proxy.TLS.ServerName)
 		if proxy.TLS.Insecure {
 			out["skip_tls_verify"] = true
+		}
+		if len(proxy.TLS.ALPN) > 0 {
+			out["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
 		}
 		if reality := egernRealityMap(proxy.TLS); reality != nil {
 			out["reality"] = reality
@@ -88,6 +94,9 @@ func egernTransportMap(proxy subscriptionProxy) map[string]any {
 		if proxy.TLS.Insecure {
 			value["skip_tls_verify"] = true
 		}
+		if proxy.TLS.Enabled && len(proxy.TLS.ALPN) > 0 {
+			value["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
+		}
 		return map[string]any{key: value}
 	case "grpc":
 		value := map[string]any{}
@@ -95,6 +104,9 @@ func egernTransportMap(proxy subscriptionProxy) map[string]any {
 		setNonEmpty(value, "sni", proxy.TLS.ServerName)
 		if proxy.TLS.Insecure {
 			value["skip_tls_verify"] = true
+		}
+		if len(proxy.TLS.ALPN) > 0 {
+			value["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
 		}
 		return map[string]any{"grpc": value}
 	case "http", "h2":
@@ -107,6 +119,9 @@ func egernTransportMap(proxy subscriptionProxy) map[string]any {
 		if proxy.TLS.Insecure {
 			value["skip_tls_verify"] = true
 		}
+		if len(proxy.TLS.ALPN) > 0 {
+			value["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
+		}
 		return map[string]any{"http": value}
 	default:
 		key := "tcp"
@@ -117,6 +132,9 @@ func egernTransportMap(proxy subscriptionProxy) map[string]any {
 		setNonEmpty(value, "sni", proxy.TLS.ServerName)
 		if proxy.TLS.Insecure {
 			value["skip_tls_verify"] = true
+		}
+		if proxy.TLS.Enabled && len(proxy.TLS.ALPN) > 0 {
+			value["alpn"] = append([]string(nil), proxy.TLS.ALPN...)
 		}
 		if reality := egernRealityMap(proxy.TLS); reality != nil {
 			value["reality"] = reality

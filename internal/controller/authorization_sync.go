@@ -194,7 +194,10 @@ func (s *Server) authorizationBoundaryWait(ctx context.Context) (time.Duration, 
 // In every case a server that is confirmed for the current routing revision and
 // has crossed no business boundary is dropped before any lease work.
 func (s *Server) reconcileAuthorizationSync(ctx context.Context, full bool) {
-	hints := s.authorizationHints.drain()
+	hints, forceFull := s.authorizationHints.drainFull()
+	if forceFull {
+		full = true
+	}
 	routingRevision, err := s.store.RoutingCacheRevision(ctx)
 	if err != nil {
 		log.Printf("authorization sync: routing revision: %v", err)
@@ -401,20 +404,25 @@ func (s *Server) handleAuthorizationAck(ctx context.Context, server *model.Serve
 	s.recordAuthorizationAck(ctx, server, ack)
 }
 
+func (s *Server) continueWhenDisconnectedRequiresUpgrade(ctx context.Context, server *model.Server) bool {
+	if server == nil || !settingBool(s.runtimeSettings(ctx), settingAgentContinueWhenDisconnected, false) {
+		return false
+	}
+	agentReady, kernelReady := false, false
+	for _, capability := range server.KernelCapabilities {
+		agentReady = agentReady || capability == "offline_service_control_v1"
+		kernelReady = kernelReady || capability == "offline_service_v1"
+	}
+	return !agentReady || !kernelReady
+}
+
 func (s *Server) recordAuthorizationAck(ctx context.Context, server *model.Server, ack model.AuthorizationAck) {
 	if ack.Revision <= 0 {
 		return
 	}
-	if settingBool(s.runtimeSettings(ctx), settingAgentContinueWhenDisconnected, false) {
-		agentReady, kernelReady := false, false
-		for _, capability := range server.KernelCapabilities {
-			agentReady = agentReady || capability == "offline_service_control_v1"
-			kernelReady = kernelReady || capability == "offline_service_v1"
-		}
-		if !agentReady || !kernelReady {
-			_ = s.store.MarkAuthorizationPending(ctx, server.ID, store.AuthorizationPendingAgentUpgrade, "主控失联后继续服务需要更新 Agent 和内核", false)
-			return
-		}
+	if s.continueWhenDisconnectedRequiresUpgrade(ctx, server) {
+		_ = s.store.MarkAuthorizationPending(ctx, server.ID, store.AuthorizationPendingAgentUpgrade, "主控失联后继续服务需要更新 Agent 和内核", false)
+		return
 	}
 	if !ack.Confirmed {
 		reason := store.AuthorizationPendingRuntimeUnavailable
@@ -461,6 +469,10 @@ func (s *Server) recordAuthorizationTaskResult(ctx context.Context, server *mode
 // reports in health reports and pull requests.
 func (s *Server) recordAuthorizationApplied(ctx context.Context, server *model.Server, applied *model.AuthorizationAppliedSnapshot) {
 	if applied == nil || applied.Revision <= 0 {
+		return
+	}
+	if s.continueWhenDisconnectedRequiresUpgrade(ctx, server) {
+		_ = s.store.MarkAuthorizationPending(ctx, server.ID, store.AuthorizationPendingAgentUpgrade, "主控失联后继续服务需要更新 Agent 和内核", false)
 		return
 	}
 	// This is the node describing its own state, not acknowledging a message,

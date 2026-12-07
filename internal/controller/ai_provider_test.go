@@ -35,9 +35,18 @@ func TestAIProviderV2EndpointCRUDPreservesAndRemovesCredential(t *testing.T) {
 	}
 	firstID := first["id"].(string)
 	draftBaseURL := "https://draft.example.com/v1"
-	_, runtimeDraft, err := server.resolveAIRequestEndpoint(context.Background(), providerID, firstID, "", &aiEndpointRequest{BaseURL: &draftBaseURL}, "", "", "")
-	if err != nil || runtimeDraft.BaseURL != draftBaseURL || runtimeDraft.Credential != "first-key" {
-		t.Fatalf("draft endpoint runtime=%#v err=%v", runtimeDraft, err)
+	if _, _, err := server.resolveAIRequestEndpoint(context.Background(), providerID, firstID, "", &aiEndpointRequest{BaseURL: &draftBaseURL}, "", "", ""); err == nil {
+		t.Fatal("draft endpoint changing base_url without a new api_key unexpectedly reused the stored credential")
+	}
+	draftKey := "draft-only-key"
+	_, runtimeDraft, err := server.resolveAIRequestEndpoint(context.Background(), providerID, firstID, "", &aiEndpointRequest{BaseURL: &draftBaseURL, APIKey: &draftKey}, "", "", "")
+	if err != nil || runtimeDraft.BaseURL != draftBaseURL || runtimeDraft.Credential != draftKey {
+		t.Fatalf("draft endpoint with explicit api_key runtime=%#v err=%v", runtimeDraft, err)
+	}
+	draftTimeout := 15000
+	_, sameURLDraft, err := server.resolveAIRequestEndpoint(context.Background(), providerID, firstID, "", &aiEndpointRequest{TimeoutMS: &draftTimeout}, "", "", "")
+	if err != nil || sameURLDraft.TimeoutMS != draftTimeout || sameURLDraft.Credential != "first-key" {
+		t.Fatalf("draft endpoint on unchanged base_url runtime=%#v err=%v", sameURLDraft, err)
 	}
 	stored, err := db.GetAIProviderEndpoint(context.Background(), providerID, firstID)
 	if err != nil {

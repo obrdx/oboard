@@ -67,7 +67,7 @@ export function MCPPrivilegedAccess({
   const [includeFuture, setIncludeFuture] = useState(true)
   const [selected, setSelected] = useState<string[]>([])
   const [servers, setServers] = useState<ServerItem[]>([])
-  const [ttl, setTtl] = useState<'until' | '1h' | '24h' | '7d' | '30d'>('until')
+  const [ttl, setTtl] = useState<'keep' | 'until' | '1h' | '24h' | '7d' | '30d'>('until')
   const [stepUp, setStepUp] = useState(false)
   const [busy, setBusy] = useState('')
   const [loading, setLoading] = useState(true)
@@ -88,6 +88,7 @@ export function MCPPrivilegedAccess({
         setScope(nextScope.scope)
         setIncludeFuture(nextScope.includeFuture)
         setSelected(nextScope.selected)
+        setTtl(item?.expires_at ? 'keep' : 'until')
         setServers(normalizeServers(listed))
       } catch (error: any) {
         if (!cancelled) notify(error?.message || '无法读取敏感服务器访问', 'error')
@@ -101,10 +102,16 @@ export function MCPPrivilegedAccess({
 
   const payload = () => {
     const capabilities = ['remote_operations', 'remote_exec', 'remote_shell', 'remote_interactive']
-    const expiresAt = ttl === 'until' ? undefined : new Date(Date.now() + ({ '1h': 3600, '24h': 86400, '7d': 7 * 86400, '30d': 30 * 86400 }[ttl] * 1000)).toISOString()
+    const keepExisting = ttl === 'keep' && Boolean(current?.expires_at)
+    const untilRevoked = ttl === 'until' || (ttl === 'keep' && !current?.expires_at)
+    const expiresAt = keepExisting
+      ? current?.expires_at || undefined
+      : untilRevoked
+        ? undefined
+        : new Date(Date.now() + ({ '1h': 3600, '24h': 86400, '7d': 7 * 86400, '30d': 30 * 86400 }[ttl as '1h' | '24h' | '7d' | '30d'] * 1000)).toISOString()
     return {
       capabilities,
-      until_revoked: ttl === 'until',
+      until_revoked: untilRevoked,
       expires_at: expiresAt,
       resource_boundary: {
         version: 1,
@@ -228,7 +235,7 @@ export function MCPPrivilegedAccess({
                 />
               </div>
             )}
-            <FormField label="授权有效期" hint="到期后会自动失效；也可选择直到手动撤销。" full>
+            <FormField label="授权有效期" hint={current?.expires_at ? `当前将于 ${new Date(current.expires_at).toLocaleString()} 到期；默认保持当前有效期不变。` : '到期后会自动失效；也可选择直到手动撤销。'} full>
               <Select
                 variant="segmented"
                 className="full-width"
@@ -237,6 +244,7 @@ export function MCPPrivilegedAccess({
                 disabled={controlsLocked}
                 aria-label="授权有效期"
               >
+                {current?.expires_at ? <option value="keep">保持当前</option> : null}
                 <option value="until">直到撤销</option>
                 <option value="1h">1 小时</option>
                 <option value="24h">24 小时</option>

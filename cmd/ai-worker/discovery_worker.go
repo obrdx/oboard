@@ -34,12 +34,15 @@ func runModelDiscoveryOnce(ctx context.Context, runtime *workerRuntime, client *
 	if lease.Request == nil {
 		return nil
 	}
-	models, err := discoverModels(ctx, runtime, lease.Request)
+	jobCtx, cancelJob := context.WithTimeout(ctx, 60*time.Second)
+	models, err := discoverModels(jobCtx, runtime, lease.Request)
+	cancelJob()
 	callback, cancel := callbackContext()
 	defer cancel()
 	if err != nil {
-		_ = rpcJSON(callback, client, http.MethodPost, "http://unix/v1/model-discovery/"+lease.Request.ID+"/fail", airpc.ModelDiscoveryFailRequest{WorkerID: workerID, Error: bounded(err.Error(), 1000)}, nil)
-		return err
+		safeErr := bounded(aiprovider.Redact(err.Error(), lease.Request.APIKey, lease.Request.Endpoint.Credential), 1000)
+		_ = rpcJSON(callback, client, http.MethodPost, "http://unix/v1/model-discovery/"+lease.Request.ID+"/fail", airpc.ModelDiscoveryFailRequest{WorkerID: workerID, Error: safeErr}, nil)
+		return errors.New(safeErr)
 	}
 	return rpcJSON(callback, client, http.MethodPost, "http://unix/v1/model-discovery/"+lease.Request.ID+"/complete", airpc.ModelDiscoveryCompleteRequest{WorkerID: workerID, Models: models}, nil)
 }

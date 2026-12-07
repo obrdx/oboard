@@ -14,6 +14,22 @@ import (
 	"github.com/OboardProject/oboard/internal/model"
 )
 
+var errDeviceRetirementForbidden = errors.New("unrestricted administrator required")
+
+func requireUnrestrictedAdminForDeviceRetirement(p application.Principal) error {
+	if p.Role != model.RoleAdmin {
+		return fmt.Errorf("%w: administrator required", errDeviceRetirementForbidden)
+	}
+	// This is a fleet-wide migration; a resource-filtered principal cannot use it
+	// to indirectly read/revoke restricted accounts or enqueue work on excluded nodes.
+	// OAuth admins carry a boundary-derived ResourceFilter with mode="all" on
+	// servers/users, so check unrestricted wildcard access rather than len(filter)==0.
+	if !p.AllowsInt64("user_ids", -1) || !p.AllowsInt64("server_ids", -1) {
+		return fmt.Errorf("%w: retirement requires an unrestricted administrator principal", errDeviceRetirementForbidden)
+	}
+	return nil
+}
+
 func (s *Server) queryDeviceRetirement(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
 	var req struct {
 		BatchID int64 `json:"batch_id"`
@@ -22,17 +38,8 @@ func (s *Server) queryDeviceRetirement(ctx context.Context, p application.Princi
 	if err := strictAutomationInput(raw, &req); err != nil {
 		return nil, err
 	}
-	if p.Role != model.RoleAdmin {
-		return nil, errors.New("administrator required")
-	}
-	var filter map[string]any
-	if len(p.ResourceFilter) > 0 {
-		if err := json.Unmarshal(p.ResourceFilter, &filter); err != nil {
-			return nil, err
-		}
-		if len(filter) > 0 {
-			return nil, errors.New("unrestricted administrator required")
-		}
+	if err := requireUnrestrictedAdminForDeviceRetirement(p); err != nil {
+		return nil, err
 	}
 	preview, err := s.store.PreviewDeviceRetirement(ctx)
 	if err != nil {
@@ -86,7 +93,11 @@ func (s *Server) deviceRetirementRead(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.queryDeviceRetirement(r.Context(), principal, raw)
 	if err != nil {
-		http.Error(w, "retirement query failed", 400)
+		if errors.Is(err, errDeviceRetirementForbidden) {
+			http.Error(w, "unrestricted administrator required", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "retirement query failed", http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -104,23 +115,19 @@ type deviceRetirementInput struct {
 }
 
 func (s *Server) validateDeviceRetirement(ctx context.Context, p application.Principal, raw json.RawMessage) (deviceRetirementInput, error) {
+	return s.validateDeviceRetirementForAction(ctx, p, "", raw)
+}
+
+func (s *Server) validateDeviceRetirementForAction(ctx context.Context, p application.Principal, action string, raw json.RawMessage) (deviceRetirementInput, error) {
 	var req deviceRetirementInput
 	if err := strictAutomationInput(raw, &req); err != nil {
 		return req, err
 	}
 	if !req.Confirm || p.Role != model.RoleAdmin {
-		return req, errors.New("administrator confirmation required")
+		return req, fmt.Errorf("%w: administrator confirmation required", errDeviceRetirementForbidden)
 	}
-	// This is a fleet-wide migration; a resource-filtered principal cannot use it
-	// to indirectly revoke another account or enqueue work on an excluded node.
-	var filter map[string]any
-	if len(p.ResourceFilter) > 0 {
-		if err := json.Unmarshal(p.ResourceFilter, &filter); err != nil {
-			return req, err
-		}
-		if len(filter) > 0 {
-			return req, errors.New("retirement requires an unrestricted administrator principal")
-		}
+	if err := requireUnrestrictedAdminForDeviceRetirement(p); err != nil {
+		return req, err
 	}
 	if req.Deadline != "" {
 		end, err := time.Parse(time.RFC3339Nano, req.Deadline)
@@ -140,17 +147,48 @@ func (s *Server) validateDeviceRetirement(ctx context.Context, p application.Pri
 	if req.Phase != "" && req.Phase != "transition" && req.Phase != "revoke" {
 		return req, errors.New("invalid migration phase")
 	}
+	switch action {
+	case "start":
+		if strings.TrimSpace(req.Deadline) == "" {
+			return req, errors.New("deadline is required")
+		}
+		if strings.TrimSpace(req.Reason) == "" || len(req.Reason) > 500 {
+			return req, errors.New("reason required")
+		}
+	case "review":
+		if req.BatchID <= 0 || req.UserID <= 0 {
+			return req, errors.New("batch_id and user_id are required")
+		}
+		if req.Decision != "account_authorized" && req.Decision != "retain_restriction" {
+			return req, errors.New("invalid review decision")
+		}
+		if strings.TrimSpace(req.Reason) == "" || len(req.Reason) > 500 {
+			return req, errors.New("reason required")
+		}
+	case "advance":
+		if req.BatchID <= 0 {
+			return req, errors.New("batch_id is required")
+		}
+		if req.Phase != "transition" && req.Phase != "revoke" {
+			return req, errors.New("explicit transition or revoke phase required")
+		}
+	case "finalize", "contract":
+		if req.BatchID <= 0 {
+			return req, errors.New("batch_id is required")
+		}
+	}
 	return req, nil
 }
 
 func (s *Server) registerDeviceRetirementOperations() {
-	for _, action := range []string{"start", "review", "advance", "finalize", "contract"} {
+	for _, actionName := range []string{"start", "review", "advance", "finalize", "contract"} {
+		action := actionName
 		name := "device_retirement." + action
 		s.automation.RegisterValidator(name, func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
-			return s.validateDeviceRetirement(ctx, p, raw)
+			return s.validateDeviceRetirementForAction(ctx, p, action, raw)
 		})
 		s.automation.Register(name, func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
-			req, err := s.validateDeviceRetirement(ctx, p, raw)
+			req, err := s.validateDeviceRetirementForAction(ctx, p, action, raw)
 			if err != nil {
 				return nil, err
 			}

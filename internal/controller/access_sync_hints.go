@@ -62,6 +62,7 @@ type accessSyncHintSet struct {
 	mu       sync.Mutex
 	triggers map[string]int64
 	pending  map[int64]accessSyncHint
+	full     bool
 }
 
 func (h *accessSyncHintSet) countTrigger(reason string) {
@@ -116,15 +117,28 @@ func (h *accessSyncHintSet) note(reason string, serverIDs []int64) {
 	}
 }
 
+func (h *accessSyncHintSet) noteFull() {
+	h.mu.Lock()
+	h.full = true
+	h.mu.Unlock()
+}
+
 // drain removes and returns the pending hints, highest priority first and
 // stable by server id within a priority.
 func (h *accessSyncHintSet) drain() []accessSyncHint {
+	hints, _ := h.drainFull()
+	return hints
+}
+
+func (h *accessSyncHintSet) drainFull() ([]accessSyncHint, bool) {
 	h.mu.Lock()
 	pending := h.pending
+	full := h.full
 	h.pending = nil
+	h.full = false
 	h.mu.Unlock()
 	if len(pending) == 0 {
-		return nil
+		return nil, full
 	}
 	out := make([]accessSyncHint, 0, len(pending))
 	for _, hint := range pending {
@@ -136,7 +150,7 @@ func (h *accessSyncHintSet) drain() []accessSyncHint {
 		}
 		return out[i].ServerID < out[j].ServerID
 	})
-	return out
+	return out, full
 }
 
 func (h *accessSyncHintSet) size() int {

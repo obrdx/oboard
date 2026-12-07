@@ -69,9 +69,9 @@ func (m *databaseMetrics) observeOperation(role, kind string, elapsed time.Durat
 		m.ops[key] = item
 	}
 	item.count++
-	item.samples[item.next%len(item.samples)] = elapsed
-	item.sampleTimes[item.next%len(item.samples)] = time.Now()
-	item.next++
+	item.samples[item.next] = elapsed
+	item.sampleTimes[item.next] = time.Now()
+	item.next = (item.next + 1) % len(item.samples)
 	if err != nil {
 		lower := strings.ToLower(err.Error())
 		if strings.Contains(lower, "sqlite_busy") || strings.Contains(lower, "database is locked (5)") {
@@ -106,8 +106,12 @@ func (m *databaseMetrics) snapshot(role string, waits int64, waitDuration time.D
 		item := m.ops[key]
 		var windowStart, windowEnd time.Time
 		var windowTotal time.Duration
-		values := make([]time.Duration, 0, minMetricInt(item.next, len(item.samples)))
-		for i := 0; i < minMetricInt(item.next, len(item.samples)); i++ {
+		sampleCount := len(item.samples)
+		if item.count < int64(sampleCount) {
+			sampleCount = int(item.count)
+		}
+		values := make([]time.Duration, 0, sampleCount)
+		for i := 0; i < sampleCount; i++ {
 			values = append(values, item.samples[i])
 			windowTotal += item.samples[i]
 			at := item.sampleTimes[i]
@@ -152,8 +156,10 @@ func classifySQLOperation(query string) string {
 	}
 	word := query[start:i]
 	switch {
-	case strings.EqualFold(word, "select"), strings.EqualFold(word, "with"):
+	case strings.EqualFold(word, "select"):
 		return "read"
+	case strings.EqualFold(word, "with"):
+		return classifyWithSQLOperation(query[i:])
 	case strings.EqualFold(word, "insert"), strings.EqualFold(word, "update"), strings.EqualFold(word, "delete"), strings.EqualFold(word, "replace"):
 		return "write"
 	case strings.EqualFold(word, "pragma"):
@@ -163,6 +169,62 @@ func classifySQLOperation(query string) string {
 	default:
 		return "other"
 	}
+}
+
+func classifyWithSQLOperation(rest string) string {
+	depth := 0
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(rest) && rest[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		if inDouble {
+			if c == '"' {
+				if i+1 < len(rest) && rest[i+1] == '"' {
+					i++
+				} else {
+					inDouble = false
+				}
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				start := i
+				for i+1 < len(rest) && ((rest[i+1] >= 'a' && rest[i+1] <= 'z') || (rest[i+1] >= 'A' && rest[i+1] <= 'Z')) {
+					i++
+				}
+				kw := rest[start : i+1]
+				if strings.EqualFold(kw, "insert") || strings.EqualFold(kw, "update") || strings.EqualFold(kw, "delete") || strings.EqualFold(kw, "replace") {
+					return "write"
+				}
+				if strings.EqualFold(kw, "select") {
+					return "read"
+				}
+			}
+		}
+	}
+	return "read"
 }
 
 func minMetricInt(a, b int) int {

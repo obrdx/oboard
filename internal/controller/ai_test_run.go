@@ -134,9 +134,12 @@ func (s *Server) apiV1AIProviderTest(w http.ResponseWriter, r *http.Request) {
 	case result := <-entry.result:
 		requestJSON := redactAICredential(result.requestJSON, endpoint.Credential)
 		responseJSON := redactAICredential(result.responseJSON, endpoint.Credential)
+		content := redactAICredential(result.content, endpoint.Credential)
+		detail := redactAICredential(result.detail, endpoint.Credential)
+		capability := redactAICapability(result.capability, endpoint.Credential)
 		payload := map[string]any{"ok": result.ok, "request_json": requestJSON, "response_json": responseJSON}
-		if result.capability != nil {
-			payload["capability"] = result.capability
+		if capability != nil {
+			payload["capability"] = capability
 		}
 		if result.statusCode != 0 {
 			payload["status_code"] = result.statusCode
@@ -144,17 +147,17 @@ func (s *Server) apiV1AIProviderTest(w http.ResponseWriter, r *http.Request) {
 		if result.durationMS >= 0 {
 			payload["duration_ms"] = result.durationMS
 		}
-		if result.content != "" {
-			payload["content"] = result.content
+		if content != "" {
+			payload["content"] = content
 		}
 		if result.ok {
-			payload["message"] = auditTestMessage(result.capability)
+			payload["message"] = auditTestMessage(capability)
 			v2Write(w, r, http.StatusOK, payload, nil)
 			return
 		}
 		message := "AI Provider 配置测试失败，请检查 Base URL、API Key、模型和服务兼容性"
-		if result.detail != "" {
-			message += "；" + result.detail
+		if detail != "" {
+			message += "；" + detail
 		}
 		payload["message"] = message
 		v2Write(w, r, http.StatusOK, payload, nil)
@@ -205,10 +208,27 @@ func (s *Server) apiV1AIProviderTestLogs(w http.ResponseWriter, r *http.Request)
 }
 
 func redactAICredential(value, credential string) string {
-	if credential != "" && strings.Contains(value, credential) {
-		return strings.ReplaceAll(value, credential, "[redacted]")
+	return aiprovider.Redact(value, credential)
+}
+
+func redactAICredentials(value string, credentials ...string) string {
+	return aiprovider.Redact(value, credentials...)
+}
+
+func redactAICapability(capability *model.AIProviderCapability, credentials ...string) *model.AIProviderCapability {
+	if capability == nil {
+		return nil
 	}
-	return value
+	copyValue := *capability
+	copyValue.Note = redactAICredentials(copyValue.Note, credentials...)
+	if len(copyValue.Notes) > 0 {
+		notes := make([]string, len(copyValue.Notes))
+		for i, note := range copyValue.Notes {
+			notes[i] = redactAICredentials(note, credentials...)
+		}
+		copyValue.Notes = notes
+	}
+	return &copyValue
 }
 
 func recordAITestLog(requested airpc.AITestRequest, result aiTestResult) {
@@ -227,22 +247,19 @@ func recordAITestLog(requested airpc.AITestRequest, result aiTestResult) {
 	if format == "" {
 		format = requested.APIFormat
 	}
-	credential := requested.Endpoint.Credential
-	if credential == "" {
-		credential = requested.APIKey
-	}
+	secrets := []string{requested.Endpoint.Credential, requested.APIKey}
 	parts := []string{fmt.Sprintf("ai-test[%s] provider=%q endpoint=%q model=%q format=%s status=%d duration=%dms", label, name, requested.Endpoint.ID, requested.Model, format, result.statusCode, result.durationMS)}
-	if result.detail != "" {
-		parts = append(parts, "error="+strconv.Quote(result.detail))
+	if detail := redactAICredentials(result.detail, secrets...); detail != "" {
+		parts = append(parts, "error="+strconv.Quote(detail))
 	}
-	if result.content != "" {
-		parts = append(parts, "content="+strconv.Quote(result.content))
+	if content := redactAICredentials(result.content, secrets...); content != "" {
+		parts = append(parts, "content="+strconv.Quote(content))
 	}
 	if result.requestJSON != "" {
-		parts = append(parts, "request="+redactAICredential(result.requestJSON, credential))
+		parts = append(parts, "request="+redactAICredentials(result.requestJSON, secrets...))
 	}
 	if result.responseJSON != "" {
-		parts = append(parts, "response="+redactAICredential(result.responseJSON, credential))
+		parts = append(parts, "response="+redactAICredentials(result.responseJSON, secrets...))
 	}
 	log.Printf("%s", strings.Join(parts, " "))
 }

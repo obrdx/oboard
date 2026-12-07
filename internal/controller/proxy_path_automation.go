@@ -309,6 +309,9 @@ func (s *Server) proxyPathDeleteAutomationCandidate(ctx context.Context, princip
 	if err != nil {
 		return model.ProxyPath{}, err
 	}
+	if core.IsFamilyBranch(*path) {
+		return model.ProxyPath{}, errors.New("family branch paths cannot be deleted directly; delete the family split template instead")
+	}
 	root, err := s.store.GetInbound(ctx, path.InboundID)
 	if err != nil {
 		return model.ProxyPath{}, err
@@ -546,11 +549,20 @@ func (s *Server) decodeProxyPathUpdateOperation(ctx context.Context, principal a
 }
 
 func (s *Server) validateProxyPathAutomationCandidate(ctx context.Context, principal application.Principal, current *model.ProxyPath, path *model.ProxyPath) error {
+	if !principal.AllowsInt64("proxy_path_ids", current.ID) {
+		return errors.New("proxy path references an unauthorized inbound or path")
+	}
+	if core.IsFamilyBranch(*current) {
+		path.InboundID = 0
+		path.TemplateID = current.TemplateID
+		path.Family = current.Family
+		return s.validateProxyPath(ctx, path)
+	}
 	root, err := s.store.GetInbound(ctx, path.InboundID)
 	if err != nil {
 		return err
 	}
-	if !principal.AllowsInt64("server_ids", root.ServerID) || !principal.AllowsInt64("proxy_path_ids", current.ID) {
+	if !principal.AllowsInt64("server_ids", root.ServerID) {
 		return errors.New("proxy path references an unauthorized inbound or path")
 	}
 	return s.validateProxyPath(ctx, path)
@@ -683,28 +695,33 @@ func (s *Server) authorizeProxyPathStepCandidate(ctx context.Context, principal 
 	if err != nil {
 		return err
 	}
-	root, err := s.store.GetInbound(ctx, path.InboundID)
-	if err != nil {
-		return err
-	}
-	if !principal.AllowsInt64("proxy_path_ids", path.ID) || !principal.AllowsInt64("server_ids", root.ServerID) {
+	if !principal.AllowsInt64("proxy_path_ids", path.ID) {
 		return errors.New("proxy path step is outside the authorized resource boundary")
 	}
-	if step.ServerID != nil && !principal.AllowsInt64("server_ids", *step.ServerID) {
+	if !core.IsFamilyBranch(*path) {
+		root, err := s.store.GetInbound(ctx, path.InboundID)
+		if err != nil {
+			return err
+		}
+		if !principal.AllowsInt64("server_ids", root.ServerID) {
+			return errors.New("proxy path step is outside the authorized resource boundary")
+		}
+	}
+	if step.ServerID != nil && *step.ServerID > 0 && !principal.AllowsInt64("server_ids", *step.ServerID) {
 		return errors.New("proxy path step references an unauthorized server")
 	}
-	if step.InboundID != nil {
+	if step.InboundID != nil && *step.InboundID > 0 {
 		inbound, err := s.store.GetInbound(ctx, *step.InboundID)
 		if err != nil || !principal.AllowsInt64("server_ids", inbound.ServerID) {
 			return errors.New("proxy path step references an unauthorized inbound")
 		}
 	}
-	if step.ExternalOutboundID != nil {
+	if step.ExternalOutboundID != nil && *step.ExternalOutboundID > 0 {
 		external, err := s.store.GetExternalOutbound(ctx, *step.ExternalOutboundID)
 		if err != nil {
 			return err
 		}
-		if external.ServerID != nil && !principal.AllowsInt64("server_ids", *external.ServerID) {
+		if external.ServerID != nil && *external.ServerID > 0 && !principal.AllowsInt64("server_ids", *external.ServerID) {
 			return errors.New("proxy path step references an unauthorized external outbound")
 		}
 	}

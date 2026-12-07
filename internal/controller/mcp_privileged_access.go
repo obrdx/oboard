@@ -157,7 +157,7 @@ func normalizePrivilegedGrantInput(grant *model.OAuthGrant, actorID int64, req p
 		}
 	}
 	caps := []string{}
-	if hasExplicitAll || (len(remoteCaps) == 0 && !manageRequested && len(req.Capabilities) == 0) {
+	if hasExplicitAll {
 		caps = []string{model.PrivilegeRemoteOperations, model.PrivilegeRemoteExec, model.PrivilegeRemoteShell, model.PrivilegeRemoteInteractive}
 	} else {
 		for _, c := range []string{model.PrivilegeRemoteOperations, model.PrivilegeRemoteExec, model.PrivilegeRemoteShell, model.PrivilegeRemoteInteractive} {
@@ -168,6 +168,9 @@ func normalizePrivilegedGrantInput(grant *model.OAuthGrant, actorID int64, req p
 	}
 	if manageRequested {
 		caps = append(caps, model.PrivilegeServerRemoteAccessManage)
+	}
+	if len(caps) == 0 {
+		return model.MCPPrivilegedGrant{}, errors.New("at least one privileged capability is required")
 	}
 	boundary := mcpauth.ResourceBoundary{Version: mcpauth.ResourceBoundaryVersion, Resources: map[string]mcpauth.ResourceSelection{
 		"server": {Selection: mcpauth.SelectionNone, IncludeFuture: false, AllowCreate: false},

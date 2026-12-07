@@ -73,13 +73,15 @@ func (s *Session) RequestWithHeaders(ctx context.Context, path string, body any,
 	ch := make(chan *ResponseFrame, 1)
 	s.pending[id] = ch
 	s.pendingMu.Unlock()
+	defer func() {
+		s.pendingMu.Lock()
+		delete(s.pending, id)
+		s.pendingMu.Unlock()
+	}()
 	var raw json.RawMessage
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			s.pendingMu.Lock()
-			delete(s.pending, id)
-			s.pendingMu.Unlock()
 			return nil, err
 		}
 		raw = encoded
@@ -90,16 +92,10 @@ func (s *Session) RequestWithHeaders(ctx context.Context, path string, body any,
 		return nil, err
 	}
 	if err := s.writePadded(frame{frameType: frameTypeRequest, flags: flagPayloadJSON}, payload); err != nil {
-		s.pendingMu.Lock()
-		delete(s.pending, id)
-		s.pendingMu.Unlock()
 		return nil, err
 	}
 	select {
 	case <-ctx.Done():
-		s.pendingMu.Lock()
-		delete(s.pending, id)
-		s.pendingMu.Unlock()
 		return nil, ctx.Err()
 	case resp, ok := <-ch:
 		if !ok || resp == nil {

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/pluginhttp"
 )
 
@@ -18,22 +17,6 @@ const (
 	maxNotifyUsers     = 64
 	maxPlanNotifyUsers = 256
 )
-
-func (s *Service) callerAllowsResource(ctx context.Context, run model.PluginRun, resource string, id int64) bool {
-	if !operatorTriggered(run.Trigger) {
-		return true
-	}
-	var detail TriggerDetail
-	if json.Unmarshal(run.TriggerJSON, &detail) != nil || detail.Caller == nil {
-		return false
-	}
-	caller, err := s.host.ResolveCaller(ctx, *detail.Caller)
-	return err == nil && caller.AllowsInt64(resource, id)
-}
-
-func (s *Service) callerAllowsServer(ctx context.Context, run model.PluginRun, serverID int64) bool {
-	return s.callerAllowsResource(ctx, run, "server_ids", serverID)
-}
 
 func userView(user UserInfo) map[string]any {
 	return map[string]any{"user_id": strconv.FormatInt(user.ID, 10), "username": user.Username, "nickname": user.Nickname, "status": user.Status}
@@ -50,7 +33,7 @@ func (s *Service) handleUsers(ctx context.Context, call callContext, raw json.Ra
 		}
 		out := []map[string]any{}
 		for _, id := range call.grant.Capabilities[CapUsersRead].Users {
-			if !s.callerAllowsResource(ctx, call.run, "user_ids", id) {
+			if !call.callerAllows("user_ids", id) {
 				continue
 			}
 			if user, ok := s.host.User(ctx, id); ok {
@@ -69,7 +52,7 @@ func (s *Service) handleUsers(ctx context.Context, call callContext, raw json.Ra
 	if err != nil {
 		return nil, "", nil, Fail(CodeInvalidArgument, "user_id must be a stable user ID string")
 	}
-	if !call.grant.AllowsUser(CapUsersRead, id) || !s.callerAllowsResource(ctx, call.run, "user_ids", id) {
+	if !call.grant.AllowsUser(CapUsersRead, id) || !call.callerAllows("user_ids", id) {
 		return nil, "user:" + args.UserID, nil, Fail(CodeResourceDenied, "user "+args.UserID+" is outside the granted scope")
 	}
 	user, ok := s.host.User(ctx, id)
@@ -86,7 +69,7 @@ func (s *Service) handlePlans(ctx context.Context, call callContext, raw json.Ra
 		}
 		out := []map[string]any{}
 		for _, id := range call.grant.Capabilities[CapPlansRead].Plans {
-			if !s.callerAllowsResource(ctx, call.run, "subscription_plan_ids", id) {
+			if !call.callerAllows("subscription_plan_ids", id) {
 				continue
 			}
 			if plan, ok := s.host.Plan(ctx, id); ok {
@@ -105,7 +88,7 @@ func (s *Service) handlePlans(ctx context.Context, call callContext, raw json.Ra
 	if err != nil {
 		return nil, "", nil, Fail(CodeInvalidArgument, "plan_id must be a stable plan ID string")
 	}
-	if !call.grant.AllowsPlan(CapPlansRead, id) || !s.callerAllowsResource(ctx, call.run, "subscription_plan_ids", id) {
+	if !call.grant.AllowsPlan(CapPlansRead, id) || !call.callerAllows("subscription_plan_ids", id) {
 		return nil, "plan:" + args.PlanID, nil, Fail(CodeResourceDenied, "plan "+args.PlanID+" is outside the granted scope")
 	}
 	if _, ok := s.host.Plan(ctx, id); !ok {
@@ -149,7 +132,7 @@ func (s *Service) handleUserNotify(ctx context.Context, call callContext, raw js
 			continue
 		}
 		seen[id] = true
-		if !call.grant.AllowsUser(CapUsersNotify, id) || !s.callerAllowsResource(ctx, call.run, "user_ids", id) {
+		if !call.grant.AllowsUser(CapUsersNotify, id) || !call.callerAllows("user_ids", id) {
 			return nil, "user:" + rawID, nil, Fail(CodeResourceDenied, "user "+rawID+" is outside the granted scope")
 		}
 		if _, ok := s.host.User(ctx, id); !ok {
@@ -175,7 +158,7 @@ func (s *Service) handlePlanNotify(ctx context.Context, call callContext, raw js
 	if err != nil {
 		return nil, "", nil, Fail(CodeInvalidArgument, "plan_id must be a stable plan ID string")
 	}
-	if !call.grant.AllowsPlan(CapPlansNotify, id) || !s.callerAllowsResource(ctx, call.run, "subscription_plan_ids", id) {
+	if !call.grant.AllowsPlan(CapPlansNotify, id) || !call.callerAllows("subscription_plan_ids", id) {
 		return nil, "plan:" + args.PlanID, nil, Fail(CodeResourceDenied, "plan "+args.PlanID+" is outside the granted scope")
 	}
 	if _, ok := s.host.Plan(ctx, id); !ok {
@@ -211,7 +194,7 @@ func (s *Service) planAudience(ctx context.Context, call callContext, planID int
 	}
 	out := make([]UserInfo, 0, len(users))
 	for _, user := range users {
-		if !s.callerAllowsResource(ctx, call.run, "user_ids", user.ID) {
+		if !call.callerAllows("user_ids", user.ID) {
 			continue
 		}
 		out = append(out, user)

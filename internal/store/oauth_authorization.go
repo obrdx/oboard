@@ -241,67 +241,83 @@ func (s *Store) insertOAuthGrantV2Tx(ctx context.Context, tx *sql.Tx, grant *mod
 // RevokeOAuthAuthorization revokes every live authorization for the same client,
 // user, and resource key as the referenced grant.
 func (s *Store) RevokeOAuthAuthorization(ctx context.Context, grantID string, at time.Time) error {
-	grant, err := s.GetOAuthGrant(ctx, grantID)
-	if err != nil {
-		return err
-	}
-	resourceKey := grant.ResourceKey
-	if resourceKey == "" {
-		resourceKey = model.OAuthResourceKeyMCP
-	}
-	rows, err := s.db.QueryContext(ctx, `select id from oauth_grants where client_id=? and user_id=? and resource_key=? and revoked_at is null and status in ('active','needs_reconsent')`, grant.ClientID, grant.UserID, resourceKey)
-	if err != nil {
-		return err
-	}
-	var grantIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		grantIDs = append(grantIDs, id)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(grantIDs) == 0 {
-		return sql.ErrNoRows
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	ts := at.UTC().Format(time.RFC3339Nano)
-	for _, id := range grantIDs {
-		var principalID string
-		if err := tx.QueryRowContext(ctx, `select principal_id from oauth_grants where id=?`, id).Scan(&principalID); err != nil {
-			return err
+	var clientID, resourceKey string
+	var userID int64
+	if err := tx.QueryRowContext(ctx, `select client_id,user_id,coalesce(nullif(resource_key,''),?) from oauth_grants where id=?`, model.OAuthResourceKeyMCP, grantID).Scan(&clientID, &userID, &resourceKey); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `select id,principal_id from oauth_grants where client_id=? and user_id=? and coalesce(nullif(resource_key,''),?)=? and revoked_at is null and status in ('active','needs_reconsent')`, clientID, userID, model.OAuthResourceKeyMCP, resourceKey)
+	if err != nil {
+		return err
+	}
+	type grantRef struct {
+		id          string
+		principalID string
+	}
+	var grants []grantRef
+	for rows.Next() {
+		var ref grantRef
+		if err := rows.Scan(&ref.id, &ref.principalID); err != nil {
+			return errors.Join(err, rows.Close())
 		}
-		result, err := tx.ExecContext(ctx, `update oauth_grants set status=?,revoked_at=coalesce(revoked_at,?),revoke_reason=coalesce(nullif(revoke_reason,''),?) where id=? and revoked_at is null`, string(model.OAuthGrantRevoked), ts, "authorization_revoked", id)
+		grants = append(grants, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(grants) == 0 {
+		return sql.ErrNoRows
+	}
+	ts := at.UTC().Format(time.RFC3339Nano)
+	for _, ref := range grants {
+		result, err := tx.ExecContext(ctx, `update oauth_grants set status=?,revoked_at=coalesce(revoked_at,?),revoke_reason=coalesce(nullif(revoke_reason,''),?) where id=? and revoked_at is null`, string(model.OAuthGrantRevoked), ts, "authorization_revoked", ref.id)
 		if err != nil {
 			return err
 		}
 		if count, _ := result.RowsAffected(); count == 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `update api_principals set enabled=0,updated_at=? where id=?`, ts, principalID); err != nil {
+		if _, err := tx.ExecContext(ctx, `update api_principals set enabled=0,updated_at=? where id=?`, ts, ref.principalID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `update oauth_access_tokens set revoked_at=? where grant_id=? and revoked_at is null`, ts, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `delete from approval_policies where principal_id=?`, ref.principalID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `update oauth_refresh_tokens set revoked_at=? where grant_id=? and revoked_at is null`, ts, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `update oauth_access_tokens set revoked_at=? where grant_id=? and revoked_at is null`, ts, ref.id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `update mcp_privileged_grants set revoked_at=coalesce(revoked_at,?),updated_at=? where oauth_grant_id=? and revoked_at is null`, ts, ts, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `update oauth_refresh_tokens set revoked_at=? where grant_id=? and revoked_at is null`, ts, ref.id); err != nil {
 			return err
 		}
-		if err := s.invalidateOAuthGrantConsumablesTx(ctx, tx, ts, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `update mcp_privileged_grants set revoked_at=coalesce(revoked_at,?),updated_at=? where oauth_grant_id=? and revoked_at is null`, ts, ts, ref.id); err != nil {
+			return err
+		}
+		if err := s.invalidateOAuthGrantConsumablesTx(ctx, tx, ts, ref.id); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// PruneStaleOAuthApprovalPolicies removes orphaned/disabled OAuth approval
+// policy rows and redundant automatic-mode rows for OAuth principals while
+// preserving explicit non-automatic overrides (such as denied policies) on
+// active OAuth principals.
+func (s *Store) PruneStaleOAuthApprovalPolicies(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `delete from approval_policies where principal_id in (select id from api_principals where type=? and (enabled=0 or not exists (select 1 from oauth_grants g where g.principal_id=api_principals.id and g.revoked_at is null))) or (mode=? and principal_id in (select id from api_principals where type=?))`, model.APIPrincipalOAuth, model.ApprovalAutomatic, model.APIPrincipalOAuth)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // RevokeOAuthOfflineAccess disables offline refresh for one authorization without

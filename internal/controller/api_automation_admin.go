@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -66,8 +67,8 @@ func (s *Server) apiPrincipalManage(w http.ResponseWriter, r *http.Request, id s
 		item.ExpiresAt = *request.ExpiresAt
 	}
 	owner := currentUser(r)
-	if owner == nil {
-		v2Error(w, r, http.StatusUnauthorized, "unauthorized", "需要管理员登录")
+	if owner == nil || owner.Role != model.RoleAdmin {
+		v2Error(w, r, http.StatusForbidden, "forbidden", "需要管理员登录")
 		return
 	}
 	validated, err := s.newServicePrincipal(*owner, item.Name, item.Scopes, item.ResourceFilter, item.AllowedCIDRs, item.RateLimitPerMinute, item.MaxConcurrency, item.ExpiresAt)
@@ -85,6 +86,30 @@ func (s *Server) apiPrincipalManage(w http.ResponseWriter, r *http.Request, id s
 	v2Write(w, r, http.StatusOK, item, nil)
 }
 
+func (s *Server) filterVisibleApprovalPolicies(ctx context.Context, items []model.ApprovalPolicy) []model.ApprovalPolicy {
+	if len(items) == 0 {
+		return items
+	}
+	principals, err := s.store.ListAPIPrincipals(ctx)
+	if err != nil {
+		return items
+	}
+	byID := make(map[string]model.APIPrincipal, len(principals))
+	for _, p := range principals {
+		byID[p.ID] = p
+	}
+	filtered := make([]model.ApprovalPolicy, 0, len(items))
+	for _, item := range items {
+		if p, ok := byID[item.PrincipalID]; ok && p.Type == model.APIPrincipalOAuth {
+			if !p.Enabled || item.Mode != model.ApprovalDenied {
+				continue
+			}
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
 func (s *Server) apiV1ApprovalPolicies(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		items, err := s.store.ListApprovalPolicies(r.Context(), strings.TrimSpace(r.URL.Query().Get("principal_id")))
@@ -92,6 +117,7 @@ func (s *Server) apiV1ApprovalPolicies(w http.ResponseWriter, r *http.Request) {
 			v2HandleError(w, r, err)
 			return
 		}
+		items = s.filterVisibleApprovalPolicies(r.Context(), items)
 		v2Write(w, r, http.StatusOK, items, map[string]any{"count": len(items)})
 		return
 	}
@@ -116,7 +142,8 @@ func (s *Server) apiV1ApprovalPolicies(w http.ResponseWriter, r *http.Request) {
 	if principal != nil {
 		principalScopes.Scopes = principal.Scopes
 	}
-	if principalErr != nil || principal.Type == model.APIPrincipalOAuth || !descriptor.Executable || !capabilityOK || !slices.Contains([]model.ApprovalMode{model.ApprovalDenied, model.ApprovalRequired, model.ApprovalAutomatic}, request.Mode) || request.AllowRisk4 && descriptor.RiskClass < 4 || !principalScopes.HasScope(descriptor.RequiredScopes[0]) {
+	missingRequiredScope := len(descriptor.RequiredScopes) > 0 && !principalScopes.HasScope(descriptor.RequiredScopes[0])
+	if principalErr != nil || principal.Type == model.APIPrincipalOAuth || !descriptor.Executable || !capabilityOK || !slices.Contains([]model.ApprovalMode{model.ApprovalDenied, model.ApprovalRequired, model.ApprovalAutomatic}, request.Mode) || (request.AllowRisk4 && descriptor.RiskClass < 4) || missingRequiredScope {
 		v2Error(w, r, http.StatusBadRequest, "invalid_approval_policy", "审批策略与 Principal 或能力不匹配")
 		return
 	}

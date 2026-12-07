@@ -77,5 +77,43 @@ describe('DNSRecordDialog', () => {
       ttl: 60,
       proxied: false,
     })
+    expect(dnsRecordPayload({ ...draft, ttl: '' as unknown as number }).ttl).toBe(300)
+  })
+
+  it('clears Cloudflare proxied and restores default TTL when switching to a non-Cloudflare zone', () => {
+    const latestDraft = { current: null as DNSRecordDraft | null }
+    function Harness() {
+      const [zoneID, setZoneID] = useState(7)
+      const [draft, setDraft] = useState<DNSRecordDraft>(() =>
+        dnsRecordDraftFromRecord({ type: 'A', name: 'edge.example.com', content: '192.0.2.1', ttl: 1, proxied: true }),
+      )
+      latestDraft.current = draft
+      return <>
+        <button type="button" data-testid="switch-zone" onClick={() => setZoneID(8)}>switch</button>
+        <DNSRecordDialog
+          zoneOptions={[
+            { credential: { name: 'CF', provider: 'cloudflare' }, zone: { id: 7, zone_name: 'example.com' } },
+            { credential: { name: 'Aliyun', provider: 'aliyun' }, zone: { id: 8, zone_name: 'aliyun.example' } },
+          ]}
+          zoneID={zoneID}
+          setZoneID={setZoneID}
+          draft={draft}
+          setDraft={setDraft}
+          serverName={() => ''}
+          editing={false}
+          saving={false}
+          onCancel={() => {}}
+          onSubmit={async () => {}}
+        />
+      </>
+    }
+
+    act(() => root.render(<Harness />))
+    expect(latestDraft.current?.proxied).toBe(true)
+    expect(latestDraft.current?.ttl).toBe(1)
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="switch-zone"]')?.click())
+    expect(latestDraft.current?.proxied).toBe(false)
+    expect(latestDraft.current?.ttl).toBe(300)
   })
 })

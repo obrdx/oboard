@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 )
@@ -162,7 +164,7 @@ func (s *Store) ListPendingNotificationBroadcastTargets(ctx context.Context, at 
 		b.actor_user_id,b.actor_name,b.title,b.body,b.filter_json,b.idempotency_key,b.status,b.recipient_count,b.success_count,b.failure_count,b.created_at,b.completed_at,
 		c.owner_user_id,coalesce(u.username,''),c.name,c.type,c.enabled,c.events,c.config_json,c.templates_json,c.created_at,c.updated_at
 		from notification_broadcast_targets t join notification_broadcasts b on b.id=t.broadcast_id join notification_channels c on c.id=t.channel_id left join users u on u.id=c.owner_user_id
-		where t.status in ('pending','failed') and t.attempts<3 and t.next_attempt_at<=? and c.enabled=1 order by t.id limit ?`, at.UTC().Format(time.RFC3339Nano), limit)
+		where t.status in ('pending','failed') and t.attempts<3 and julianday(t.next_attempt_at)<=julianday(?) and c.enabled=1 and (c.enabled_since='' or julianday(b.created_at)>=julianday(c.enabled_since)) order by t.id limit ?`, at.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -217,10 +219,7 @@ func (s *Store) CompleteNotificationBroadcastTarget(ctx context.Context, targetI
 			return err
 		}
 	} else {
-		errorText := sendErr.Error()
-		if len(errorText) > 1000 {
-			errorText = errorText[:1000]
-		}
+		errorText := truncateUTF8Bytes(strings.TrimSpace(sendErr.Error()), 1000)
 		if _, err := tx.ExecContext(ctx, `update notification_broadcast_targets set status='failed',attempts=attempts+1,error=?,next_attempt_at=?,updated_at=? where id=? and status in ('pending','failed') and attempts<3`, errorText, retryAt.UTC().Format(time.RFC3339Nano), ts, targetID); err != nil {
 			return err
 		}
@@ -229,6 +228,40 @@ func (s *Store) CompleteNotificationBroadcastTarget(ctx context.Context, targetI
 		return err
 	}
 	return tx.Commit()
+}
+
+// CancelNotificationBroadcastTarget marks a pending or retryable broadcast
+// target failed with max attempts exhausted so skipped items do not starve the
+// queue, and refreshes the parent broadcast's counts.
+func (s *Store) CancelNotificationBroadcastTarget(ctx context.Context, targetID int64, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var broadcastID int64
+	if err := tx.QueryRowContext(ctx, `select broadcast_id from notification_broadcast_targets where id=?`, targetID).Scan(&broadcastID); err != nil {
+		return err
+	}
+	ts := now()
+	if _, err := tx.ExecContext(ctx, `update notification_broadcast_targets set status='failed',attempts=3,error=?,updated_at=? where id=? and status in ('pending','failed') and attempts<3`, truncateUTF8Bytes(strings.TrimSpace(reason), 1000), ts, targetID); err != nil {
+		return err
+	}
+	if err := refreshNotificationBroadcastCounts(ctx, tx, broadcastID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 func refreshNotificationBroadcastCounts(ctx context.Context, tx *sql.Tx, broadcastID int64) error {

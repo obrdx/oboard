@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,7 +222,18 @@ func (s *Server) deliverPendingTelegramBroadcasts(ctx context.Context) {
 	bot, botErr := s.globalTelegramBot(ctx)
 	for _, target := range targets {
 		channel, err := s.store.GetNotificationChannel(ctx, target.Channel.ID)
-		if err != nil || !channel.Enabled || target.Broadcast.CreatedAt.Before(channel.EnabledSince) {
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				_ = s.store.CancelNotificationBroadcastTarget(ctx, target.ID, "notification_channel_deleted")
+			}
+			continue
+		}
+		if !channel.Enabled {
+			_ = s.store.CancelNotificationBroadcastTarget(ctx, target.ID, "notification_channel_disabled")
+			continue
+		}
+		if target.Broadcast.CreatedAt.Before(channel.EnabledSince) {
+			_ = s.store.CancelNotificationBroadcastTarget(ctx, target.ID, "broadcast_predates_channel_enablement")
 			continue
 		}
 		var sendErr error
@@ -238,6 +250,7 @@ func (s *Server) deliverPendingTelegramBroadcasts(ctx context.Context) {
 			sendErr = errors.New("telegram_binding_or_bot_unavailable")
 		} else {
 			_, sendErr = s.telegramIncidentSend(ctx, bot.botToken, *target.ChatID, target.Broadcast.Title+"\n"+target.Broadcast.Body, "")
+			sendErr = sanitizeNotificationHTTPError(sendErr, bot.botToken)
 		}
 		retry := time.Now().UTC().Add(time.Minute)
 		if target.Attempts > 0 {

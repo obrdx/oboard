@@ -528,20 +528,21 @@ func (s *Server) apiV1Changesets(w http.ResponseWriter, r *http.Request) {
 			v2HandleError(w, r, err)
 			return
 		}
-		v2Write(w, r, http.StatusOK, items, map[string]any{"count": len(items)})
+		v2Write(w, r, http.StatusOK, s.redactChangesetsForResponse(items), map[string]any{"count": len(items)})
 	case http.MethodPost:
 		var request automation.CreateRequest
 		if !decodeV2(w, r, &request) {
 			return
 		}
+		auditRequest := s.redactCreateChangesetRequest(request)
 		item, err := s.automation.Create(r.Context(), principal, request)
 		if err != nil {
-			s.recordToolCall(r.Context(), principal, "changesets.create", request, "failed", capability.DataInternal)
+			s.recordToolCall(r.Context(), principal, "changesets.create", auditRequest, "failed", capability.DataInternal)
 			v2HandleError(w, r, err)
 			return
 		}
-		s.recordToolCall(r.Context(), principal, "changesets.create", request, "succeeded", capability.DataInternal)
-		v2Write(w, r, http.StatusCreated, item, nil)
+		s.recordToolCall(r.Context(), principal, "changesets.create", auditRequest, "succeeded", capability.DataInternal)
+		v2Write(w, r, http.StatusCreated, s.redactChangesetForResponse(item), nil)
 	default:
 		v2Error(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "请求方法不受支持")
 	}
@@ -565,7 +566,7 @@ func (s *Server) apiV1Changeset(w http.ResponseWriter, r *http.Request) {
 			v2HandleError(w, r, sql.ErrNoRows)
 			return
 		}
-		v2Write(w, r, http.StatusOK, item, nil)
+		v2Write(w, r, http.StatusOK, s.redactChangesetForResponse(item), nil)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -597,7 +598,47 @@ func (s *Server) apiV1Changeset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordToolCall(r.Context(), principal, "changesets."+action, map[string]string{"changeset_id": id}, "succeeded", capability.DataInternal)
-	v2Write(w, r, http.StatusOK, item, nil)
+	v2Write(w, r, http.StatusOK, s.redactChangesetForResponse(item), nil)
+}
+
+func (s *Server) redactChangesetForResponse(item *model.AutomationChangeset) *model.AutomationChangeset {
+	if item == nil {
+		return nil
+	}
+	copyItem := *item
+	if len(item.Operations) > 0 {
+		ops := make([]model.AutomationOperation, len(item.Operations))
+		for i, op := range item.Operations {
+			op.Input = s.automation.RedactOperationInput(op.Capability, op.Input)
+			ops[i] = op
+		}
+		copyItem.Operations = ops
+	}
+	return &copyItem
+}
+
+func (s *Server) redactChangesetsForResponse(items []model.AutomationChangeset) []model.AutomationChangeset {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]model.AutomationChangeset, len(items))
+	for i := range items {
+		out[i] = *s.redactChangesetForResponse(&items[i])
+	}
+	return out
+}
+
+func (s *Server) redactCreateChangesetRequest(request automation.CreateRequest) automation.CreateRequest {
+	copyReq := request
+	if len(request.Operations) > 0 {
+		ops := make([]automation.OperationRequest, len(request.Operations))
+		for i, op := range request.Operations {
+			op.Input = s.automation.RedactOperationInput(op.Capability, op.Input)
+			ops[i] = op
+		}
+		copyReq.Operations = ops
+	}
+	return copyReq
 }
 
 func (s *Server) apiPrincipals(w http.ResponseWriter, r *http.Request) {
@@ -723,6 +764,9 @@ func (s *Server) apiPrincipalTokens(w http.ResponseWriter, r *http.Request, prin
 }
 
 func (s *Server) newServicePrincipal(owner model.User, name string, scopes []string, filter json.RawMessage, cidrs []string, rate, concurrency int, expires *time.Time) (*model.APIPrincipal, error) {
+	if owner.Role != model.RoleAdmin {
+		return nil, errors.New("administrator role required to create a service account")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 80 {
 		return nil, errors.New("name is required and must not exceed 80 characters")

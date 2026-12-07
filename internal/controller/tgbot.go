@@ -131,7 +131,7 @@ func (s *Server) telegramBotSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		profile, err := s.telegramBotGetMe(r.Context(), token)
 		if err != nil {
-			fail(w, fmt.Errorf("Telegram Bot 验证失败: %w", err), http.StatusBadGateway)
+			fail(w, fmt.Errorf("Telegram Bot 验证失败: %w", sanitizeNotificationHTTPError(err, token)), http.StatusBadGateway)
 			return
 		}
 		write(w, http.StatusOK, map[string]any{"ok": true, "username": profile.Username, "name": profile.Name})
@@ -151,8 +151,11 @@ func (s *Server) telegramBotSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		current, err := s.telegramBotConfig(r.Context())
 		if err != nil {
-			fail(w, err, http.StatusInternalServerError)
-			return
+			if strings.TrimSpace(request.BotToken) == "" && request.Enabled {
+				fail(w, errors.New("现有 Telegram Bot 配置无法解密，请重新填写 Bot Token 后保存"), http.StatusBadRequest)
+				return
+			}
+			current = telegramBotConfig{}
 		}
 		if strings.TrimSpace(request.BotToken) != "" {
 			current.BotToken = request.BotToken
@@ -177,7 +180,7 @@ type telegramBotProfile struct {
 func (s *Server) telegramBotGetMe(ctx context.Context, token string) (telegramBotProfile, error) {
 	data, err := s.telegramAPI(ctx, http.MethodGet, "https://api.telegram.org/bot"+strings.TrimSpace(token)+"/getMe", nil)
 	if err != nil {
-		return telegramBotProfile{}, err
+		return telegramBotProfile{}, sanitizeNotificationHTTPError(err, token)
 	}
 	var response struct {
 		OK     bool `json:"ok"`
@@ -222,7 +225,7 @@ func (s *Server) telegramBotPollLoop(ctx context.Context) {
 		} else if claimed {
 			updates, pollErr := s.telegramBotGetUpdates(ctx, token, offset)
 			if pollErr != nil {
-				log.Printf("telegram bot getUpdates failed: %v", pollErr)
+				log.Printf("telegram bot getUpdates failed: %v", sanitizeNotificationHTTPError(pollErr, token))
 			} else {
 				for _, update := range updates {
 					nextOffset := update.UpdateID + 1
@@ -288,7 +291,7 @@ func (s *Server) telegramBotGetUpdates(ctx context.Context, token string, offset
 	target := "https://api.telegram.org/bot" + token + "/getUpdates?" + query.Encode()
 	data, err := s.telegramAPI(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err, token)
 	}
 	var payload struct {
 		OK     bool             `json:"ok"`
@@ -330,10 +333,13 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, channel telegramBotCh
 			s.telegramBotSendMessage(ctx, token, message.Chat.ID, "绑定码无效或已过期。")
 			return
 		}
-		user, _ := s.store.GetUser(ctx, binding.UserID)
-		name := user.Username
-		if strings.TrimSpace(user.Nickname) != "" {
-			name = user.Nickname
+		user, userErr := s.store.GetUser(ctx, binding.UserID)
+		name := fmt.Sprintf("#%d", binding.UserID)
+		if userErr == nil && user != nil {
+			name = user.Username
+			if strings.TrimSpace(user.Nickname) != "" {
+				name = user.Nickname
+			}
 		}
 		s.telegramBotSendMessage(ctx, token, message.Chat.ID, "绑定成功\n账户："+name+"\n发送 /help 查看可用指令。")
 		return
@@ -520,7 +526,11 @@ func (s *Server) handleTelegramCallback(ctx context.Context, channel telegramBot
 	}
 	if payload.Action == "permanent_remove" {
 		_ = s.store.MarkNodePublicationIsolationsRemoved(ctx, payload.InboundIDs, user.ID)
+		revision, revErr := s.store.ConfigurationRevision(ctx)
 		tasks, version, deployErr := s.deployConfiguration(ctx, 0, true)
+		if deployErr == nil && revErr == nil && revision > 0 {
+			s.recordConfigurationSyncTasksQueued(ctx, revision, version, tasks)
+		}
 		idsJSON, _ := json.Marshal(payload.InboundIDs)
 		action := model.NodeIncidentAction{IncidentID: event.ID, ActorUserID: user.ID, Kind: "permanent_remove", Status: "deployment_pending", InboundIDsJSON: string(idsJSON), ChangesetID: changeset.ID, ConfigVersion: version, TaskCount: len(tasks)}
 		if deployErr != nil {
@@ -548,7 +558,7 @@ func (s *Server) telegramBotSendMessageMarkup(ctx context.Context, token string,
 	form.Set("text", text)
 	form.Set("reply_markup", markup)
 	if _, err := s.telegramAPI(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", form); err != nil {
-		log.Printf("telegram bot sendMessage with markup failed: %v", err)
+		log.Printf("telegram bot sendMessage with markup failed: %v", sanitizeNotificationHTTPError(err, token))
 	}
 }
 
@@ -557,7 +567,7 @@ func (s *Server) telegramBotAnswerCallback(ctx context.Context, token, callbackI
 	form.Set("callback_query_id", callbackID)
 	form.Set("text", text)
 	if _, err := s.telegramAPI(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/answerCallbackQuery", form); err != nil {
-		log.Printf("telegram bot answerCallbackQuery failed: %v", err)
+		log.Printf("telegram bot answerCallbackQuery failed: %v", sanitizeNotificationHTTPError(err, token))
 	}
 }
 
@@ -998,7 +1008,7 @@ func (s *Server) telegramBotSendMessage(ctx context.Context, token string, chatI
 	form.Set("chat_id", strconv.FormatInt(chatID, 10))
 	form.Set("text", text)
 	if _, err := s.telegramAPI(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", form); err != nil {
-		log.Printf("telegram bot sendMessage failed: %v", err)
+		log.Printf("telegram bot sendMessage failed: %v", sanitizeNotificationHTTPError(err, token))
 	}
 }
 
@@ -1007,10 +1017,10 @@ func telegramBotHTTP(ctx context.Context, method, target string, form url.Values
 	defer cancel()
 	parsed, err := url.Parse(target)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err)
 	}
 	if err := validatePublicHTTPSURLWithResolver(ctx, parsed, net.DefaultResolver); err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err)
 	}
 	var reader io.Reader
 	if form != nil {
@@ -1018,7 +1028,7 @@ func telegramBotHTTP(ctx context.Context, method, target string, form url.Values
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err)
 	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1030,12 +1040,12 @@ func telegramBotHTTP(ctx context.Context, method, target string, form url.Values
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, telegramBotMaxBodyBytes))
 	if err != nil {
-		return nil, err
+		return nil, sanitizeNotificationHTTPError(err)
 	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("telegram API returned %s", resp.Status)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/automation"
 	"github.com/OboardProject/oboard/internal/capability"
 	"github.com/OboardProject/oboard/internal/mcpauth"
 	"github.com/OboardProject/oboard/internal/model"
@@ -77,11 +78,23 @@ func workflowResultStatus(status model.WorkflowStatus) string {
 	}
 }
 
+func (s *Server) mcpChangesetView(item *model.AutomationChangeset) map[string]any {
+	operations := make([]map[string]any, 0, len(item.Operations))
+	for _, operation := range item.Operations {
+		operations = append(operations, s.mcpOperationView(operation))
+	}
+	return buildMCPChangesetView(item, operations)
+}
+
 func mcpChangesetView(item *model.AutomationChangeset) map[string]any {
 	operations := make([]map[string]any, 0, len(item.Operations))
 	for _, operation := range item.Operations {
 		operations = append(operations, mcpOperationView(operation))
 	}
+	return buildMCPChangesetView(item, operations)
+}
+
+func buildMCPChangesetView(item *model.AutomationChangeset, operations []map[string]any) map[string]any {
 	var blast struct {
 		OperationCount int      `json:"operation_count"`
 		Capabilities   []string `json:"capabilities"`
@@ -98,10 +111,29 @@ func mcpChangesetView(item *model.AutomationChangeset) map[string]any {
 	}
 }
 
+var defaultRedactedOperationFields = []string{
+	"bot_token", "api_token", "token", "secret", "password", "private_key",
+	"config_json", "credential", "credentials", "psk", "recovery_password",
+}
+
+func (s *Server) mcpOperationView(item model.AutomationOperation) map[string]any {
+	redactedInput := item.Input
+	if s != nil && s.automation != nil {
+		redactedInput = s.automation.RedactOperationInput(item.Capability, item.Input)
+	} else {
+		redactedInput = automation.RedactInput(defaultRedactedOperationFields, item.Input)
+	}
+	return buildMCPOperationView(item, redactedInput)
+}
+
 func mcpOperationView(item model.AutomationOperation) map[string]any {
+	return buildMCPOperationView(item, automation.RedactInput(defaultRedactedOperationFields, item.Input))
+}
+
+func buildMCPOperationView(item model.AutomationOperation, redactedInput json.RawMessage) map[string]any {
 	return map[string]any{
 		"id": item.ID, "changeset_id": item.ChangesetID, "position": item.Position, "capability": item.Capability,
-		"input": string(item.Input), "secret_refs": mcpStringSlice(item.SecretRefs), "resource_refs": string(item.ResourceRefs),
+		"input": string(redactedInput), "secret_refs": mcpStringSlice(item.SecretRefs), "resource_refs": string(item.ResourceRefs),
 		"risk_class": item.RiskClass, "status": item.Status, "result": string(item.Result), "error_code": item.ErrorCode,
 		"error_message": item.ErrorMessage, "created_at": item.CreatedAt, "completed_at": item.CompletedAt,
 	}
@@ -218,22 +250,48 @@ func (s *Server) mcpDenialReason(ctx context.Context, principal application.Prin
 }
 
 func (s *Server) mcpResourceGroups(principal application.Principal) []map[string]any {
-	groups := []map[string]any{}
-	if s.grantAllowsAccess(principal, mcpauth.AccessRead) {
-		groups = append(groups,
-			map[string]any{"group": "identity", "uris": []string{"oboard://context/bootstrap", "oboard://auth/grant", "oboard://system/version", "oboard://system/capabilities"}},
-			map[string]any{"group": "docs", "uris": []string{"oboard://docs/guide", "oboard://docs/security", "oboard://docs/workflows", "oboard://docs/capabilities", "oboard://forms/server-create"}},
-			map[string]any{"group": "inventory", "uris": []string{"oboard://inventory/summary", "oboard://servers", "oboard://users", "oboard://topology/current", "oboard://subscriptions", "oboard://subscription-plans", "oboard://proxy-paths", "oboard://deployments"}},
-			map[string]any{"group": "node_workspace", "uris": []string{"oboard://users/{id}/node-library", "oboard://users/{id}/node-groups", "oboard://users/{id}/node-sources", "oboard://users/{id}/subscription-outputs"}},
-			map[string]any{"group": "access_control", "uris": []string{"oboard://user-groups", "oboard://user-group-members"}},
-			map[string]any{"group": "traffic", "uris": []string{"oboard://outbounds", "oboard://routing-rules", "oboard://external-outbounds", "oboard://warp-profiles"}},
-			map[string]any{"group": "network", "uris": []string{"oboard://dns-lists", "oboard://dns-credentials", "oboard://port-forwards", "oboard://tunnels"}},
-			map[string]any{"group": "operations", "uris": []string{"oboard://agent-tasks"}},
-			map[string]any{"group": "audit", "uris": []string{"oboard://audit/incidents", "oboard://audit/connection", "oboard://audit/subscriptions", "oboard://audit/risk-overview", "oboard://audit/logs", "oboard://audit/ai-reviews"}},
-			map[string]any{"group": "automation", "uris": []string{"oboard://changesets", "oboard://workflows", "oboard://approval-policies", "oboard://api-principals", "oboard://tool-audits"}},
-			map[string]any{"group": "system", "uris": []string{"oboard://settings", "oboard://backups", "oboard://certificates", "oboard://ai/providers", "oboard://notification-channels"}},
-			map[string]any{"group": "templates", "uris": []string{"oboard://servers/{id}", "oboard://servers/{id}/health", "oboard://servers/{id}/resource-metrics", "oboard://servers/{id}/latency-probes", "oboard://servers/{id}/dns-policy", "oboard://subscriptions/{id}", "oboard://subscription-plans/{id}", "oboard://proxy-paths/{id}", "oboard://deployments/{id}", "oboard://audit/incidents/{id}", "oboard://audit/users/{id}", "oboard://audit/subscriptions/users/{id}", "oboard://changesets/{id}", "oboard://workflows/{id}", "oboard://operations/{id}", "oboard://schemas/{id}", "oboard://users/{id}", "oboard://users/{id}/devices", "oboard://agent-tasks/{id}", "oboard://dns-zones/{id}/records"}},
-		)
+	if !s.grantAllowsAccess(principal, mcpauth.AccessRead) {
+		return []map[string]any{}
+	}
+	allowURI := func(uri string) bool {
+		if strings.Contains(uri, "{id}") {
+			capName := s.mcpCapabilityForResourceURITemplate(uri)
+			if capName == "" {
+				return true
+			}
+			_, ok := s.capabilities.Authorize(principal, capName)
+			return ok
+		}
+		return s.mcpResourceAllowedForPrincipal(uri, principal)
+	}
+	rawGroups := []struct {
+		group string
+		uris  []string
+	}{
+		{"identity", []string{"oboard://context/bootstrap", "oboard://auth/grant", "oboard://system/version", "oboard://system/capabilities"}},
+		{"docs", []string{"oboard://docs/guide", "oboard://docs/security", "oboard://docs/workflows", "oboard://docs/capabilities", "oboard://forms/server-create"}},
+		{"inventory", []string{"oboard://inventory/summary", "oboard://servers", "oboard://users", "oboard://topology/current", "oboard://subscriptions", "oboard://subscription-plans", "oboard://subscription-templates", "oboard://snell-profiles", "oboard://proxy-paths", "oboard://deployments", "oboard://access-changes"}},
+		{"node_workspace", []string{"oboard://users/{id}/node-library", "oboard://users/{id}/node-groups", "oboard://users/{id}/node-sources", "oboard://users/{id}/subscription-outputs"}},
+		{"access_control", []string{"oboard://user-groups", "oboard://user-group-members"}},
+		{"traffic", []string{"oboard://outbounds", "oboard://routing-rules", "oboard://routing-rule-sets", "oboard://external-outbounds", "oboard://warp-profiles"}},
+		{"network", []string{"oboard://dns-lists", "oboard://dns-credentials", "oboard://port-forwards", "oboard://tunnels"}},
+		{"operations", []string{"oboard://agent-tasks", "oboard://agent-updates", "oboard://controller-update"}},
+		{"audit", []string{"oboard://audit/incidents", "oboard://audit/logs", "oboard://audit/ai-reviews"}},
+		{"automation", []string{"oboard://changesets", "oboard://workflows", "oboard://approval-policies", "oboard://api-principals", "oboard://tool-audits"}},
+		{"system", []string{"oboard://settings", "oboard://backups", "oboard://certificates", "oboard://ai/providers", "oboard://notification-channels"}},
+		{"templates", []string{"oboard://servers/{id}", "oboard://servers/{id}/health", "oboard://servers/{id}/resource-metrics", "oboard://servers/{id}/latency-probes", "oboard://servers/{id}/dns-policy", "oboard://subscriptions/{id}", "oboard://subscription-plans/{id}", "oboard://proxy-paths/{id}", "oboard://deployments/{id}", "oboard://access-changes/{id}", "oboard://audit/incidents/{id}", "oboard://changesets/{id}", "oboard://workflows/{id}", "oboard://operations/{id}", "oboard://schemas/{id}", "oboard://users/{id}", "oboard://users/{id}/devices", "oboard://agent-tasks/{id}", "oboard://dns-zones/{id}/records"}},
+	}
+	groups := make([]map[string]any, 0, len(rawGroups))
+	for _, g := range rawGroups {
+		uris := make([]string, 0, len(g.uris))
+		for _, uri := range g.uris {
+			if allowURI(uri) {
+				uris = append(uris, uri)
+			}
+		}
+		if len(uris) > 0 {
+			groups = append(groups, map[string]any{"group": g.group, "uris": uris})
+		}
 	}
 	return groups
 }

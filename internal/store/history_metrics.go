@@ -57,8 +57,11 @@ func (s *Store) BuildMetricHourly(ctx context.Context, at time.Time) (int64, err
 			}
 		}
 	}
-	start := startTime.Format(time.RFC3339Nano)
-	end := endTime.Format(time.RFC3339Nano)
+	// Use fixed-width 9-digit fractional UTC format for whole-hour boundaries so
+	// lexicographical comparison includes sub-second samples in the first second
+	// of startTime and excludes sub-second samples in the first second of endTime.
+	start := startTime.Format("2006-01-02T15:04:05.000000000Z")
+	end := endTime.Format("2006-01-02T15:04:05.000000000Z")
 	query := `with scoped as (
 		select server_id,
 			strftime('%Y-%m-%dT%H:00:00Z',sampled_at) as bucket_start,
@@ -278,7 +281,7 @@ func (s *Store) PurgeMetricHistoryBefore(ctx context.Context, hourlyCutoff, dail
 	}
 	for batches := 0; batches < maintenanceMaxBatches; batches++ {
 		result, err := history.ExecContext(ctx, `delete from server_metric_daily where rowid in (
-			select rowid from server_metric_daily where bucket_start<? order by bucket_start limit ?)`, dailyCutoff.UTC().Format(time.RFC3339Nano), maintenanceBatchSize)
+			select rowid from server_metric_daily where bucket_start<? order by bucket_start limit ?)`, dailyCutoff.UTC().Format("2006-01-02"), maintenanceBatchSize)
 		if err != nil {
 			return hourly, daily, err
 		}

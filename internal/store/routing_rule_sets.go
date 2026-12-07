@@ -246,7 +246,7 @@ func (s *Store) PlaceRoutingRules(ctx context.Context, pathID int64, placements 
 		}
 		stageServers[stepID] = serverID
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 
@@ -263,7 +263,7 @@ func (s *Store) PlaceRoutingRules(ctx context.Context, pathID int64, placements 
 		}
 		existing[id] = true
 	}
-	if err := existingRows.Close(); err != nil {
+	if err := errors.Join(existingRows.Err(), existingRows.Close()); err != nil {
 		return err
 	}
 	if len(existing) != len(placements) {

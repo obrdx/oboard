@@ -158,6 +158,39 @@ func singBoxListenResources(serverID int64, inbounds []map[string]any) []listenR
 	return resources
 }
 
+// inboundListenResources expands one persisted inbound (including Mieru
+// secondary listen_ports) into the same listen resource model deployment
+// validation uses, using EffectiveListenIP when server context is supplied.
+func inboundListenResources(inbound model.Inbound, serverOpt ...model.Server) []listenResource {
+	address := normalizeListenAddress(inbound.ListenIP)
+	if len(serverOpt) > 0 {
+		address = normalizeListenAddress(EffectiveListenIP(serverOpt[0], inbound.ListenIP))
+	}
+	ports, err := MieruInboundPorts(inbound)
+	if err != nil || len(ports) == 0 {
+		if inbound.Port <= 0 {
+			return nil
+		}
+		ports = []int{inbound.Port}
+	}
+	transport := portForwardListenTransport(transparentForwardProtocol(inbound))
+	owner := fmt.Sprintf("inbound %q (id=%d)", inbound.Name, inbound.ID)
+	out := make([]listenResource, 0, len(ports))
+	for _, port := range ports {
+		if !validPort(port) {
+			continue
+		}
+		out = append(out, listenResource{
+			serverID: inbound.ServerID,
+			address:  address,
+			port:     port,
+			protocol: transport,
+			owner:    owner,
+		})
+	}
+	return out
+}
+
 // inboundListenResource converts one persisted inbound into the same listen
 // resource model deployment validation uses, so allocation and final
 // validation share one conflict predicate (address scope, port, TCP/UDP).
@@ -195,7 +228,7 @@ func ValidateInboundManagedPortAvailability(inbound model.Inbound, allocations [
 	for _, port := range ports {
 		candidate := listenResource{
 			serverID: inbound.ServerID,
-			address:  inbound.ListenIP,
+			address:  normalizeListenAddress(inbound.ListenIP),
 			port:     port,
 			protocol: protocol,
 			owner:    fmt.Sprintf("inbound %q", inbound.Name),
@@ -282,20 +315,15 @@ func tunnelListenResources(serverID int64, tunnels []model.Tunnel) []listenResou
 }
 
 func sshLocalForwardListen(spec string) (string, int, bool) {
-	parts := strings.Split(strings.TrimSpace(spec), ":")
+	bindAddr, bindPort, _, _, err := parseSSHForwardSpec(spec)
+	if err != nil {
+		return "", 0, false
+	}
 	address := "127.0.0.1"
-	portIndex := 0
-	if len(parts) == 4 {
-		address = normalizeListenAddress(parts[0])
-		portIndex = 1
-	} else if len(parts) != 3 {
-		return "", 0, false
+	if bindAddr != "" {
+		address = normalizeListenAddress(bindAddr)
 	}
-	port, err := strconv.Atoi(parts[portIndex])
-	if err != nil || !validPort(port) {
-		return "", 0, false
-	}
-	return address, port, true
+	return address, bindPort, true
 }
 
 func sshInboundListenResources(serverID int64, plan model.SSHInboundPlan) []listenResource {

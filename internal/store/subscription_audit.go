@@ -867,6 +867,10 @@ type subscriptionAuditSummaryBuilder struct {
 }
 
 func (s *Store) SubscriptionAuditOverview(ctx context.Context, windowHours int, policy model.AuditPolicy) (model.SubscriptionAuditOverview, error) {
+	return s.subscriptionAuditOverview(ctx, windowHours, policy, 0)
+}
+
+func (s *Store) subscriptionAuditOverview(ctx context.Context, windowHours int, policy model.AuditPolicy, filterUserID int64) (model.SubscriptionAuditOverview, error) {
 	if windowHours < 1 {
 		windowHours = 24
 	}
@@ -875,8 +879,16 @@ func (s *Store) SubscriptionAuditOverview(ctx context.Context, windowHours int, 
 	}
 	at := time.Now().UTC()
 	overview := model.SubscriptionAuditOverview{WindowHours: windowHours, GeneratedAt: at, Policy: policy, Users: []model.SubscriptionAuditUserSummary{}}
-	rows, err := s.db.QueryContext(ctx, `select a.user_id,u.username,u.nickname,a.source_ip,a.route_id,a.source_country_code,a.source_country,a.source_province,a.client_name,a.format,a.outcome,a.raw_request_weight,a.logical_pull_weight,a.requested_at
-		from subscription_pull_audits a join users u on u.id=a.user_id where a.requested_at>=? order by a.requested_at`, at.Add(-time.Duration(windowHours)*time.Hour).Format(time.RFC3339Nano))
+	sinceText := at.Add(-time.Duration(windowHours) * time.Hour).Format(time.RFC3339Nano)
+	query := `select a.user_id,u.username,u.nickname,a.source_ip,a.route_id,a.source_country_code,a.source_country,a.source_province,a.client_name,a.format,a.outcome,a.raw_request_weight,a.logical_pull_weight,a.requested_at
+		from subscription_pull_audits a join users u on u.id=a.user_id where a.requested_at>=?`
+	queryArgs := []any{sinceText}
+	if filterUserID > 0 {
+		query += ` and a.user_id=?`
+		queryArgs = append(queryArgs, filterUserID)
+	}
+	query += ` order by a.requested_at`
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return overview, err
 	}
@@ -919,13 +931,18 @@ func (s *Store) SubscriptionAuditOverview(ctx context.Context, windowHours int, 
 		}
 		builder.clients[normalizeAuditClientFamily(clientName)+"|"+normalizeAuditFormatFamily(format)] = struct{}{}
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return overview, err
 	}
-	if err := rows.Err(); err != nil {
-		return overview, err
+	stateQuery := `select s.user_id,u.username,u.nickname from subscription_access_states s join users u on u.id=s.user_id where s.suspended=1`
+	deviceQuery := `select d.user_id,u.username,u.nickname from user_devices d join users u on u.id=d.user_id where d.status='active' and d.subscription_suspended=1`
+	var stateArgs []any
+	if filterUserID > 0 {
+		stateQuery += ` and s.user_id=?`
+		deviceQuery += ` and d.user_id=?`
+		stateArgs = []any{filterUserID, filterUserID}
 	}
-	stateRows, err := s.db.QueryContext(ctx, `select s.user_id,u.username,u.nickname from subscription_access_states s join users u on u.id=s.user_id where s.suspended=1`)
+	stateRows, err := s.db.QueryContext(ctx, stateQuery+` union `+deviceQuery, stateArgs...)
 	if err != nil {
 		return overview, err
 	}
@@ -939,7 +956,7 @@ func (s *Store) SubscriptionAuditOverview(ctx context.Context, windowHours int, 
 			builders[userID] = &subscriptionAuditSummaryBuilder{item: model.SubscriptionAuditUserSummary{UserID: userID, Username: username, Nickname: nickname}, ips: map[string]struct{}{}, routes: map[string]struct{}{}, regions: map[string]struct{}{}, clients: map[string]struct{}{}}
 		}
 	}
-	if err := stateRows.Close(); err != nil {
+	if err := errors.Join(stateRows.Err(), stateRows.Close()); err != nil {
 		return overview, err
 	}
 	for userID, builder := range builders {
@@ -997,7 +1014,7 @@ func (s *Store) SubscriptionAuditOverview(ctx context.Context, windowHours int, 
 }
 
 func (s *Store) SubscriptionAuditUserDetail(ctx context.Context, userID int64, windowHours int, policy model.AuditPolicy) (model.SubscriptionAuditUserDetail, error) {
-	overview, err := s.SubscriptionAuditOverview(ctx, windowHours, policy)
+	overview, err := s.subscriptionAuditOverview(ctx, windowHours, policy, userID)
 	if err != nil {
 		return model.SubscriptionAuditUserDetail{}, err
 	}

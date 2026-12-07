@@ -17,21 +17,36 @@ export function dnsCandidateInput(candidate?: DNSCandidate) {
   return `${scheme}://${host}${port}${candidate.transport === 'doh' ? candidate.path || '/dns-query' : ''}`
 }
 
+function bracketBareIPv6Authority(authorityAndRest: string): string {
+  if (!authorityAndRest || authorityAndRest.startsWith('[')) return authorityAndRest
+  const slashIndex = authorityAndRest.indexOf('/')
+  const authority = slashIndex >= 0 ? authorityAndRest.slice(0, slashIndex) : authorityAndRest
+  const rest = slashIndex >= 0 ? authorityAndRest.slice(slashIndex) : ''
+  const colonCount = (authority.match(/:/g) || []).length
+  if (colonCount >= 2) return `[${authority}]${rest}`
+  return authorityAndRest
+}
+
 export function parseDNSCandidate(value: string, fallback: DNSTransport, tag: string): DNSCandidate | null {
   const raw = value.trim()
   if (!raw) return null
-  const withScheme = /^[a-z]+:\/\//i.test(raw) ? raw : `${fallback === 'dot' ? 'tls' : fallback === 'doh' ? 'https' : fallback === 'doq' ? 'quic' : fallback}://${raw}`
+  const schemeMatch = raw.match(/^([a-z]+):\/\/(.*)$/i)
+  const fallbackScheme = fallback === 'dot' ? 'tls' : fallback === 'doh' ? 'https' : fallback === 'doq' ? 'quic' : fallback
+  const withScheme = schemeMatch
+    ? `${schemeMatch[1]}://${bracketBareIPv6Authority(schemeMatch[2])}`
+    : `${fallbackScheme}://${bracketBareIPv6Authority(raw)}`
   let parsed: URL
   try { parsed = new URL(withScheme) } catch { throw new Error(`DNS 地址无效：${raw}`) }
   const transport = ({ udp: 'udp', tcp: 'tcp', tls: 'dot', dot: 'dot', https: 'doh', doh: 'doh', quic: 'doq', doq: 'doq' } as Record<string, DNSTransport>)[parsed.protocol.replace(':', '')]
   if (!transport || !parsed.hostname) throw new Error(`DNS 地址无效：${raw}`)
   const server = parsed.hostname.replace(/^\[|\]$/g, '')
+  const dohPath = !parsed.pathname || parsed.pathname === '/' ? '/dns-query' : parsed.pathname
   return {
     tag,
     transport,
     server,
     port: parsed.port ? Number(parsed.port) : dnsDefaultPort(transport),
-    ...(transport === 'doh' ? { path: parsed.pathname || '/dns-query' } : {}),
+    ...(transport === 'doh' ? { path: dohPath } : {}),
     ...(['dot', 'doh', 'doq'].includes(transport) ? { tls_name: server } : {}),
   }
 }

@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"math"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/security"
 	"github.com/OboardProject/oboard/internal/store"
 	"github.com/OboardProject/oboard/internal/version"
 )
@@ -113,10 +116,18 @@ func (s *Server) expireStuckAgentUpdateRestartsBefore(ctx context.Context, cutof
 			"phase":           agentUpdatePhaseAwaitingRestart,
 			"expected_build":  expected,
 		})
-		if err := s.completeTaskWithNotification(ctx, task.ID, "failed", string(result)); err != nil {
+		changed, err := s.store.CompleteTaskChanged(ctx, task.ID, "failed", string(result))
+		if err != nil {
 			log.Printf("fail stuck agent update task %d: %v", task.ID, err)
 			continue
 		}
+		if !changed {
+			continue
+		}
+		task.Status = "failed"
+		task.ResultJSON = string(result)
+		s.notifyTaskFailure(ctx, task)
+		s.tasks.notifyTaskDone(task.ID)
 		s.recordAgentUpdateTaskOutcome(ctx, task, "failed", "新版本已安装但 Agent 未以目标 build 重新连接")
 		published = true
 	}
@@ -126,9 +137,89 @@ func (s *Server) expireStuckAgentUpdateRestartsBefore(ctx context.Context, cutof
 }
 
 type agentUpdateCoordinator struct {
-	server *Server
-	wake   chan struct{}
-	mu     sync.Mutex
+	server  *Server
+	wake    chan struct{}
+	mu      sync.Mutex
+	stateMu sync.Mutex
+}
+
+func (s *Server) updateAgentFleetState(ctx context.Context, fn func(*store.AgentFleetState) bool) (store.AgentFleetState, error) {
+	if s.agentUpdates != nil {
+		s.agentUpdates.stateMu.Lock()
+		defer s.agentUpdates.stateMu.Unlock()
+	}
+	return s.store.UpdateAgentFleetState(ctx, fn)
+}
+
+func (s *Server) enqueueCoordinatorAgentUpdateWithVersion(ctx context.Context, server *model.Server, req model.AgentUpdateRequest, configVersion int64) (model.AgentTask, bool, error) {
+	if server == nil {
+		return model.AgentTask{}, false, errors.New("server not found")
+	}
+	if strings.TrimSpace(server.AgentID) == "" {
+		return model.AgentTask{}, false, errors.New("agent is not enrolled")
+	}
+	if server.Status != model.ServerOnline {
+		return model.AgentTask{}, false, errAgentUpdateOffline
+	}
+	targetBuild := strings.TrimSpace(version.AgentBuild)
+	if targetBuild != "" && !strings.EqualFold(targetBuild, "dev") {
+		if !buildNeedsUpdate(strings.TrimSpace(server.AgentBuild), targetBuild) {
+			return model.AgentTask{}, false, fmt.Errorf("Agent 已是最新版本 (%s)，无需更新", emptyDash(strings.TrimSpace(server.AgentBuild)))
+		}
+	}
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" || source == "auto" {
+		source = "panel"
+	}
+	repo := strings.TrimSpace(req.GitHubRepo)
+	if repo == "" {
+		repo = defaultAgentUpdateRepo
+	}
+	if !agentUpdateRepoAllowed(repo) {
+		return model.AgentTask{}, false, fmt.Errorf("github repo %s is not allowed", repo)
+	}
+	if configVersion == 0 {
+		configVersion = time.Now().Unix()
+	}
+	if _, _, active := s.StealthTransportInfo(); !active {
+		return model.AgentTask{}, false, errAgentUpdateNeedsAgentLink
+	}
+	controllerURL, err := s.publicBaseURL(ctx)
+	if err != nil {
+		return model.AgentTask{}, false, err
+	}
+	nonce, err := security.RandomToken(12)
+	if err != nil {
+		return model.AgentTask{}, false, err
+	}
+	payload, err := json.Marshal(model.UpdateAgentTaskPayload{
+		ControllerURL: controllerURL,
+		ExpectedBuild: version.AgentBuild,
+		Source:        source,
+		GitHubRepo:    repo,
+		AutoUpdate:    strings.EqualFold(strings.TrimSpace(req.Source), "auto"),
+	})
+	if err != nil {
+		return model.AgentTask{}, false, err
+	}
+	task := &model.AgentTask{ServerID: server.ID, Type: model.AgentTaskTypeUpdateAgent, PayloadJSON: string(payload), Status: "pending", ResultJSON: "{}", ConfigVersion: configVersion, Nonce: nonce}
+	got, created, timedOut, err := s.store.EnqueueUniqueAgentTaskWithTimeouts(ctx, task, time.Now().Add(-10*time.Minute))
+	if err != nil {
+		return model.AgentTask{}, false, err
+	}
+	for _, stale := range timedOut {
+		s.notifyTaskFailure(ctx, stale)
+		s.tasks.notifyTaskDone(stale.ID)
+		s.recordAgentUpdateTaskOutcome(ctx, stale, "failed", taskResultMessage(stale))
+	}
+	if created {
+		s.tasks.wake(server.ID)
+		s.publishRealtime(realtimeResourcesForTask(task.Type)...)
+	}
+	if got == nil {
+		return model.AgentTask{}, false, errors.New("agent update was not queued")
+	}
+	return *got, !created, nil
 }
 
 type agentFleetFillResult struct {
@@ -266,61 +357,77 @@ func (c *agentUpdateCoordinator) Fill(ctx context.Context, manual bool) agentFle
 			return empty
 		}
 	}
-	dirty := false
-	if state.TargetBuild != targetBuild {
-		previous := state
-		state = store.AgentFleetState{TargetBuild: targetBuild, Rolling: manual}
-		if manual {
-			state.Paused = previous.Paused
-			state.LastPauseReason = previous.LastPauseReason
-		}
-		dirty = true
-	}
+	var manualFloor int64
 	if manual {
 		floor, floorErr := c.server.store.LatestAgentUpdateTaskID(ctx)
 		if floorErr != nil {
 			return empty
 		}
-		state.ManualRollTaskFloor = &floor
-		state.Rolling = true
-		dirty = true
+		manualFloor = floor
+	}
+	state, err = c.server.updateAgentFleetState(ctx, func(st *store.AgentFleetState) bool {
+		changed := false
+		if st.TargetBuild != targetBuild {
+			previous := *st
+			*st = store.AgentFleetState{TargetBuild: targetBuild, Rolling: manual}
+			if manual {
+				st.Paused = previous.Paused
+				st.LastPauseReason = previous.LastPauseReason
+			}
+			changed = true
+		}
+		if manual {
+			floor := manualFloor
+			st.ManualRollTaskFloor = &floor
+			st.Rolling = true
+			changed = true
+		}
+		return changed
+	})
+	if err != nil {
+		return empty
 	}
 	limit := c.concurrency(ctx, settings)
-	persist := func() {
-		if dirty {
-			_ = c.server.store.SaveAgentFleetState(ctx, state)
-			dirty = false
-		}
-	}
-	finish := func(counts store.AgentFleetCounts, created int, counted bool) agentFleetFillResult {
+	finish := func(counts store.AgentFleetCounts, created, autoCreated int, counted bool) agentFleetFillResult {
+		finished := false
 		if counted && state.Rolling && counts.Running == 0 {
-			finished := counts.Outdated == 0
+			finished = counts.Outdated == 0
 			if !finished && state.ManualRollTaskFloor != nil && created == 0 {
 				offline, err := c.server.store.CountOfflineManualRollCandidates(ctx, targetBuild, *state.ManualRollTaskFloor)
 				finished = err == nil && offline == 0
 			}
-			if finished {
-				state.Rolling = false
-				state.ManualRollTaskFloor = nil
-				dirty = true
+		}
+		if autoCreated > 0 || finished {
+			if updated, updateErr := c.server.updateAgentFleetState(ctx, func(st *store.AgentFleetState) bool {
+				changed := false
+				if st.TargetBuild == targetBuild && autoCreated > 0 {
+					st.Attempted += autoCreated
+					changed = true
+				}
+				if finished && st.TargetBuild == targetBuild && st.Rolling {
+					st.Rolling = false
+					st.ManualRollTaskFloor = nil
+					changed = true
+				}
+				return changed
+			}); updateErr == nil {
+				state = updated
 			}
 		}
-		persist()
 		return agentFleetFillResult{AgentFleetCounts: counts, Created: created, Limit: limit, Rolling: state.Rolling}
 	}
 	if !manual && state.Paused && state.ManualRollTaskFloor == nil {
 		counts, countErr := c.server.store.CountAgentUpdateFleet(ctx, targetBuild)
-		return finish(counts, 0, countErr == nil)
+		return finish(counts, 0, 0, countErr == nil)
 	}
 	active, err := c.server.store.CountActiveAgentUpdates(ctx)
 	if err != nil {
-		persist()
 		return empty
 	}
 	free := limit - active
 	if free < 1 {
 		counts, countErr := c.server.store.CountAgentUpdateFleet(ctx, targetBuild)
-		return finish(counts, 0, countErr == nil)
+		return finish(counts, 0, 0, countErr == nil)
 	}
 	var candidates []store.AgentUpdateCandidate
 	if state.ManualRollTaskFloor != nil {
@@ -329,11 +436,11 @@ func (c *agentUpdateCoordinator) Fill(ctx context.Context, manual bool) agentFle
 		candidates, err = c.server.store.ListAgentUpdateCandidates(ctx, targetBuild, free*4)
 	}
 	if err != nil {
-		persist()
 		return empty
 	}
 	versionStamp := time.Now().Unix()
 	enqueued := 0
+	autoEnqueued := 0
 	now := time.Now().UTC()
 	for index := range candidates {
 		if enqueued >= free {
@@ -354,7 +461,7 @@ func (c *agentUpdateCoordinator) Fill(ctx context.Context, manual bool) agentFle
 		if state.ManualRollTaskFloor != nil {
 			source = "panel"
 		}
-		task, existing, err := c.server.enqueueAgentUpdateWithVersion(ctx, server, model.AgentUpdateRequest{Source: source}, versionStamp)
+		task, existing, err := c.server.enqueueCoordinatorAgentUpdateWithVersion(ctx, server, model.AgentUpdateRequest{Source: source}, versionStamp)
 		if err != nil {
 			continue
 		}
@@ -362,15 +469,16 @@ func (c *agentUpdateCoordinator) Fill(ctx context.Context, manual bool) agentFle
 			continue
 		}
 		enqueued++
-		state.Attempted++
-		dirty = true
+		if source == "auto" {
+			autoEnqueued++
+		}
 	}
 	if enqueued > 0 {
 		log.Printf("agent fleet update enqueued=%d active_limit=%d target_build=%s rolling=%t", enqueued, limit, targetBuild, state.Rolling)
 		c.server.publishRealtime("agent-updates", "controller-update")
 	}
 	counts, countErr := c.server.store.CountAgentUpdateFleet(ctx, targetBuild)
-	return finish(counts, enqueued, countErr == nil)
+	return finish(counts, enqueued, autoEnqueued, countErr == nil)
 }
 
 func (c *agentUpdateCoordinator) fillRelayUpdates(ctx context.Context) {
@@ -411,19 +519,13 @@ func (s *Server) noteAgentUpdateOutcome(ctx context.Context, serverID int64, sta
 	if targetBuild == "" {
 		targetBuild = strings.TrimSpace(version.AgentBuild)
 	}
-	state, err := s.store.GetAgentFleetState(ctx)
-	if err != nil {
-		return
-	}
-	if state.TargetBuild != targetBuild {
-		state = store.AgentFleetState{TargetBuild: targetBuild, Rolling: state.Rolling}
+	if s.agentUpdates != nil {
+		s.agentUpdates.stateMu.Lock()
 	}
 	switch status {
 	case "succeeded":
-		state.Succeeded++
 		_ = s.store.ClearAgentUpdateRetry(ctx, serverID)
 	case "failed", "rollback_failed":
-		state.Failed++
 		retry, retryErr := s.store.GetAgentUpdateRetry(ctx, serverID, targetBuild)
 		if retryErr != nil {
 			retry = store.AgentUpdateRetry{ServerID: serverID, TargetBuild: targetBuild}
@@ -437,13 +539,40 @@ func (s *Server) noteAgentUpdateOutcome(ctx context.Context, serverID int64, sta
 			retry.NextRetryAt = &next
 		}
 		_ = s.store.SaveAgentUpdateRetry(ctx, retry)
-		if state.Attempted >= agentUpdateCircuitMinAttempted && float64(state.Failed)/float64(state.Attempted) >= agentUpdateCircuitFailureRatio {
-			state.Paused = true
-			state.LastPauseReason = "连续更新失败率过高，已暂停自动滚动"
-			log.Printf("agent fleet update paused attempted=%d failed=%d target_build=%s", state.Attempted, state.Failed, targetBuild)
-		}
 	}
-	_ = s.store.SaveAgentFleetState(ctx, state)
+	tripped := false
+	var trippedState store.AgentFleetState
+	_, err := s.store.UpdateAgentFleetState(ctx, func(state *store.AgentFleetState) bool {
+		changed := false
+		if state.TargetBuild != targetBuild {
+			*state = store.AgentFleetState{TargetBuild: targetBuild, Rolling: state.Rolling}
+			changed = true
+		}
+		switch status {
+		case "succeeded":
+			state.Succeeded++
+			changed = true
+		case "failed", "rollback_failed":
+			state.Failed++
+			changed = true
+			if state.Attempted >= agentUpdateCircuitMinAttempted && float64(state.Failed)/float64(state.Attempted) >= agentUpdateCircuitFailureRatio {
+				state.Paused = true
+				state.LastPauseReason = "连续更新失败率过高，已暂停自动滚动"
+				tripped = true
+				trippedState = *state
+			}
+		}
+		return changed
+	})
+	if s.agentUpdates != nil {
+		s.agentUpdates.stateMu.Unlock()
+	}
+	if err != nil {
+		return
+	}
+	if tripped {
+		log.Printf("agent fleet update paused attempted=%d failed=%d target_build=%s", trippedState.Attempted, trippedState.Failed, targetBuild)
+	}
 	s.publishRealtime("agent-updates")
 	if s.agentUpdates != nil {
 		s.agentUpdates.Wake()
@@ -508,7 +637,7 @@ func (c *agentUpdateCoordinator) ManualRetryFailed(ctx context.Context) (int, er
 			continue
 		}
 		server := &model.Server{ID: item.ServerID, AgentID: item.AgentID, AgentBuild: item.AgentBuild, Status: item.Status}
-		task, existing, err := c.server.enqueueAgentUpdateWithVersion(ctx, server, model.AgentUpdateRequest{Source: "panel"}, time.Now().Unix())
+		task, existing, err := c.server.enqueueCoordinatorAgentUpdateWithVersion(ctx, server, model.AgentUpdateRequest{Source: "panel"}, time.Now().Unix())
 		if err != nil || existing || task.ID == 0 || task.Status == "failed" {
 			continue
 		}

@@ -177,7 +177,22 @@ func mcpStaticHostToolNames() []string {
 }
 
 func (s *Server) mcpToolCountLocked() int {
-	return len(s.capabilities.AllMCPDescriptors()) + len(mcpStaticHostToolNames())
+	count := len(mcpStaticHostToolNames())
+	for _, desc := range s.capabilities.AllMCPDescriptors() {
+		if !desc.MCPEnabled {
+			continue
+		}
+		if desc.PrivilegeClass != "" {
+			if remoteMCPToolName(desc.Name) != "" {
+				count++
+			}
+			continue
+		}
+		if desc.ReadOnly || desc.Executable {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *Server) mcpInvalidateRegistry() {

@@ -496,7 +496,7 @@ type serverTaskInput struct {
 	TargetHost    string `json:"target_host"`
 	TargetPort    int    `json:"target_port"`
 	InterfaceName string `json:"interface_name"`
-	OverheadBytes int    `json:"overhead_bytes"`
+	OverheadBytes *int   `json:"overhead_bytes"`
 	DesiredMTU    int    `json:"desired_mtu"`
 }
 
@@ -623,8 +623,11 @@ func (s *Server) mtuDetectAutomationValidate(ctx context.Context, principal appl
 	if request.InterfaceName != "" {
 		plan.InterfaceName = request.InterfaceName
 	}
-	if request.OverheadBytes >= 0 {
-		plan.OverheadBytes = request.OverheadBytes
+	if request.OverheadBytes != nil {
+		if *request.OverheadBytes < 0 {
+			return nil, errors.New("overhead_bytes must be non-negative")
+		}
+		plan.OverheadBytes = *request.OverheadBytes
 	}
 	if request.DesiredMTU > 0 {
 		plan.DesiredMTU = request.DesiredMTU
@@ -664,8 +667,11 @@ func (s *Server) applyMTUDetectOperation(ctx context.Context, principal applicat
 	if request.InterfaceName != "" {
 		plan.InterfaceName = request.InterfaceName
 	}
-	if request.OverheadBytes >= 0 {
-		plan.OverheadBytes = request.OverheadBytes
+	if request.OverheadBytes != nil {
+		if *request.OverheadBytes < 0 {
+			return nil, errors.New("overhead_bytes must be non-negative")
+		}
+		plan.OverheadBytes = *request.OverheadBytes
 	}
 	if request.DesiredMTU > 0 {
 		plan.DesiredMTU = request.DesiredMTU

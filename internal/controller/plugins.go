@@ -69,6 +69,28 @@ func pluginIDPart(raw string) (int64, error) {
 	return id, nil
 }
 
+func pluginRunRefPart(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "prun_") {
+		suffix := strings.TrimPrefix(raw, "prun_")
+		if len(suffix) == 0 || len(suffix) > 64 {
+			return "", plugin.Fail(plugin.CodeInvalidArgument, "invalid run id")
+		}
+		for i := 0; i < len(suffix); i++ {
+			ch := suffix[i]
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '-') {
+				return "", plugin.Fail(plugin.CodeInvalidArgument, "invalid run id")
+			}
+		}
+		return raw, nil
+	}
+	id, err := pluginIDPart(raw)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(id, 10), nil
+}
+
 // PackageSourceInput selects where a package comes from.
 type PackageSourceInput struct {
 	Kind          string `json:"kind"`
@@ -261,6 +283,14 @@ func (s *Server) apiV1PluginItem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	switch parts[0] {
 	case "catalog":
+		if len(parts) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			method(w)
+			return
+		}
 		if !s.plugins.Can(principal, plugin.PermRead) {
 			pluginFail(w, r, plugin.ErrPermissionDenied)
 			return
@@ -268,6 +298,14 @@ func (s *Server) apiV1PluginItem(w http.ResponseWriter, r *http.Request) {
 		pluginOK(w, r, http.StatusOK, pluginCatalogView())
 		return
 	case "servers":
+		if len(parts) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			method(w)
+			return
+		}
 		servers, err := s.plugins.ServerOptions(ctx, principal)
 		if err != nil {
 			pluginFail(w, r, err)
@@ -276,6 +314,14 @@ func (s *Server) apiV1PluginItem(w http.ResponseWriter, r *http.Request) {
 		pluginOK(w, r, http.StatusOK, map[string]any{"servers": servers})
 		return
 	case "users":
+		if len(parts) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			method(w)
+			return
+		}
 		users, err := s.plugins.UserOptions(ctx, principal)
 		if err != nil {
 			pluginFail(w, r, err)
@@ -300,6 +346,14 @@ func (s *Server) apiV1PluginItem(w http.ResponseWriter, r *http.Request) {
 		pluginOK(w, r, http.StatusOK, map[string]any{"notification_channels": channels})
 		return
 	case "plans":
+		if len(parts) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			method(w)
+			return
+		}
 		plans, err := s.plugins.PlanOptions(ctx, principal)
 		if err != nil {
 			pluginFail(w, r, err)
@@ -764,28 +818,28 @@ func (s *Server) apiV1PluginRun(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	id, err := pluginIDPart(parts[0])
+	ref, err := pluginRunRefPart(parts[0])
 	if err != nil {
 		pluginFail(w, r, err)
 		return
 	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
-		run, err := s.plugins.GetRun(r.Context(), principal, id)
+		run, err := s.plugins.GetRunByRef(r.Context(), principal, ref)
 		if err != nil {
 			pluginFail(w, r, err)
 			return
 		}
 		pluginOK(w, r, http.StatusOK, map[string]any{"run": run})
 	case len(parts) == 2 && parts[1] == "logs" && r.Method == http.MethodGet:
-		logs, err := s.plugins.ListRunLogs(r.Context(), principal, id, int64(intQuery(r, "after_seq", 0)))
+		logs, err := s.plugins.ListRunLogsByRef(r.Context(), principal, ref, int64(intQuery(r, "after_seq", 0)))
 		if err != nil {
 			pluginFail(w, r, err)
 			return
 		}
 		pluginOK(w, r, http.StatusOK, map[string]any{"logs": logs})
 	case len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost:
-		run, err := s.plugins.CancelRun(r.Context(), principal, id)
+		run, err := s.plugins.CancelRunByRef(r.Context(), principal, ref)
 		if err != nil {
 			pluginFail(w, r, err)
 			return
@@ -827,18 +881,78 @@ func (s *Server) apiV1PluginRuntime(w http.ResponseWriter, r *http.Request) {
 // registerPluginAutomationOperations exposes the MCP-enabled executable
 // plugin capabilities through validated Changesets.
 func (s *Server) registerPluginAutomationOperations() {
-	register := func(name string, apply func(context.Context, application.Principal, json.RawMessage) (any, error)) {
-		s.automation.RegisterValidator(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-			var probe map[string]json.RawMessage
-			if err := json.Unmarshal(input, &probe); err != nil {
-				return nil, err
-			}
-			return map[string]any{"accepted": true}, nil
-		})
+	register := func(name string, validate, apply func(context.Context, application.Principal, json.RawMessage) (any, error)) {
+		s.automation.RegisterValidator(name, validate)
 		s.automation.Register(name, apply)
 	}
+	requirePerm := func(principal application.Principal, permission string) error {
+		if !s.plugins.Can(principal, permission) {
+			return plugin.ErrPermissionDenied
+		}
+		return nil
+	}
+	requireDelegable := func(principal application.Principal, permission string) error {
+		if !s.plugins.CanDelegate(principal, permission) {
+			return plugin.Fail(plugin.CodePermissionDenied, "仅管理员账号或其授权的 MCP 可执行该插件操作")
+		}
+		return nil
+	}
 	idOf := func(raw string) (int64, error) { return pluginIDPart(raw) }
+	confirmed := func(confirm bool) error {
+		if !confirm {
+			return plugin.FailField(plugin.CodeInvalidArgument, "confirm", "confirm is required")
+		}
+		return nil
+	}
+	validateIdempotencyKey := func(raw string) error {
+		key := strings.TrimSpace(raw)
+		if key == "" || len(key) > 128 {
+			return plugin.FailField(plugin.CodeInvalidArgument, "idempotency_key", "idempotency_key is required")
+		}
+		return nil
+	}
+	validatePackageSource := func(source PackageSourceInput, install bool) error {
+		switch source.Kind {
+		case "upload":
+			if strings.TrimSpace(source.PackageBase64) == "" {
+				return plugin.FailField(plugin.CodeInvalidPackage, "source.package_base64", "package_base64 is required")
+			}
+			return nil
+		case "github":
+			if strings.TrimSpace(source.RepositoryURL) == "" {
+				return plugin.FailField(plugin.CodeInvalidArgument, "source.repository_url", "repository_url is required")
+			}
+			if source.Ref != "" && !plugingithub.ValidRef(source.Ref) {
+				return plugin.FailField(plugin.CodeInvalidArgument, "source.ref", "分支、标签或提交名称无效")
+			}
+			if install && len(source.Commit) != 40 {
+				return plugin.FailField(plugin.CodeInvalidArgument, "source.commit", "install requires the reviewed 40-character commit")
+			}
+			return nil
+		default:
+			return plugin.FailField(plugin.CodeInvalidArgument, "source.kind", "source.kind must be upload or github")
+		}
+	}
 	register("plugin_instances.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID string `json:"plugin_id"`
+			Name     string `json:"name"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "name", "name is required")
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10), "name": strings.TrimSpace(in.Name)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID string `json:"plugin_id"`
 			Name     string `json:"name"`
@@ -853,6 +967,26 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.CreateInstance(ctx, principal, id, in.Name)
 	})
 	register("plugin_instances.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID string  `json:"instance_id"`
+			Name       *string `json:"name"`
+			Resume     bool    `json:"resume"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "name", "name cannot be empty")
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID string  `json:"instance_id"`
 			Name       *string `json:"name"`
@@ -868,6 +1002,27 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.UpdateInstance(ctx, principal, id, plugin.InstanceUpdate{Name: in.Name, Resume: in.Resume})
 	})
 	register("plugin_instances.environment.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID       string                     `json:"instance_id"`
+			ExpectedRevision int64                      `json:"expected_revision"`
+			Values           map[string]json.RawMessage `json:"values"`
+			Custom           []plugin.CustomVar         `json:"custom"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if in.ExpectedRevision <= 0 {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "expected_revision", "expected_revision must be positive")
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10), "expected_revision": in.ExpectedRevision}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID       string                     `json:"instance_id"`
 			ExpectedRevision int64                      `json:"expected_revision"`
@@ -884,6 +1039,25 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.SaveEnvironment(ctx, principal, id, in.ExpectedRevision, plugin.EnvironmentInput{Values: in.Values, Custom: in.Custom})
 	})
 	register("plugin_instances.run", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermExecute); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID     string `json:"instance_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateIdempotencyKey(in.IdempotencyKey); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID     string `json:"instance_id"`
 			IdempotencyKey string `json:"idempotency_key"`
@@ -899,17 +1073,32 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"run": run}, err
 	})
 	register("plugin_runs.cancel", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermExecute); err != nil {
+			return nil, err
+		}
 		var in struct {
 			RunID string `json:"run_id"`
 		}
 		if err := strictAutomationInput(input, &in); err != nil {
 			return nil, err
 		}
-		id, err := idOf(in.RunID)
+		ref, err := pluginRunRefPart(in.RunID)
 		if err != nil {
 			return nil, err
 		}
-		run, err := s.plugins.CancelRun(ctx, principal, id)
+		return map[string]any{"accepted": true, "run_id": ref}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		var in struct {
+			RunID string `json:"run_id"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		ref, err := pluginRunRefPart(in.RunID)
+		if err != nil {
+			return nil, err
+		}
+		run, err := s.plugins.CancelRunByRef(ctx, principal, ref)
 		return map[string]any{"run": run}, err
 	})
 	scheduleInput := func(input json.RawMessage, idField string) (int64, plugin.ScheduleInput, error) {
@@ -932,6 +1121,18 @@ func (s *Server) registerPluginAutomationOperations() {
 		return id, schedule, nil
 	}
 	register("plugin_schedules.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		id, schedule, err := scheduleInput(input, "instance_id")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(schedule.Kind) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "kind", "kind is required")
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10), "kind": schedule.Kind}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		id, schedule, err := scheduleInput(input, "instance_id")
 		if err != nil {
 			return nil, err
@@ -939,6 +1140,18 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.CreateSchedule(ctx, principal, id, schedule)
 	})
 	register("plugin_schedules.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		id, schedule, err := scheduleInput(input, "schedule_id")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(schedule.Kind) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "kind", "kind is required")
+		}
+		return map[string]any{"accepted": true, "schedule_id": strconv.FormatInt(id, 10), "kind": schedule.Kind}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		id, schedule, err := scheduleInput(input, "schedule_id")
 		if err != nil {
 			return nil, err
@@ -946,6 +1159,21 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.UpdateSchedule(ctx, principal, id, schedule)
 	})
 	register("plugin_schedules.delete", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		var in struct {
+			ScheduleID string `json:"schedule_id"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.ScheduleID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "schedule_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			ScheduleID string `json:"schedule_id"`
 		}
@@ -959,6 +1187,25 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"deleted": true}, s.plugins.DeleteSchedule(ctx, principal, id)
 	})
 	register("plugin_instances.state.delete", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID string `json:"instance_id"`
+			Key        string `json:"key"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.Key) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "key", "key is required")
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10), "key": in.Key}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID string `json:"instance_id"`
 			Key        string `json:"key"`
@@ -973,6 +1220,25 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"deleted": true}, s.plugins.ClearState(ctx, principal, id, in.Key)
 	})
 	register("plugins.publish", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID     string `json:"plugin_id"`
+			DraftVersion string `json:"draft_version"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.DraftVersion) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "draft_version", "draft_version is required")
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID     string `json:"plugin_id"`
 			DraftVersion string `json:"draft_version"`
@@ -994,6 +1260,30 @@ func (s *Server) registerPluginAutomationOperations() {
 		return result, err
 	})
 	register("plugins.drafts.test_run", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID       string `json:"plugin_id"`
+			InstanceID     string `json:"instance_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		instanceID, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateIdempotencyKey(in.IdempotencyKey); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10), "instance_id": strconv.FormatInt(instanceID, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID       string `json:"plugin_id"`
 			InstanceID     string `json:"instance_id"`
@@ -1016,6 +1306,25 @@ func (s *Server) registerPluginAutomationOperations() {
 		}
 		return map[string]any{"run": run}, err
 	})
+	validateInstanceToggle := func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermConfigure); err != nil {
+			return nil, err
+		}
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID string `json:"instance_id"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10)}, nil
+	}
 	setInstanceEnabled := func(enabled bool) func(context.Context, application.Principal, json.RawMessage) (any, error) {
 		return func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 			var in struct {
@@ -1035,9 +1344,31 @@ func (s *Server) registerPluginAutomationOperations() {
 			return detail, err
 		}
 	}
-	register("plugin_instances.enable", setInstanceEnabled(true))
-	register("plugin_instances.disable", setInstanceEnabled(false))
+	register("plugin_instances.enable", validateInstanceToggle, setInstanceEnabled(true))
+	register("plugin_instances.disable", validateInstanceToggle, setInstanceEnabled(false))
 	register("plugin_instances.grant", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermAuthorize); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID       string          `json:"instance_id"`
+			Capabilities     json.RawMessage `json:"capabilities"`
+			Servers          []int64         `json:"servers"`
+			LANTargets       []string        `json:"lan_targets"`
+			ExpectedRevision *int64          `json:"expected_revision"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := (plugin.GrantInput{Capabilities: in.Capabilities, Servers: in.Servers, LANTargets: in.LANTargets}).Grant(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID       string          `json:"instance_id"`
 			Capabilities     json.RawMessage `json:"capabilities"`
@@ -1067,6 +1398,21 @@ func (s *Server) registerPluginAutomationOperations() {
 		return detail, err
 	})
 	register("plugin_instances.grant.revoke", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermAuthorize); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID string `json:"instance_id"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID string `json:"instance_id"`
 		}
@@ -1083,13 +1429,21 @@ func (s *Server) registerPluginAutomationOperations() {
 		s.publishRealtime("plugins")
 		return map[string]any{"revoked": true}, nil
 	})
-	confirmed := func(confirm bool) error {
-		if !confirm {
-			return plugin.FailField(plugin.CodeInvalidArgument, "confirm", "confirm is required")
-		}
-		return nil
-	}
 	register("plugins.packages.preview", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			Source PackageSourceInput `json:"source"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if err := validatePackageSource(in.Source, false); err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "source_kind": in.Source.Kind}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			Source PackageSourceInput `json:"source"`
 		}
@@ -1106,6 +1460,28 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.plugins.PreviewPackage(ctx, principal, candidate)
 	})
 	register("plugins.packages.install", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			Source         PackageSourceInput `json:"source"`
+			ExpectedSHA256 string             `json:"expected_sha256"`
+			Confirm        bool               `json:"confirm"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if err := confirmed(in.Confirm); err != nil {
+			return nil, err
+		}
+		if err := validatePackageSource(in.Source, true); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.ExpectedSHA256) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "expected_sha256", "expected_sha256 is required")
+		}
+		return map[string]any{"accepted": true, "source_kind": in.Source.Kind}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			Source         PackageSourceInput `json:"source"`
 			ExpectedSHA256 string             `json:"expected_sha256"`
@@ -1131,6 +1507,21 @@ func (s *Server) registerPluginAutomationOperations() {
 		return result, err
 	})
 	register("plugins.source.check", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID string `json:"plugin_id"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID string `json:"plugin_id"`
 		}
@@ -1144,6 +1535,33 @@ func (s *Server) registerPluginAutomationOperations() {
 		return s.checkPluginUpdate(ctx, principal, id)
 	})
 	register("plugins.source.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID       string `json:"plugin_id"`
+			Commit         string `json:"commit"`
+			ExpectedSHA256 string `json:"expected_sha256"`
+			Confirm        bool   `json:"confirm"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if err := confirmed(in.Confirm); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		if len(strings.TrimSpace(in.Commit)) != 40 {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "commit", "commit must be a 40-character SHA")
+		}
+		if strings.TrimSpace(in.ExpectedSHA256) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "expected_sha256", "expected_sha256 is required")
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID       string `json:"plugin_id"`
 			Commit         string `json:"commit"`
@@ -1167,6 +1585,30 @@ func (s *Server) registerPluginAutomationOperations() {
 		return result, err
 	})
 	register("plugins.versions.activate", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID  string `json:"plugin_id"`
+			PackageID string `json:"package_id"`
+			Confirm   bool   `json:"confirm"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if err := confirmed(in.Confirm); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		packageID, err := idOf(in.PackageID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10), "package_id": strconv.FormatInt(packageID, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID  string `json:"plugin_id"`
 			PackageID string `json:"package_id"`
@@ -1193,6 +1635,25 @@ func (s *Server) registerPluginAutomationOperations() {
 		return result, err
 	})
 	register("plugins.uninstall", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermInstall); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID string `json:"plugin_id"`
+			Confirm  bool   `json:"confirm"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if err := confirmed(in.Confirm); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID string `json:"plugin_id"`
 			Confirm  bool   `json:"confirm"`
@@ -1214,6 +1675,26 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"uninstalled": true}, nil
 	})
 	register("plugin_instances.secrets.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requireDelegable(principal, plugin.PermAuthorize); err != nil {
+			return nil, err
+		}
+		var in struct {
+			InstanceID string `json:"instance_id"`
+			Name       string `json:"name"`
+			Value      string `json:"value"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.InstanceID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "name", "name is required")
+		}
+		return map[string]any{"accepted": true, "instance_id": strconv.FormatInt(id, 10), "name": strings.TrimSpace(in.Name), "configured": in.Value != ""}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			InstanceID string `json:"instance_id"`
 			Name       string `json:"name"`
@@ -1233,6 +1714,21 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"configured": in.Value != ""}, nil
 	})
 	register("plugins.drafts.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermDevelop); err != nil {
+			return nil, err
+		}
+		var in struct {
+			Manifest json.RawMessage `json:"manifest"`
+			Source   string          `json:"source"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		if len(in.Manifest) == 0 {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "manifest", "manifest is required")
+		}
+		return map[string]any{"accepted": true}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			Manifest json.RawMessage `json:"manifest"`
 			Source   string          `json:"source"`
@@ -1244,6 +1740,26 @@ func (s *Server) registerPluginAutomationOperations() {
 		return map[string]any{"plugin_id": strconv.FormatInt(installation.ID, 10)}, err
 	})
 	register("plugins.drafts.save", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
+		if err := requirePerm(principal, plugin.PermDevelop); err != nil {
+			return nil, err
+		}
+		var in struct {
+			PluginID string          `json:"plugin_id"`
+			Manifest json.RawMessage `json:"manifest"`
+			Source   string          `json:"source"`
+		}
+		if err := strictAutomationInput(input, &in); err != nil {
+			return nil, err
+		}
+		id, err := idOf(in.PluginID)
+		if err != nil {
+			return nil, err
+		}
+		if len(in.Manifest) == 0 {
+			return nil, plugin.FailField(plugin.CodeInvalidArgument, "manifest", "manifest is required")
+		}
+		return map[string]any{"accepted": true, "plugin_id": strconv.FormatInt(id, 10)}, nil
+	}, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		var in struct {
 			PluginID string          `json:"plugin_id"`
 			Manifest json.RawMessage `json:"manifest"`
@@ -1270,6 +1786,15 @@ func (s *Server) queryPluginCapability(ctx context.Context, principal applicatio
 		var raw string
 		_ = json.Unmarshal(values[field], &raw)
 		return pluginIDPart(raw)
+	}
+	decodeRunRef := func(field string) (string, error) {
+		var values map[string]json.RawMessage
+		if err := json.Unmarshal(orEmptyJSONObject(input), &values); err != nil {
+			return "", err
+		}
+		var raw string
+		_ = json.Unmarshal(values[field], &raw)
+		return pluginRunRefPart(raw)
 	}
 	optionalID := func(values map[string]json.RawMessage, field string) int64 {
 		var raw string
@@ -1340,14 +1865,14 @@ func (s *Server) queryPluginCapability(ctx context.Context, principal applicatio
 		runs, err := s.plugins.ListRuns(ctx, principal, store.PluginRunFilter{InstallationID: optionalID(values, "plugin_id"), InstanceID: optionalID(values, "instance_id"), BeforeID: optionalID(values, "before_id"), Limit: limit})
 		return map[string]any{"runs": runs}, err
 	case "plugin_runs.get":
-		id, err := decodeID("run_id")
+		ref, err := decodeRunRef("run_id")
 		if err != nil {
 			return nil, err
 		}
-		run, err := s.plugins.GetRun(ctx, principal, id)
+		run, err := s.plugins.GetRunByRef(ctx, principal, ref)
 		return map[string]any{"run": run}, err
 	case "plugin_runs.logs":
-		id, err := decodeID("run_id")
+		ref, err := decodeRunRef("run_id")
 		if err != nil {
 			return nil, err
 		}
@@ -1355,7 +1880,7 @@ func (s *Server) queryPluginCapability(ctx context.Context, principal applicatio
 		_ = json.Unmarshal(orEmptyJSONObject(input), &values)
 		var after int64
 		_ = json.Unmarshal(values["after_seq"], &after)
-		logs, err := s.plugins.ListRunLogs(ctx, principal, id, after)
+		logs, err := s.plugins.ListRunLogsByRef(ctx, principal, ref, after)
 		return map[string]any{"logs": logs}, err
 	default:
 		return nil, errors.New("unsupported query capability")

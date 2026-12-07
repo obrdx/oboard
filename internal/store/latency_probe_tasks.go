@@ -314,34 +314,15 @@ func (s *Store) SaveLatencyProbeTask(ctx context.Context, task *model.LatencyPro
 }
 
 // DeleteLatencyProbeTask removes one probe task, its server assignment and results.
+// The core deletion commits first so a degraded history database never prevents
+// removing a core probe task; history rows are cleaned immediately when
+// available or queued for background cleanup.
 func (s *Store) DeleteLatencyProbeTask(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	history, err := s.historyDB()
-	if err != nil {
-		return err
-	}
-	serverIDs, err := queryInt64sDB(ctx, history, `select server_id from server_latency_probe_results where task_id=? union select server_id from latency_rollup_buckets where task_id=?`, id, id)
-	if err != nil {
-		return err
-	}
-	historyTx, err := history.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer historyTx.Rollback()
-	if _, err := historyTx.ExecContext(ctx, `update latency_rollup_state set generation=generation+1,updated_at=? where id=1`, now()); err != nil {
-		return err
-	}
-	if _, err := historyTx.ExecContext(ctx, `delete from latency_rollup_buckets where task_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := historyTx.ExecContext(ctx, `delete from server_latency_probe_results where task_id=?`, id); err != nil {
-		return err
-	}
 	result, err := tx.ExecContext(ctx, `delete from latency_probe_tasks where id=?`, id)
 	if err != nil {
 		return err
@@ -353,14 +334,52 @@ func (s *Store) DeleteLatencyProbeTask(ctx context.Context, id int64) error {
 	if affected == 0 {
 		return sql.ErrNoRows
 	}
-	if err := historyTx.Commit(); err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	history, err := s.historyDB()
+	if err != nil {
+		if queueErr := s.QueueHistoryCleanup(ctx, "latency_probe_task", id); queueErr != nil {
+			return queueErr
+		}
+		s.invalidateLatencyHistory()
+		return nil
+	}
+	serverIDs, err := s.purgeLatencyProbeTaskHistoryNow(ctx, history, id)
+	if err != nil {
+		if queueErr := s.QueueHistoryCleanup(ctx, "latency_probe_task", id); queueErr != nil {
+			return err
+		}
+		s.invalidateLatencyHistory()
+		return nil
+	}
 	s.invalidateLatencyHistory(serverIDs...)
 	return nil
+}
+
+func (s *Store) purgeLatencyProbeTaskHistoryNow(ctx context.Context, history *countingDB, id int64) ([]int64, error) {
+	serverIDs, err := queryInt64sDB(ctx, history, `select server_id from server_latency_probe_results where task_id=? union select server_id from latency_rollup_buckets where task_id=?`, id, id)
+	if err != nil {
+		return nil, err
+	}
+	historyTx, err := history.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer historyTx.Rollback()
+	if _, err := historyTx.ExecContext(ctx, `update latency_rollup_state set generation=generation+1,updated_at=? where id=1`, now()); err != nil {
+		return nil, err
+	}
+	if _, err := historyTx.ExecContext(ctx, `delete from latency_rollup_buckets where task_id=?`, id); err != nil {
+		return nil, err
+	}
+	if _, err := historyTx.ExecContext(ctx, `delete from server_latency_probe_results where task_id=?`, id); err != nil {
+		return nil, err
+	}
+	if err := historyTx.Commit(); err != nil {
+		return nil, err
+	}
+	return serverIDs, nil
 }
 
 // migrateLatencyProbeTasks converts the former per-server regional selection into standalone probe tasks.

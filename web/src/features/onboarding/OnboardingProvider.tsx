@@ -160,9 +160,9 @@ export function OnboardingProvider({ client, isAdmin, navigate, notify, realtime
       <React.Suspense fallback={null}>
         {welcomeOpen && view && (
           <WelcomeScreen
-            onStart={() => { void act('start'); openGuide('required') }}
-            onTour={key => { setWelcomeOpen(false); void act('start'); openTour(key || 'architecture') }}
-            onLater={() => { setWelcomeOpen(false); void act('dismiss'); setResumeVisible(true) }}
+            onStart={() => { void act('start').catch(() => undefined); openGuide('required') }}
+            onTour={key => { setWelcomeOpen(false); void act('start').catch(() => undefined); openTour(key || 'architecture') }}
+            onLater={() => { setWelcomeOpen(false); void act('dismiss').catch(() => undefined); setResumeVisible(true) }}
           />
         )}
         {guide && view && (

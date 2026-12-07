@@ -376,7 +376,7 @@ export interface Catalog {
 
 export interface NotificationChannelOption { id: number; name?: string; kind?: string; type?: string }
 
-export type RequestFn = <T = any>(path: string, init?: RequestInit) => Promise<T>
+export type RequestFn = <T = any>(path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<T>
 
 export interface PluginsWorkspaceProps {
   tab: 'plugins' | 'plugin-runs'

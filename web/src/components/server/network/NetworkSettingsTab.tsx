@@ -23,6 +23,13 @@ function parsePortRangeInput(value: string){
 
 function PortRangeInput({ start, end, onChange, onValidityChange }: { start:number; end:number; onChange:(s:number,e:number)=>void; onValidityChange:(v:boolean)=>void }) {
   const [value, setValue]=React.useState(`${start}-${end}`)
+  React.useEffect(() => {
+    setValue(current => {
+      const parsedCurrent = parsePortRangeInput(current)
+      if (parsedCurrent.valid && parsedCurrent.start === start && parsedCurrent.end === end) return current
+      return `${start}-${end}`
+    })
+  }, [start, end])
   const parsed = parsePortRangeInput(value)
   React.useEffect(()=> onValidityChange((parsed as any).valid), [onValidityChange, (parsed as any).valid])
   const updateValue=(next:string)=>{
@@ -53,6 +60,22 @@ export function NetworkSettingsTab({ server, onSave, disabled, disabledReason, c
     internal_port_range_start: server.internal_port_range_start||30000,
     internal_port_range_end: server.internal_port_range_end||59999,
   }))
+  React.useEffect(() => {
+    setDraft({
+      entry_ip_mode: (server.entry_ip_mode||'auto') as EntryIPMode,
+      entry_address: server.entry_address||'',
+      entry_ddns_record_id: server.entry_ddns_record_id||null,
+      entry_ddns_domain: server.entry_ddns_domain||'',
+      listen_ip: server.listen_ip||'',
+      listen_mode: server.listen_mode||'auto',
+      ip_stack: server.ip_stack||'auto',
+      udp_inbound_mode: server.udp_inbound_mode||'allow',
+      port_range_start: server.port_range_start||10000,
+      port_range_end: server.port_range_end||20000,
+      internal_port_range_start: server.internal_port_range_start||30000,
+      internal_port_range_end: server.internal_port_range_end||59999,
+    })
+  }, [server.id])
   const [portValid, setPortValid]=useState(true)
   const [internalValid, setInternalValid]=useState(true)
   const [saving, setSaving]=useState(false)

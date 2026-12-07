@@ -1,66 +1,106 @@
-import React, { useState } from 'react'
+import React, { useContext, useEffect, useRef, useState } from 'react'
 import { Select } from '../../ui/select'
+import { DialogContext } from '../../ui/dialog-context'
 import type { Server } from '../../proxy-path/types'
 
 function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
 
 export function SystemLogsTab({ server, data, client, disabled, disabledReason }: { server: Server; data:any; client:any; disabled?:boolean; disabledReason?:string }) {
+  const dialogs = useContext(DialogContext)
   const [lines, setLines]=useState(120)
   const [services, setServices]=useState('all')
   const [loading, setLoading]=useState(false)
   const [task, setTask]=useState<any>(null)
   const [result, setResult]=useState<any>(null)
   const [operation, setOperation]=useState('')
+  const [error, setError]=useState('')
+  const pollGenRef = useRef(0)
+
+  useEffect(() => {
+    pollGenRef.current += 1
+    setLoading(false)
+    setOperation('')
+    setTask(null)
+    setResult(null)
+    setError('')
+    return () => { pollGenRef.current += 1 }
+  }, [server.id])
 
   const pull=async()=>{
     if(loading|| disabled) return
-    setLoading(true); setTask(null); setResult(null)
+    const gen = ++pollGenRef.current
+    const targetServerID = server.id
+    setLoading(true); setTask(null); setResult(null); setError('')
     try{
-      const created = await client.request(`/servers/${server.id}/logs`, { method:'POST', body: JSON.stringify({ lines, services }) })
+      const created = await client.request(`/servers/${targetServerID}/logs`, { method:'POST', body: JSON.stringify({ lines, services }) })
+      if(gen !== pollGenRef.current) return
       const taskID = created.task?.id
       setTask(created.task)
       if(!taskID) return
       for(let i=0;i<30;i++){
         await new Promise(r=> setTimeout(r,1000))
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
+        const res = await client.request(`/servers/${targetServerID}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
         const next = (res.tasks||[]).find((x:any)=> Number(x.id)===Number(taskID))
         if(next){
           setTask(next)
           if(['succeeded','failed','rollback_failed'].includes(String(next.status))){
-            try{ setResult(JSON.parse(next.result_json||'{}')) }catch{ setResult({ raw: next.result_json })}
+            let parsed: any = {}
+            try{ parsed = JSON.parse(next.result_json||'{}') }catch{ parsed = { raw: next.result_json } }
+            setResult(parsed)
+            if(String(next.status)!=='succeeded') setError(String(parsed?.error || '获取日志失败'))
             return
           }
         }
       }
-    } finally{ setLoading(false) }
+      setError('获取日志超时，请稍后重试')
+    } catch(e:any) {
+      if(gen === pollGenRef.current) setError(e?.message||String(e)||'获取日志失败')
+    } finally{
+      if(gen === pollGenRef.current) setLoading(false)
+    }
   }
 
   const control=async(action:'rotate'|'clear')=>{
-    if(disabled) return
+    if(disabled || operation || loading) return
     if(action==='clear'){
-      const ok = confirm(`确定清空 ${services==='all'? 'Agent 和内核' : services==='agent'? 'Agent':'内核'} 日志及轮转备份？`)
+      const message = `确定清空 ${services==='all'? 'Agent 和内核' : services==='agent'? 'Agent':'内核'} 日志及轮转备份？`
+      const ok = dialogs
+        ? await dialogs.confirm({ title: '清空日志？', message, confirmText: '清空', tone: 'danger' })
+        : window.confirm(message)
       if(!ok) return
     }
+    const gen = ++pollGenRef.current
+    const targetServerID = server.id
     setOperation(action)
+    setError('')
     try{
-      const created = await client.request(`/servers/${server.id}/logs/control`, { method:'POST', body: JSON.stringify({ action, services }) })
+      const created = await client.request(`/servers/${targetServerID}/logs/control`, { method:'POST', body: JSON.stringify({ action, services }) })
+      if(gen !== pollGenRef.current) return
       const taskID = created.task?.id
       if(!taskID) return
       for(let i=0;i<30;i++){
         await new Promise(r=> setTimeout(r,1000))
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
+        const res = await client.request(`/servers/${targetServerID}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
         const next = (res.tasks||[]).find((x:any)=> Number(x.id)===Number(taskID))
         if(next && ['succeeded','failed','rollback_failed'].includes(String(next.status))){
           if(next.status!=='succeeded') throw new Error('日志操作失败')
+          setOperation('')
           await pull()
           return
         }
       }
       throw new Error('日志操作超时')
-    } catch(e:any){ alert(e?.message||String(e)) } finally{ setOperation('') }
+    } catch(e:any){
+      if(gen === pollGenRef.current) setError(e?.message||String(e)||'日志操作失败')
+    } finally{
+      if(gen === pollGenRef.current) setOperation('')
+    }
   }
 
-  const raw = result ? JSON.stringify(result,null,2) : ''
   const logs = result?.logs || {}
   const policy = result?.policy || {}
 
@@ -83,6 +123,7 @@ export function SystemLogsTab({ server, data, client, disabled, disabledReason }
         <button type="button" onClick={()=>void pull()} disabled={loading || disabled || Boolean(operation)}>{loading ? '拉取中…' : '刷新'}</button>
       </div>
       {disabled && <small className="muted">{disabledReason}</small>}
+      {error && <div className="access-note warning" role="alert"><strong>日志操作提示</strong><span>{error}</span></div>}
 
       <div className="server-logs-content" aria-busy={loading}>
         {task && <p className="muted">状态：{String(task.status)} {task.completed_at ? `· ${formatTableTime(String(task.completed_at))}` : '· 执行中'}</p>}
@@ -107,7 +148,6 @@ export function SystemLogsTab({ server, data, client, disabled, disabledReason }
                 <pre>{logs.core?.log_file?.content || logs.core?.journal?.output || logs.core?.log_file?.error || logs.core?.journal?.error || '暂无日志'}</pre>
               </section>
             )}
-            <details className="task-details"><summary>原始 JSON</summary><pre style={{whiteSpace:'pre-wrap', wordBreak:'break-all'}}>{raw}</pre></details>
           </div>
         ) : <div className="server-logs-empty"><strong>{loading ? '正在获取日志…' : '尚未获取日志'}</strong><span>{loading ? '等待 Agent 返回最近日志' : '点击刷新，获取最近日志（自动脱敏）'}</span></div>}
       </div>

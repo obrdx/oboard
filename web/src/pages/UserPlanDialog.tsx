@@ -10,6 +10,7 @@ import { DateTimePicker } from '../components/ui/datetime-picker'
 import { RefreshCw, Trash2, Plus } from 'lucide-react'
 import { useRefreshResources, useRegisterPageRefresh } from '../page-refresh-context'
 import { createMutationCoordinator } from '../mutation-coordinator'
+import { unwrapIndeterminateReason } from '../mutation-outcome'
 
 type AnyClient = { request<T = any>(path: string, init?: RequestInit): Promise<T> }
 
@@ -138,6 +139,8 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
 
   React.useEffect(() => {
     if (!isOpen) return
+    coordinator.reset()
+    setUnconfirmed(false)
     setPlanID(binding?.plan_id || 0)
     setStartsAt(toLocalInputValue(binding?.starts_at))
     setExpiresAt(toLocalInputValue(binding?.expires_at))
@@ -148,7 +151,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
     setChangeID(null)
     setRemoveOpen(false)
     void reload()
-  }, [isOpen, user.id])
+  }, [isOpen, user.id, coordinator])
 
   React.useEffect(() => {
     if (draftDirty.current) return
@@ -195,7 +198,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       // known. Saying "failed" would invite the operator to repeat something
       // that may already have happened; the dialog shows the state it just
       // re-read and asks them to confirm.
-      const reason = (outcome.error as { message?: string } | undefined)?.message || String(outcome.error)
+      const reason = unwrapIndeterminateReason(outcome.error)
       setUnconfirmed(true)
       setMessage(`提交结果未知（${reason}）。输入已保留，请关闭并重新打开核对结果；不会自动重试。`)
       return
@@ -279,7 +282,10 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
     }
   }
 
+  const [revokingID, setRevokingID] = React.useState(0)
   const revokeException = async (ex: Exception) => {
+    if (revokingID || exBusy) return
+    setRevokingID(ex.id)
     setMessage('')
     try {
       const res = await client.request<any>(`/user-node-exceptions/${ex.id}`, { method: 'DELETE' })
@@ -288,6 +294,8 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
       await reload(true)
     } catch (e: any) {
       setMessage('撤销失败：' + (e?.message || String(e)))
+    } finally {
+      setRevokingID(0)
     }
   }
 
@@ -369,7 +377,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
                         <td className="muted">{ex.reason}</td>
                         <td className="muted">{fmtDate(ex.expires_at)}</td>
                         <td>
-                          <Button variant="ghost" size="icon" onClick={() => void revokeException(ex)} aria-label={`撤销 ${exceptionName(ex)}`} title="撤销">
+                          <Button variant="ghost" size="icon" disabled={revokingID === ex.id || exBusy} onClick={() => void revokeException(ex)} aria-label={`撤销 ${exceptionName(ex)}`} title="撤销">
                             <Trash2 size={14} />
                           </Button>
                         </td>

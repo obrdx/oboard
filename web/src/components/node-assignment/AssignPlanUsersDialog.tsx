@@ -7,7 +7,7 @@ import { Input } from '../ui/input'
 import { DateTimePicker } from '../ui/datetime-picker'
 import { UserPicker, type UserOption } from './UserPicker'
 
-type AnyClient = { request<T = any>(path: string, init?: RequestInit): Promise<T> }
+type AnyClient = { request<T = any>(path: string, init?: RequestInit & { readOnly?: boolean }): Promise<T> }
 
 type PlanChangePreview = {
   users_affected: number
@@ -61,6 +61,17 @@ export function AssignPlanUsersDialog({ open, defaultPlanID, plans, users, clien
   const [previewBusy, setPreviewBusy] = React.useState(false)
   const [applyBusy, setApplyBusy] = React.useState(false)
   const [message, setMessage] = React.useState('')
+  const [messageTone, setMessageTone] = React.useState<'success' | 'error' | 'warning'>('success')
+
+  const showMessage = (text: string, tone: 'success' | 'error' | 'warning' = 'error') => {
+    setMessage(text)
+    setMessageTone(tone)
+  }
+
+  const invalidatePreview = () => {
+    setPreview(null)
+    setExpectedPlans(null)
+  }
 
   React.useEffect(() => {
     if (open) {
@@ -71,17 +82,19 @@ export function AssignPlanUsersDialog({ open, defaultPlanID, plans, users, clien
       setPreview(null)
       setExpectedPlans(null)
       setMessage('')
+      setMessageTone('success')
     }
   }, [open, defaultPlanID])
 
   const runPreview = async () => {
-    if (!planID) { setMessage('请先选择套餐'); return }
-    if (userIDs.size === 0) { setMessage('请先选择用户'); return }
+    if (!planID) { showMessage('请先选择套餐', 'warning'); return }
+    if (userIDs.size === 0) { showMessage('请先选择用户', 'warning'); return }
     setPreviewBusy(true)
     setMessage('')
     try {
       const res = await client.request<{ preview: PlanChangePreview; current_plan_ids?: Record<string, number> }>('/users/plan-assignment/preview', {
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           user_ids: [...userIDs],
           plan_id: planID,
@@ -94,7 +107,7 @@ export function AssignPlanUsersDialog({ open, defaultPlanID, plans, users, clien
       // users still being on the plans this preview was computed from.
       setExpectedPlans(res.current_plan_ids || null)
     } catch (e: any) {
-      setMessage('预览失败：' + (e?.message || String(e)))
+      showMessage('预览失败：' + (e?.message || String(e)), 'error')
     } finally {
       setPreviewBusy(false)
     }
@@ -136,9 +149,9 @@ export function AssignPlanUsersDialog({ open, defaultPlanID, plans, users, clien
       if (e?.status === 409) {
         setPreview(null)
         setExpectedPlans(null)
-        setMessage('这些用户的套餐已被其他人修改，请重新预览后再提交')
+        showMessage('这些用户的套餐已被其他人修改，请重新预览后再提交', 'warning')
       } else {
-        setMessage('应用失败：' + (e?.message || String(e)))
+        showMessage('应用失败：' + (e?.message || String(e)), 'error')
       }
     } finally {
       setApplyBusy(false)
@@ -150,18 +163,18 @@ export function AssignPlanUsersDialog({ open, defaultPlanID, plans, users, clien
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <p className="muted" style={{ margin: 0 }}>批量把用户绑定到套餐。每个用户最多绑定一个有效套餐；绑定通过 access-change 两阶段生效。</p>
         <div className="section-toolbar" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <Select value={planID} onChange={e => setPlanID(Number(e.target.value))} style={{ minWidth: 200 }} aria-label="选择套餐">
+          <Select value={planID} onChange={e => { setPlanID(Number(e.target.value)); invalidatePreview() }} style={{ minWidth: 200 }} aria-label="选择套餐">
             <option value={0}>选择套餐</option>
             {plans.map(p => <option key={p.id} value={p.id}>{p.name}{p.enabled === false ? '（已停用）' : ''}</option>)}
           </Select>
         </div>
-        <UserPicker users={users} selected={userIDs} onChange={setUserIDs} />
+        <UserPicker users={users} selected={userIDs} onChange={next => { setUserIDs(next); invalidatePreview() }} />
         <div className="section-toolbar" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <DateTimePicker value={startsAt} onChange={setStartsAt} placeholder="开始时间（可选）" aria-label="开始时间（可选）" title="开始时间（可选）" style={{ maxWidth: 200 }} />
-          <DateTimePicker value={expiresAt} onChange={setExpiresAt} placeholder="到期时间（按下一整点）" aria-label="到期时间（可选）" title="到期时间按下一整点计算" style={{ maxWidth: 200 }} />
+          <DateTimePicker value={startsAt} onChange={next => { setStartsAt(next); invalidatePreview() }} placeholder="开始时间（可选）" aria-label="开始时间（可选）" title="开始时间（可选）" style={{ maxWidth: 200 }} />
+          <DateTimePicker value={expiresAt} onChange={next => { setExpiresAt(next); invalidatePreview() }} placeholder="到期时间（按下一整点）" aria-label="到期时间（可选）" title="到期时间按下一整点计算" style={{ maxWidth: 200 }} />
           <Button variant="outline" size="sm" busy={previewBusy} onClick={() => void runPreview()}>预览影响</Button>
         </div>
-        {message && <p role="status" aria-live="polite" style={{ margin: 0, color: message.includes('失败') ? 'var(--color-danger)' : 'var(--color-success, #16a34a)' }}>{message}</p>}
+        {message && <p role="status" aria-live="polite" style={{ margin: 0, color: messageTone === 'error' ? 'var(--color-danger)' : messageTone === 'warning' ? 'var(--color-warning, #d97706)' : 'var(--color-success, #16a34a)' }}>{message}</p>}
         {preview && (
           <div className="card-custom" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <p className="muted" style={{ margin: 0 }}>

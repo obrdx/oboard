@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { ClipboardPaste, Copy, CornerDownLeft, Square } from 'lucide-react'
+import { copyText } from '../../shared/browser-utils'
 import {
   createCompositionGuard,
   exceedsLongPressMove,
@@ -148,6 +149,10 @@ export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps
   })
   const onStateRef = useRef(onState)
   onStateRef.current = onState
+  const clientRef = useRef(client)
+  clientRef.current = client
+  const serverIdRef = useRef(serverId)
+  serverIdRef.current = serverId
 
   const [termReady, setTermReady] = useState(false)
   const [touchMenu, setTouchMenu] = useState<{ x: number; y: number } | null>(null)
@@ -192,7 +197,7 @@ export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps
   const closeControllerSession = async (sessionId: string) => {
     if (!sessionId) return
     try {
-      await client.request(`/servers/${serverId}/terminal/sessions/${sessionId}`, { method: 'DELETE' })
+      await clientRef.current.request(`/servers/${serverIdRef.current}/terminal/sessions/${sessionId}`, { method: 'DELETE' })
     } catch {
       // session may already be gone
     }
@@ -342,6 +347,9 @@ export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps
     scheduleFit()
     setTermReady(true)
     return () => {
+      connectGen.current += 1
+      const activeSessionId = sessionRef.current
+      sessionRef.current = ''
       textarea?.removeEventListener('compositionstart', handleCompositionStart)
       textarea?.removeEventListener('compositionend', handleCompositionEnd)
       observer?.disconnect()
@@ -351,6 +359,7 @@ export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps
       dataDisposableRef.current?.dispose()
       dataDisposableRef.current = null
       detachSocket()
+      if (activeSessionId) void closeControllerSession(activeSessionId)
       disposeWebgl()
       term.dispose()
       termRef.current = null
@@ -406,7 +415,7 @@ export const TerminalSessionPane = memo(forwardRef<TerminalPaneHandle, PaneProps
 
   const copySelection = async () => {
     const text = termRef.current?.getSelection() || ''
-    if (text && navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
+    if (text) await copyText(text)
   }
 
   // Reading the clipboard needs a secure context. Panels served over plain HTTP fall back to a

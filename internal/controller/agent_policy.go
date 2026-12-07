@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,6 +133,17 @@ func (s *Server) registerAgentPolicyOperation() {
 		}
 		return s.agentPolicyView(ctx, server)
 	})
+	s.automation.RegisterRevisionResolver(agentPolicySetCapability, func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
+		request, err := decodeAgentPolicySet(input)
+		if err != nil {
+			return nil, err
+		}
+		server, err := s.checkAgentPolicySet(ctx, principal, request)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"server:" + strconv.FormatInt(server.ID, 10): server.CreatedAt.UTC().Format(time.RFC3339Nano) + ":" + server.AgentID}, nil
+	})
 	s.automation.Register(agentPolicySetCapability, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		request, err := decodeAgentPolicySet(input)
 		if err != nil {
@@ -140,6 +152,10 @@ func (s *Server) registerAgentPolicyOperation() {
 		server, err := s.checkAgentPolicySet(ctx, principal, request)
 		if err != nil {
 			return nil, err
+		}
+		instance := server.CreatedAt.UTC().Format(time.RFC3339Nano) + ":" + server.AgentID
+		if approved, ok := automation.ApprovedResourceRevision(ctx, "server:"+strconv.FormatInt(server.ID, 10)); ok && approved != instance {
+			return nil, errors.New("approved server instance changed")
 		}
 		before, _ := s.agentPolicyView(ctx, server)
 		task, err := s.queueAgentTask(ctx, server.ID, model.AgentTaskTypeApplyLocalPolicy, model.AgentLocalPolicyPlan{Feature: request.Feature, Allow: *request.Allow}, 0)

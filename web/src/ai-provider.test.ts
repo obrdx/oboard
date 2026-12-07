@@ -16,6 +16,10 @@ describe('AI Provider token limit display', () => {
     expect(tokenDisplayToLimit('100', 'K')).toBe(100_000)
     expect(tokenDisplayToLimit('1.5', 'M')).toBe(1_500_000)
     expect(tokenDisplayToLimit('0', 'M')).toBe(0)
+    expect(tokenDisplayToLimit('1.15', 'K')).toBe(1_150)
+    expect(tokenDisplayToLimit('0.29', 'K')).toBe(290)
+    expect(tokenDisplayToLimit('1.15', 'M')).toBe(1_150_000)
+    expect(tokenDisplayToLimit('1.005', 'K')).toBe(1_005)
   })
 
   it('rejects invalid or lossy values', () => {

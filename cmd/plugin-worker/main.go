@@ -16,7 +16,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,6 +41,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	socketPath := flag.String("socket", env("OBOARD_PLUGIN_WORKER_SOCKET", "/run/oboard/plugin-worker/rpc.sock"), "Controller Plugin Worker Unix socket")
 	pollInterval := flag.Duration("poll-interval", 2*time.Second, "idle queue poll interval")
+	maxConcurrency := flag.Int("max-concurrency", envInt("OBOARD_PLUGIN_WORKER_MAX_CONCURRENCY", defaultMaxWorkerConcurrency), "maximum concurrent plugin runs (1-8)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("OBoard Plugin Worker", version.String())
@@ -48,56 +51,128 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	worker := &worker{id: "plw_" + random, client: unixHTTPClient(*socketPath)}
+	concurrency := clampWorkerConcurrency(*maxConcurrency)
+	worker := &worker{
+		id:             "plw_" + random,
+		client:         unixHTTPClient(*socketPath),
+		maxConcurrency: concurrency,
+		runFn:          pluginruntime.RunIsolated,
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Printf("OBoard Plugin Worker %s started", worker.id)
+	log.Printf("OBoard Plugin Worker %s started (max_concurrency=%d)", worker.id, concurrency)
 	worker.isolation = pluginsandbox.ProbeIsolation()
 	if !worker.isolation.Available {
 		log.Printf("plugin isolation unavailable: %s", worker.isolation.Reason)
 	}
-	baseInterval := *pollInterval
+	worker.runLoop(ctx, *pollInterval)
+}
+
+const (
+	defaultMaxWorkerConcurrency = 8
+	minWorkerConcurrency        = 1
+	maxWorkerConcurrencyLimit   = 8
+)
+
+func clampWorkerConcurrency(n int) int {
+	if n < minWorkerConcurrency {
+		return minWorkerConcurrency
+	}
+	if n > maxWorkerConcurrencyLimit {
+		return maxWorkerConcurrencyLimit
+	}
+	return n
+}
+
+func envInt(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func (w *worker) runLoop(ctx context.Context, baseInterval time.Duration) {
 	if baseInterval <= 0 {
 		baseInterval = 2 * time.Second
 	}
 	const disabledPollInterval = 15 * time.Second
+	concurrency := clampWorkerConcurrency(w.maxConcurrency)
+	slots := make(chan struct{}, concurrency)
+	slotFreed := make(chan struct{}, 1)
+	var activeRuns sync.WaitGroup
+	defer activeRuns.Wait()
+
 	timer := time.NewTimer(baseInterval)
 	defer timer.Stop()
 	for {
-		enabled, hbOK := worker.heartbeat(ctx)
+		enabled, hbOK := w.heartbeat(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		wait := baseInterval
 		if hbOK && !enabled {
 			wait = disabledPollInterval
 			if wait < baseInterval {
 				wait = baseInterval
 			}
-		} else if worker.isolation.Available {
+		} else if w.isolation.Available {
 			for {
-				ran, retryAfter := worker.leaseAndRun(ctx)
+				select {
+				case slots <- struct{}{}:
+				default:
+					goto waitNext
+				}
+				run, retryAfter := w.lease(ctx)
 				if ctx.Err() != nil {
+					<-slots
 					return
 				}
-				if !ran {
+				if run == nil {
+					<-slots
 					if retryAfter > wait {
 						wait = retryAfter
 					}
 					break
 				}
+				activeRuns.Add(1)
+				go func(leased *pluginrpc.RunLease) {
+					defer func() {
+						<-slots
+						select {
+						case slotFreed <- struct{}{}:
+						default:
+						}
+						activeRuns.Done()
+					}()
+					w.executeRun(ctx, leased)
+				}(run)
+			}
+		}
+	waitNext:
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
 			}
 		}
 		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
+		case <-slotFreed:
 		case <-timer.C:
 		}
 	}
 }
 
 type worker struct {
-	id        string
-	client    *http.Client
-	isolation pluginsandbox.IsolationStatus
+	id             string
+	client         *http.Client
+	isolation      pluginsandbox.IsolationStatus
+	maxConcurrency int
+	runFn          func(context.Context, string, pluginruntime.RunnerRequest, pluginruntime.CallFunc) pluginruntime.Report
 }
 
 func (w *worker) post(ctx context.Context, path string, body any, out any, limit int64) error {
@@ -137,8 +212,8 @@ func (w *worker) heartbeat(ctx context.Context) (bool, bool) {
 	return resp.Enabled, true
 }
 
-// leaseAndRun executes at most one run and reports whether it found work.
-func (w *worker) leaseAndRun(ctx context.Context) (bool, time.Duration) {
+// lease acquires at most one queued run from the Controller.
+func (w *worker) lease(ctx context.Context) (*pluginrpc.RunLease, time.Duration) {
 	var leased pluginrpc.LeaseResponse
 	if err := w.post(ctx, "/rpc/plugins/lease", pluginrpc.LeaseRequest{WorkerID: w.id}, &leased, 4<<20); err != nil || leased.Run == nil {
 		if leased.RetryAfterMS > 0 {
@@ -146,15 +221,22 @@ func (w *worker) leaseAndRun(ctx context.Context) (bool, time.Duration) {
 			if retry > 30*time.Second {
 				retry = 30 * time.Second
 			}
-			return false, retry
+			return nil, retry
 		}
-		return false, 0
+		return nil, 0
 	}
-	run := leased.Run
+	return leased.Run, 0
+}
+
+func (w *worker) executeRun(ctx context.Context, run *pluginrpc.RunLease) {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	stopWatch := w.watchCancellation(runCtx, run, cancelRun)
-	report := pluginruntime.RunIsolated(runCtx, "", pluginruntime.RunnerRequest{Source: run.Source, Environment: run.Environment, Context: run.Context, Limits: run.Limits}, func(method string, arguments json.RawMessage) pluginrpc.CallResponse {
+	runner := w.runFn
+	if runner == nil {
+		runner = pluginruntime.RunIsolated
+	}
+	report := runner(runCtx, "", pluginruntime.RunnerRequest{Source: run.Source, Environment: run.Environment, Context: run.Context, Limits: run.Limits}, func(method string, arguments json.RawMessage) pluginrpc.CallResponse {
 		var response pluginrpc.CallResponse
 		request := pluginrpc.CallRequest{WorkerID: w.id, RunUUID: run.RunUUID, LeaseGeneration: run.LeaseGeneration, Method: method, Arguments: arguments}
 		if err := w.post(runCtx, "/rpc/plugins/call", request, &response, 2<<20); err != nil {
@@ -173,7 +255,6 @@ func (w *worker) leaseAndRun(ctx context.Context) (bool, time.Duration) {
 	if err := w.post(completeCtx, "/rpc/plugins/complete", complete, nil, 4096); err != nil {
 		log.Printf("report plugin run %s: %v", run.RunUUID, err)
 	}
-	return true, 0
 }
 
 // statusFor maps a runtime outcome code to the PluginRun terminal status.
@@ -229,7 +310,7 @@ func unixHTTPClient(socketPath string) *http.Client {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", socketPath)
-	}, Proxy: nil, DisableCompression: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second}
+	}, Proxy: nil, DisableCompression: true, MaxIdleConns: 16, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second}
 	return &http.Client{Transport: transport, Timeout: 60 * time.Second}
 }
 
