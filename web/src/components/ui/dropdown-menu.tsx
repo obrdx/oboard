@@ -47,12 +47,15 @@ export function Dropdown({ children }: { children: React.ReactNode }) {
 export function DropdownTrigger({ children }: { children: React.ReactNode }) {
   const context = React.useContext(DropdownContext)
   if (!context) throw new Error("DropdownTrigger must be used within Dropdown")
+  const child = children as React.ReactElement<any>
 
-  return React.cloneElement(children as React.ReactElement<any>, {
+  return React.cloneElement(child, {
     "aria-haspopup": "menu",
     "aria-expanded": context.isOpen,
     onClick: (e: React.MouseEvent) => {
       e.preventDefault()
+      e.stopPropagation()
+      child.props?.onClick?.(e)
       context.setIsOpen(!context.isOpen)
     }
   })

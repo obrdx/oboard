@@ -121,7 +121,7 @@ export function ProbeMonitors({ client, servers, kind, canManage, toolbarSlot, n
       <thead><tr><th scope="col">名称 / 目标</th><th scope="col">服务器</th><th scope="col">间隔</th><th scope="col">最近结果</th><th scope="col">检测时间</th><th scope="col" className="network-probe-actions-heading">操作</th></tr></thead>
       <tbody>{visible.map(task => <tr key={task.id} className="probe-task-card">
         <td><strong>{task.name}</strong><span className="probe-task-target">{targetText(task)}</span></td>
-        <td data-label="服务器"><span className="probe-monitor-server"><RegionFlag code={serverRegionCode(servers.find(server => server.id === task.server_id))} size={16} />{serverName(task.server_id)}</span></td>
+        <td data-label="服务器"><span className="probe-monitor-server" title={serverName(task.server_id)}><RegionFlag code={serverRegionCode(servers.find(server => server.id === task.server_id))} size={16} /><span>{serverName(task.server_id)}</span></span></td>
         <td data-label="间隔">{formatInterval(task.interval_seconds)}</td>
         <td data-label="最近结果">{task.enabled && hasQualityScore(task) ? <QualityScore task={task} /> : <><StatusBadge task={task} />{task.enabled && <ResultSummary task={task} />}</>}</td>
         <td data-label="检测时间">{date(task.checked_at)}</td>

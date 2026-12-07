@@ -867,7 +867,7 @@ button.fleet-chip:hover:not(:disabled).is-danger { background: color-mix(in srgb
 /* ---------- list view ---------- */
 
 .fleet-list {
-  --fleet-cols: minmax(220px, 2.3fr) 74px minmax(84px, 1fr) minmax(84px, 1fr) minmax(84px, 1fr) 118px minmax(96px, 1.1fr) 176px 68px 44px;
+  --fleet-cols: minmax(200px, 2.1fr) 70px minmax(76px, 0.9fr) minmax(76px, 0.9fr) minmax(76px, 0.9fr) 110px minmax(126px, 1.4fr) 164px 68px 44px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -936,7 +936,7 @@ button.fleet-chip:hover:not(:disabled).is-danger { background: color-mix(in srgb
 .fleet-quality-inline .fleet-target-button { width: 18px; height: 18px; min-height: 18px; }
 
 @container fleet-list (max-width: 1180px) {
-  .fleet-row { --fleet-cols: minmax(210px, 2.3fr) 72px minmax(80px, 1fr) minmax(80px, 1fr) 112px minmax(92px, 1.1fr) 160px 64px 44px; }
+  .fleet-row { --fleet-cols: minmax(196px, 2.1fr) 70px minmax(74px, 0.9fr) minmax(74px, 0.9fr) 108px minmax(120px, 1.35fr) 156px 64px 44px; }
   .fleet-cell-disk { display: none; }
 }
 

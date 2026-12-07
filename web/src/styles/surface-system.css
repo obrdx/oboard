@@ -495,28 +495,6 @@ tbody tr:hover td { background: var(--row-hover); }
 .dash-section-head p { color: var(--muted); font-size: 14px; }
 .dash-section-head button.linkish:hover { color: var(--text-strong); }
 
-/* ---------- Touch targets stay large on touch devices ---------- */
-
-@media (pointer: coarse) {
-  .ui-btn:not(.ui-btn-link),
-  .ui-tabs-trigger,
-  .custom-select-trigger { min-height: 44px; }
-  .ui-btn-icon { min-width: 44px; }
-}
-
-@media (max-width: 767px) {
-  :is(.ui-btn, .custom-select-trigger, .custom-select-option, .dropdown-item,
-    .ui-tabs-trigger, .nav-item, .sidebar-footer-btn) {
-    min-height: 44px;
-  }
-  .dropdown-menu-content button,
-  .dropdown-item { min-height: 44px !important; height: auto !important; }
-  :is(.ui-btn-icon, .icon-button) { min-width: 44px; }
-  input:where(:not([type="checkbox"]):not([type="radio"]):not([type="range"])),
-  select,
-  textarea { font-size: 16px; }
-}
-
 /* ---------- Actions are rounded rectangles; only status chips stay pills ---------- */
 
 .icon-button,
@@ -532,6 +510,35 @@ tbody tr:hover td { background: var(--row-hover); }
 }
 .icon-button { width: 36px; min-width: 36px; height: 36px; min-height: 36px; }
 .icon-button svg { width: 16px; height: 16px; }
+
+/* ---------- Touch targets stay large on touch devices ---------- */
+
+@media (pointer: coarse) {
+  .ui-btn:not(.ui-btn-link),
+  .ui-tabs-trigger,
+  .custom-select-trigger { min-height: 44px; }
+  :is(.ui-btn-icon, .icon-button) { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  :is(.ui-btn, .custom-select-trigger, .custom-select-option, .dropdown-item,
+    .ui-tabs-trigger, .nav-item, .sidebar-footer-btn,
+    .settings-shell .settings-subnav button,
+    .user-scope-nav button,
+    .deploy-status-pill,
+    .notification-channel-actions button,
+    .nw-page .nw-tabs .ui-tabs-trigger) {
+    min-height: 44px;
+  }
+  .deploy-status-pill { height: 44px; }
+  .dropdown-menu-content button,
+  .dropdown-item { min-height: 44px !important; height: auto !important; }
+  :is(.ui-btn-icon, .icon-button) { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+  .ui-segmented-select button { min-height: 40px; }
+  input:where(:not([type="checkbox"]):not([type="radio"]):not([type="range"])),
+  select,
+  textarea { font-size: 16px; }
+}
 
 /* Segmented groups: muted track, raised active segment. */
 .server-monitor-window-toggle,
@@ -610,8 +617,12 @@ tbody tr:hover td { background: var(--row-hover); }
 /* ---------- Notifications ---------- */
 
 .notification-channel-card { flex-wrap: wrap; align-items: flex-start; }
-.notification-channel-main { flex: 1 1 320px; }
+.notification-channel-main { flex: 1 1 320px; min-width: 0; }
 .notification-channel-actions { flex: 0 1 auto; margin-left: auto; }
+@media (max-width: 820px) {
+  .notification-channel-main { flex: 0 1 auto; width: 100%; }
+  .notification-channel-actions { margin-left: 0; width: 100%; }
+}
 
 /* ---------- Heading hierarchy (Tailwind preflight resets headings to 400) ---------- */
 
@@ -678,16 +689,19 @@ textarea:focus-visible,
   text-align: center;
 }
 
-.dash-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.dash-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.dash-list > li { min-width: 0; }
 .dash-list-row {
   position: relative;
   width: 100%;
+  min-width: 0;
   min-height: 40px;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 10px;
   padding: 6px 8px;
+  overflow: hidden;
   color: var(--text-strong);
   background: transparent;
   border: 0;
@@ -698,14 +712,14 @@ textarea:focus-visible,
 .dash-list-row:hover:not(:disabled) { background: var(--surface-2); }
 .dash-list-row strong {
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 0;
   overflow: hidden;
   font-size: 14px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dash-tags { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.dash-tags { margin-left: auto; flex: 0 0 auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .dash-tag {
   padding: 1px 8px;
   border-radius: var(--radius-xs);
@@ -743,18 +757,128 @@ textarea:focus-visible,
 }
 .dash-more:hover:not(:disabled) { color: var(--text-strong); background: transparent; }
 
-/* Dialog scroll regions: slim thumb on a transparent track, revealed on hover. */
-.dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll) {
+/* Shared scroll regions: calm slim thumb on a transparent track, revealed on hover. */
+:is(
+  .nav-list,
+  .main,
+  .table-wrap,
+  .user-table-scroll,
+  .audit-user-table-wrap,
+  .network-probe-table-scroll,
+  .nw-table-wrap,
+  .custom-select-options,
+  .searchable-combobox-menu,
+  .searchable-multi-select-options,
+  .monitor-body,
+  .probe-task-server-list,
+  .probe-preset-results,
+  .gp-chip-grid,
+  .plan-form-dialog-list,
+  .ss-content,
+  .server-workspace-tabs,
+  .network-probe-tabs,
+  .settings-topbar .settings-tabs,
+  .user-scope-nav
+),
+.dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll, .probe-settings-scroll) {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--muted) 38%, transparent) transparent;
 }
-.dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll):hover {
+:is(
+  .nav-list,
+  .main,
+  .table-wrap,
+  .user-table-scroll,
+  .audit-user-table-wrap,
+  .network-probe-table-scroll,
+  .nw-table-wrap,
+  .custom-select-options,
+  .searchable-combobox-menu,
+  .searchable-multi-select-options,
+  .monitor-body,
+  .probe-task-server-list,
+  .probe-preset-results,
+  .gp-chip-grid,
+  .plan-form-dialog-list,
+  .ss-content,
+  .server-workspace-tabs,
+  .network-probe-tabs,
+  .settings-topbar .settings-tabs,
+  .user-scope-nav
+):hover,
+.dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll, .probe-settings-scroll):hover {
   scrollbar-color: color-mix(in srgb, var(--muted) 60%, transparent) transparent;
 }
 @supports not (scrollbar-color: auto) {
-  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll)::-webkit-scrollbar { width: 8px; height: 8px; }
-  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll)::-webkit-scrollbar-track { background: transparent; }
-  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll)::-webkit-scrollbar-thumb {
+  :is(
+    .nav-list,
+    .main,
+    .table-wrap,
+    .user-table-scroll,
+    .audit-user-table-wrap,
+    .network-probe-table-scroll,
+    .nw-table-wrap,
+    .custom-select-options,
+    .searchable-combobox-menu,
+    .searchable-multi-select-options,
+    .monitor-body,
+    .probe-task-server-list,
+    .probe-preset-results,
+    .gp-chip-grid,
+    .plan-form-dialog-list,
+    .ss-content,
+    .server-workspace-tabs,
+    .network-probe-tabs,
+    .settings-topbar .settings-tabs,
+    .user-scope-nav
+  )::-webkit-scrollbar,
+  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll, .probe-settings-scroll)::-webkit-scrollbar { width: 8px; height: 8px; }
+  :is(
+    .nav-list,
+    .main,
+    .table-wrap,
+    .user-table-scroll,
+    .audit-user-table-wrap,
+    .network-probe-table-scroll,
+    .nw-table-wrap,
+    .custom-select-options,
+    .searchable-combobox-menu,
+    .searchable-multi-select-options,
+    .monitor-body,
+    .probe-task-server-list,
+    .probe-preset-results,
+    .gp-chip-grid,
+    .plan-form-dialog-list,
+    .ss-content,
+    .server-workspace-tabs,
+    .network-probe-tabs,
+    .settings-topbar .settings-tabs,
+    .user-scope-nav
+  )::-webkit-scrollbar-track,
+  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll, .probe-settings-scroll)::-webkit-scrollbar-track { background: transparent; }
+  :is(
+    .nav-list,
+    .main,
+    .table-wrap,
+    .user-table-scroll,
+    .audit-user-table-wrap,
+    .network-probe-table-scroll,
+    .nw-table-wrap,
+    .custom-select-options,
+    .searchable-combobox-menu,
+    .searchable-multi-select-options,
+    .monitor-body,
+    .probe-task-server-list,
+    .probe-preset-results,
+    .gp-chip-grid,
+    .plan-form-dialog-list,
+    .ss-content,
+    .server-workspace-tabs,
+    .network-probe-tabs,
+    .settings-topbar .settings-tabs,
+    .user-scope-nav
+  )::-webkit-scrollbar-thumb,
+  .dialog-layer :is(.dialog-body, .dialog-chrome-body, .server-workspace-body, .probe-task-form-scroll, .probe-settings-scroll)::-webkit-scrollbar-thumb {
     border: 2px solid transparent;
     border-radius: var(--radius-full);
     background: color-mix(in srgb, var(--muted) 38%, transparent);

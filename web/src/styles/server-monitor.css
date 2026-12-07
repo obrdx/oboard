@@ -443,6 +443,8 @@
   .lp-segmented { flex: 1; }
   .lp-segmented button { flex: 1; min-width: 0; padding: 0 4px; }
   .lp-bar-actions .monitor-probe-button { flex: 1 1 100%; }
+  .lp-granularity .custom-select-trigger { min-height: 44px; height: 44px; }
+  .monitor-dialog .monitor-icon-button { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .lp-kpi { padding: 10px 12px; }
   .lp-kpi-value strong { font-size: 18px; }
   .lp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -459,9 +461,10 @@
 }
 
 @media (pointer: coarse) {
-  .monitor-tabs button { height: 40px; min-height: 40px; }
-  .lp-segmented button { height: 38px; min-height: 38px; }
-  .monitor-dialog .monitor-icon-button { width: 44px; height: 44px; min-height: 44px; }
+  .monitor-tabs button { height: 44px; min-height: 44px; }
+  .lp-segmented button { height: 44px; min-height: 44px; }
+  .lp-granularity .custom-select-trigger { min-height: 44px; height: 44px; }
+  .monitor-dialog .monitor-icon-button { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -472,7 +475,7 @@
 }
 
 .lp-granularity > span { white-space: nowrap; }
-.lp-chart .komari-chart-header { justify-content: flex-end; min-height: 0; margin: -6px 4px 0 0; }
+.lp-chart .komari-chart-header { justify-content: flex-end; min-height: 0; margin: 4px 4px 6px 0; }
 
 .lp-target-copy small { display: block; text-overflow: ellipsis; }
 .lp-target-copy small > span { margin-left: 8px; }

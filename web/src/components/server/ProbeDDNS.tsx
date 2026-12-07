@@ -188,21 +188,31 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
             {group.server && <button type="button" className="ghost probe-ddns-group-add" disabled={!canManage || busy} aria-label={`为 ${group.name} 添加 DDNS`} onClick={() => create(group.id, true)}><Plus size={14} aria-hidden="true" />添加</button>}
           </header>
           {open && <div id={panelID} className="probe-ddns-group-body">
-            {!group.records.length ? <p className="muted probe-ddns-group-empty">这台服务器还没有 DDNS 记录。</p> : <ul className="probe-ddns-rows" aria-label={`${group.name} 的 DDNS 记录`}>{group.records.map(record => <li key={record.id} className="probe-ddns-row">
+            {!group.records.length ? <p className="muted probe-ddns-group-empty">这台服务器还没有 DDNS 记录。</p> : <ul className="probe-ddns-rows" aria-label={`${group.name} 的 DDNS 记录`}>{group.records.map(record => {
+              const parts = addressParts(record.current_address)
+              const hasTypes = parts.some(part => Boolean(part.type))
+              const statusToneClass = !record.enabled
+                ? ' unregistered'
+                : record.status === 'ok'
+                  ? ' is-on online'
+                  : record.status === 'failed' || record.status === 'offline'
+                    ? ' offline'
+                    : ''
+              return <li key={record.id} className="probe-ddns-row">
               <div className="probe-ddns-cell is-name"><strong>{record.name} <small className="muted">#{record.id}</small>{ddnsDefaultEntryServer(servers, record) ? <span className="probe-task-badge is-on" title="这台服务器的默认入口，所有跟随服务器的入口使用此域名">默认入口</span> : null}</strong><span className="probe-task-target">{record.domain}</span></div>
               <div className="probe-ddns-cell">
                 <span className="probe-ddns-label">当前解析</span>
-                {addressParts(record.current_address).length ? <span className="probe-ddns-addresses">{addressParts(record.current_address).map(part => <span key={part.value}><span className="probe-ddns-type">{part.type}</span><span className="probe-ddns-value">{part.value}</span></span>)}</span> : <span className="muted">尚未解析</span>}
+                {parts.length ? <span className={`probe-ddns-addresses${hasTypes ? '' : ' is-plain'}`}>{parts.map(part => <span key={part.value}>{hasTypes ? <span className="probe-ddns-type">{part.type}</span> : null}<span className="probe-ddns-value">{part.value}</span></span>)}</span> : <span className="muted">尚未解析</span>}
                 <small className="muted probe-ddns-source">{record.interface_prefix ? record.interface_name + ' · 前缀 ' + record.interface_prefix : record.interface_address ? `${record.interface_name} · ${record.interface_address}` : '服务器公网地址'}</small>
               </div>
               <div className="probe-ddns-cell"><span className="probe-ddns-label">检查间隔</span>{formatInterval(record.interval_seconds)}</div>
-              <div className="probe-ddns-cell"><span className="probe-ddns-label">状态</span><span className={`probe-task-badge${record.enabled && record.status === 'ok' ? ' is-on' : ''}`}>{record.enabled ? (statusText[record.status || 'pending'] || record.status) : '已停用'}</span>{record.error ? <small className={heldStatuses.has(record.status || '') ? 'muted' : 'danger-text'}>{record.error}</small> : null}</div>
+              <div className="probe-ddns-cell"><span className="probe-ddns-label">状态</span><span className={`probe-task-badge${statusToneClass}`}>{record.enabled ? (statusText[record.status || 'pending'] || record.status) : '已停用'}</span>{record.error ? <small className={heldStatuses.has(record.status || '') ? 'muted' : 'danger-text'}>{record.error}</small> : null}</div>
               <div className="probe-ddns-cell is-actions"><div className="probe-task-card-actions">
                 <button type="button" className="ghost" aria-label={`编辑 ${record.name}`} disabled={!canManage || busy} onClick={() => setEditing({ record, serverLocked: false })}><Pencil size={14} aria-hidden="true" />编辑</button>
                 <button type="button" className="ghost" disabled={!canManage || busy || !record.enabled} onClick={() => void mutate('run', record)}>立即更新</button>
                 <button type="button" className="ghost danger" aria-label={`删除 ${record.name}`} disabled={!canManage || busy || Boolean(ddnsDefaultEntryServer(servers, record))} title={ddnsDefaultEntryServer(servers, record) ? '这是服务器的默认入口，请先在服务器设置 → 网络中更换默认入口' : undefined} onClick={() => setDeleting(record)}><Trash2 size={14} aria-hidden="true" />删除</button>
               </div></div>
-            </li>)}</ul>}
+            </li>})}</ul>}
           </div>}
         </section>
       })}</div>}

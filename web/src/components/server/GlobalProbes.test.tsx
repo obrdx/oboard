@@ -133,3 +133,22 @@ it("deletes a single finished run and clears all finished runs while keeping run
   expect(document.querySelector('button[aria-label="删除拨测 #12 的结果"]')).toBeNull()
   expect(button("清空结果").disabled).toBe(true)
 })
+
+it("renders a failed best_path detail safely when result omits routes array", async () => {
+  const failedRun = {
+    id: 20,
+    kind: "best_path",
+    request: { kind: "best_path", source_server_id: 1, destination: { kind: "server", server_id: 3 } },
+    status: "failed",
+    error: "没有找到可达路径",
+    progress: { done: 2, total: 2 },
+    server_ids: [1, 3],
+    requested_by: "admin",
+    created_at: "2026-12-01T00:00:00Z",
+    result: {},
+  }
+  const requestV2 = vi.fn(async (path: string) => path === "/global-probes" ? { runs: [failedRun] } : { run: failedRun })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="查看拨测 #20 的结果"]')!.click())
+  expect(document.body.textContent).toContain("没有找到可达路径")
+})

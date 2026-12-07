@@ -75,6 +75,7 @@ export function ReturnLatencySettings({ server, tasks = [], disabled, onSave, on
   return (
     <section className="return-latency-editor" aria-label="服务器探测参数">
       <fieldset disabled={saving || disabled} className="return-latency-fields">
+        <div className="probe-settings-scroll">
         <label className="return-latency-switch-row">
           <span>
             <strong>启用自动探测</strong>
@@ -127,6 +128,7 @@ export function ReturnLatencySettings({ server, tasks = [], disabled, onSave, on
           </div>
         </section>}
         {saveError && <p className="danger-text" role="alert">{saveError}</p>}
+        </div>
         <div className="return-latency-form-actions">
           {onCancel && <button type="button" className="ghost" onClick={onCancel}>取消</button>}
           <button type="button" className="primary" disabled={saving || disabled || invalidParams} onClick={() => void save()}>

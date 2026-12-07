@@ -2,6 +2,7 @@
 .signal-plan-list { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--surface); }
 .signal-plan-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .signal-plan-list th { color: var(--muted); background: var(--bg-control); font-weight: 500; text-align: left; }
+.signal-plan-list th:last-child { text-align: right; }
 .signal-plan-list :is(th, td) { padding: 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .signal-plan-list tbody tr:last-child td { border-bottom: 0; }
 .signal-plan-list td:first-child { max-width: 240px; overflow-wrap: anywhere; }
@@ -90,10 +91,11 @@
   .signal-plans .section-toolbar { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
   .signal-plans .section-toolbar > button { flex: 0 0 auto; width: auto; min-height: 44px; }
   .signal-plan-list :is(table, tbody, tr, td) { display: block; }
+  .signal-plan-list table { width: 100%; min-width: 0; }
   .signal-plan-list thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .signal-plan-list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 8px; padding: 12px; border-bottom: 1px solid var(--border); }
   .signal-plan-list tr:last-child { border-bottom: 0; }
-  .signal-plan-list td { min-width: 0; padding: 0; border: 0; }
+  .signal-plan-list td { min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
   .signal-plan-list tbody tr:hover td { background: transparent; }
   .signal-plan-list td[data-label]:not(:first-child) { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .signal-plan-list td[data-label]:not(:first-child)::before { content: attr(data-label); color: var(--muted); font-size: 12px; }
@@ -112,11 +114,11 @@
   .signal-plan-overview-limits { padding-left: 0; border-left: 0; }
   .signal-plan-overview-version small { margin-left: 0; }
   .signal-plan-content .plan-detail-actions { gap: 8px; }
-  .signal-plan-content .plan-detail-actions > button { flex: 1 1 auto; min-height: 42px; }
+  .signal-plan-content .plan-detail-actions > button { flex: 1 1 auto; min-height: 44px; }
   .signal-plan-more { margin-left: 0; flex: 1 1 100%; }
   .signal-plan-form .form, .user-plan-dialog .user-plan-dialog-layout { grid-template-columns: minmax(0, 1fr); }
   .signal-plan-content .plan-node-table .table-actions { position: sticky; right: 0; background: var(--surface); }
-  .signal-plan-content .plan-node-table button { min-width: 40px; min-height: 40px; }
+  .signal-plan-content .plan-node-table button { min-width: 44px; min-height: 44px; }
 }
 
 @media (max-width: 800px) and (hover: hover) {

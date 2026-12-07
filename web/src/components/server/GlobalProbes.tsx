@@ -551,14 +551,17 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
   const result = run.result as BestPathResult | undefined
   const [filter, setFilter] = useState<"all" | Tier>("all")
   if (!result) return run.status === "running" ? <div className="gp-waiting"><Loader2 size={18} className="spin" aria-hidden="true" /><p>正在测量候选与中转…</p><small className="muted">{run.progress.done}/{run.progress.total || "…"} 项任务已完成</small></div> : <p className="muted">{run.error || "没有结果。"}</p>
-  const best = result.routes[0]
+  const routes = Array.isArray(result.routes) ? result.routes : []
+  const traces = Array.isArray(result.traces) ? result.traces : []
+  const excluded = Array.isArray(result.excluded) ? result.excluded : []
+  const best = routes[0]
   const direct = result.direct && result.direct.loss_percent < 100 ? result.direct.avg_ms : undefined
   const gain = best && direct !== undefined && !best.direct ? direct - best.total_ms : undefined
   const counts = { excellent: 0, good: 0, fair: 0 } as Record<Tier, number>
-  result.routes.forEach(route => { if (route.tier) counts[route.tier]++ })
-  const listed = result.routes.filter(route => filter === "all" || route.tier === filter)
-  const untrusted = result.untrusted || []
-  const unreachable = result.unreachable || []
+  routes.forEach(route => { if (route.tier) counts[route.tier]++ })
+  const listed = routes.filter(route => filter === "all" || route.tier === filter)
+  const untrusted = Array.isArray(result.untrusted) ? result.untrusted : []
+  const unreachable = Array.isArray(result.unreachable) ? result.unreachable : []
   return <div className="gp-section">
     {run.status === "failed" && run.error && <p className="danger-text" role="alert">{run.error}</p>}
     {best && <div className="gp-hero">
@@ -567,7 +570,7 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
       <div><span>提升</span><strong className={gain && gain > 0 ? "gp-tone good" : ""}>{gain !== undefined ? (gain > 0 ? `−${ms(gain)}` : "—") : "—"}</strong><small className="muted">{gain && gain > 0 && direct ? `快 ${Math.round(gain / direct * 100)}%` : "没有更快的中转"}</small></div>
     </div>}
     {untrusted.length > 0 && <UntrustedCard title={`${untrusted.length} 台服务器的出口疑似透明代理，已排除`} items={untrusted} serverByID={serverByID} />}
-    {best && <div className="gp-routes">{result.routes.slice(0, 3).map(route => <section key={route.rank} className={`gp-card gp-route${route.rank === 1 ? " is-best" : ""}`} aria-label={`第 ${route.rank} 条路径`}>
+    {best && <div className="gp-routes">{routes.slice(0, 3).map(route => <section key={route.rank} className={`gp-card gp-route${route.rank === 1 ? " is-best" : ""}`} aria-label={`第 ${route.rank} 条路径`}>
       <header className="gp-card-head">
         <span className="gp-rank">{route.rank}</span>
         <strong>{route.direct ? "直连" : `经 ${route.relays} 个中转`}</strong>
@@ -577,11 +580,11 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
       </header>
       <PathStrip route={route} serverByID={serverByID} />
     </section>)}</div>}
-    {result.routes.length > 0 && <section className="gp-card" aria-label="全部路径">
+    {routes.length > 0 && <section className="gp-card" aria-label="全部路径">
       <header className="gp-card-head">
-        <strong>全部路径</strong><small className="muted">{result.routes.length} 条{result.route_limit && result.routes.length >= result.route_limit ? `（只列出最好的 ${result.route_limit} 条）` : ""}</small>
+        <strong>全部路径</strong><small className="muted">{routes.length} 条{result.route_limit && routes.length >= result.route_limit ? `（只列出最好的 ${result.route_limit} 条）` : ""}</small>
         <div className="gp-tier-filter gp-push" role="radiogroup" aria-label="按评级筛选">
-          {(["all", "excellent", "good", "fair"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={filter === value} className={filter === value ? "active" : ""} disabled={value !== "all" && !counts[value]} onClick={() => setFilter(value)}>{value === "all" ? `全部 ${result.routes.length}` : `${tierText[value]} ${counts[value]}`}</button>)}
+          {(["all", "excellent", "good", "fair"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={filter === value} className={filter === value ? "active" : ""} disabled={value !== "all" && !counts[value]} onClick={() => setFilter(value)}>{value === "all" ? `全部 ${routes.length}` : `${tierText[value]} ${counts[value]}`}</button>)}
         </div>
       </header>
       <div className="network-probe-table-scroll" tabIndex={0} role="region" aria-label="全部路径列表"><table className="network-probe-table gp-all-routes">
@@ -596,9 +599,9 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
         </tr>)}</tbody>
       </table></div>
     </section>}
-    {best && result.traces.length > 0 && <section className="gp-card">
+    {best && traces.length > 0 && <section className="gp-card">
       <header className="gp-card-head"><strong>最优路线各段路由</strong></header>
-      <div className="gp-trace-servers">{result.traces.map(item => {
+      <div className="gp-trace-servers">{traces.map(item => {
         const leg = best.legs[item.leg]
         return <details key={item.leg} className="gp-disclosure" open={item.leg === 0}>
           <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}{item.trace?.intercepted && <span className="probe-task-badge offline">疑似透明代理</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
@@ -606,7 +609,8 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
         </details>
       })}</div>
     </section>}
-    <p className="muted gp-note">候选 {result.candidates} 台，出发服务器可达 {result.measured} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；最多 {result.max_relays} 个中转，每个中转加计 {result.relay_penalty_ms} ms。评级：优＝接近最优，良＝快于直连，一般＝慢于直连。测量于 {date(result.measured_at)}。{unreachable.length > 0 && <> 无法经过：{unreachable.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}{result.excluded.length > 0 && <> 未参与：{result.excluded.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}</p>
+    {!best && !untrusted.length && !unreachable.length && !excluded.length && run.status !== "failed" && <p className="muted">没有可用路径结果。</p>}
+    {(result.candidates != null || result.measured != null || unreachable.length > 0 || excluded.length > 0) && <p className="muted gp-note">候选 {result.candidates ?? 0} 台，出发服务器可达 {result.measured ?? 0} 台{result.mesh_size ? `，其中 ${result.mesh_size} 台互测` : ""}；最多 {result.max_relays ?? 0} 个中转，每个中转加计 {result.relay_penalty_ms ?? 0} ms。评级：优＝接近最优，良＝快于直连，一般＝慢于直连。测量于 {date(result.measured_at)}。{unreachable.length > 0 && <> 无法经过：{unreachable.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}{excluded.length > 0 && <> 未参与：{excluded.map(item => `${item.name}（${item.reason}）`).join("、")}。</>}</p>}
   </div>
 }
 

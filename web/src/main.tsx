@@ -3573,10 +3573,18 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
     }, '通知提醒设置已保存')
   }
   const currentCategory = settingsCategories.find(item => item.key === activeCategory) || settingsCategories[0]
+  const settingsTabsRef = useRef<HTMLDivElement>(null)
+  const settingsSubnavRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    settingsTabsRef.current?.querySelector<HTMLButtonElement>('button.active')?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [activeCategory])
+  useEffect(() => {
+    settingsSubnavRef.current?.querySelector<HTMLButtonElement>('button.active')?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [activeCategory, activeSection])
   return <section className="settings-shell">
     <header className="settings-topbar">
       <nav className="settings-nav" aria-label="设置分类">
-        <div className="settings-tabs">
+        <div ref={settingsTabsRef} className="settings-tabs">
           {settingsCategories.map(item => {
             const Icon = item.icon
             const active = activeCategory === item.key
@@ -3584,7 +3592,7 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
           })}
         </div>
       </nav>
-      {currentCategory.sections.length > 1 && <nav className="settings-subnav ui-tabs-list" aria-label={`${currentCategory.label}设置`}>
+      {currentCategory.sections.length > 1 && <nav ref={settingsSubnavRef} className="settings-subnav ui-tabs-list" aria-label={`${currentCategory.label}设置`}>
         {currentCategory.sections.map(section => {
           const active = activeSection === section.key
           return <button key={section.key} type="button" className={active ? 'active' : ''} aria-current={active ? 'page' : undefined} onClick={() => openSettings(activeCategory, section.key)}>{section.label}</button>
@@ -19190,7 +19198,7 @@ function MTU({ data, client, load, notify }: any) {
     const name = servers.find((s: Server) => s.id === f.server_id)?.name || '服务器'
     notify?.(`已创建 ${name} 的 MTU 检测，请在任务中心查看结果`, 'success')
   }
-  return <Panel title="MTU 检测"><p className="muted">MTU 检测会交叉校验出口网卡 MTU、系统路由 MTU、tracepath PMTU、DF ping 二分探测和 TCP 可达性。仅检测模式只记录建议值；应用模式会要求 Agent 修改网卡 MTU，通常需要 root/CAP_NET_ADMIN，容器环境建议优先使用仅检测。</p><div className="form signal-resource-form"><FormField label="服务器"><Select value={f.server_id} onChange={e => setF({ ...f, server_id: Number(e.target.value) })}><option value={0}>选择服务器</option>{servers.map((s: Server) => <option value={s.id} key={s.id}>{s.name}</option>)}</Select></FormField><Select variant="segmented" value={f.mode} onChange={e => setF({ ...f, mode: e.target.value })}>{mtuModes.filter(x => x !== 'disabled').map(x => <option key={x} value={x}>{labelValue(x)}</option>)}</Select><FormField label="目标主机，空为默认"><input value={f.target_host} onChange={e => setF({ ...f, target_host: e.target.value })} placeholder="目标主机，空为默认" /></FormField><FormField label="目标端口，空为默认"><input type="number" value={f.target_port} onChange={e => setF({ ...f, target_port: Number(e.target.value) })} placeholder="目标端口，空为默认" /></FormField><FormField label="网卡名，可选"><input value={f.interface_name} onChange={e => setF({ ...f, interface_name: e.target.value })} placeholder="网卡名，可选" /></FormField><FormField label="额外开销字节"><input type="number" value={f.overhead_bytes} onChange={e => setF({ ...f, overhead_bytes: Number(e.target.value) })} placeholder="额外开销字节" /></FormField><FormField label="目标 MTU，0 为自动"><input type="number" value={f.desired_mtu} onChange={e => setF({ ...f, desired_mtu: Number(e.target.value) })} placeholder="目标 MTU，0 为自动" /></FormField><FormField label="采样次数"><input type="number" value={f.sample_count} onChange={e => setF({ ...f, sample_count: Number(e.target.value) })} placeholder="采样次数" /></FormField><FormField label="超时毫秒"><input type="number" value={f.timeout_ms} onChange={e => setF({ ...f, timeout_ms: Number(e.target.value) })} placeholder="超时毫秒" /></FormField><button onClick={submit}>检测/应用</button></div><Table rows={data.mtu_detections || []} /></Panel>
+  return <Panel title="MTU 检测"><p className="muted">MTU 检测会交叉校验出口网卡 MTU、系统路由 MTU、tracepath PMTU、DF ping 二分探测和 TCP 可达性。仅检测模式只记录建议值；应用模式会要求 Agent 修改网卡 MTU，通常需要 root/CAP_NET_ADMIN，容器环境建议优先使用仅检测。</p><div className="form signal-resource-form"><FormField label="服务器"><Select value={f.server_id} onChange={e => setF({ ...f, server_id: Number(e.target.value) })}><option value={0}>选择服务器</option>{servers.map((s: Server) => <option value={s.id} key={s.id}>{s.name}</option>)}</Select></FormField><FormField label="检测模式"><Select variant="segmented" value={f.mode} onChange={e => setF({ ...f, mode: e.target.value })}>{mtuModes.filter(x => x !== 'disabled').map(x => <option key={x} value={x}>{labelValue(x)}</option>)}</Select></FormField><FormField label="目标主机，空为默认"><input value={f.target_host} onChange={e => setF({ ...f, target_host: e.target.value })} placeholder="目标主机，空为默认" /></FormField><FormField label="目标端口，空为默认"><input type="number" value={f.target_port} onChange={e => setF({ ...f, target_port: Number(e.target.value) })} placeholder="目标端口，空为默认" /></FormField><FormField label="网卡名，可选"><input value={f.interface_name} onChange={e => setF({ ...f, interface_name: e.target.value })} placeholder="网卡名，可选" /></FormField><FormField label="额外开销字节"><input type="number" value={f.overhead_bytes} onChange={e => setF({ ...f, overhead_bytes: Number(e.target.value) })} placeholder="额外开销字节" /></FormField><FormField label="目标 MTU，0 为自动"><input type="number" value={f.desired_mtu} onChange={e => setF({ ...f, desired_mtu: Number(e.target.value) })} placeholder="目标 MTU，0 为自动" /></FormField><FormField label="采样次数"><input type="number" value={f.sample_count} onChange={e => setF({ ...f, sample_count: Number(e.target.value) })} placeholder="采样次数" /></FormField><FormField label="超时毫秒"><input type="number" value={f.timeout_ms} onChange={e => setF({ ...f, timeout_ms: Number(e.target.value) })} placeholder="超时毫秒" /></FormField><div className="settings-actions" style={{ gridColumn: '1 / -1', justifyContent: 'flex-start' }}><button onClick={submit}>检测/应用</button></div></div><Table rows={data.mtu_detections || []} /></Panel>
 }
 
 const subscriptionClientIcons: Record<string, string> = {

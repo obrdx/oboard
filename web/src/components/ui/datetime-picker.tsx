@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, X, Check } from 'lucide-react'
 import { m, AnimatePresence, useReducedMotion } from 'motion/react'
+import { createPopoverPortal } from './modal-layer'
 
 export interface DateTimePickerProps {
   value?: string // Formats: "YYYY-MM-DDTHH:mm" or "YYYY-MM-DD HH:mm:ss"
@@ -56,7 +57,10 @@ export function DateTimePicker({
 }: DateTimePickerProps) {
   const shouldReduceMotion = useReducedMotion()
   const containerRef = React.useRef<HTMLDivElement>(null)
+  const triggerRef = React.useRef<HTMLDivElement>(null)
+  const popoverRef = React.useRef<HTMLDivElement>(null)
   const [isOpen, setIsOpen] = React.useState(false)
+  const [popoverPos, setPopoverPos] = React.useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null)
 
   const parsed = React.useMemo(() => parseDateTimeString(value), [value])
 
@@ -76,17 +80,54 @@ export function DateTimePicker({
     }
   }, [parsed])
 
-  // Close when clicking outside
+  const updatePopoverPosition = React.useCallback(() => {
+    const trigger = triggerRef.current
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const pad = 8
+    const gutter = 6
+    const width = Math.min(310, Math.max(240, window.innerWidth - pad * 2))
+    const estimatedHeight = popoverRef.current?.offsetHeight || 400
+    const below = window.innerHeight - rect.bottom - pad
+    const above = rect.top - pad
+    const openBelow = below >= Math.min(estimatedHeight, 340) || below >= above
+    const maxHeight = Math.max(220, window.innerHeight - pad * 2)
+    const left = Math.min(Math.max(pad, rect.left), Math.max(pad, window.innerWidth - pad - width))
+    const top = openBelow
+      ? Math.min(rect.bottom + gutter, Math.max(pad, window.innerHeight - pad - Math.min(estimatedHeight, maxHeight)))
+      : Math.max(pad, rect.top - gutter - Math.min(estimatedHeight, maxHeight))
+    setPopoverPos({ top, left, width, maxHeight })
+  }, [])
+
+  // Close on outside click or Escape, and keep portal positioned
   React.useEffect(() => {
     if (!isOpen) return
+    updatePopoverPosition()
     const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node
+      if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         setIsOpen(false)
       }
     }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setIsOpen(false)
+      triggerRef.current?.focus()
+    }
+    const reposition = () => updatePopoverPosition()
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [isOpen])
+    document.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown, true)
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
+    }
+  }, [isOpen, updatePopoverPosition])
 
   // Month navigation
   const prevMonth = (e: React.MouseEvent) => {
@@ -188,8 +229,23 @@ export function DateTimePicker({
       style={style}
     >
       <div
+        ref={triggerRef}
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-disabled={disabled || undefined}
+        aria-required={required || undefined}
+        aria-label={ariaLabel || placeholder}
         className="ui-datetime-input-wrap"
-        onClick={() => !disabled && setIsOpen(!isOpen)}
+        onClick={() => !disabled && setIsOpen(open => !open)}
+        onKeyDown={event => {
+          if (disabled) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            setIsOpen(open => !open)
+          }
+        }}
         title={title || ariaLabel}
       >
         <CalendarIcon className="ui-datetime-icon" size={15} />
@@ -199,7 +255,7 @@ export function DateTimePicker({
         {displayVal && !disabled && (
           <button
             type="button"
-            className="ui-datetime-clear icon-button ghost"
+            className="ui-datetime-clear"
             onClick={handleClear}
             aria-label="清除时间"
             title="清除时间"
@@ -209,15 +265,27 @@ export function DateTimePicker({
         )}
       </div>
 
-      <AnimatePresence>
-        {isOpen && (
-          <m.div
-            className="ui-datetime-popover"
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: shouldReduceMotion ? 0.01 : 0.14, ease: [0.16, 1, 0.3, 1] }}
-          >
+      {typeof document !== 'undefined' && createPopoverPortal(
+        <AnimatePresence>
+          {isOpen && popoverPos && (
+            <m.div
+              ref={popoverRef}
+              data-popover="true"
+              role="dialog"
+              aria-label={ariaLabel ? `${ariaLabel}选择器` : '选择日期时间'}
+              className="ui-datetime-popover ui-datetime-popover-portal"
+              style={{
+                position: 'fixed',
+                top: popoverPos.top,
+                left: popoverPos.left,
+                width: popoverPos.width,
+                maxHeight: popoverPos.maxHeight,
+              }}
+              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: shouldReduceMotion ? 0.01 : 0.14, ease: [0.16, 1, 0.3, 1] }}
+            >
             {/* Header: Month & Year Controls */}
             <div className="ui-datetime-header">
               <button type="button" className="ghost icon-button" onClick={prevMonth} aria-label="上个月">
@@ -318,9 +386,11 @@ export function DateTimePicker({
                 <Check size={14} /> 确认
               </button>
             </div>
-          </m.div>
-        )}
-      </AnimatePresence>
+            </m.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   )
 }

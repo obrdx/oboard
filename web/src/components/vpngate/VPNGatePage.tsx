@@ -58,15 +58,18 @@ function relative(value?: string) {
 }
 
 function criteria(pool: VPNGatePool) {
+  const countries = (pool.countries || []).map(item => item.trim()).filter(Boolean)
+  const asns = (pool.operator_asns || []).map(item => item.trim()).filter(Boolean)
+  const network = (pool.network || '').trim()
   return [
-    pool.countries.length ? `地区 ${pool.countries.join("、")}` : "地区不限",
-    pool.operator_asns.length ? `运营商 ${pool.operator_asns.join("、")}` : "运营商不限",
+    countries.length ? `地区 ${countries.join("、")}` : "地区不限",
+    asns.length ? `运营商 ${asns.join("、")}` : "运营商不限",
     pool.select_mode === "quality" ? "质量优先" : "延迟优先",
-    pool.network === "any" ? "TCP / UDP" : pool.network.toUpperCase(),
+    !network || network === "any" ? "TCP / UDP" : network.toUpperCase(),
     pool.hot_standby ? `热备 ${pool.hot_standby}` : "无热备",
     pool.switch_policy === "improve" ? "有更优节点时切换" : "失效时才切换",
-    `每 ${pool.refresh_minutes} 分钟复测`,
-  ]
+    pool.refresh_minutes > 0 ? `每 ${pool.refresh_minutes} 分钟复测` : "",
+  ].filter(Boolean)
 }
 
 function exitState(pool: VPNGatePool, state: PoolServer): { tone: string; text: string; detail?: string } {

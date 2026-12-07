@@ -64,7 +64,10 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
     if (notify && next.kind === 'success') { setNotice(null); notify(next.text, 'success') }
     else setNotice(next)
   }, [notify])
-  useEffect(() => { setNotice(null) }, [view])
+  useEffect(() => {
+    setNotice(null)
+    document.getElementById(`probe-${view}-tab`)?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [view])
 
   const online = useCallback((server: Server) => Boolean(server.agent_id) && server.status === 'online', [])
   const historyServer = servers.find(server => server.id === historyID)

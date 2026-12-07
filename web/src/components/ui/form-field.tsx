@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useState } from 'react'
-import { createPortal } from 'react-dom'
 import { HelpCircle } from 'lucide-react'
+import { createPopoverPortal } from './modal-layer'
 import { Select } from './select'
 
 type HelpPlacement = 'top' | 'bottom'
@@ -25,11 +25,19 @@ export function FieldHelp({ label, hint, placement = 'top' }: { label: string; h
       })
     }
     const close = () => setOpen(false)
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (!buttonRef.current?.contains(target) && !tooltipRef.current?.contains(target)) {
+        setOpen(false)
+      }
+    }
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
+    document.addEventListener('pointerdown', onPointerDown)
     return () => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
+      document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open, placement])
   return <>
@@ -43,7 +51,7 @@ export function FieldHelp({ label, hint, placement = 'top' }: { label: string; h
       onMouseLeave={() => setOpen(false)}
       onFocus={() => setOpen(true)}
       onBlur={() => setOpen(false)}
-      onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(true) }}
+      onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(current => !current) }}
       onPointerDown={event => event.stopPropagation()}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
@@ -53,7 +61,7 @@ export function FieldHelp({ label, hint, placement = 'top' }: { label: string; h
         }
       }}
     ><HelpCircle size={14} aria-hidden="true" /></button>
-    {open && createPortal(<span ref={tooltipRef} id={hintID} role="tooltip" className="form-field-help-popover" style={{ position: 'fixed', top: position.top, left: position.left, bottom: 'auto', opacity: 1, visibility: 'visible', transform: 'none' }}>{hint}</span>, document.body)}
+    {open && createPopoverPortal(<span ref={tooltipRef} id={hintID} data-popover="true" role="tooltip" className="form-field-help-popover" style={{ position: 'fixed', top: position.top, left: position.left, bottom: 'auto', opacity: 1, visibility: 'visible', transform: 'none' }}>{hint}</span>, document.body)}
   </>
 }
 

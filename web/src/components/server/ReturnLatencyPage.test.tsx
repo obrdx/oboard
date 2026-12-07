@@ -235,10 +235,10 @@ describe('return latency probe tasks', () => {
     expect(document.body.querySelector('[role="menu"]')).toBeNull()
   })
 
-  it('scrolls the probe settings dialog body and keeps the save actions pinned', () => {
+  it('scrolls the probe settings dialog body and keeps the save actions pinned without overlapping controls', () => {
     const stylesheet = readFileSync(path.resolve(__dirname, '../../style.css'), 'utf8')
-    expect(stylesheet).toMatch(/\.dialog\.probe-settings-dialog\s+\.dialog-chrome-body\s*\{[^}]*overflow-y:\s*auto/s)
-    expect(stylesheet).toMatch(/\.dialog\.probe-settings-dialog\s+\.return-latency-form-actions\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/s)
+    expect(stylesheet).toMatch(/\.dialog\.probe-settings-dialog\s+\.probe-settings-scroll\s*\{[^}]*overflow-y:\s*auto/s)
+    expect(stylesheet).toMatch(/\.dialog\.probe-settings-dialog\s+\.return-latency-form-actions\s*\{[^}]*flex-shrink:\s*0/s)
   })
 
   it('integrates network probe tabs and toolbar in a unified header bar', async () => {

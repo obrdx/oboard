@@ -34,6 +34,17 @@ it("shows every resolved address on its own line", async () => {
   expect([...document.body.querySelectorAll(".probe-ddns-addresses > span")].map(item => item.textContent)).toEqual(["A13.231.255.51", "AAAA2406:da14::1"])
 })
 
+it("omits the record-type column for plain IP addresses and marks failed status as danger", async () => {
+  const requestV2 = vi.fn(async () => ({ records: [{ ...record(1, 1, "a"), current_address: "45.32.51.88", status: "failed", error: "provider error" }] }))
+  await act(async () => root.render(<ProbeDDNS client={{ request: vi.fn(), requestV2 }} servers={servers} credentials={[]} canManage />))
+  const addrs = document.body.querySelector(".probe-ddns-addresses")!
+  expect(addrs.classList.contains("is-plain")).toBe(true)
+  expect(addrs.querySelector(".probe-ddns-type")).toBeNull()
+  expect(addrs.textContent).toBe("45.32.51.88")
+  const badge = document.body.querySelector(".probe-ddns-row .probe-task-badge")!
+  expect(badge.classList.contains("offline")).toBe(true)
+})
+
 it("picks the DDNS server by region and lists verified DNS accounts", async () => {
   const regional = [{ id: 1, name: "Tokyo", status: "online", region_mode: "manual", region_code: "JP" }, { id: 2, name: "Osaka", region_mode: "manual", region_code: "JP" }, { id: 3, name: "Seoul", region_mode: "manual", region_code: "KR" }] as Server[]
   const credentials = [{ id: 7, name: "cf-main", provider: "cloudflare", enabled: true, verified_at: "2026-01-01T00:00:00Z" }, { id: 8, name: "unverified", provider: "cloudflare", enabled: true }]
