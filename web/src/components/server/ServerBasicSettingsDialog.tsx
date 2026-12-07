@@ -27,12 +27,6 @@ function RegionFlag({ code, size=20 }: { code?: string; size?: number }) {
   const flag = String.fromCodePoint(...Array.from(v).map(c=>127397+c.charCodeAt(0)))
   return <span style={{ fontSize: size*0.85 }}>{flag}</span>
 }
-function formatTableTime(v: string) {
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime())) return v
-  const pad=(n:number)=>String(n).padStart(2,'0')
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 
 const regionOptions = (() => {
   try {

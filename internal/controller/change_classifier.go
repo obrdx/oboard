@@ -107,10 +107,6 @@ func (s *Server) applyChangePlanOn(ctx context.Context, userID int64, serverIDs 
 	}
 }
 
-func (s *Server) queueRuntimeUsersFallbackIfNeeded(ctx context.Context, userID int64, reason string) {
-	s.queueRuntimeUsersFallbackIfNeededOn(ctx, userID, nil, reason)
-}
-
 func (s *Server) queueRuntimeUsersFallbackIfNeededOn(ctx context.Context, userID int64, serverIDs []int64, reason string) {
 	if serverIDs == nil {
 		var err error

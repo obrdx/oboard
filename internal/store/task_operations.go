@@ -358,62 +358,6 @@ func (s *Store) PruneTaskOperations(ctx context.Context, before time.Time, limit
 	return res.RowsAffected()
 }
 
-// TaskOperationServerIDs is an internal authorization projection. Callers must
-// authorize every returned ID before returning any operation data.
-func (s *Store) TaskOperationServerIDs(ctx context.Context, id string) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `select target_type,target_id from task_operation_targets where operation_id=?`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []int64{}
-	for rows.Next() {
-		var kind, raw string
-		if err = rows.Scan(&kind, &raw); err != nil {
-			return nil, err
-		}
-		value, parseErr := strconv.ParseInt(raw, 10, 64)
-		if kind != "server" || parseErr != nil || value <= 0 {
-			return nil, errors.New("unsupported operation target")
-		}
-		ids = append(ids, value)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, sql.ErrNoRows
-	}
-	return ids, nil
-}
-
-// ListTaskOperationSummaries aggregates the complete persisted targets before
-// returning a bounded page. Task pagination never influences the counts.
-func (s *Store) ListTaskOperationSummaries(ctx context.Context, allowedServerIDs []int64, beforeTime, beforeID string, limit int) ([]model.TaskOperationSummary, error) {
-	if limit < 1 || limit > 100 {
-		return nil, errors.New("operation page limit must be 1..100")
-	}
-	scope, err := operationScope(allowedServerIDs)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `with page as (select o.id,o.created_at from task_operations o where `+operationVisibleSQL+` and (?='' or (created_at,id)<(?,?)) order by created_at desc,id desc limit ?)
- select p.id,p.created_at,count(*),sum(t.state in ('pending','queued')),sum(t.state='running'),sum(t.state='succeeded'),sum(t.state in ('failed','rollback_failed')),sum(t.state not in ('pending','queued','running','succeeded','failed','rollback_failed')) from page p join task_operation_targets t on t.operation_id=p.id group by p.id,p.created_at order by p.created_at desc,p.id desc`, scope, beforeTime, beforeTime, beforeID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []model.TaskOperationSummary{}
-	for rows.Next() {
-		var item model.TaskOperationSummary
-		if err = rows.Scan(&item.ID, &item.CreatedAt, &item.Total, &item.Pending, &item.Running, &item.Succeeded, &item.Failed, &item.Unknown); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
-}
-
 // AttachTaskOperations batches summaries for already authorized task rows. A
 // restricted reader sees an association only when every target is authorized.
 func (s *Store) AttachTaskOperations(ctx context.Context, tasks []model.AgentTask, allowedServerIDs []int64, unrestricted bool) error {

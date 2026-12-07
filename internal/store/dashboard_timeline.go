@@ -62,10 +62,6 @@ func timelineGroups(rows []model.AgentTask) []timelineGroup {
 		batches[key] = append(batches[key], task)
 	}
 	for key, tasks := range batches {
-		servers := map[int64]struct{}{}
-		for _, task := range tasks {
-			servers[task.ServerID] = struct{}{}
-		}
 		id := key
 		if !strings.HasPrefix(key, "single:") {
 			id = "batch-" + key

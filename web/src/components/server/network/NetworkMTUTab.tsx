@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Select } from '../../ui/select'
 import { FormField } from '../../ui/form-field'
+import { formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
-
-function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
 
 export function NetworkMTUTab({ server, client, onSaved, disabled, disabledReason }: { server: Server; client:any; onSaved?:()=>void; disabled?:boolean; disabledReason?:string }) {
   const [value, setValue]=useState(()=>{

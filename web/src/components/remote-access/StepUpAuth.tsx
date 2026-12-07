@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Fingerprint } from 'lucide-react'
 import { Dialog } from '../ui/dialog'
 import { FormField } from '../ui/form-field'
+import { getPasskeyCredential } from '../../lib/webauthn'
 
 type RequestFn = (path: string, init?: RequestInit) => Promise<any>
 
@@ -15,27 +16,6 @@ type StepUpAuthProps = {
   warning: string
   onComplete: (token: string) => void
   onCancel: () => void
-}
-
-function base64URLToBytes(value: string) {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
-  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4)
-  const binary = window.atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-function bytesToBase64URL(value: ArrayBuffer | ArrayBufferView | null) {
-  if (!value) return ''
-  const bytes = value instanceof ArrayBuffer
-    ? new Uint8Array(value)
-    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-  let binary = ''
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)))
-  }
-  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 export function passkeyErrorMessage(error: unknown, fallback = '通行密钥验证失败') {
@@ -58,33 +38,6 @@ export function passkeyErrorMessage(error: unknown, fallback = '通行密钥验�
     return fallback
   }
   return message
-}
-
-async function getPasskeyCredential(options: any) {
-  if (!window.isSecureContext || !('PublicKeyCredential' in window) || !navigator.credentials) {
-    throw new Error('当前浏览器或访问方式不支持通行密钥')
-  }
-  const publicKey = {
-    ...options.publicKey,
-    challenge: base64URLToBytes(options.publicKey.challenge),
-    allowCredentials: (options.publicKey.allowCredentials || []).map((credential: any) => ({ ...credential, id: base64URLToBytes(credential.id) })),
-  }
-  const credential = await navigator.credentials.get({ publicKey }) as PublicKeyCredential | null
-  if (!credential) throw new Error('没有选择通行密钥')
-  const response: any = credential.response
-  return {
-    id: credential.id,
-    rawId: bytesToBase64URL(credential.rawId),
-    type: credential.type,
-    authenticatorAttachment: credential.authenticatorAttachment || undefined,
-    clientExtensionResults: credential.getClientExtensionResults(),
-    response: {
-      clientDataJSON: bytesToBase64URL(response.clientDataJSON),
-      authenticatorData: bytesToBase64URL(response.authenticatorData),
-      signature: bytesToBase64URL(response.signature),
-      userHandle: response.userHandle ? bytesToBase64URL(response.userHandle) : undefined,
-    },
-  }
 }
 
 export function StepUpAuth({ request, purpose, resourceType, resourceId, autoStartPasskey = false, title, warning, onComplete, onCancel }: StepUpAuthProps) {

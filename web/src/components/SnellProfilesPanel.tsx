@@ -7,7 +7,7 @@ import { SettingsGroup, SettingsRow } from './settings/SettingsLayout'
 import { useSettingsEditorClose } from './settings/useSettingsEditorClose'
 import { SnellShapingFields, normalizeSnellShaping, snellShapingChecker, snellShapingSummary, type SnellShapingChecker, type SnellShapingPolicy } from './SnellShapingFields'
 
-export interface SnellProfilesPanelProps {
+interface SnellProfilesPanelProps {
   data: any
   client: any
   load: (section?: string, options?: any) => Promise<void>
@@ -188,6 +188,6 @@ export function SnellProfilesPanel({ data, client, load, notify }: SnellProfiles
    </section>
 }
 
-export function SnellProfilesEmptyState() {
+function SnellProfilesEmptyState() {
   return <div className="snell-profiles-empty"><Layers size={20} /><span>暂无 Snell 参数预设</span></div>
 }

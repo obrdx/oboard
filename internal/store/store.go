@@ -2772,14 +2772,6 @@ func (s *Store) ensureSSHUserAliases(ctx context.Context) error {
 	return tx.Commit()
 }
 
-func (s *Store) SSHUserAlias(ctx context.Context, userID int64) (string, error) {
-	var alias string
-	if err := s.db.QueryRowContext(ctx, `select random_id from ssh_user_aliases where user_id=?`, userID).Scan(&alias); err != nil {
-		return "", err
-	}
-	return alias, nil
-}
-
 func (s *Store) UpdateUser(ctx context.Context, u *model.User) error {
 	u.UpdatedAt = time.Now().UTC()
 	ts := u.UpdatedAt.Format(time.RFC3339Nano)
@@ -3876,19 +3868,6 @@ func normalizeRenewalCycle(cycle model.ServerRenewalCycle) model.ServerRenewalCy
 	}
 }
 
-func normalizeConnectivityProbeTarget(target model.ConnectivityTarget) model.ConnectivityTarget {
-	switch target {
-	case model.ConnectivityProbeTargetCloudflare, model.ConnectivityProbeTarget12306, model.ConnectivityProbeTargetGoogle:
-		return target
-	default:
-		return model.ConnectivityProbeTargetAuto
-	}
-}
-
-func (s *Store) UpdateServerTelemetrySettings(ctx context.Context, server *model.Server) error {
-	return s.updateServerTelemetrySettingsWithTransition(ctx, server)
-}
-
 func initializeServerTelemetrySettings(ctx context.Context, tx *sql.Tx, server *model.Server) error {
 	if _, err := tx.ExecContext(ctx, `insert into server_telemetry(server_id,monitoring_mode,resource_history_enabled,traffic_reset_mode,traffic_reset_day,traffic_limit_bytes,time_correction_mode,offline_notify_enabled,offline_after_seconds,service_start_at,expires_at,renewal_cycle,auto_renew_enabled,expiry_notify_enabled,last_auto_renewed_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, server.ID, normalizeServerMonitoringMode(server.MonitoringMode), boolInt(server.ResourceHistoryEnabled), normalizeTrafficResetMode(server.TrafficResetMode), normalizeTrafficResetDay(server.TrafficResetDay), server.TrafficLimitBytes, normalizeTimeCorrectionMode(server.TimeCorrectionMode), boolInt(server.OfflineNotifyEnabled), server.OfflineAfterSeconds, timePtrString(server.ServiceStartAt), timePtrString(server.ExpiresAt), normalizeRenewalCycle(server.RenewalCycle), boolInt(server.AutoRenewEnabled), boolInt(server.ExpiryNotifyEnabled), timePtrString(server.LastAutoRenewedAt), server.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
@@ -4093,11 +4072,6 @@ func (s *Store) UpdateServerTimeCheck(ctx context.Context, serverID int64, resul
 	}
 	unsupportedPaths, _ := json.Marshal(result.UnsupportedTimePaths)
 	_, err = s.db.ExecContext(ctx, `update server_telemetry set time_check_status=?,time_offset_ms=?,time_effective_offset_ms=?,time_check_source=?,time_check_error=?,time_logical_active=?,time_unsupported_paths_json=?,time_checked_at=?,updated_at=? where server_id=?`, result.Status, result.RawOffsetMS, result.EffectiveOffsetMS, result.Source, result.Error, boolInt(result.LogicalTimeActive), string(unsupportedPaths), checkedAt.Format(time.RFC3339Nano), now(), serverID)
-	return err
-}
-
-func (s *Store) ResetServerTimeCheck(ctx context.Context, serverID int64) error {
-	_, err := s.db.ExecContext(ctx, `update server_telemetry set time_check_status='pending',time_check_error='',time_unsupported_paths_json='[]',time_checked_at=NULL,updated_at=? where server_id=?`, now(), serverID)
 	return err
 }
 
@@ -7080,11 +7054,6 @@ func (s *Store) ListPortForwardProbeResults(ctx context.Context, serverID int64,
 func (s *Store) AddInboundProbeResult(ctx context.Context, v model.InboundProbeResult) error {
 	_, err := s.db.ExecContext(ctx, `insert into inbound_probe_results(inbound_id,server_id,config_version,mode,transport,endpoint,available,confirmed,latency_ms,min_latency_ms,p95_latency_ms,jitter_ms,sample_count,success_count,error,result_json,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		v.InboundID, v.ServerID, v.ConfigVersion, v.Mode, v.Transport, v.Endpoint, boolInt(v.Available), boolInt(v.Confirmed), v.LatencyMS, v.MinLatencyMS, v.P95LatencyMS, v.JitterMS, v.SampleCount, v.SuccessCount, v.Error, v.ResultJSON, now())
-	return err
-}
-
-func (s *Store) DeleteInboundProbeResults(ctx context.Context, inboundID int64) error {
-	_, err := s.db.ExecContext(ctx, `delete from inbound_probe_results where inbound_id=?`, inboundID)
 	return err
 }
 

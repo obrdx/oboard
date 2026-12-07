@@ -351,31 +351,32 @@ func TestTelegramBotReplyCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status := srv.telegramBotReply(ctx, "/status")
+	admin := model.User{ID: 1, Username: "admin", Role: model.RoleAdmin, Status: "active"}
+	status := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/status")
 	if !strings.Contains(status, "香港-01") || !strings.Contains(status, "在线") {
 		t.Fatalf("status reply missing server: %q", status)
 	}
-	detail := srv.telegramBotReply(ctx, "/server 香港-01")
+	detail := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/server 香港-01")
 	if !strings.Contains(detail, "香港-01") || !strings.Contains(detail, "ID") {
 		t.Fatalf("server detail reply missing info: %q", detail)
 	}
-	detailByID := srv.telegramBotReply(ctx, "/server 1")
+	detailByID := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/server 1")
 	if !strings.Contains(detailByID, "香港-01") {
 		t.Fatalf("server detail by id failed: %q", detailByID)
 	}
-	traffic := srv.telegramBotReply(ctx, "/traffic")
+	traffic := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/traffic")
 	if !strings.Contains(traffic, "周期流量") || !strings.Contains(traffic, "香港-01") {
 		t.Fatalf("traffic reply missing info: %q", traffic)
 	}
-	users := srv.telegramBotReply(ctx, "/users")
+	users := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/users")
 	if !strings.Contains(users, "用户流量") || !strings.Contains(users, "爱丽丝") {
 		t.Fatalf("users reply missing info: %q", users)
 	}
-	audit := srv.telegramBotReply(ctx, "/audit")
+	audit := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/audit")
 	if !strings.Contains(audit, "审计中心") || !strings.Contains(audit, "待处理事件") {
 		t.Fatalf("audit reply missing info: %q", audit)
 	}
-	help := srv.telegramBotReply(ctx, "/help")
+	help := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/help")
 	if !strings.HasPrefix(help, "OBoard 运维指令\n") || !strings.Contains(help, "/status") {
 		t.Fatalf("help reply missing commands: %q", help)
 	}
@@ -384,7 +385,7 @@ func TestTelegramBotReplyCommands(t *testing.T) {
 			t.Fatalf("Telegram Bot copy contains decorative symbol %q", symbol)
 		}
 	}
-	unknown := srv.telegramBotReply(ctx, "/whatever")
+	unknown := srv.telegramBotReplyForUser(ctx, admin, model.RoleAdmin, "/whatever")
 	if !strings.Contains(unknown, "/help") {
 		t.Fatalf("unknown command should point to help: %q", unknown)
 	}

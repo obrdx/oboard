@@ -300,11 +300,6 @@ type UserDevice struct {
 	SubscriptionSuspendedAt *time.Time `json:"subscription_suspended_at,omitempty"`
 }
 
-type UserDeviceCredential struct {
-	Device UserDevice `json:"device"`
-	Token  string     `json:"device_token,omitempty"`
-}
-
 type UserAuthentication struct {
 	UserID                 int64
 	TOTPEnabled            bool
@@ -607,22 +602,6 @@ type SubscriptionPlanRevision struct {
 	CreatedBy             *int64                      `json:"created_by,omitempty"`
 	CreatedAt             time.Time                   `json:"created_at"`
 	ActivatedAt           *time.Time                  `json:"activated_at,omitempty"`
-}
-
-// SubscriptionPlanRevisionNode is one node of a frozen revision. Rows are
-// immutable after the revision is activated; only the draft revision's node set
-// can change.
-type SubscriptionPlanRevisionNode struct {
-	ID                  int64              `json:"id"`
-	RevisionID          int64              `json:"revision_id"`
-	NodeType            AssignableNodeType `json:"node_type"`
-	NodeID              int64              `json:"node_id"`
-	DisplayGroup        string             `json:"display_group"`
-	SourceType          PlanNodeSourceType `json:"source_type"`
-	SourceRuleID        int64              `json:"source_rule_id,omitempty"`
-	SortPosition        *int               `json:"sort_position,omitempty"`
-	DisplayNameOverride *string            `json:"display_name_override,omitempty"`
-	CreatedAt           time.Time          `json:"created_at"`
 }
 
 type PlanMembershipRule struct {
@@ -2288,13 +2267,6 @@ type NetworkInterfaceInventory struct {
 	CollectedAt *time.Time             `json:"collected_at,omitempty"`
 }
 
-type WARPUnderlay struct {
-	Mode          string `json:"mode"`
-	InterfaceName string `json:"interface_name,omitempty"`
-	SourceAddress string `json:"source_address,omitempty"`
-	Family        string `json:"family,omitempty"`
-}
-
 type DeploymentFailureDismissal struct {
 	ConfigVersion int64     `json:"config_version"`
 	ActorID       int64     `json:"actor_id"`
@@ -2311,21 +2283,6 @@ type AgentEnrollResponse struct {
 	AgentID                string `json:"agent_id"`
 	AgentToken             string `json:"agent_token"`
 	ConnectionAuditEnabled bool   `json:"connection_audit_enabled"`
-}
-
-type AgentSocketMessage struct {
-	Type                     string          `json:"type"`
-	ServerID                 int64           `json:"server_id,omitempty"`
-	Timestamp                time.Time       `json:"ts,omitempty"`
-	Task                     *AgentTask      `json:"task,omitempty"`
-	Signature                string          `json:"signature,omitempty"`
-	HealthReport             *HealthReport   `json:"health_report,omitempty"`
-	MetricReport             *MetricReport   `json:"metric_report,omitempty"`
-	ReportID                 string          `json:"report_id,omitempty"`
-	DesiredConfigRevision    uint64          `json:"desired_config_revision,omitempty"`
-	ConfigurationSyncState   string          `json:"configuration_sync_state,omitempty"`
-	ConfigurationSyncVersion int64           `json:"configuration_sync_version,omitempty"`
-	Raw                      json.RawMessage `json:"-"`
 }
 
 type AgentTaskResultReport struct {
@@ -2617,25 +2574,6 @@ type AgentUpdateRequest struct {
 	GitHubRepo string `json:"github_repo"`
 }
 
-type AgentConfigPatch struct {
-	ControllerURL         string             `json:"controller_url,omitempty"`
-	StateDir              string             `json:"state_dir,omitempty"`
-	CoreBinary            string             `json:"core_binary,omitempty"`
-	CoreService           string             `json:"core_service,omitempty"`
-	CommandTimeoutSeconds int                `json:"command_timeout_seconds,omitempty"`
-	ReloadCommand         string             `json:"reload_command,omitempty"`
-	RestartCommand        string             `json:"restart_command,omitempty"`
-	TimeSyncCommand       string             `json:"time_sync_command,omitempty"`
-	TimeCorrectionMode    TimeCorrectionMode `json:"time_correction_mode,omitempty"`
-	LogMaxMB              int                `json:"log_max_mb,omitempty"`
-	LogBackups            int                `json:"log_backups,omitempty"`
-	CoreLogMaxMB          int                `json:"core_log_max_mb,omitempty"`
-	CoreLogBackups        int                `json:"core_log_backups,omitempty"`
-	UpdateSource          string             `json:"update_source,omitempty"`
-	AllowPanelUpdate      bool               `json:"allow_panel_update,omitempty"`
-	UpdateRepo            string             `json:"update_repo,omitempty"`
-}
-
 type DiagnosticTarget struct {
 	Name     string   `json:"name"`
 	Protocol Protocol `json:"protocol"`
@@ -2924,16 +2862,6 @@ type AuditLog struct {
 	Target    string    `json:"target"`
 	Detail    string    `json:"detail"`
 	IP        string    `json:"ip"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-type TrafficStat struct {
-	ID        int64     `json:"id"`
-	ServerID  int64     `json:"server_id"`
-	UserID    *int64    `json:"user_id,omitempty"`
-	InboundID *int64    `json:"inbound_id,omitempty"`
-	Upload    int64     `json:"upload_bytes"`
-	Download  int64     `json:"download_bytes"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -3581,12 +3509,6 @@ func NormalizeTCPFastOpenState(state string) string {
 	default:
 		return TCPFastOpenStateUnknown
 	}
-}
-
-// TCPFastOpenServerReady reports whether the host accepts TFO on listeners, the
-// only bit that matters for a generated inbound.
-func TCPFastOpenServerReady(state string) bool {
-	return state == TCPFastOpenStateServer || state == TCPFastOpenStateClientServer
 }
 
 type RuntimeUserTopology struct {

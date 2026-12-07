@@ -52,47 +52,6 @@ func (s *Store) GetPlanReconcileState(ctx context.Context, planID int64) (*model
 	return &state, nil
 }
 
-func (s *Store) ListPlanReconcileStates(ctx context.Context) ([]model.PlanReconcileState, error) {
-	rows, err := s.db.QueryContext(ctx, `select plan_id,applying_revision_id,status,last_access_change_id,blocked_reason,blocked_json,attempt_count,created_at,updated_at from subscription_plan_reconcile_states`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.PlanReconcileState
-	for rows.Next() {
-		var state model.PlanReconcileState
-		var applying, lastChange sql.NullInt64
-		var createdAt, updatedAt string
-		if err := rows.Scan(&state.PlanID, &applying, &state.Status, &lastChange, &state.BlockedReason, &state.BlockedJSON, &state.AttemptCount, &createdAt, &updatedAt); err != nil {
-			return nil, err
-		}
-		if applying.Valid {
-			v := applying.Int64
-			state.ApplyingRevisionID = &v
-		}
-		if lastChange.Valid {
-			v := lastChange.Int64
-			state.LastAccessChangeID = &v
-		}
-		state.CreatedAt = parseTime(createdAt)
-		state.UpdatedAt = parseTime(updatedAt)
-		out = append(out, state)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) UpsertPlanReconcileState(ctx context.Context, state model.PlanReconcileState) error {
-	now := now()
-	if state.CreatedAt.IsZero() {
-		state.CreatedAt = parseTime(now)
-	}
-	state.UpdatedAt = parseTime(now)
-	_, err := s.db.ExecContext(ctx, `insert into subscription_plan_reconcile_states(plan_id,applying_revision_id,status,last_access_change_id,blocked_reason,blocked_json,attempt_count,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)
-		on conflict(plan_id) do update set applying_revision_id=excluded.applying_revision_id, status=excluded.status, last_access_change_id=excluded.last_access_change_id, blocked_reason=excluded.blocked_reason, blocked_json=excluded.blocked_json, attempt_count=excluded.attempt_count, updated_at=excluded.updated_at`,
-		state.PlanID, state.ApplyingRevisionID, state.Status, state.LastAccessChangeID, state.BlockedReason, state.BlockedJSON, state.AttemptCount, state.CreatedAt.UTC().Format(time.RFC3339Nano), state.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	return err
-}
-
 func (s *Store) SetPlanReconcileIdle(ctx context.Context, planID int64) error {
 	now := now()
 	_, err := s.db.ExecContext(ctx, `insert into subscription_plan_reconcile_states(plan_id,applying_revision_id,status,last_access_change_id,blocked_reason,blocked_json,attempt_count,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)

@@ -2,7 +2,6 @@ package perfload
 
 import (
 	"fmt"
-	"math/rand"
 )
 
 // Scale selects a reproducible fixture size for Controller load benchmarks.
@@ -86,43 +85,6 @@ func SpecFor(scale Scale) Spec {
 			Axis: AxisFixedGlobalCredentials,
 		}
 	}
-}
-
-// perNodeUsers is the constant per-server user population used by the
-// fixed-per-node axis.
-const perNodeUsers = 10
-
-// PerNodeAxis returns the companion Spec on the second scaling axis: each
-// server keeps a constant number of its own users, so the global population
-// grows with the fleet. Comparing it against the fixed-global Spec of the same
-// server count separates "cost per node's own data" from "cost of scanning
-// everybody's data once per node".
-func (s Spec) PerNodeAxis() Spec {
-	out := s
-	out.Name = s.Name + "-per-node"
-	out.Axis = AxisFixedPerNodeCredentials
-	out.Users = s.Servers * perNodeUsers
-	return out
-}
-
-// HotUserIDs returns the concentrated user set that owns most audit/traffic mass.
-func (s Spec) HotUserIDs() []int64 {
-	rng := rand.New(rand.NewSource(s.Seed))
-	count := int(float64(s.Users) * s.AuditHotUserShare)
-	if count < 1 {
-		count = 1
-	}
-	ids := make([]int64, 0, count)
-	seen := map[int64]struct{}{}
-	for len(ids) < count {
-		id := int64(1 + rng.Intn(s.Users))
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
 }
 
 // Describe returns a short human-readable summary for reports.

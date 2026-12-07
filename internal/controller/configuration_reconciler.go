@@ -164,7 +164,7 @@ func configurationMutationPath(path, method string) bool {
 }
 
 func normalizeConfigurationPath(path string) string {
-	for _, prefix := range []string{"/api/v1/ui/", "/api/v1/", "/api/v1/"} {
+	for _, prefix := range []string{"/api/v1/ui/", "/api/v1/"} {
 		if strings.HasPrefix(path, prefix) {
 			return strings.TrimPrefix(path, prefix)
 		}
@@ -844,21 +844,6 @@ func (s *Server) lastApplyDeploymentError(ctx context.Context, serverID int64) s
 		return "Agent 配置任务失败"
 	}
 	return "配置未变化，沿用上次失败结果"
-}
-
-// supersededTaskResult reports whether an Agent skipped a configuration task
-// because it already runs a newer version, and which version that is. Skipping
-// is a correct outcome, not a deployment failure: treating it as one pins the
-// sync state to a version the Agent has already moved past.
-func supersededTaskResult(resultJSON string) (int64, bool) {
-	var result struct {
-		Superseded     bool  `json:"superseded"`
-		AppliedVersion int64 `json:"applied_version"`
-	}
-	if json.Unmarshal([]byte(resultJSON), &result) != nil || !result.Superseded {
-		return 0, false
-	}
-	return result.AppliedVersion, true
 }
 
 func configurationTaskResultMessage(resultJSON string) string {

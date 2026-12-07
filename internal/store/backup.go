@@ -10,9 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/storage"
 	"modernc.org/sqlite"
 )
 
@@ -337,18 +337,6 @@ func (s *Store) DatabasePageStats(ctx context.Context) (pageCount, pageSize, fre
 	return pageCount, pageSize, freelistCount, nil
 }
 
-// DatabaseFragmentation returns freelist_count/page_count.
-func (s *Store) DatabaseFragmentation(ctx context.Context) (pageCount, freelistCount int64, ratio float64, err error) {
-	pageCount, _, freelistCount, err = s.DatabasePageStats(ctx)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	if pageCount > 0 {
-		ratio = float64(freelistCount) / float64(pageCount)
-	}
-	return pageCount, freelistCount, ratio, nil
-}
-
 // RequiredBackupFreeBytes is the disk floor for one backup. The pipeline keeps
 // the online snapshot and the archive at the same time, so an incompressible
 // database needs about two copies plus a small fixed margin. The 512 MiB floor
@@ -367,25 +355,11 @@ func RequiredBackupFreeBytes(dbSize int64) int64 {
 
 // DiskFreeBytes reports available bytes for new files on the volume that contains path.
 func DiskFreeBytes(path string) (int64, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return 0, errors.New("disk path is required")
-	}
-	info, err := os.Stat(path)
-	check := path
+	stats, err := storage.StatFilesystem(path)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return 0, err
-		}
-		check = filepath.Dir(path)
-	} else if !info.IsDir() {
-		check = filepath.Dir(path)
-	}
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(check, &stat); err != nil {
 		return 0, err
 	}
-	return int64(stat.Bavail) * int64(stat.Bsize), nil
+	return int64(stats.AvailableBytes), nil
 }
 
 // IsSQLiteLocked reports SQLITE_LOCKED and extended locked result codes.

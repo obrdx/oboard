@@ -185,15 +185,6 @@ func (s *Server) checkServerExpiryAt(ctx context.Context, now time.Time) {
 	s.scheduleServerExpiryNotificationsWithServers(ctx, settings, servers, now)
 }
 
-func (s *Server) runServerAutoRenewals(ctx context.Context, settings map[string]string, now time.Time) {
-	servers, err := s.store.ListServers(ctx)
-	if err != nil {
-		log.Printf("list servers for auto renewal: %v", err)
-		return
-	}
-	s.runServerAutoRenewalsWithServers(ctx, settings, servers, now)
-}
-
 func (s *Server) runServerAutoRenewalsWithServers(ctx context.Context, settings map[string]string, servers []model.Server, now time.Time) {
 	loc := trafficLocation(settings)
 	today := startOfDay(now.In(loc))

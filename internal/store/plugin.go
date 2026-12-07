@@ -961,13 +961,6 @@ func (s *Store) FinishPluginRun(ctx context.Context, uuid string, generation int
 	return s.GetPluginRunByUUID(ctx, uuid)
 }
 
-// FailQueuedPluginRun terminates a run that could not start (for example its
-// configuration became invalid before a lease).
-func (s *Store) FailQueuedPluginRun(ctx context.Context, id int64, status, code, message string) error {
-	ts := now()
-	return pluginChanged(s.db.ExecContext(ctx, `update plugin_runs set status=?,error_code=?,error_message=?,finished_at=?,lease_owner='',lease_until=null where id=? and status in ('queued','running')`, status, code, message, ts, id))
-}
-
 // RequestPluginRunCancel cancels a queued run immediately and flags a running
 // one so the worker kills its runner and the gateway refuses further calls.
 func (s *Store) RequestPluginRunCancel(ctx context.Context, id int64) error {

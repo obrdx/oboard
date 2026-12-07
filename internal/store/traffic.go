@@ -26,7 +26,6 @@ const (
 	trafficStreamHealthy         = "healthy"
 	trafficStreamStale           = "stale"
 	trafficLeaseActive           = "active"
-	trafficLeaseReleased         = "released"
 	trafficLeaseExpiredUnsettled = "expired_unsettled"
 )
 
@@ -186,10 +185,6 @@ func (s *Store) HasTrafficTailStream(ctx context.Context, serverID, userID int64
 	return err == nil, err
 }
 
-func (s *Store) AllocateTrafficLease(ctx context.Context, serverID, userID int64, periodKey string, limitBytes, usedBytes int64) (TrafficLeaseAllocation, error) {
-	return s.EnsureTrafficLeaseAllocation(ctx, serverID, userID, periodKey, limitBytes, usedBytes)
-}
-
 func (s *Store) GetTrafficLease(ctx context.Context, serverID, userID int64, periodKey string) (model.TrafficLease, error) {
 	var item model.TrafficLease
 	var issued, synced, validUntil, released, updated sql.NullString
@@ -209,27 +204,6 @@ func (s *Store) GetTrafficLease(ctx context.Context, serverID, userID int64, per
 	}
 	item.UpdatedAt = parseTime(updated.String)
 	return item, nil
-}
-
-func (s *Store) ReleaseTrafficLease(ctx context.Context, serverID, userID int64, periodKey, detail string) error {
-	ts := now()
-	res, err := s.db.ExecContext(ctx, `update traffic_leases set state=?, released_at=?, updated_at=? where server_id=? and user_id=? and period_key=? and coalesce(nullif(state,''),'active')<>?`, trafficLeaseReleased, ts, ts, serverID, userID, periodKey, trafficLeaseReleased)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return nil
-	}
-	return s.InsertTrafficReconciliationEvent(ctx, model.TrafficReconciliationEvent{
-		ServerID: serverID, UserID: userID, PeriodKey: periodKey, Kind: "forced_lease_release", Detail: strings.TrimSpace(detail),
-	})
-}
-
-func (s *Store) ExpireStaleTrafficLeases(ctx context.Context) error {
-	ts := now()
-	_, err := s.db.ExecContext(ctx, `update traffic_leases set state=?, updated_at=? where coalesce(nullif(state,''),'active')=? and valid_until<>'' and valid_until<?`, trafficLeaseExpiredUnsettled, ts, trafficLeaseActive, ts)
-	return err
 }
 
 type trafficTx interface {

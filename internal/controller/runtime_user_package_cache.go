@@ -10,11 +10,10 @@ import (
 )
 
 const (
-	runtimeUserPackageTTL         = 30 * time.Second
-	runtimeUserPackageMaxEntries  = 512
-	runtimeUserPackageMaxBytes    = 32 << 20
-	runtimeUserPackageMaxBuilds   = 4
-	runtimeUserPackageBuildBudget = coalesceBuildTimeout
+	runtimeUserPackageTTL        = 30 * time.Second
+	runtimeUserPackageMaxEntries = 512
+	runtimeUserPackageMaxBytes   = 32 << 20
+	runtimeUserPackageMaxBuilds  = 4
 )
 
 type runtimeUserPackageValue struct {

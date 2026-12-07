@@ -92,27 +92,6 @@ type CatalogNode = {
   status: string
 }
 
-type CatalogPage = {
-  nodes: CatalogNode[]
-  total: number
-  page: number
-  page_size: number
-}
-
-type NodeChangePreview = {
-  preview: any
-  expected_lock_version: number
-  base_revision_id: number
-  node_count: number
-  ordering_preview?: {
-    nodes: any[]
-    added_count: number
-    pending_count: number
-    warnings: any[]
-    insertion_details: any[]
-  }
-}
-
 type OrderingState = {
   base_revision_id: number
   lock_version: number
@@ -209,16 +188,6 @@ function sortPlanNodesByOrder(nodes: PlanNode[], orderKeys: string[]) {
     if (aRank === undefined && bRank !== undefined) return 1
     return 0
   })
-}
-
-async function loadAssignableNodeCatalog(client: AnyClient): Promise<CatalogNode[]> {
-  const firstPage = await client.request<CatalogPage>('/assignable-nodes?page=1&page_size=200')
-  const pageSize = firstPage.page_size || 200
-  const pageCount = Math.ceil((firstPage.total || 0) / pageSize)
-  const remainingPages = pageCount > 1
-    ? await Promise.all(Array.from({ length: pageCount - 1 }, (_, index) => client.request<CatalogPage>(`/assignable-nodes?page=${index + 2}&page_size=${pageSize}`)))
-    : []
-  return [...(firstPage.nodes || []), ...remainingPages.flatMap(page => page.nodes || [])]
 }
 
 function SortablePlanNodeRow({ node, children, disabled }: { node: PlanNode; children: React.ReactNode; disabled?: boolean }) {

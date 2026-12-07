@@ -28,10 +28,6 @@ export function useRegisterPageRefresh(handler: PageRefreshHandler, resources?: 
   }, [context, declared])
 }
 
-export function usePageRefreshAction() {
-  return React.useContext(PageRefreshContext)
-}
-
 // useRefreshResources returns a partial refresh for the resources a mutation
 // changed, or null when the component is rendered outside a provider so the
 // caller can fall back to re-reading its own data.

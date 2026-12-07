@@ -139,10 +139,6 @@ func (s *Store) authorizeOAuthClientOnce(ctx context.Context, req OAuthAuthorize
 	return grant, principal, nil
 }
 
-func (s *Store) findLiveOAuthGrant(ctx context.Context, clientID string, userID int64, resourceKey string) (*model.OAuthGrant, error) {
-	return s.findLiveOAuthGrantTx(ctx, s.db, clientID, userID, resourceKey)
-}
-
 func (s *Store) findLiveOAuthGrantTx(ctx context.Context, q querier, clientID string, userID int64, resourceKey string) (*model.OAuthGrant, error) {
 	if resourceKey == "" {
 		resourceKey = model.OAuthResourceKeyMCP

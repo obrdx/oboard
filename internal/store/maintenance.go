@@ -385,9 +385,7 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 				logHistoryMaintenanceError(job.name, jobErr)
 				continue
 			}
-			if ckErr := s.recordWALCheckpoint(ctx, &result); ckErr != nil && result.WALLogFrames == 0 {
-				return result, fmt.Errorf("%s: %w", job.name, jobErr)
-			}
+			_ = s.recordWALCheckpoint(ctx, &result)
 			return result, fmt.Errorf("%s: %w", job.name, jobErr)
 		}
 	}

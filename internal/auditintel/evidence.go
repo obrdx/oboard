@@ -2,9 +2,7 @@ package auditintel
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -467,17 +465,6 @@ func nextCounterRef(pack *model.AuditEvidencePack) string {
 
 func nextTimelineRef(pack *model.AuditEvidencePack) string {
 	return fmt.Sprintf("tl-%02d", len(pack.Timeline)+1)
-}
-
-// PackID returns the content-addressed ID of a canonicalized pack so identical
-// evidence packs are stored and billed once and reports can be replayed.
-func PackID(pack *model.AuditEvidencePack) (string, error) {
-	encoded, err := json.Marshal(pack)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 func containsString(values []string, target string) bool {

@@ -68,7 +68,6 @@ const (
 	maxFindingRefs        = 16
 	maxExplanation        = 8
 	maxProfileItem        = 300
-	maxFindingCount       = 32
 	maxTimelineCount      = 24
 	maxCounterCount       = 16
 	maxActionCount        = 8
@@ -104,10 +103,10 @@ func ValidateUserFinding(input, output json.RawMessage) (*model.AuditUserFinding
 	if err := validateProfile(finding.BehaviorProfile); err != nil {
 		return nil, err
 	}
-	refErr := func(refs []string) error { return validateRefs(refs, allowed, nil) }
+	refErr := func(refs []string) error { return validateRefs(refs, allowed) }
 	seen := map[string]bool{}
 	for _, item := range finding.Findings {
-		if err := validateFinding(item, allowed, packRefCategories(&pack), true, seen, refErr); err != nil {
+		if err := validateFinding(item, allowed, packRefCategories(&pack), seen, refErr); err != nil {
 			return nil, err
 		}
 	}
@@ -166,7 +165,7 @@ func ValidateReport(input, output json.RawMessage) (*model.AuditReviewReport, er
 	refErr := func(refs []string) error { return validateRefsWithPrefixes(refs, allowed, allowed) }
 	seen := map[string]bool{}
 	for _, item := range report.Findings {
-		if err := validateFinding(item, allowed, categories, false, seen, refErr); err != nil {
+		if err := validateFinding(item, allowed, categories, seen, refErr); err != nil {
 			return nil, err
 		}
 	}
@@ -248,7 +247,7 @@ func validateMethodology(value model.AuditReportMethodology, engine EngineSummar
 	return nil
 }
 
-func validateFinding(item model.AuditReportFinding, allowed map[string]bool, categories map[string][]string, subjectOnly bool, seen map[string]bool, refErr func([]string) error) error {
+func validateFinding(item model.AuditReportFinding, allowed map[string]bool, categories map[string][]string, seen map[string]bool, refErr func([]string) error) error {
 	if runeLen(item.FindingID) == 0 || seen[item.FindingID] || !findingSeverities[item.Severity] {
 		return errors.New("AI 审查 Finding 标识或严重程度无效")
 	}
@@ -282,7 +281,7 @@ func validateFinding(item model.AuditReportFinding, allowed map[string]bool, cat
 	return nil
 }
 
-func validateRefs(refs []string, allowed map[string]bool, categories map[string][]string) error {
+func validateRefs(refs []string, allowed map[string]bool) error {
 	return validateRefsWithPrefixes(refs, allowed, nil)
 }
 
@@ -366,32 +365,6 @@ func subjectRefSet(subjects []string) map[string]bool {
 		}
 	}
 	return out
-}
-
-// ValidateSubjectRefs checks refs against a subject-prefix allowlist. Context
-// refs use the ":context" suffix form.
-func ValidateSubjectRefs(refs []string, subjects []string) error {
-	prefixes := subjectRefSet(subjects)
-	contexts := map[string]bool{}
-	for _, subject := range subjects {
-		contexts[subject+":context"] = true
-	}
-	for _, ref := range refs {
-		if runeLen(ref) > 256 {
-			return errors.New("AI 返回了不存在的证据引用")
-		}
-		valid := false
-		for prefix := range prefixes {
-			if strings.HasPrefix(ref, prefix) {
-				valid = true
-				break
-			}
-		}
-		if !valid && !contexts[ref] {
-			return errors.New("AI 返回了不存在的证据引用")
-		}
-	}
-	return nil
 }
 
 func decodeStrict(raw json.RawMessage, output any) error {

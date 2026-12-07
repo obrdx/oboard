@@ -1,13 +1,9 @@
 package controller
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
-
-	"github.com/OboardProject/oboard/internal/store"
 )
 
 func (s *Server) selfUserDevices(w http.ResponseWriter, r *http.Request) {
@@ -77,22 +73,4 @@ func (s *Server) userDeviceAction(w http.ResponseWriter, r *http.Request, userID
 	default:
 		fail(w, errors.New("unsupported device action"), http.StatusNotFound)
 	}
-}
-
-func (s *Server) queueUserDeviceCredentialDeployment(ctx context.Context, userID int64) error {
-	s.applyChangePlan(ctx, userID, ClassifyCredentialRotation())
-	return nil
-}
-
-func (s *Server) writeUserDeviceError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		status = http.StatusNotFound
-	case errors.Is(err, store.ErrDeviceLimitReached):
-		status = http.StatusConflict
-	case strings.Contains(strings.ToLower(err.Error()), "device name"), strings.Contains(strings.ToLower(err.Error()), "invalid user device"):
-		status = http.StatusBadRequest
-	}
-	fail(w, err, status)
 }

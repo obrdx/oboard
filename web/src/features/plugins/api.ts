@@ -45,7 +45,6 @@ export const createInstance = (request: RequestFn, id: number, name: string) =>
 export const getInstance = (request: RequestFn, id: number) => request<InstanceDetail>(`/plugin-instances/${id}`)
 export const updateInstance = (request: RequestFn, id: number, input: { name?: string; enabled?: boolean; resume?: boolean }) =>
   request<InstanceDetail>(`/plugin-instances/${id}`, { method: 'PATCH', ...json(input) })
-export const deleteInstance = (request: RequestFn, id: number) => request(`/plugin-instances/${id}`, { method: 'DELETE' })
 export const saveEnvironment = (request: RequestFn, id: number, expectedRevision: number, values: Record<string, unknown>, custom: CustomVar[]) =>
   request<InstanceDetail>(`/plugin-instances/${id}/environment`, { method: 'PUT', ...json({ expected_revision: expectedRevision, values, custom }) })
 export const setSecret = (request: RequestFn, id: number, name: string, value: string) =>

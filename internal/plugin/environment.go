@@ -105,10 +105,6 @@ type CustomVar struct {
 	Value json.RawMessage `json:"value,omitempty"`
 }
 
-func ValidEnvName(name string) bool {
-	return envNamePattern.MatchString(name) && !strings.HasPrefix(name, "OBOARD_")
-}
-
 // ValidateEnvironmentSchema validates the manifest environment declaration.
 func ValidateEnvironmentSchema(fields []EnvField, capabilities []string) error {
 	if len(fields) > maxEnvFields {

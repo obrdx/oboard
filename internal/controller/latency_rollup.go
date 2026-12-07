@@ -12,17 +12,17 @@ import (
 )
 
 type latencyRollupSchedule struct {
-	successfulBatches                   int
-	archiveComplete                     bool
-	liveLag                             int64
-	turn                                uint64
-	backfillTurn                        bool
-	latencyEnabled, slaEnabled, slaTurn bool
-	rows                                int
-	delay                               time.Duration
-	wait                                time.Duration
-	cpu                                 float64
-	sampledAt, lastLog                  time.Time
+	successfulBatches          int
+	archiveComplete            bool
+	liveLag                    int64
+	turn                       uint64
+	backfillTurn               bool
+	latencyEnabled, slaEnabled bool
+	rows                       int
+	delay                      time.Duration
+	wait                       time.Duration
+	cpu                        float64
+	sampledAt, lastLog         time.Time
 }
 
 func newLatencyRollupSchedule() *latencyRollupSchedule {

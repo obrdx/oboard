@@ -359,16 +359,6 @@ func (s *Server) mcpAuditAIReviews(ctx context.Context, principal application.Pr
 	return map[string]any{"reviews": reviews, "count": len(reviews)}, nil
 }
 
-func filterAuditUsers(users []model.ConnectionAuditUserSummary, principal application.Principal) []model.ConnectionAuditUserSummary {
-	out := make([]model.ConnectionAuditUserSummary, 0, len(users))
-	for _, user := range users {
-		if principal.AllowsInt64("user_ids", user.UserID) {
-			out = append(out, user)
-		}
-	}
-	return out
-}
-
 func filterSubscriptionAuditUsers(users []model.SubscriptionAuditUserSummary, principal application.Principal) []model.SubscriptionAuditUserSummary {
 	out := make([]model.SubscriptionAuditUserSummary, 0, len(users))
 	for _, user := range users {
@@ -387,15 +377,4 @@ func filterCombinedAuditUsers(users []model.CombinedAuditUserSummary, principal 
 		}
 	}
 	return out
-}
-
-func mcpAuditWindow(raw string, fallback int) int {
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || value <= 0 {
-		return fallback
-	}
-	if value > 720 {
-		return 720
-	}
-	return value
 }

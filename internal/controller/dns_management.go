@@ -849,23 +849,6 @@ func (s *Server) deleteDNSInboundRecords(ctx context.Context, inbound model.Inbo
 	return nil
 }
 
-func normalizeDNSZones(raw string) ([]string, error) {
-	seen := map[string]bool{}
-	for _, item := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
-		zone := normalizeDomainName(item)
-		if !isDNSDomainName(zone) {
-			return nil, fmt.Errorf("invalid DNS zone %q", strings.TrimSpace(item))
-		}
-		seen[zone] = true
-	}
-	out := make([]string, 0, len(seen))
-	for zone := range seen {
-		out = append(out, zone)
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
 func (s *Server) StartDNSDDNS(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()

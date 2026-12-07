@@ -94,9 +94,6 @@ func laneCompletion(auth store.AuthorizationState, users store.RuntimeUserState)
 	if auth.PendingReason == store.AuthorizationPendingAgentOffline || users.PendingReason == store.RuntimeUsersPendingAgentOffline {
 		return "waiting_offline"
 	}
-	if !auth.Retryable && auth.LastError != "" || !users.Retryable && users.LastError != "" {
-		return "failed"
-	}
 	return "pending"
 }
 

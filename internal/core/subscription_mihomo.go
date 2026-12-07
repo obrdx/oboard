@@ -27,11 +27,7 @@ func proxyMapForYAML(proxy subscriptionProxy, format model.SubscriptionFormat) (
 // Templates must consume this output; they must not rebuild SSH, Snell, or
 // Mieru fields from subscriptionProxy.
 func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionFormat) (map[string]any, error) {
-	typeName := proxy.Type
-	if typeName == "socks5" {
-		typeName = "socks5"
-	}
-	out := map[string]any{"name": proxy.Name, "type": typeName, "server": proxy.Server, "port": proxy.Port}
+	out := map[string]any{"name": proxy.Name, "type": proxy.Type, "server": proxy.Server, "port": proxy.Port}
 	switch proxy.Type {
 	case "vless":
 		out["uuid"] = proxy.UUID
@@ -134,9 +130,6 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 		out["username"] = proxy.Username
 		out["password"] = proxy.Password
 		out["udp"] = !proxy.UDPDisabled
-		if format == model.SubscriptionFormatShadowrocket {
-			out["user-hint-is-mandatory"] = true
-		}
 		if proxy.Multiplexing != "MULTIPLEXING_DEFAULT" {
 			setNonEmpty(out, "multiplexing", proxy.Multiplexing)
 		}

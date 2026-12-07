@@ -69,19 +69,6 @@ func TestDNSInboundTargetsPublishOnlyListenedFamilies(t *testing.T) {
 	}
 }
 
-func TestNormalizeDNSZones(t *testing.T) {
-	got, err := normalizeDNSZones("Example.COM, example.net\nexample.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0] != "example.com" || got[1] != "example.net" {
-		t.Fatalf("zones = %#v", got)
-	}
-	if _, err := normalizeDNSZones("not a domain"); err == nil {
-		t.Fatal("invalid zone should fail")
-	}
-}
-
 func TestSelectDNSCredentialZonePrefersBoundServer(t *testing.T) {
 	serverID := int64(7)
 	credential := model.DNSCredential{Zones: []model.DNSCredentialZone{

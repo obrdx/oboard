@@ -6,8 +6,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-
-	"github.com/OboardProject/oboard/internal/model"
 )
 
 // subscriptionProxy is the target-neutral representation used by the local
@@ -440,8 +438,4 @@ func stringSetContains(values []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func subscriptionConcreteFormatName(format model.SubscriptionFormat) string {
-	return string(normalizeSubscriptionFormat(format))
 }

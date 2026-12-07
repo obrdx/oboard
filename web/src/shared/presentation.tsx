@@ -64,9 +64,10 @@ export function maskSensitiveValue(value: string, key: string) {
 
 export function labelValue(v: any) { return valueLabels[String(v)] || String(v) }
 export function formatBytes(v: number) {
-  if (!v) return '0 B'
+  const n0 = Number(v)
+  if (!Number.isFinite(n0) || n0 <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  let n = Number(v)
+  let n = n0
   let i = 0
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
   return `${n >= 10 || i === 0 ? n.toFixed(0) : n.toFixed(1)} ${units[i]}`

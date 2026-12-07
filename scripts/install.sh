@@ -1486,17 +1486,6 @@ install_component() {
         fi
         clear_bootstrap_admin_password
         ;;
-      agent)
-        install -d -m 0700 /etc/oboard-agent /var/lib/oboard-agent
-        cp "$work/deploy/systemd/oboard-agent.service" /etc/systemd/system/
-        systemctl daemon-reload >> "$INSTALL_LOG" 2>&1
-        systemctl enable oboard-agent >> "$INSTALL_LOG" 2>&1
-        ;;
-      sb)
-        cp "$work/deploy/systemd/oboard-sb.service" /etc/systemd/system/
-        systemctl daemon-reload >> "$INSTALL_LOG" 2>&1
-        systemctl enable oboard-sb >> "$INSTALL_LOG" 2>&1
-        ;;
     esac
   elif [ "$os" = linux ] && [ "$service_manager" = openrc ] && [ -d "$work/deploy/openrc" ]; then
     case "$component" in
@@ -1533,18 +1522,6 @@ install_component() {
           echo "  未安装插件运行环境（默认关闭）。"
         fi
         clear_bootstrap_admin_password
-        ;;
-      agent)
-        install -d -m 0700 /etc/oboard-agent /var/lib/oboard-agent
-        cp "$work/deploy/openrc/oboard-agent" /etc/init.d/oboard-agent
-        chmod 0755 /etc/init.d/oboard-agent
-        rc-update add oboard-agent default >> "$INSTALL_LOG" 2>&1
-        ;;
-      sb)
-        install -d -m 0700 /var/lib/oboard-agent
-        cp "$work/deploy/openrc/oboard-sb" /etc/init.d/oboard-sb
-        chmod 0755 /etc/init.d/oboard-sb
-        rc-update add oboard-sb default >> "$INSTALL_LOG" 2>&1
         ;;
     esac
   elif [ "$os" = linux ]; then

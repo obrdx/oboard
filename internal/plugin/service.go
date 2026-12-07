@@ -159,7 +159,6 @@ type Service struct {
 	now             func() time.Time
 	limiter         *rateLimiter
 	wake            chan struct{}
-	mu              sync.Mutex
 	settingsMu      sync.Mutex
 	settingsRev     int64
 	settingsCached  Settings

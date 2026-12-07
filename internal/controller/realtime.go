@@ -734,14 +734,6 @@ func (s *Server) uiPollEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeRealtimeMessage(conn *websocket.Conn, message realtimeMessage) error {
-	payload, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	return writeRealtimePayload(conn, payload)
-}
-
 func writeRealtimePayload(conn *websocket.Conn, payload []byte) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	return conn.WriteMessage(websocket.TextMessage, payload)

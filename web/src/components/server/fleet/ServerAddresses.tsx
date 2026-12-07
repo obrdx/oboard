@@ -1,35 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { createPopoverPortal as createPortal } from '../../ui/modal-layer'
+import { copyText } from '../../../shared/browser-utils'
 import type { Server } from '../../proxy-path/types'
 
-export async function copyText(value: string) {
-  const text = String(value || '')
-  if (!text) return false
-  try {
-    if (navigator.clipboard?.writeText && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // Plain-HTTP panels and denied clipboard permissions fall back to a textarea.
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.left = '-9999px'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  try {
-    return document.execCommand('copy')
-  } catch {
-    return false
-  } finally {
-    document.body.removeChild(textarea)
-  }
-}
+export { copyText }
 
 export function serverCustomEntry(server: Pick<Server, 'entry_ip_mode' | 'entry_address' | 'entry_ddns_domain'>) {
   const mode = String(server.entry_ip_mode || 'auto')

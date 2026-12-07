@@ -428,7 +428,7 @@ func TestCoreConfigRefreshIncludesManagedCertificateAssets(t *testing.T) {
 	if err := db.UpsertInboundCertificateBinding(ctx, &model.InboundCertificateBinding{InboundID: inbound.ID, CertificateID: &certificate.ID, Mode: model.CertificateModeExplicit, ServerName: "entry.example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.queueCoreConfigRefreshForUserRemoval(ctx, 99, "user_deleted"); err != nil {
+	if err := srv.queueCoreConfigRefresh(ctx, 99, "user_deleted", nil); err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := db.ListTasksByServer(ctx, server.ID, 10)
@@ -706,20 +706,5 @@ func TestWARPPrivateKeyIsNotExposedByAPI(t *testing.T) {
 	// Non-secret fields must survive so the UI keeps working.
 	if !strings.Contains(redacted.ConfigJSON, "cHVi") {
 		t.Fatalf("redaction dropped non-secret fields: %s", redacted.ConfigJSON)
-	}
-
-	// A redacted round-trip must not destroy the stored key.
-	restored := restoreWARPPrivateKey(redacted.ConfigJSON, stored)
-	if !strings.Contains(restored, "c2VjcmV0LWtleS12YWx1ZQ==") {
-		t.Fatalf("round-trip destroyed the stored private key: %s", restored)
-	}
-	if strings.Contains(restored, "private_key_configured") {
-		t.Fatalf("restored config kept the redaction marker: %s", restored)
-	}
-
-	// A genuinely new key must still replace the stored one.
-	rotated := restoreWARPPrivateKey(`{"type":"wireguard","private_key":"bmV3LWtleQ=="}`, stored)
-	if !strings.Contains(rotated, "bmV3LWtleQ==") {
-		t.Fatalf("rotation was ignored: %s", rotated)
 	}
 }

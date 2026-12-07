@@ -986,12 +986,11 @@ func (s *Server) queryMCPResource(ctx context.Context, capabilityName string, ar
 }
 
 func (s *Server) queryMCPResourceTemplate(ctx context.Context, def mcpResourceDef, uri string) (any, error) {
-	prefix, suffix, _ := strings.Cut(def.uri, "{id}")
+	prefix, _, _ := strings.Cut(def.uri, "{id}")
 	id, err := mcpTemplateID(uri, prefix)
 	if err != nil {
 		return nil, err
 	}
-	_ = suffix
 	switch def.capability {
 	case "servers.get":
 		value, parseErr := strconv.ParseInt(id, 10, 64)

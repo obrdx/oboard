@@ -25,7 +25,7 @@ const (
 	inboundProbePeriod   = 5 * time.Minute
 )
 
-func buildInboundProbePlans(version int64, server model.Server, inbounds []model.Inbound, ledger *core.ProxyPathPortLedger, projectedOnly bool) (model.InboundProbePlan, model.InboundProbePlan) {
+func buildInboundProbePlans(version int64, server model.Server, inbounds []model.Inbound, projectedOnly bool) (model.InboundProbePlan, model.InboundProbePlan) {
 	newPlan := func() model.InboundProbePlan {
 		return model.InboundProbePlan{
 			Version: version, ServerID: server.ID, SampleCount: inboundProbeSamples,
@@ -362,13 +362,8 @@ func (s *Server) inboundProbeNow(w http.ResponseWriter, r *http.Request, inbound
 		fail(w, err, 404)
 		return
 	}
-	allocations, err := s.store.ListProxyPathPortAllocations(r.Context())
-	if err != nil {
-		fail(w, err, 500)
-		return
-	}
 	version := time.Now().Unix()
-	localPlan, externalPlan := buildInboundProbePlans(version, *server, []model.Inbound{*inbound}, core.NewProxyPathPortLedger(allocations), false)
+	localPlan, externalPlan := buildInboundProbePlans(version, *server, []model.Inbound{*inbound}, false)
 	if len(localPlan.EntryTargets) == 0 {
 		message := "入口没有可探测的端口"
 		if inbound.Protocol == model.ProtocolSnell {
@@ -440,11 +435,6 @@ func (s *Server) schedulePeriodicInboundProbes(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	allocations, err := s.store.ListProxyPathPortAllocations(ctx)
-	if err != nil {
-		return
-	}
-	ledger := core.NewProxyPathPortLedger(allocations)
 	latest := map[int64]time.Time{}
 	for _, result := range recent {
 		if !strings.HasPrefix(result.Mode, "controller_external") {
@@ -470,7 +460,7 @@ func (s *Server) schedulePeriodicInboundProbes(ctx context.Context) {
 		if len(due) == 0 || !s.beginServerProbe(server.ID) {
 			continue
 		}
-		_, plan := buildInboundProbePlans(time.Now().Unix(), server, due, ledger, false)
+		_, plan := buildInboundProbePlans(time.Now().Unix(), server, due, false)
 		if len(plan.EntryTargets) == 0 {
 			s.endServerProbe(server.ID)
 			continue

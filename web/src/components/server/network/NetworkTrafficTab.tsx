@@ -1,14 +1,6 @@
 import React, { useState } from 'react'
+import { formatBytes, formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
-
-function formatBytes(v:number){
-  if(!v) return '0 B'
-  const units=['B','KB','MB','GB','TB']; let n=Number(v); let i=0; while(n>=1024 && i<units.length-1){n/=1024;i++}
-  return `${n>=10||i===0 ? n.toFixed(0):n.toFixed(1)} ${units[i]}`
-}
-function formatTableTime(v:string){
-  const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 
 export function NetworkTrafficTab({ server, onResetTraffic, disabled, disabledReason }: { server: Server; onResetTraffic: ()=>void; disabled?: boolean; disabledReason?: string }) {
   const upload = Number(server.proxy_traffic_upload_bytes||0)

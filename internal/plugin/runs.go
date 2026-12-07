@@ -210,8 +210,6 @@ func (s *Service) Wake() {
 	}
 }
 
-func (s *Service) WakeChannel() <-chan struct{} { return s.wake }
-
 func (s *Service) CancelRun(ctx context.Context, actor application.Principal, runID int64) (model.PluginRun, error) {
 	if err := s.require(actor, PermExecute); err != nil {
 		return model.PluginRun{}, err

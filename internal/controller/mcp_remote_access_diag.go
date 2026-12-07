@@ -7,7 +7,6 @@ import (
 
 	"github.com/OboardProject/oboard/internal/capability"
 	"github.com/OboardProject/oboard/internal/mcpauth"
-	"github.com/OboardProject/oboard/internal/model"
 )
 
 func (s *Server) registerRemoteAccessDiagnosticTools(server *mcp.Server) {
@@ -65,33 +64,4 @@ func (s *Server) callMCPServerRemoteAccessGet(ctx context.Context, req *mcp.Call
 	s.recordToolCall(ctx, principal, "server_remote_access_get", args, "succeeded", capability.DataInternal)
 	// Envelope with remediation per spec §21
 	return mcpEnvelopeResult(newToolEnvelope("succeeded", "", view))
-}
-
-func (s *Server) mcpRemoteAccessBlockerDetails(ctx context.Context, server *model.Server, privilege string) (code string, message string, details map[string]any) {
-	// Helper to produce unified blocker details as per spec §20
-	global, _ := s.globalRemoteAccessPolicyFromContext(ctx)
-	policy, _ := s.store.GetServerRemoteAccessPolicy(ctx, server.ID)
-	details = map[string]any{
-		"server_id":                         server.ID,
-		"global_mcp_enabled":                global.MCPEnabled,
-		"server_mcp_enabled":                policy.MCPEnabled,
-		"effective_mcp_enabled":             mcpRemoteEnabled(global, policy),
-		"global_remote_terminal_enabled":    global.RemoteTerminalEnabled,
-		"server_remote_terminal_enabled":    policy.RemoteTerminalEnabled,
-		"effective_remote_terminal_enabled": remoteTerminalEnabled(global, policy),
-	}
-	if !mcpRemoteEnabled(global, policy) {
-		return "remote_access_server_disabled", "MCP remote control is disabled for this server", details
-	}
-	return "", "", details
-}
-
-// enhanceMCPDeniedResult adds remediation and details for remote access denials per spec §21
-func enhanceMCPDeniedResult(base *mcp.CallToolResult, blocker string, serverID int64) *mcp.CallToolResult {
-	if base == nil {
-		return base
-	}
-	// Currently mcpPrivilegedDeniedResult already encodes blocker; we keep it but add remediation via extra field
-	// For future: inject remediation into envelope. To keep simple, return base; client can call server_remote_access_get for remediation.
-	return base
 }

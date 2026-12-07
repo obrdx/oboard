@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button } from './button'
 import { Input } from './input'
 import { Badge } from './badge'
-import { Card, CardTitle } from './card'
 import { Switch } from './switch'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs'
 
@@ -121,14 +120,12 @@ it('preserves button busy, disabled, event and ref semantics across variants', a
   expect(onClick).toHaveBeenCalledOnce()
 })
 
-it('preserves form attributes and static status/card semantics', async () => {
+it('preserves form attributes and static status semantics', async () => {
   const ref = React.createRef<HTMLInputElement>()
-  const headingRef = React.createRef<HTMLHeadingElement>()
-  await act(async () => root.render(<Card><CardTitle ref={headingRef}>节点</CardTitle><Input ref={ref} aria-label="名称" aria-invalid="true" required defaultValue="上海" /><Badge variant="success">在线</Badge></Card>))
+  await act(async () => root.render(<div><Input ref={ref} aria-label="名称" aria-invalid="true" required defaultValue="上海" /><Badge variant="success">在线</Badge></div>))
   expect(ref.current?.value).toBe('上海')
   expect(ref.current?.required).toBe(true)
   expect(ref.current?.getAttribute('aria-invalid')).toBe('true')
-  expect(headingRef.current?.tagName).toBe('H3')
   const badge = container.querySelector('[data-slot="badge"]')!
   expect(badge.getAttribute('data-variant')).toBe('success')
   expect(badge.hasAttribute('tabindex')).toBe(false)

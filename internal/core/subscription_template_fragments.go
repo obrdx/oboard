@@ -193,29 +193,6 @@ func encodeConfGroupLines(proxies []subscriptionProxy, format model.Subscription
 	return strings.Join(lines, "\n")
 }
 
-func encodeConfGroupLinesFromProxyLines(lines, primary string) string {
-	names := []string{}
-	for _, line := range strings.Split(strings.TrimSpace(lines), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		name, _, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		names = append(names, strings.TrimSpace(name))
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	group := primary
-	if group == "" || group == "DIRECT" {
-		group = "default"
-	}
-	return sanitizeConfName(group) + " = select, " + strings.Join(append(names, "DIRECT"), ", ")
-}
-
 func validateRenderedSubscription(format model.SubscriptionFormat, body string) error {
 	format = normalizeSubscriptionFormat(format)
 	switch format {

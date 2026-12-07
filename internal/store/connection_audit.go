@@ -527,21 +527,6 @@ func (s *Store) ConnectionAuditOverviewForUsers(ctx context.Context, windowHours
 	return overview, nil
 }
 
-func scanConnectionAuditOverviewUsers(rows *sql.Rows) ([]model.ConnectionAuditUserSummary, error) {
-	defer rows.Close()
-	out := []model.ConnectionAuditUserSummary{}
-	for rows.Next() {
-		var item model.ConnectionAuditUserSummary
-		var lastSeen string
-		if err := rows.Scan(&item.UserID, &item.Username, &item.Nickname, &item.SourceIPCount, &item.ServerCount, &item.ConnectionCount, &item.ActivePeak, &item.ReportCount, &lastSeen, &item.DeviceLimit, &item.RegisteredDeviceCount); err != nil {
-			return nil, errors.Join(err, rows.Close())
-		}
-		item.LastSeenAt = parseTime(lastSeen)
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
 type connectionAuditUserAggregate struct {
 	sourceIPs          int64
 	servers            int64
@@ -1069,99 +1054,6 @@ func connectionAuditPublicSourceIP(raw string) bool {
 type ConnectionAuditSharedEvidence struct {
 	SharedRoutes  map[string]int
 	ReportsByUser map[int64][]model.ConnectionAuditReport
-}
-
-// LoadConnectionAuditSharedEvidence loads the shared-route map and the risk
-// window reports for the given users in one batch. Callers that evaluate the
-// same user several times (device action + notification + incident snapshot)
-// used to repeat these full-table scans per call.
-func (s *Store) LoadConnectionAuditSharedEvidence(ctx context.Context, userIDs []int64, at time.Time) (ConnectionAuditSharedEvidence, error) {
-	ev := ConnectionAuditSharedEvidence{ReportsByUser: map[int64][]model.ConnectionAuditReport{}}
-	sharedRoutes, err := s.connectionAuditSharedRouteUsers(ctx, at.Add(-connectionAuditRiskWindow))
-	if err != nil {
-		return ev, err
-	}
-	ev.SharedRoutes = sharedRoutes
-	for offset := 0; offset < len(userIDs); offset += connectionAuditUserBatchSize {
-		end := offset + connectionAuditUserBatchSize
-		if end > len(userIDs) {
-			end = len(userIDs)
-		}
-		batch := userIDs[offset:end]
-		reports, err := s.batchConnectionAuditReportsForRisk(ctx, batch, at.Add(-connectionAuditRiskWindow).UTC().Format(time.RFC3339Nano), 10000)
-		if err != nil {
-			return ev, err
-		}
-		for userID, items := range reports {
-			ev.ReportsByUser[userID] = items
-		}
-	}
-	return ev, nil
-}
-
-// CurrentRiskEventFromReports is the pure part of ConnectionAuditCurrentRisk:
-// strongest in-window risk event for one user from preloaded evidence.
-func CurrentRiskEventFromReports(reports []model.ConnectionAuditReport, policy model.AuditPolicy, sharedRoutes map[string]int, at time.Time) *model.ConnectionAuditRiskEvent {
-	events := buildConnectionAuditRiskEvents(reports, policy, sharedRoutes)
-	var strongest *model.ConnectionAuditRiskEvent
-	for index := range events {
-		event := &events[index]
-		if event.EndedAt.Before(at.Add(-connectionAuditRiskWindow)) || event.EndedAt.After(at.Add(5*time.Minute)) {
-			continue
-		}
-		if strongest == nil || strongerConnectionAuditRiskEvent(*event, *strongest) {
-			copy := *event
-			strongest = &copy
-		}
-	}
-	return strongest
-}
-
-func (s *Store) ConnectionAuditCurrentRisk(ctx context.Context, userID int64, at time.Time, policy model.AuditPolicy) (*model.ConnectionAuditRiskEvent, error) {
-	if userID <= 0 {
-		return nil, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	reports, err := s.listConnectionAuditReportsForRisk(ctx, userID, at.UTC().Add(-connectionAuditRiskWindow), 10000)
-	if err != nil {
-		return nil, err
-	}
-	sharedRoutes, err := s.connectionAuditSharedRouteUsers(ctx, at.UTC().Add(-connectionAuditRiskWindow))
-	if err != nil {
-		return nil, err
-	}
-	return CurrentRiskEventFromReports(reports, policy, sharedRoutes, at), nil
-}
-
-// ConnectionAuditCurrentRiskForUsers evaluates the current risk event for a
-// bounded user set from one shared-route scan and one batched report load.
-// It returns the strongest event per user, mirroring the single-user path.
-func (s *Store) ConnectionAuditCurrentRiskForUsers(ctx context.Context, userIDs []int64, at time.Time, policy model.AuditPolicy) (map[int64]*model.ConnectionAuditRiskEvent, error) {
-	out := map[int64]*model.ConnectionAuditRiskEvent{}
-	seen := make([]int64, 0, len(userIDs))
-	seenSet := map[int64]bool{}
-	for _, userID := range userIDs {
-		if userID > 0 && !seenSet[userID] {
-			seenSet[userID] = true
-			seen = append(seen, userID)
-		}
-	}
-	if len(seen) == 0 {
-		return out, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	ev, err := s.LoadConnectionAuditSharedEvidence(ctx, seen, at)
-	if err != nil {
-		return nil, err
-	}
-	for _, userID := range seen {
-		out[userID] = CurrentRiskEventFromReports(ev.ReportsByUser[userID], policy, ev.SharedRoutes, at)
-	}
-	return out, nil
 }
 
 func connectionAuditRegion(countryCode, country, province string) (string, string) {
@@ -1910,15 +1802,6 @@ func (s *Store) connectionAuditEvaluationReports(ctx context.Context, userID int
 	}
 	return out, rows.Err()
 }
-
-// connectionAuditRiskReportColumns is the row shape both report loaders below
-// read, kept in one place so the single-user and batch forms cannot drift.
-const connectionAuditRiskReportColumns = `report_id,server_id,user_id,inbound_id,path_id,device_id_hash,credential_epoch,client_instance_id_hash,
-	source_ip,route_id,source_geo_code,source_country_code,source_country,source_province,source_city,source_isp,geo_database_revision,
-	network,connection_count,closed_count,duration_total_ms,duration_max_ms,
-	upload_bytes,download_bytes,payload_first_at,payload_last_at,duration_le_1s_count,duration_le_5s_count,duration_le_20s_count,duration_gt_20s_count,
-	probe_state,internal_probe,presence_sequence,active_peak,active_at_end,collection_generation,bucket_capacity,dropped_bucket_count,
-	collection_started_at,collection_ended_at,started_at,ended_at,created_at`
 
 func (s *Store) batchConnectionAuditReportsForRisk(ctx context.Context, userIDs []int64, since string, limit int) (map[int64][]model.ConnectionAuditReport, error) {
 	// The risk queue evaluates one user at a time, and for one user the window

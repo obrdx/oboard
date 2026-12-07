@@ -46,7 +46,7 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 			byID[server.ID] = server
 		}
 	}
-	plan := &globalProbePlan{measuredSet: map[int64]model.Server{}}
+	plan := &globalProbePlan{}
 	selected := []model.Server{}
 	if request.AllServers {
 		request.ServerIDs = nil

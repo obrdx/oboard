@@ -401,25 +401,6 @@ func databaseSchemaVersion(path, role string) int {
 	return version
 }
 
-func directorySize(root string) int64 {
-	root = strings.TrimSpace(root)
-	if root == "" {
-		return 0
-	}
-	var total int64
-	_ = filepath.WalkDir(root, func(item string, entry fs.DirEntry, err error) error {
-		if err != nil || entry == nil || entry.IsDir() {
-			return nil
-		}
-		info, infoErr := entry.Info()
-		if infoErr == nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
 func (m *Manager) SaveUpload(input io.Reader) (string, int64, error) {
 	id, err := randomID()
 	if err != nil {
@@ -776,39 +757,6 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
 	w.n += int64(n)
 	return n, err
-}
-
-func writeEnvelope(destination string, manifest Manifest, payload string) error {
-	temp, err := os.CreateTemp(filepath.Dir(destination), ".backup-envelope-")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer os.Remove(tempName)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	writer := tar.NewWriter(temp)
-	data, err := json.Marshal(manifest)
-	if err == nil {
-		err = addPayloadBytes(writer, manifestFileName, data)
-	}
-	if err == nil {
-		err = addPayloadFile(writer, payload, payloadFileName)
-	}
-	closeTar := writer.Close()
-	closeFile := temp.Close()
-	if err != nil {
-		return err
-	}
-	if closeTar != nil {
-		return closeTar
-	}
-	if closeFile != nil {
-		return closeFile
-	}
-	return os.Rename(tempName, destination)
 }
 
 func syncDir(path string) error {

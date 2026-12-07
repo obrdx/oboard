@@ -170,7 +170,7 @@ func TestCloudflareRecordListingUsesBoundedPages(t *testing.T) {
 	defer server.Close()
 	client := newCloudflareClient("token", server.URL)
 	client.httpClient = server.Client()
-	if _, err := client.listDNSRecords(context.Background(), cloudflareZone{ID: "zone-1"}); err != nil {
+	if _, err := client.listDNSRecordsForName(context.Background(), cloudflareZone{ID: "zone-1"}, ""); err != nil {
 		t.Fatal(err)
 	}
 }

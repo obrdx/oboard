@@ -130,30 +130,6 @@ func ValidateDialConstraintObject(dc DialConstraint) (*NormalizedDialConstraint,
 	}, nil
 }
 
-// MarshalDialConstraint returns the canonical JSON for storage.
-func MarshalDialConstraint(dc *NormalizedDialConstraint) string {
-	if dc == nil || dc.Mode == DialConstraintModeAuto {
-		return "{}"
-	}
-	raw := DialConstraint{
-		Mode:          dc.Mode,
-		InterfaceName: dc.InterfaceName,
-		SourceAddress: dc.SourceAddress,
-		Family:        dc.Family,
-	}
-	if raw.Family == DialConstraintFamilyAuto {
-		raw.Family = ""
-	}
-	b, _ := json.Marshal(raw)
-	return string(b)
-}
-
-// ParseWARPUnderlay is an alias for WARP-specific validation that also
-// rejects detour + underlay combinations at a higher layer.
-func ParseWARPUnderlay(raw string) (*NormalizedDialConstraint, error) {
-	return ValidateDialConstraint(raw)
-}
-
 // ApplyDialConstraintToEndpoint applies a normalized dial constraint to a
 // sing-box WireGuard endpoint map. It enforces the Physical Dial Owner rule:
 // if the endpoint already has a detour, binding fields are forbidden.
@@ -212,21 +188,6 @@ func ApplyDialConstraintToEndpoint(endpoint map[string]any, dc *NormalizedDialCo
 	} else {
 		delete(endpoint, "inet4_bind_address")
 		delete(endpoint, "inet6_bind_address")
-	}
-	return nil
-}
-
-// ValidateDialConstraints checks a batch of constraints for global conflicts.
-// Currently only validates each individually; server-ownership checks are done
-// at deployment validation time where server inventory is available.
-func ValidateDialConstraints(constraints map[int64]*NormalizedDialConstraint) error {
-	for id, dc := range constraints {
-		if dc == nil {
-			continue
-		}
-		if dc.Mode == DialConstraintModeInterface && dc.InterfaceName == "" && dc.SourceAddress == "" {
-			return markInvalidDesiredState(fmt.Errorf("warp profile %d: interface binding requires interface or address", id))
-		}
 	}
 	return nil
 }

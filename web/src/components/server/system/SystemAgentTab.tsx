@@ -1,9 +1,8 @@
 import React, { useState } from 'react'
 import { Copy, Check, Terminal } from 'lucide-react'
+import { copyText } from '../../../shared/browser-utils'
+import { formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
-
-function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
-async function copyText(v:string){ const t=String(v||''); if(!t) return false; try{ if(navigator.clipboard?.writeText && window.isSecureContext){ await navigator.clipboard.writeText(t); return true}}catch{} const ta=document.createElement('textarea'); ta.value=t; ta.style.position='fixed'; ta.style.left='-9999px'; document.body.appendChild(ta); ta.select(); try{return document.execCommand('copy')}catch{return false}finally{document.body.removeChild(ta)} }
 
 function CopyButton({ value, label }:{ value:string; label?:string }){
   const [copied,setCopied]=useState(false)

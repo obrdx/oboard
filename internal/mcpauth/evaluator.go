@@ -96,9 +96,3 @@ func (e *Evaluator) Authorize(ctx context.Context, principal GrantPrincipal, spe
 	}
 	return AllowDecision(authorization.ApprovalAutomatic, spec.RiskClass)
 }
-
-// AuthorizeCapability is a convenience for callers that already hold a
-// resolved capability spec.
-func (e *Evaluator) AuthorizeCapability(ctx context.Context, principal GrantPrincipal, spec CapabilitySpec, input any) AuthorizationDecision {
-	return e.Authorize(ctx, principal, spec, input)
-}

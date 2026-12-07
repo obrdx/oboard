@@ -94,10 +94,3 @@ func (s *Store) DeleteServerOfflineNotices(ctx context.Context, serverIDs []int6
 	}
 	return tx.Commit()
 }
-
-func (s *Store) CountRecentSubscriptionPullAbnormal(ctx context.Context, userID int64, since time.Time) (int, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `select count(*) from subscription_pull_audits where user_id=? and requested_at>=? and outcome in ('rejected_invalid_request','denied_suspended','denied_risk')`,
-		userID, since.UTC().Format(time.RFC3339Nano)).Scan(&count)
-	return count, err
-}

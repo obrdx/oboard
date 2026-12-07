@@ -103,10 +103,6 @@ func (s *Server) waitRemoteExec(ctx context.Context, principal mcpauth.GrantPrin
 	return out, nil
 }
 
-func settingKeyForPrivilege(privilege string) string {
-	return settingMCPEnabled
-}
-
 func containsString(items []string, want string) bool {
 	for _, item := range items {
 		if item == want {

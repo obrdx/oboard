@@ -78,10 +78,6 @@ func assignableCatalogDigest(catalog []core.AssignableNode) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Server) reconcilePlanRules(ctx context.Context) {
-	_ = s.reconcilePlanRulesWithStatus(ctx)
-}
-
 func (s *Server) reconcilePlanRulesWithStatus(ctx context.Context) bool {
 	catalog, err := s.assignableNodeCatalog(ctx)
 	if err != nil {

@@ -38,11 +38,6 @@ func latencyProbeTargetLabel(province, carrier string) string {
 	}
 }
 
-// LatencyProbeTargetLabel renders the default display label for a probe target.
-func LatencyProbeTargetLabel(province, carrier string) string {
-	return latencyProbeTargetLabel(province, carrier)
-}
-
 func normalizeLatencyProbeTask(task *model.LatencyProbeTask) error {
 	if task == nil {
 		return errors.New("延迟探测任务为空")

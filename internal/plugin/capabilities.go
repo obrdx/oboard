@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"sort"
 	"strings"
 	"time"
 )
@@ -148,13 +147,4 @@ func CapabilityForMethod(method string) (CapabilitySpec, bool) {
 func CapabilityCatalog() []CapabilitySpec {
 	out := append([]CapabilitySpec(nil), capabilityCatalog...)
 	return out
-}
-
-func CapabilityNames() []string {
-	names := make([]string, 0, len(capabilityCatalog))
-	for _, spec := range capabilityCatalog {
-		names = append(names, spec.Name)
-	}
-	sort.Strings(names)
-	return names
 }

@@ -1,28 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, m, motionValue, useMotionValue, useReducedMotion } from 'motion/react'
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
-import { Dialog } from '../../../components/ui/dialog'
 import { DemoAborted, DemoTimeline } from './engine'
 import { DemoStage, type DemoCamera } from './DemoStage'
-import { chapterDuration, proxyPathChapters, type DemoChapter, type DemoRuntime } from './proxy-path-script'
+import { chapterDuration, type DemoChapter, type DemoRuntime } from './proxy-path-script'
 import type { Camera, DemoScene } from './scene'
 import './demo.css'
 
 const CHAPTER_GAP_MS = 1200
 const SPEEDS = [0.75, 1, 1.5] as const
-
-export function ProxyPathDemoDialog({ isOpen = true, onClose, onTry, onFinished, chapters = proxyPathChapters, initialChapter }: {
-  isOpen?: boolean
-  onClose: () => void
-  onTry?: () => void
-  onFinished?: () => void
-  chapters?: DemoChapter[]
-  initialChapter?: string
-}) {
-  return <Dialog isOpen={isOpen} onClose={onClose} title="代理拓扑与链路编排" size="xl" className="pd-dialog-host">
-    <div className="pd-host"><ProxyPathDemo chapters={chapters} initialChapter={initialChapter} onFinished={onFinished} onTry={() => { onClose(); onTry?.() }} /></div>
-  </Dialog>
-}
 
 export function ProxyPathDemo({
   chapters,

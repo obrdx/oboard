@@ -733,26 +733,6 @@ func (s *Server) telegramBotAnnouncements(ctx context.Context, userID int64) str
 	return strings.TrimSpace(builder.String())
 }
 
-func (s *Server) telegramBotReply(ctx context.Context, text string) string {
-	command, arg := parseTelegramCommand(text)
-	switch command {
-	case "help", "start", "菜单", "帮助":
-		return telegramBotHelpText()
-	case "status", "servers", "状态", "服务器":
-		return s.telegramBotServersStatus(ctx)
-	case "server", "服务器详情":
-		return s.telegramBotServerDetail(ctx, arg)
-	case "traffic", "流量":
-		return s.telegramBotTraffic(ctx)
-	case "users", "用户", "使用情况":
-		return s.telegramBotUsers(ctx)
-	case "audit", "审计":
-		return s.telegramBotAudit(ctx)
-	default:
-		return "指令无效。发送 /help 查看可用指令。"
-	}
-}
-
 func parseTelegramBindArgument(value string) (int64, string, bool) {
 	parts := strings.Fields(strings.TrimSpace(value))
 	if len(parts) != 2 {
@@ -975,24 +955,6 @@ func (s *Server) telegramBotAudit(ctx context.Context) string {
 	}
 	builder.WriteString("分数来自已保存快照，不代表已确认共享或泄露。")
 	return builder.String()
-}
-
-func auditBotRiskLabel(level string) string {
-	switch level {
-	case "critical":
-		return "严重风险"
-	case "high":
-		return "高风险"
-	case "medium":
-		return "中风险"
-	case "low":
-		return "低风险"
-	default:
-		if strings.TrimSpace(level) == "" {
-			return "低风险"
-		}
-		return level
-	}
 }
 
 func (s *Server) telegramBotSendMessage(ctx context.Context, token string, chatID int64, text string) {

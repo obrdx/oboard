@@ -187,40 +187,10 @@ func (s *Server) mcpSingletonServerLocked() *mcp.Server {
 	s.registerMCPTools(server, admin)
 	s.registerMCPResources(server, admin)
 	s.registerMCPPrompts(server, admin)
-	// The two stable manifest tools are registered for every grant regardless
-	// of fast-path, so also add them to the singleton explicitly (they are
-	// already added via registerMCPTools if admin can see them, but keep as
-	// stable guarantee).
-	s.addMCPSystemCapabilitiesTool(server)
-	s.addMCPSystemBootstrapTool(server)
 
 	server.AddReceivingMiddleware(s.mcpFilterMiddleware)
 
 	mcpSingletons[s] = server
-	return server
-}
-
-// mcpServerForRequest is the legacy per-request server factory. It is retained
-// for tests that construct a server directly without going through the
-// singleton handler. New code should use the singleton via newMCPHandler.
-func (s *Server) mcpServerForRequest(req *http.Request) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "oboard", Version: version.Version}, &mcp.ServerOptions{
-		Instructions: mcpServerInstructions,
-		Capabilities: &mcp.ServerCapabilities{
-			Tools:     &mcp.ToolCapabilities{ListChanged: true},
-			Resources: &mcp.ResourceCapabilities{ListChanged: true},
-			Prompts:   &mcp.PromptCapabilities{ListChanged: true},
-		},
-	})
-	principal, err := mcpPrincipal(req.Context())
-	if err != nil {
-		return server
-	}
-	s.registerMCPTools(server, principal)
-	s.registerMCPResources(server, principal)
-	s.registerMCPPrompts(server, principal)
-	s.addMCPSystemCapabilitiesTool(server)
-	s.addMCPSystemBootstrapTool(server)
 	return server
 }
 
@@ -421,10 +391,6 @@ func (s *Server) mcpResourceAllowedForPrincipal(uri string, principal applicatio
 			return false
 		}
 	}
-	for _, def := range s.mcpResourceTemplateDefs() {
-		// Template URIs are not in the resources list; filtered separately.
-		_ = def
-	}
 	// Capability generic resources.
 	if strings.HasPrefix(uri, "oboard://capability/") {
 		capName := strings.TrimPrefix(uri, "oboard://capability/")
@@ -507,5 +473,3 @@ func mcpAnnotationsWrite(idempotent bool) *mcp.ToolAnnotations {
 	destructive := true
 	return &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: idempotent, DestructiveHint: &destructive, OpenWorldHint: &openWorld}
 }
-
-var _ = model.RoleViewer

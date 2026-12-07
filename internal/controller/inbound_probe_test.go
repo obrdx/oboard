@@ -18,7 +18,7 @@ func TestBuildInboundProbePlanUsesProtocolTransport(t *testing.T) {
 		{ID: 1, ServerID: 2, Name: "vless", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, Enabled: true},
 		{ID: 2, ServerID: 2, Name: "hy2", Protocol: model.ProtocolHY2, ListenIP: "0.0.0.0", Port: 8443, Enabled: true},
 		{ID: 3, ServerID: 2, Name: "ssh", Protocol: model.ProtocolSSH, ListenIP: "0.0.0.0", Port: 2222, Enabled: true},
-	}, nil, false)
+	}, false)
 	if len(plan.EntryTargets) != 2 || plan.EntryTargets[0].Transport != "tcp" || plan.EntryTargets[1].Transport != "udp" {
 		t.Fatalf("unexpected probe plan: %#v", plan)
 	}
@@ -60,7 +60,7 @@ func TestBuildInboundProbePlansUseClientFacingExternalEndpoint(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			local, external := buildInboundProbePlans(9, test.server, []model.Inbound{test.inbound}, nil, false)
+			local, external := buildInboundProbePlans(9, test.server, []model.Inbound{test.inbound}, false)
 			if len(local.EntryTargets) != 1 || local.EntryTargets[0].Port != test.wantLocal {
 				t.Fatalf("local probe targets = %#v, want port %d", local.EntryTargets, test.wantLocal)
 			}
@@ -74,7 +74,7 @@ func TestBuildInboundProbePlansUseClientFacingExternalEndpoint(t *testing.T) {
 func TestBuildInboundProbePlansUseMieruAdvertisedPort(t *testing.T) {
 	server := model.Server{ID: 2, PublicIPv4: "203.0.113.2"}
 	inbound := model.Inbound{ID: 3, ServerID: 2, Name: "mieru", Protocol: model.ProtocolMieru, ListenIP: "0.0.0.0", Port: 3002, AdvertisePort: 30618, ConfigJSON: `{"transport":"TCP"}`, Enabled: true}
-	local, external := buildInboundProbePlans(9, server, []model.Inbound{inbound}, nil, false)
+	local, external := buildInboundProbePlans(9, server, []model.Inbound{inbound}, false)
 	if len(local.EntryTargets) != 1 || local.EntryTargets[0].Port != 3002 {
 		t.Fatalf("Mieru local probe targets = %#v", local.EntryTargets)
 	}
@@ -87,8 +87,7 @@ func TestBuildInboundProbePlansUseSnellRuntimeAndAdvertisedPorts(t *testing.T) {
 	server := model.Server{ID: 2, PublicIPv4: "203.0.113.2", ListenIP: "0.0.0.0"}
 	inbound := model.Inbound{ID: 4, ServerID: server.ID, Name: "snell", Protocol: model.ProtocolSnell, ListenIP: "0.0.0.0", Port: 52243, AdvertisePort: 443, Enabled: true}
 	inbound.SnellActiveMode, inbound.SnellActivePort = "shared_port", 32107
-	ledger := core.NewProxyPathPortLedger(nil)
-	local, external := buildInboundProbePlans(9, server, []model.Inbound{inbound}, ledger, false)
+	local, external := buildInboundProbePlans(9, server, []model.Inbound{inbound}, false)
 	if len(local.EntryTargets) != 1 || local.EntryTargets[0].Port != 32107 {
 		t.Fatalf("Snell local probe must use the runtime listener: %#v", local.EntryTargets)
 	}
@@ -195,7 +194,7 @@ func TestControllerProbeTaskWaitsForAppliedConfigAndStoresResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := newTestServer(db, "secret", "")
-	_, plan := buildInboundProbePlans(44, server, []model.Inbound{inbound}, nil, false)
+	_, plan := buildInboundProbePlans(44, server, []model.Inbound{inbound}, false)
 	probeTask, err := srv.createControllerInboundProbeTask(context.Background(), applyTask.ID, 0, plan)
 	if err != nil {
 		t.Fatal(err)

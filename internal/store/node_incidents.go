@@ -625,16 +625,11 @@ func (s *Store) ConsumeTelegramBindingCode(ctx context.Context, codeHash string,
 	if count, _ := res.RowsAffected(); count != 1 {
 		return nil, errors.New("binding code was already used")
 	}
-	res, err = tx.ExecContext(ctx, `insert into telegram_bindings(channel_id,user_id,chat_id,telegram_user_id,chat_type,created_at,updated_at) values(?,?,?,?,?,?,?) on conflict(channel_id,chat_id,telegram_user_id) do update set user_id=excluded.user_id,chat_type=excluded.chat_type,updated_at=excluded.updated_at`, channelID, userID, chatID, telegramUserID, chatType, ts, ts)
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `insert into telegram_bindings(channel_id,user_id,chat_id,telegram_user_id,chat_type,created_at,updated_at) values(?,?,?,?,?,?,?) on conflict(channel_id,chat_id,telegram_user_id) do update set user_id=excluded.user_id,chat_type=excluded.chat_type,updated_at=excluded.updated_at`, channelID, userID, chatID, telegramUserID, chatType, ts, ts); err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	if err := tx.Commit(); err != nil {
 		return nil, err
-	}
-	if id == 0 {
-		return s.GetTelegramBinding(ctx, channelID, chatID, telegramUserID)
 	}
 	return s.GetTelegramBinding(ctx, channelID, chatID, telegramUserID)
 }
@@ -661,17 +656,6 @@ func (s *Store) GetTelegramBindingForChat(ctx context.Context, chatID, telegramU
 	item.CreatedAt = parseTime(created)
 	item.UpdatedAt = parseTime(updated)
 	return &item, nil
-}
-
-func (s *Store) DeleteTelegramBinding(ctx context.Context, channelID, chatID, telegramUserID int64) error {
-	res, err := s.db.ExecContext(ctx, `delete from telegram_bindings where channel_id=? and chat_id=? and telegram_user_id=?`, channelID, chatID, telegramUserID)
-	if err != nil {
-		return err
-	}
-	if count, _ := res.RowsAffected(); count != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
 }
 
 func (s *Store) DeleteTelegramBindingsForChat(ctx context.Context, chatID, telegramUserID int64) error {
