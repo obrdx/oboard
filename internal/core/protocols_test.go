@@ -262,13 +262,17 @@ func TestShadowsocksOutboundForcesUoTVersion2(t *testing.T) {
 
 func TestExternalRawOutboundStripsPrivateMetadata(t *testing.T) {
 	serverID := int64(1)
+	extID := int64(9)
 	config, err := generateFixtureConfig(
 		model.Server{ID: serverID, Name: "edge"},
 		nil,
 		nil,
 		nil,
 		nil,
-		ConfigOptions{ExternalOutbounds: []model.ExternalOutbound{{ID: 9, Name: "raw", Protocol: model.ProtocolVLESS, TargetAddress: "example.com", TargetPort: 443, ConfigJSON: `{"type":"vless","server":"example.com","server_port":443,"uuid":"22222222-2222-4222-8222-222222222222","username":"legacy","_oboard":{"username":"node-a"}}`, Enabled: true, ServerID: &serverID}}},
+		ConfigOptions{
+			ExternalOutbounds: []model.ExternalOutbound{{ID: extID, Name: "raw", Protocol: model.ProtocolVLESS, TargetAddress: "example.com", TargetPort: 443, ConfigJSON: `{"type":"vless","server":"example.com","server_port":443,"uuid":"22222222-2222-4222-8222-222222222222","username":"legacy","_oboard":{"username":"node-a"}}`, Enabled: true, ServerID: &serverID}},
+			RoutingRules:      []model.RoutingRule{{ID: 1, ServerID: serverID, Name: "use-ext", Priority: 10, MatchJSON: `{"domain_suffix":["example.org"]}`, Action: model.RouteActionExternal, ExternalOutboundID: &extID, Enabled: true}},
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -3194,16 +3198,37 @@ func TestGenerateServerConfigRejectsIPv6OnlyLiteralIPv4Outbounds(t *testing.T) {
 }
 
 func TestGenerateServerConfigRejectsIPv6OnlyLiteralIPv4ExternalOutbound(t *testing.T) {
+	extID := int64(1)
 	_, err := generateFixtureConfig(
 		model.Server{ID: 1, Name: "v6", IPStack: model.IPStackIPv6Only},
 		nil,
 		nil,
 		nil,
 		[]model.User{{Username: "alice", Status: "active", ProxyUUID: "11111111-1111-1111-1111-111111111111"}},
-		ConfigOptions{ExternalOutbounds: []model.ExternalOutbound{{ID: 1, Name: "bad-v4", Protocol: model.ProtocolVLESS, Scope: model.ExternalOutboundScopeGlobal, TargetAddress: "1.1.1.1", TargetPort: 443, ConfigJSON: `{}`, Enabled: true}}},
+		ConfigOptions{
+			ExternalOutbounds: []model.ExternalOutbound{{ID: extID, Name: "bad-v4", Protocol: model.ProtocolVLESS, Scope: model.ExternalOutboundScopeGlobal, TargetAddress: "1.1.1.1", TargetPort: 443, ConfigJSON: `{}`, Enabled: true}},
+			RoutingRules:      []model.RoutingRule{{ID: 1, ServerID: 1, Name: "use-v4", Priority: 10, MatchJSON: `{"domain_suffix":["example.org"]}`, Action: model.RouteActionExternal, ExternalOutboundID: &extID, Enabled: true}},
+		},
 	)
 	if err == nil {
-		t.Fatal("expected IPv6-only server to reject IPv4 literal external outbound")
+		t.Fatal("expected IPv6-only server to reject referenced IPv4 literal external outbound")
+	}
+	// An unreferenced global IPv4 external outbound must not be emitted onto or break an unrelated IPv6-only server.
+	cfg, err := generateFixtureConfig(
+		model.Server{ID: 1, Name: "v6", IPStack: model.IPStackIPv6Only},
+		nil,
+		nil,
+		nil,
+		[]model.User{{Username: "alice", Status: "active", ProxyUUID: "11111111-1111-1111-1111-111111111111"}},
+		ConfigOptions{
+			ExternalOutbounds: []model.ExternalOutbound{{ID: extID, Name: "unused-v4", Protocol: model.ProtocolVLESS, Scope: model.ExternalOutboundScopeGlobal, TargetAddress: "1.1.1.1", TargetPort: 443, ConfigJSON: `{}`, Enabled: true}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("unreferenced global external outbound broke IPv6-only server: %v", err)
+	}
+	if strings.Contains(cfg, "ext-1") {
+		t.Fatalf("unreferenced global external outbound leaked into config: %s", cfg)
 	}
 }
 

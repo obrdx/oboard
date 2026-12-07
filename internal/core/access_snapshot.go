@@ -260,6 +260,8 @@ func effectiveUserPolicy(user model.User, plan *model.SubscriptionPlan, binding 
 		mode, day = plan.TrafficResetMode, plan.TrafficResetDay
 		if binding.TrafficResetAnchorAt != nil {
 			anchor = *binding.TrafficResetAnchorAt
+		} else if !binding.CreatedAt.IsZero() {
+			anchor = binding.CreatedAt
 		}
 		source = "plan"
 	}

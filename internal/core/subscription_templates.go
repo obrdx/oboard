@@ -42,12 +42,19 @@ func subscriptionTemplateMarkers(format model.SubscriptionFormat) []string {
 	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatLoon, model.SubscriptionFormatQX, model.SubscriptionFormatSurfboard:
 		return []string{MarkerProxyLines, MarkerProxyGroupLines, MarkerPrimaryGroup}
 	case model.SubscriptionFormatSingBox:
-		return []string{MarkerOutboundsJSON, MarkerRouteRulesJSON}
+		return []string{MarkerOutboundsJSON, MarkerRouteRulesJSON, MarkerPrimaryGroup}
 	case model.SubscriptionFormatShadowrocket, model.SubscriptionFormatV2Ray, model.SubscriptionFormatV2RayURI:
 		return []string{MarkerURILines}
 	default:
 		return nil
 	}
+}
+
+func subscriptionTemplateRequiredMarkers(format model.SubscriptionFormat) []string {
+	if normalizeSubscriptionFormat(format) == model.SubscriptionFormatSingBox {
+		return []string{MarkerOutboundsJSON, MarkerRouteRulesJSON}
+	}
+	return subscriptionTemplateMarkers(format)
 }
 
 func BuiltinSubscriptionTemplate(format model.SubscriptionFormat) (string, error) {
@@ -95,11 +102,12 @@ func ValidateSubscriptionTemplate(format model.SubscriptionFormat, content strin
 		return fmt.Errorf("template content is required")
 	}
 	allowed := map[string]bool{}
-	required := subscriptionTemplateMarkers(format)
-	if len(required) == 0 {
+	allowedList := subscriptionTemplateMarkers(format)
+	required := subscriptionTemplateRequiredMarkers(format)
+	if len(allowedList) == 0 {
 		return fmt.Errorf("subscription format %q has no template markers", format)
 	}
-	for _, marker := range required {
+	for _, marker := range allowedList {
 		allowed[marker] = true
 	}
 	seen := map[string]bool{}

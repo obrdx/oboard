@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import {
   connectivityDetailsRequestPath,
   connectivitySlaDisplay,
@@ -63,6 +63,9 @@ function SLASection({ serverID, windowKey, client }: ConnectivityDetailsProps) {
 
 function EventsSection({ serverID, windowKey, client }: ConnectivityDetailsProps) {
   const [cursor, setCursor] = useState('')
+  useEffect(() => {
+    setCursor('')
+  }, [serverID, windowKey])
   const query = useServerMonitorQuery<ConnectivityEventsResponse>(client, connectivityDetailsRequestPath(serverID, windowKey, 'events', cursor), true)
   const result = query.response
   return <>
@@ -118,7 +121,7 @@ export function ConnectivityDetails(props: ConnectivityDetailsProps) {
       </TabsList>
       {anomalyPanel ? <TabsContent id={`${id}-panel-anomalies`} aria-labelledby={`${id}-tab-anomalies`} tabIndex={0} value="anomalies" className="connectivity-detail-panel">{anomalyPanel}</TabsContent> : null}
       <TabsContent id={`${id}-panel-sla`} aria-labelledby={`${id}-tab-sla`} tabIndex={0} value="sla" className="connectivity-detail-panel"><SLASection key={`sla:${refreshRevision}`} {...props} /></TabsContent>
-      <TabsContent id={`${id}-panel-events`} aria-labelledby={`${id}-tab-events`} tabIndex={0} value="events" className="connectivity-detail-panel"><EventsSection key={`events:${refreshRevision}`} {...props} /></TabsContent>
+      <TabsContent id={`${id}-panel-events`} aria-labelledby={`${id}-tab-events`} tabIndex={0} value="events" className="connectivity-detail-panel"><EventsSection key={`events:${props.serverID}:${props.windowKey}:${refreshRevision}`} {...props} /></TabsContent>
     </Tabs>
   </section>
 }

@@ -52,3 +52,29 @@ it('keeps DNS and MTU controls read-only for viewers', async () => {
   expect(button('保存设置').disabled).toBe(true)
   expect(button('立即检测 MTU').disabled).toBe(true)
 })
+
+it('exposes the settings tab in system and network dialogs and surfaces config_error without a fake check button', async () => {
+  const client = { request: vi.fn(async () => ({ server, mtu_detections: [] })) }
+  const errorServer = {
+    ...server,
+    time_check_status: 'config_error',
+    time_check_error: 'ntp sync rejected',
+    agent_health: { heartbeat_online: true, task_channel_available: true, config_applied: false, dispatch: 'ok' },
+  } as Server
+
+  await act(async () => root.render(<ServerNetworkDialog key="net-tabs" server={errorServer} data={{}} client={client} role="admin" onClose={vi.fn()} />))
+  expect([...document.body.querySelectorAll('[role="tab"]')].map(t => t.textContent)).toContain('网络设置')
+
+  await act(async () => root.render(<ServerSystemDialog key="sys-tabs" server={errorServer} data={{}} client={client} role="admin" controllerURL="https://controller.invalid" onClose={vi.fn()} />))
+  expect([...document.body.querySelectorAll('[role="tab"]')].map(t => t.textContent)).toContain('系统设置')
+  expect(document.body.textContent).toContain('配置未应用')
+  expect(document.body.textContent).not.toContain('running')
+
+  await act(async () => {
+    const tabBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent === '系统设置')
+    tabBtn?.click()
+  })
+  expect(document.body.textContent).toContain('配置保存失败')
+  expect(document.body.textContent).toContain('ntp sync rejected')
+  expect([...document.body.querySelectorAll('button')].some(b => b.textContent?.includes('立即检查时间'))).toBe(false)
+})

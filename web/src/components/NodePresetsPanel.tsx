@@ -269,7 +269,40 @@ function NodePresetEditor({ title, draft, setDraft, lockKind, onSave, onCancel, 
           <input value={realityDomains.join(', ')} onChange={event => setRealityDomains(event.target.value)} placeholder={builtinRealityDomains.join(', ')} />
         </SettingsRow>
         <SettingsRow label="握手端口" description="Reality 回源握手端口，通常为 443。">
-          <input value={Number(handshake.server_port || 443)} onChange={event => setTLS({ reality: { ...reality, enabled: true, handshake: { ...handshake, server: handshake.server || tls.server_name || selectedRealityDomain, server_port: Number(event.target.value) } } })} inputMode="numeric" />
+          <input
+            value={handshake.server_port === undefined || handshake.server_port === null || handshake.server_port === '' ? '' : String(handshake.server_port)}
+            placeholder="443"
+            onChange={event => {
+              const raw = event.target.value.trim()
+              setTLS({
+                reality: {
+                  ...reality,
+                  enabled: true,
+                  handshake: {
+                    ...handshake,
+                    server: handshake.server || tls.server_name || selectedRealityDomain,
+                    server_port: raw === '' ? '' : Number(raw),
+                  },
+                },
+              })
+            }}
+            onBlur={event => {
+              const n = Number(event.target.value)
+              const normalized = !event.target.value.trim() || !Number.isInteger(n) || n < 1 || n > 65535 ? 443 : n
+              setTLS({
+                reality: {
+                  ...reality,
+                  enabled: true,
+                  handshake: {
+                    ...handshake,
+                    server: handshake.server || tls.server_name || selectedRealityDomain,
+                    server_port: normalized,
+                  },
+                },
+              })
+            }}
+            inputMode="numeric"
+          />
         </SettingsRow>
       </>}
       {draft.kind === 'vless-ws' && <>
@@ -293,7 +326,17 @@ function NodePresetEditor({ title, draft, setDraft, lockKind, onSave, onCancel, 
       </SettingsRow>}
       {draft.kind === 'mieru-basic' && <>
         <SettingsRow label="传输" description="Mieru 传输方式。">
-          <Select value={String(draft.config.transport || 'TCP')} onChange={event => updateConfig({ transport: event.target.value })} aria-label="Mieru 传输">
+          <Select
+            value={String(draft.config.transport || 'TCP')}
+            onChange={event => {
+              const nextTransport = event.target.value
+              updateConfig({
+                transport: nextTransport,
+                ...(nextTransport.toUpperCase() === 'UDP' ? { tcp_fast_open: undefined } : {}),
+              })
+            }}
+            aria-label="Mieru 传输"
+          >
             <option value="TCP">TCP</option>
             <option value="UDP">UDP</option>
           </Select>
@@ -378,11 +421,19 @@ export function NodePresetsPanel({ data, client, load, notify }: NodePresetsPane
     setSaving(true)
     try {
       const meta = kindMeta(editingNode.draft.kind) || nodePresetKinds[0]
+      const normalizedConfig = structuredClone(editingNode.draft.config || {}) as Record<string, any>
+      if (editingNode.draft.kind === 'vless-reality' && normalizedConfig.tls?.reality?.handshake) {
+        const hsPort = Number(normalizedConfig.tls.reality.handshake.server_port)
+        normalizedConfig.tls.reality.handshake.server_port = Number.isInteger(hsPort) && hsPort >= 1 && hsPort <= 65535 ? hsPort : 443
+      }
+      if (!presetSupportsTCPFastOpen(editingNode.draft.kind, normalizedConfig)) {
+        delete normalizedConfig.tcp_fast_open
+      }
       const body = {
         name: editingNode.draft.name.trim(),
         protocol: meta.protocol,
         kind: editingNode.draft.kind,
-        config_json: JSON.stringify(editingNode.draft.config || {}),
+        config_json: JSON.stringify(normalizedConfig),
         default_port: editingNode.draft.default_port,
         remark: editingNode.draft.remark,
         enabled: editingNode.draft.enabled,

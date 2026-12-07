@@ -122,11 +122,17 @@ func (s *Server) proxyPathReuseApply(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
+	egressResults, err := s.store.ListProxyPathEgressResults(r.Context())
+	if err != nil {
+		fail(w, err, http.StatusInternalServerError)
+		return
+	}
 	createdIDs := map[int64]bool{}
 	for _, write := range plan.Writes {
 		createdIDs[write.Path.ID] = true
 	}
 	resolved := core.ResolveProxyPathNames(items, steps, servers, inbounds, externals)
+	resolved, _ = core.ResolveProxyPathExitRegions(resolved, steps, servers, inbounds, externals, egressResults)
 	created := make([]model.ProxyPath, 0, len(plan.Writes))
 	for _, path := range resolved {
 		if createdIDs[path.ID] {
@@ -332,8 +338,14 @@ func (s *Server) planProxyPathReuse(ctx context.Context, request proxyPathReuseR
 				path.InboundID = source.Path.InboundID
 				prefix = cloneProxyPathSteps(source.Prefix)
 				if useExisting {
-					path.ID = source.Path.ID
-					path.Secret = source.Path.Secret
+					path = *source.Path
+					if source.Path.NameTemplate != nil {
+						path.NameTemplate = append([]model.ProxyPathNamePart(nil), source.Path.NameTemplate...)
+					}
+					if source.Path.BranchSourceStepID != nil {
+						id := *source.Path.BranchSourceStepID
+						path.BranchSourceStepID = &id
+					}
 				} else {
 					for index := range prefix {
 						prefix[index].ID = nextStepID
@@ -349,8 +361,10 @@ func (s *Server) planProxyPathReuse(ctx context.Context, request proxyPathReuseR
 			}
 			if branch != nil {
 				path.Kind = branch.Kind
-				path.ExitRegionMode = branch.ExitRegionMode
-				path.ExitRegionCode = branch.ExitRegionCode
+				if !useExisting || path.ExitRegionMode == "" || path.ExitRegionMode == "auto" {
+					path.ExitRegionMode = branch.ExitRegionMode
+					path.ExitRegionCode = branch.ExitRegionCode
+				}
 			}
 			appendSteps := make([]model.ProxyPathStep, 0, 1)
 			targetStep := proxyPathReuseTargetStep(request, targetInbound)
@@ -394,6 +408,14 @@ func (s *Server) planProxyPathReuse(ctx context.Context, request proxyPathReuseR
 			}
 			for index := range appendSteps {
 				appendSteps[index].ProcessingRole = processingByPosition[appendSteps[index].Position]
+			}
+			if useExisting && branchSourcePosition == 0 && source.Path != nil && source.Path.BranchSourceStepID != nil {
+				for _, step := range prefix {
+					if step.ID == *source.Path.BranchSourceStepID {
+						branchSourcePosition = step.Position
+						break
+					}
+				}
 			}
 			if branchSourcePosition > 0 {
 				for _, step := range allPathSteps {
@@ -600,6 +622,9 @@ func proxyPathReuseSources(data store.FullRoutingConfig, requests []proxyPathReu
 		}
 		if selectedIndex < 0 {
 			return nil, errors.New("来源路径步骤不存在或未启用")
+		}
+		if path.Kind == model.ProxyPathKindDirect && selectedIndex == len(ordered)-1 {
+			return nil, errors.New("直接出口分支不能在末端继续拼接下游节点")
 		}
 		key := fmt.Sprintf("path:%d", path.ID)
 		if seen[key] {

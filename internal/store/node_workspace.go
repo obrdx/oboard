@@ -442,6 +442,7 @@ func (s *Store) ListSubscriptionOutputs(ctx context.Context, userID int64) ([]mo
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	items := []model.SubscriptionOutput{}
 	for rows.Next() {
 		var v model.SubscriptionOutput

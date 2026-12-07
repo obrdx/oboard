@@ -51,7 +51,16 @@ func runOnce(ctx context.Context, runtime *workerRuntime, client *http.Client, w
 	}
 	response := result.response
 	route := &airpc.RouteEvidence{ProviderID: response.ProviderID, EndpointID: response.EndpointID, APIStyle: string(response.APIStyle), Model: response.Model, CapabilityProfileVersion: result.capability.ProviderProfileVersion, CapabilityConfigDigest: result.capability.ConfigDigest, AttemptCount: response.AttemptCount, ProviderRequestID: response.ProviderRequestID, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, FinishReason: response.FinishReason, LatencyMS: response.Latency.Milliseconds()}
-	return rpcJSON(callback, client, http.MethodPost, "http://unix/v1/jobs/"+lease.Job.ID+"/complete", airpc.CompleteRequest{WorkerID: workerID, Output: result.output, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, Route: route}, nil)
+	if err := rpcJSON(callback, client, http.MethodPost, "http://unix/v1/jobs/"+lease.Job.ID+"/complete", airpc.CompleteRequest{WorkerID: workerID, Output: result.output, InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens, Route: route}, nil); err != nil {
+		var httpErr *rpcHTTPError
+		if errors.As(err, &httpErr) && httpErr.status >= 400 && httpErr.status < 500 && httpErr.status != http.StatusConflict && httpErr.status != http.StatusTooManyRequests {
+			safeMsg := bounded(aiprovider.Redact(err.Error(), providerSecrets(lease.Provider)...), 1000)
+			detail, _ := json.Marshal(map[string]any{"kind": aiprovider.ErrorInvalidRequest, "message": safeMsg})
+			_ = rpcJSON(callback, client, http.MethodPost, "http://unix/v1/jobs/"+lease.Job.ID+"/fail", airpc.FailRequest{WorkerID: workerID, Error: safeMsg, ErrorDetail: detail}, nil)
+		}
+		return err
+	}
+	return nil
 }
 
 func analyze(ctx context.Context, runtime *workerRuntime, job *model.AuditReviewJob, provider *airpc.Provider) (analysisResult, error) {

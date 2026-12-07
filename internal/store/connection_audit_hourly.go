@@ -34,7 +34,11 @@ func (s *Store) MarkConnectionAuditHoursDirty(ctx context.Context, marks map[int
 	if len(marks) == 0 {
 		return nil
 	}
-	tx, err := s.history.BeginTx(ctx, nil)
+	history, err := s.historyDB()
+	if err != nil {
+		return err
+	}
+	tx, err := history.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -75,7 +79,11 @@ func (s *Store) ListConnectionAuditHourlyDirty(ctx context.Context, limit int) (
 	if limit < 1 {
 		limit = 32
 	}
-	rows, err := s.history.QueryContext(ctx, `select user_id,utc_hour,dirty_at from connection_audit_hourly_dirty order by dirty_at,user_id,utc_hour limit ?`, limit)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,utc_hour,dirty_at from connection_audit_hourly_dirty order by dirty_at,user_id,utc_hour limit ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +143,15 @@ func (s *Store) RecomputeConnectionAuditHour(ctx context.Context, userID int64, 
 	start := connectionAuditHourStart(utcHour)
 	end := start.Add(time.Hour)
 	var bucket connectionAuditHourAggregate
+	history, err := s.historyDB()
+	if err != nil {
+		return err
+	}
 	// ended_at bounds the scan; started_at remains the exact filter. A report
 	// always satisfies started_at <= ended_at, so this cannot drop a row the
 	// bucket wants. Without it the plan had no time bound at all and summing
 	// one hour scanned every report the user had ever filed.
-	err := s.history.QueryRowContext(ctx, `select
+	err = history.QueryRowContext(ctx, `select
 			coalesce(sum(connection_count),0),
 			count(*),
 			coalesce(max(active_peak),0),
@@ -164,7 +176,7 @@ func (s *Store) RecomputeConnectionAuditHour(ctx context.Context, userID int64, 
 	}
 
 	ts := now()
-	tx, err := s.history.BeginTx(ctx, nil)
+	tx, err := history.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -242,7 +254,11 @@ func (s *Store) connectionAuditHourDimensions(ctx context.Context, userID int64,
 		auditDimensionServer:   {},
 		auditDimensionCountry:  {},
 	}
-	rows, err := s.history.QueryContext(ctx, `select distinct source_ip,server_id,source_country_code
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := history.QueryContext(ctx, `select distinct source_ip,server_id,source_country_code
 		from connection_audit_reports
 		where user_id=? and ended_at>=? and started_at>=? and started_at<? and internal_probe=0
 			and probe_state not in ('confirmed','candidate') and dropped_bucket_count=0`,
@@ -318,7 +334,11 @@ func (s *Store) BackfillConnectionAuditHourlyPages(ctx context.Context, pageSize
 		fmt.Sscanf(parts[0], "%d", &cursorUser)
 		cursorHour = parts[1]
 	}
-	rows, err := s.history.QueryContext(ctx, `select user_id,strftime('%Y-%m-%dT%H:00:00Z',started_at) as hour_bucket,coalesce(sum(connection_count),0)
+	history, err := s.historyDB()
+	if err != nil {
+		return 0, false, err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,strftime('%Y-%m-%dT%H:00:00Z',started_at) as hour_bucket,coalesce(sum(connection_count),0)
 		from connection_audit_reports
 		where started_at>=? and internal_probe=0 and probe_state not in ('confirmed','candidate') and dropped_bucket_count=0
 			and (user_id>? or (user_id=? and strftime('%Y-%m-%dT%H:00:00Z',started_at)>?))
@@ -358,7 +378,7 @@ func (s *Store) BackfillConnectionAuditHourlyPages(ctx context.Context, pageSize
 		return 0, true, nil
 	}
 	ts := now()
-	tx, err := s.history.BeginTx(ctx, nil)
+	tx, err := history.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
@@ -403,8 +423,12 @@ type AuditRollupState struct {
 
 func (s *Store) GetAuditRollupState(ctx context.Context) (AuditRollupState, error) {
 	var state AuditRollupState
+	history, err := s.historyDB()
+	if err != nil {
+		return state, err
+	}
 	var updated string
-	err := s.history.QueryRowContext(ctx, `select backfill_cursor,backfill_complete,read_path,algorithm_version,updated_at from audit_rollup_state where id=1`).
+	err = history.QueryRowContext(ctx, `select backfill_cursor,backfill_complete,read_path,algorithm_version,updated_at from audit_rollup_state where id=1`).
 		Scan(&state.BackfillCursor, &state.BackfillComplete, &state.ReadPath, &state.AlgorithmVersion, &updated)
 	if err != nil {
 		return state, err
@@ -414,8 +438,12 @@ func (s *Store) GetAuditRollupState(ctx context.Context) (AuditRollupState, erro
 }
 
 func (s *Store) SetAuditRollupState(ctx context.Context, state AuditRollupState) error {
+	history, err := s.historyDB()
+	if err != nil {
+		return err
+	}
 	ts := now()
-	_, err := s.history.ExecContext(ctx, `update audit_rollup_state set backfill_cursor=?,backfill_complete=?,read_path=?,algorithm_version=?,updated_at=? where id=1`,
+	_, err = history.ExecContext(ctx, `update audit_rollup_state set backfill_cursor=?,backfill_complete=?,read_path=?,algorithm_version=?,updated_at=? where id=1`,
 		state.BackfillCursor, boolInt(state.BackfillComplete), state.ReadPath, state.AlgorithmVersion, ts)
 	return err
 }
@@ -429,7 +457,11 @@ func (s *Store) loadConnectionAuditHourlyBuckets(ctx context.Context, userIDs []
 	for _, id := range userIDs {
 		args = append(args, id)
 	}
-	rows, err := s.history.QueryContext(ctx, `select user_id,utc_hour,connection_count
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,utc_hour,connection_count
 		from connection_audit_hourly
 		where utc_hour>=? and utc_hour<? and algorithm_version=? and user_id in (`+inClause(len(userIDs))+`)`, args...)
 	if err != nil {
@@ -451,16 +483,20 @@ func (s *Store) loadConnectionAuditHourlyBuckets(ctx context.Context, userIDs []
 // PurgeConnectionAuditHourlyBefore removes hourly rows older than the raw
 // retention window. It never shortens raw report retention.
 func (s *Store) PurgeConnectionAuditHourlyBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	history, err := s.historyDB()
+	if err != nil {
+		return 0, err
+	}
 	key := ConnectionAuditHourKey(cutoff)
-	res, err := s.history.ExecContext(ctx, `delete from connection_audit_hourly where utc_hour<?`, key)
+	res, err := history.ExecContext(ctx, `delete from connection_audit_hourly where utc_hour<?`, key)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	if _, err := s.history.ExecContext(ctx, `delete from connection_audit_hourly_dimensions where utc_hour<?`, key); err != nil {
+	if _, err := history.ExecContext(ctx, `delete from connection_audit_hourly_dimensions where utc_hour<?`, key); err != nil {
 		return n, err
 	}
-	if _, err := s.history.ExecContext(ctx, `delete from connection_audit_hourly_dirty where utc_hour<?`, key); err != nil {
+	if _, err := history.ExecContext(ctx, `delete from connection_audit_hourly_dirty where utc_hour<?`, key); err != nil {
 		return n, err
 	}
 	return n, nil
@@ -486,7 +522,11 @@ func (s *Store) connectionAuditHourlyDirtyHours(ctx context.Context, userIDs []i
 	for _, id := range userIDs {
 		args = append(args, id)
 	}
-	rows, err := s.history.QueryContext(ctx, `select user_id,utc_hour from connection_audit_hourly_dirty
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,utc_hour from connection_audit_hourly_dirty
 		where utc_hour>=? and utc_hour<? and user_id in (`+inClause(len(userIDs))+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -507,6 +547,10 @@ func (s *Store) connectionAuditHourlyDirtyHours(ctx context.Context, userIDs []i
 // under the same filters as the rollup, so a stale or missing bucket can be
 // replaced without re-reading the user's whole window.
 func (s *Store) connectionAuditRawHourBuckets(ctx context.Context, userID int64, hours []string) (map[string]float64, error) {
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]float64, len(hours))
 	for _, hour := range hours {
 		start := connectionAuditHourStart(hour)
@@ -517,7 +561,7 @@ func (s *Store) connectionAuditRawHourBuckets(ctx context.Context, userID int64,
 		var total float64
 		// ended_at bounds the scan; started_at remains the exact filter. See
 		// RecomputeConnectionAuditHour for why that narrowing is lossless.
-		if err := s.history.QueryRowContext(ctx, `select coalesce(sum(connection_count),0)
+		if err := history.QueryRowContext(ctx, `select coalesce(sum(connection_count),0)
 			from connection_audit_reports
 			where user_id=? and ended_at>=? and started_at>=? and started_at<? and internal_probe=0
 				and probe_state not in ('confirmed','candidate') and dropped_bucket_count=0`,
@@ -598,7 +642,11 @@ func (s *Store) ConnectionAuditWindowTotalsFromRollup(ctx context.Context, userI
 	for _, id := range userIDs {
 		args = append(args, id)
 	}
-	rows, err := s.history.QueryContext(ctx, `select user_id,
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,
 			coalesce(sum(connection_count),0),
 			coalesce(sum(report_count),0),
 			coalesce(max(active_peak),0),
@@ -653,7 +701,11 @@ func (s *Store) attachConnectionAuditWindowDimensions(ctx context.Context, total
 		userIDs = append(userIDs, userID)
 	}
 	args := append([]any{fromHour, toHour}, userIDs...)
-	rows, err := s.history.QueryContext(ctx, `select user_id,dimension,value
+	history, err := s.historyDB()
+	if err != nil {
+		return err
+	}
+	rows, err := history.QueryContext(ctx, `select user_id,dimension,value
 		from connection_audit_hourly_dimensions
 		where utc_hour>=? and utc_hour<=? and user_id in (`+inClause(len(userIDs))+`)`, args...)
 	if err != nil {

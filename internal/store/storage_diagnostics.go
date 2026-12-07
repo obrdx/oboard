@@ -220,12 +220,15 @@ func (s *Store) recordMaintenanceResult(ctx context.Context, at time.Time, resul
 	if err != nil {
 		return err
 	}
-	return s.SetSettings(ctx, map[string]string{
-		DatabaseLastMaintenanceAtSetting:             at.UTC().Format(time.RFC3339Nano),
-		DatabaseLastMaintenanceSummarySetting:        string(summary),
-		DatabaseHistoryLastMaintenanceAtSetting:      at.UTC().Format(time.RFC3339Nano),
-		DatabaseHistoryLastMaintenanceSummarySetting: string(summary),
-	})
+	updates := map[string]string{
+		DatabaseLastMaintenanceAtSetting:      at.UTC().Format(time.RFC3339Nano),
+		DatabaseLastMaintenanceSummarySetting: string(summary),
+	}
+	if s.HistoryAvailable() {
+		updates[DatabaseHistoryLastMaintenanceAtSetting] = at.UTC().Format(time.RFC3339Nano)
+		updates[DatabaseHistoryLastMaintenanceSummarySetting] = string(summary)
+	}
+	return s.SetSettings(ctx, updates)
 }
 
 func sqliteFilesystemPath(path string) string {

@@ -512,7 +512,11 @@ func (s *Store) legacyHistoryTablesPresent(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer rows.Close()
-	return rows.Next(), nil
+	hasRow := rows.Next()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return hasRow, nil
 }
 
 func seenAnyString(values []string) []any {
@@ -549,13 +553,13 @@ func queryInt64sDB(ctx context.Context, db latencyHistoryQueryer, query string, 
 	return out, rows.Err()
 }
 
-func (s *Store) maintenanceDB(query string) *countingDB {
+func (s *Store) maintenanceDB(query string) (*countingDB, error) {
 	for _, table := range historyTables {
 		if strings.Contains(query, " "+table) {
-			return s.history
+			return s.historyDB()
 		}
 	}
-	return s.db
+	return s.db, nil
 }
 
 func (s *Store) dropLegacyHistoryTables(ctx context.Context) error {
@@ -1082,7 +1086,7 @@ func (s *Store) tableColumns(ctx context.Context, db *countingDB, table string) 
 }
 
 func (s *Store) recordHistoryError(err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, ErrHistoryUnavailable) {
 		return
 	}
 	s.historyLastErrorMu.Lock()
@@ -1124,6 +1128,7 @@ func (s *Store) disableHistory(err error) {
 	if openErr == nil {
 		_ = closed.Close()
 		s.history = newCountingDB(closed)
+		s.history.unavailable = s.lastHistoryError
 		s.history.role = "history"
 		s.history.metrics = s.databaseMetrics
 	}
@@ -1244,6 +1249,17 @@ func (s *Store) drainHistoryCleanupQueue(ctx context.Context, limit int) (int, e
 			done = cleanupErr == nil
 		case "proxy_path":
 			_, cleanupErr = history.ExecContext(ctx, `update connection_audit_reports set path_id=null where path_id=?`, target.id)
+			done = cleanupErr == nil
+		case "latency_probe_task":
+			var live int
+			if err := s.db.QueryRowContext(ctx, `select exists(select 1 from latency_probe_tasks where id=?)`, target.id).Scan(&live); err != nil {
+				return processed, err
+			}
+			if live != 0 {
+				done = true
+				break
+			}
+			_, cleanupErr = s.purgeLatencyProbeTaskHistoryNow(ctx, history, target.id)
 			done = cleanupErr == nil
 		default:
 			done = true

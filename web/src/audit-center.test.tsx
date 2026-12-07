@@ -30,7 +30,7 @@ it('loads event summaries by default, never the legacy risk overview', () => {
   expect(container.textContent).toContain('仅告警')
   expect(container.textContent).not.toContain('设备克隆')
   expect(client.request.mock.calls.some(([path]) => path === '/audit/status')).toBe(true)
-  expect(container.textContent).toContain('待接收应用：不可用')
+  expect(container.textContent).toContain('待接收报告：不可用')
 })
 it('settings cancels reads and does not request risk overview or accounts', async () => {
   await click('审计配置')

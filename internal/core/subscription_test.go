@@ -97,8 +97,11 @@ func TestGenerateSubscriptionWithPlanNodesAndGroups(t *testing.T) {
 	if err := json.Unmarshal([]byte(sub), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Outbounds) != 2 {
-		t.Fatalf("outbounds = %d, want direct + assigned node", len(parsed.Outbounds))
+	if len(parsed.Outbounds) != 3 {
+		t.Fatalf("outbounds = %d, want selector + assigned node + direct", len(parsed.Outbounds))
+	}
+	if parsed.Outbounds[0]["type"] != "selector" || parsed.Route["final"] != parsed.Outbounds[0]["tag"] {
+		t.Fatalf("expected sing-box selector and route.final, got %#v / %#v", parsed.Outbounds[0], parsed.Route)
 	}
 }
 

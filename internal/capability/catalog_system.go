@@ -19,7 +19,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		return Descriptor{
 			Name: name, Description: description, InputSchema: input, OutputSchema: output,
 			RequiredScopes: []string{"settings:read"}, ReadOnly: true, Idempotent: true,
-			DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead,
+			DataClassification: DataInternal, MCPEnabled: true, AdminOnly: true, MinimumAccess: mcpauth.AccessRead,
 			RBACPermission: "admin.settings", ResolveResourceRefs: noRefs,
 		}
 	}
@@ -28,7 +28,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 			Name: name, Description: description, InputSchema: input, OutputSchema: output,
 			RequiredScopes: []string{"settings:write"}, RiskClass: risk, ApprovalPolicy: "required",
 			Idempotent: true, DataClassification: DataInternal, Destructive: destructive,
-			MCPEnabled: true, Executable: true, MinimumAccess: mcpauth.AccessOperate,
+			MCPEnabled: true, Executable: true, AdminOnly: true, MinimumAccess: mcpauth.AccessOperate,
 			RBACPermission: "admin.settings", ResolveResourceRefs: noRefs,
 		}
 	}
@@ -219,14 +219,14 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 			"subscription_relay_url":                 map[string]any{"type": "string", "maxLength": 2048},
 			"subscription_controller_direct_enabled": boolValue,
 			"subscription_custom_path_mode":          map[string]any{"type": "string", "enum": []string{"disabled", "selective", "enabled"}},
-			"server_default_mtu_mode":                stringValue,
+			"server_default_mtu_mode":                map[string]any{"type": "string", "enum": []string{"disabled", "detect", "apply"}},
 			"server_default_bbr_qdisc":               map[string]any{"type": "string", "enum": []string{"off", "fq", "cake", "fq_pie"}, "description": "首次安装 Agent 时与 BBR 搭配的队列算法，默认 fq；off 表示安装时不修改拥塞控制。只在安装阶段生效，已安装服务器需重新运行安装脚本；已签发过接入令牌的服务器保持签发时的选择，不受之后修改影响。内核版本不足时安装脚本自动改用 fq。"},
 			"server_default_bbr_cake_bandwidth_mbit": map[string]any{"type": "integer", "minimum": 0, "maximum": 100000, "description": "仅 cake 使用：出站整形带宽（Mbit/s），0 表示不限速。建议设为服务器实际上行带宽的 90%-95%。"},
 			"server_default_tcp_tuning_enabled":      boolValue,
 			"oproto_cold_0rtt_enabled":               boolValue,
 			"oproto_links":                           oprotoLinks,
 			"agent_continue_when_disconnected":       boolValue,
-			"server_default_time_correction_mode":    stringValue, "time_check_ntp_servers": stringArray(0, 8),
+			"server_default_time_correction_mode":    map[string]any{"type": "string", "enum": []string{"off", "auto", "ntp"}}, "time_check_ntp_servers": stringArray(0, 8),
 			"server_monitoring_retention_days":          map[string]any{"type": "integer", "minimum": 1, "maximum": 30},
 			"server_metric_hourly_retention_days":       map[string]any{"type": "integer", "minimum": 7, "maximum": 180},
 			"server_metric_daily_retention_days":        map[string]any{"type": "integer", "minimum": 30, "maximum": 730},
@@ -293,6 +293,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		switch descriptors[index].Name {
 		case "telegram_bot.update":
 			descriptors[index].SensitiveInput = []string{"bot_token"}
+			descriptors[index].SealedInput = []string{"bot_token"}
 			descriptors[index].DataClassification = DataSensitive
 		case "subscription_relays.create", "subscription_relays.issue_enrollment":
 			descriptors[index].DataClassification = DataSensitive

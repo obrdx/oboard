@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createMutationCoordinator, describeMutationOutcome, isDefiniteFailure } from './mutation-coordinator'
+import { markIndeterminateMutation } from './mutation-outcome'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -198,5 +199,27 @@ describe('mutation outcome wording', () => {
     expect(text).toContain('删除证书的结果未知')
     expect(text).toContain('服务暂时不可用')
     expect(text).not.toContain('失败')
+
+    const prewrapped = await coordinator.submit({ key: 'c', run: async () => { throw markIndeterminateMutation(new Error('Failed to fetch')) } })
+    const wrappedText = describeMutationOutcome(prewrapped, '删除证书')
+    expect(wrappedText).toContain('删除证书的结果未知')
+    expect(wrappedText).toContain('Failed to fetch')
+    expect(wrappedText).not.toContain('提交结果未知')
+  })
+
+  it('unblocks a key via clearUnknown and survives a throwing optimistic undo', async () => {
+    const coordinator = createMutationCoordinator()
+    const lost = await coordinator.submit({
+      key: 'record:1',
+      optimistic: () => () => { throw new Error('rollback boom') },
+      run: async () => { throw new Error('network lost') },
+    })
+    expect(lost.outcome).toBe('unknown')
+    expect(coordinator.state()).toEqual({ pending: 0, unknown: 1 })
+    expect(coordinator.clearUnknown(lost.id)).toBe(true)
+    expect(coordinator.state()).toEqual({ pending: 0, unknown: 0 })
+    const retry = await coordinator.submit({ key: 'record:1', run: async () => 'recovered' })
+    expect(retry.outcome).toBe('applied')
+    expect(retry.value).toBe('recovered')
   })
 })

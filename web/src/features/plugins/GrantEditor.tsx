@@ -104,7 +104,7 @@ export function GrantEditor({ detail, grant, draft, servers, channels, users, pl
           </div>
           {scope && line.resource === 'server' && <div className="plugin-scope">
             <span>允许的服务器</span>
-            <SearchableMultiSelect ariaLabel={`${line.label}的服务器范围`} placeholder="选择服务器" searchPlaceholder="搜索服务器" options={serverOptions}
+            <SearchableMultiSelect disabled={busy} ariaLabel={`${line.label}的服务器范围`} placeholder="选择服务器" searchPlaceholder="搜索服务器" options={serverOptions}
               value={(scope.servers || []).map(String)} onChange={next => setScope(line.capability, { servers: next.map(Number) })} />
           </div>}
           {scope && line.capability === 'lan.request' && <div className="plugin-scope">
@@ -135,17 +135,17 @@ export function GrantEditor({ detail, grant, draft, servers, channels, users, pl
           </div>}
           {scope && line.resource === 'user' && <div className="plugin-scope">
             <span>允许的用户</span>
-            <SearchableMultiSelect ariaLabel={`${line.label}的用户范围`} placeholder="选择用户" searchPlaceholder="搜索用户" options={users.map(user => ({ value: user.id, label: user.nickname ? `${user.username}（${user.nickname}）` : user.username }))}
+            <SearchableMultiSelect disabled={busy} ariaLabel={`${line.label}的用户范围`} placeholder="选择用户" searchPlaceholder="搜索用户" options={users.map(user => ({ value: user.id, label: user.nickname ? `${user.username}（${user.nickname}）` : user.username }))}
               value={(scope.users || []).map(String)} onChange={next => setScope(line.capability, { users: next.map(Number) })} />
           </div>}
           {scope && line.resource === 'plan' && <div className="plugin-scope">
             <span>允许的套餐</span>
-            <SearchableMultiSelect ariaLabel={`${line.label}的套餐范围`} placeholder="选择套餐" searchPlaceholder="搜索套餐" options={plans.map(plan => ({ value: plan.id, label: plan.enabled ? plan.name : `${plan.name}（已停用）` }))}
+            <SearchableMultiSelect disabled={busy} ariaLabel={`${line.label}的套餐范围`} placeholder="选择套餐" searchPlaceholder="搜索套餐" options={plans.map(plan => ({ value: plan.id, label: plan.enabled ? plan.name : `${plan.name}（已停用）` }))}
               value={(scope.plans || []).map(String)} onChange={next => setScope(line.capability, { plans: next.map(Number) })} />
           </div>}
           {scope && line.resource === 'notification_channel' && <div className="plugin-scope">
             <span>允许的通知渠道</span>
-            <SearchableMultiSelect ariaLabel="通知渠道范围" placeholder="选择通知渠道" options={channels.map(channel => ({ value: String(channel.id), label: channel.name || `渠道 #${channel.id}` }))}
+            <SearchableMultiSelect disabled={busy} ariaLabel="通知渠道范围" placeholder="选择通知渠道" options={channels.map(channel => ({ value: String(channel.id), label: channel.name || `渠道 #${channel.id}` }))}
               value={(scope.channels || []).map(String)} onChange={next => setScope(line.capability, { channels: next.map(Number) })} />
           </div>}
         </li>

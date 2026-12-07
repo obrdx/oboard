@@ -157,9 +157,9 @@ Never broaden targets or bypass validation, RBAC, resource boundaries, or approv
 			},
 		},
 		{
-			name: "oboard_access_control", title: "Access Control", description: "Manage panel users, user groups, memberships, and user devices through the Fast Path.",
+			name: "oboard_access_control", title: "Access Control", description: "Manage panel users, user groups, and memberships through the Fast Path.",
 			arguments: []*mcp.PromptArgument{
-				stringArg("goal", "Requested outcome (create/update/delete user, group, membership, or device)", true),
+				stringArg("goal", "Requested outcome (create/update/delete user, group, or membership)", true),
 				stringArg("user_hint", "Username or user ID hint", false),
 			},
 			build: func(args map[string]string) string {
@@ -171,7 +171,7 @@ User hint:
 
 %s
 
-Use intent `+"`user.manage`"+`, `+"`user.credentials.manage`"+`, `+"`user_group.manage`"+`, or `+"`user_device.manage`"+` when obvious. Follow needs_input or choose_candidate with the continuation_id; commit only the returned prepared_id with `+"`oboard_commit_task`"+` after confirmation and follow the Workflow until terminal.
+Use intent `+"`user.manage`"+`, `+"`user.credentials.manage`"+`, or `+"`user_group.manage`"+` when obvious. Follow needs_input or choose_candidate with the continuation_id; commit only the returned prepared_id with `+"`oboard_commit_task`"+` after confirmation and follow the Workflow until terminal.
 
 Never reveal or request passwords, tokens, or other credentials beyond what the user explicitly asked to set. Do not delete protected (bootstrap admin) accounts.`, args["goal"], args["user_hint"])
 			},
@@ -191,23 +191,26 @@ Server hint:
 
 %s
 
-Intents: `+"`dns_policy.manage`"+`, `+"`dns_record.manage`"+`, `+"`port_forward.manage`"+`, `+"`tunnel.manage`"+`, `+"`host_ops.manage`"+` (MTU detection), and inbound TLS create via `+"`inbound.create`"+`. For AnyTLS/HY2/VLESS WebSocket, pass an operator-owned dns_domain; DNS sync is on by default. Controller issues the managed certificate during deployment. Changing the domain replaces DNS records and rematches or issues the covering certificate. Do not wait for a ready certificate or send the operator to the panel. Follow needs_input or choose_candidate with the continuation_id and commit only the returned prepared_id after confirmation. Follow the Workflow until terminal.
+Intents: `+"`dns_policy.manage`"+`, `+"`dns_record.manage`"+`, `+"`port_forward.manage`"+`, `+"`tunnel.manage`"+`, `+"`host_ops.manage`"+` (MTU detection), and inbound TLS create via `+"`inbound.create`"+`. For AnyTLS/HY2/VLESS WebSocket, pass certificate_domain (or dns_domain); dns_sync_enabled defaults to false and certificate_mode=auto. Pass dns_sync_enabled=true only when Controller should manage DNS records. Controller issues the managed certificate during deployment. Changing the domain replaces DNS records and rematches or issues the covering certificate. Do not wait for a ready certificate or send the operator to the panel. Follow needs_input or choose_candidate with the continuation_id and commit only the returned prepared_id after confirmation. Follow the Workflow until terminal.
 
-Topology changes (port forwards, tunnels) carry risk 3 and require approval. Read `+"`oboard://dns-lists`"+`, `+"`oboard://port-forwards`"+`, or `+"`oboard://tunnels`"+` to confirm IDs before planning.`, args["goal"], args["server_hint"])
+Read `+"`oboard://dns-lists`"+`, `+"`oboard://port-forwards`"+`, or `+"`oboard://tunnels`"+` to confirm IDs before planning.`, args["goal"], args["server_hint"])
 			},
 		},
 		{
-			name: "oboard_audit_overview", title: "Audit Overview", description: "Summarize connection, subscription, and risk audit state for the authorized scope.",
+			name: "oboard_audit_overview", title: "Audit Overview", description: "Summarize persisted account audit snapshots, events, and logs for the authorized scope.",
 			arguments: []*mcp.PromptArgument{
-				stringArg("focus", "connection, subscription, risk, or all", false),
+				stringArg("focus", "accounts, events, status, or all", false),
 				stringArg("user_hint", "Optional user filter", false),
 			},
 			build: func(args map[string]string) string {
-				return fmt.Sprintf(`Read the authorized audit resources:
+				return fmt.Sprintf(`Query persisted account audit capabilities and authorized audit resources:
 
-oboard://audit/connection
-oboard://audit/subscriptions
-oboard://audit/risk-overview
+- audit.status.read
+- audit.accounts.list
+- audit.events.list
+- oboard://audit/incidents
+- oboard://audit/logs
+- oboard://audit/ai-reviews
 
 Focus:
 
@@ -217,7 +220,7 @@ User filter:
 
 %s
 
-Summarize elevated-risk and suspended users, evidence categories, recommended actions, and any counter-evidence. Never expose credentials or raw payloads; keep identity details within the user's authorization boundary. For a single user, read `+"`oboard://audit/users/{id}`"+` or `+"`oboard://audit/subscriptions/users/{id}`"+`.
+Summarize elevated-risk accounts, active events, evidence categories, recommended actions, and any counter-evidence. Never expose credentials or raw payloads; keep identity details within the user's authorization boundary.
 
 Do not take enforcement action without explicit user confirmation and a normal `+"`oboard_task`"+`/Workflow flow.`, args["focus"], args["user_hint"])
 			},

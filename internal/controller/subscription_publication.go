@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -75,6 +77,7 @@ type subscriptionPublicationInputs struct {
 	Credentials      map[string]string `json:"credentials"`
 	AgeRecipient     string            `json:"age_recipient"`
 	AgeEncrypted     bool              `json:"age_encrypted"`
+	WorkspaceDigest  string            `json:"workspace_digest,omitempty"`
 }
 
 // subscriptionNodeServerIDs is every server that renders part of these nodes.
@@ -227,10 +230,49 @@ func (s *Server) publishSubscription(inputs subscriptionPublicationInputs, nodes
 	return s.publishSubscriptionLazy(inputs, func() ([]core.SubscriptionNode, error) { return nodes, nil }, format, opts, profileID, ageRecipient)
 }
 
+func (s *Server) subscriptionWorkspaceDigest(ctx context.Context, userID int64) (string, bool) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return "", false
+	}
+	groups, err := s.store.ListNodeGroups(ctx, userID)
+	if err != nil {
+		return "", false
+	}
+	nodes, err := s.store.ListImportedNodes(ctx, userID)
+	if err != nil {
+		return "", false
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i].ID < groups[j].ID })
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
+	hasher := sha256.New()
+	_, _ = io.WriteString(hasher, "oboard-workspace-v1\x00")
+	for _, group := range groups {
+		_, _ = fmt.Fprintf(hasher, "g:%d|%s|%s|%d\n", group.ID, group.Kind, group.Name, group.UpdatedAt.UTC().UnixNano())
+	}
+	for _, node := range nodes {
+		sourceID := int64(0)
+		if node.SourceID != nil {
+			sourceID = *node.SourceID
+		}
+		_, _ = fmt.Fprintf(hasher, "n:%d|%d|%d|%t|%s|%s|%s|%d\n", node.ID, node.GroupID, sourceID, node.Enabled, node.Name, node.Fingerprint, node.ConfigEncrypted, node.UpdatedAt.UTC().UnixNano())
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), true
+}
+
 func (s *Server) publishSubscriptionLazy(inputs subscriptionPublicationInputs, buildNodes func() ([]core.SubscriptionNode, error), format model.SubscriptionFormat, opts core.SubscriptionRenderOptions, profileID int64, ageRecipient any) (string, string, string, error) {
 	key := ""
 	if inputs.UserID > 0 {
-		key = inputs.key()
+		cacheable := true
+		if inputs.WorkspaceDigest == "" && s != nil && s.store != nil {
+			if digest, ok := s.subscriptionWorkspaceDigest(context.Background(), inputs.UserID); ok {
+				inputs.WorkspaceDigest = digest
+			} else {
+				cacheable = false
+			}
+		}
+		if cacheable {
+			key = inputs.key()
+		}
 	}
 	now := time.Now()
 	if entry, ok := s.subscriptionPublications.load(key, now); ok {

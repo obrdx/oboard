@@ -91,4 +91,42 @@ for (const method of ['upload', 'download'] as const) {
     finish(new Response('{}'))
     await expect(pending).rejects.toBeInstanceOf(SupersededAuthRequestError)
   })
+
+  it(`triggers onUnauthorized on 401 during ${method}`, async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 })))
+    const unauthorized = vi.fn(() => true)
+    const client = api('cookie', unauthorized)
+    const pending = method === 'upload' ? client.upload('/backups', new FormData()) : client.download('/backups')
+    await expect(pending).rejects.toMatchObject({ status: 401 })
+    expect(unauthorized).toHaveBeenCalledExactlyOnceWith('cookie')
+  })
 }
+
+it('skips mutation pending and indeterminate wrapping on readOnly POST while keeping CSRF retry', async () => {
+  sessionStorage.setItem('oboard.csrf', 'stale')
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'invalid csrf token' }), { status: 403 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: 'fresh' }), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+  vi.stubGlobal('fetch', fetcher)
+  const observer = vi.fn()
+  const client = api('cookie', undefined, observer)
+  await expect(client.request('/preview', { method: 'POST', body: '{}', readOnly: true })).resolves.toEqual({ ok: true })
+  expect(observer).not.toHaveBeenCalled()
+  expect(fetcher).toHaveBeenCalledTimes(3)
+
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+  await expect(client.request('/preview', { method: 'POST', body: '{}', readOnly: true })).rejects.toMatchObject({ message: 'Failed to fetch' })
+})
+
+it('uses fallbackFilename on download and attaches status 401 on requestV2', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('data')))
+  const client = api('cookie')
+  const file = await client.download('/backups/1/download', 'backup-1.obk')
+  expect(file.filename).toBe('backup-1.obk')
+
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'expired' }), { status: 401 })))
+  const unauthorized = vi.fn(() => true)
+  await expect(api('cookie', unauthorized).requestV2('/servers')).rejects.toMatchObject({ status: 401 })
+  expect(unauthorized).toHaveBeenCalledExactlyOnceWith('cookie')
+})

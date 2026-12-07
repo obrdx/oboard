@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 
@@ -158,9 +159,18 @@ func (c *collector) checkInboundPortConflicts() {
 		if !inbound.Enabled || inbound.Port <= 0 {
 			continue
 		}
-		for _, network := range inboundNetworks(inbound) {
-			k := key{serverID: inbound.ServerID, port: inbound.Port, network: network}
-			groups[k] = append(groups[k], inbound)
+		ports, err := core.MieruInboundPorts(inbound)
+		if err != nil || len(ports) == 0 {
+			ports = []int{inbound.Port}
+		}
+		for _, port := range ports {
+			if port <= 0 {
+				continue
+			}
+			for _, network := range inboundNetworks(inbound) {
+				k := key{serverID: inbound.ServerID, port: port, network: network}
+				groups[k] = append(groups[k], inbound)
+			}
 		}
 	}
 	keys := make([]key, 0, len(groups))
@@ -181,23 +191,32 @@ func (c *collector) checkInboundPortConflicts() {
 	for _, k := range keys {
 		members := groups[k]
 		sort.Slice(members, func(i, j int) bool { return members[i].ID < members[j].ID })
+		server := c.serverByID[k.serverID]
 		for i := 1; i < len(members); i++ {
-			if !listenScopesOverlap(members[i-1].ListenIP, members[i].ListenIP) {
-				continue
+			li := core.EffectiveListenIP(server, members[i].ListenIP)
+			for j := 0; j < i; j++ {
+				if members[j].ID == members[i].ID {
+					continue
+				}
+				lj := core.EffectiveListenIP(server, members[j].ListenIP)
+				if !listenScopesOverlap(lj, li) {
+					continue
+				}
+				c.add(Finding{
+					Code:         "inbound.port.conflict",
+					Severity:     SeverityBlocking,
+					Scope:        ScopeInbound,
+					ResourceID:   members[i].ID,
+					ResourceName: members[i].Name,
+					ServerID:     members[i].ServerID,
+					Title:        "入口端口与同服务器上的另一个入口冲突",
+					Detail: fmt.Sprintf("与入口「%s」(#%d) 同时监听 %s/%d，后启动的一个会失败",
+						members[j].Name, members[j].ID, strings.ToUpper(k.network), k.port),
+					Path:   "port",
+					Remedy: Remedy{Kind: RemedyDisable, Summary: "先停用其中一个入口，再为它改配一个空闲端口"},
+				})
+				break
 			}
-			c.add(Finding{
-				Code:         "inbound.port.conflict",
-				Severity:     SeverityBlocking,
-				Scope:        ScopeInbound,
-				ResourceID:   members[i].ID,
-				ResourceName: members[i].Name,
-				ServerID:     members[i].ServerID,
-				Title:        "入口端口与同服务器上的另一个入口冲突",
-				Detail: fmt.Sprintf("与入口「%s」(#%d) 同时监听 %s/%d，后启动的一个会失败",
-					members[i-1].Name, members[i-1].ID, strings.ToUpper(k.network), k.port),
-				Path:   "port",
-				Remedy: Remedy{Kind: RemedyDisable, Summary: "先停用其中一个入口，再为它改配一个空闲端口"},
-			})
 		}
 	}
 }
@@ -221,22 +240,38 @@ func inboundNetworks(inbound model.Inbound) []string {
 }
 
 // listenScopesOverlap reports whether two listen addresses contend for the same
-// port. An empty or wildcard address covers every address on the host.
+// port. "::" covers both IPv4 and IPv6 on dual-stack Linux; "0.0.0.0" covers
+// IPv4 addresses and wildcards but not concrete IPv6 addresses.
 func listenScopesOverlap(a, b string) bool {
 	na, nb := normalizeListenIP(a), normalizeListenIP(b)
 	if na == "" || nb == "" {
 		return true
 	}
-	return na == nb
+	addrA, errA := netip.ParseAddr(na)
+	addrB, errB := netip.ParseAddr(nb)
+	if errA != nil || errB != nil {
+		return na == nb
+	}
+	addrA, addrB = addrA.Unmap(), addrB.Unmap()
+	if addrA.IsUnspecified() && addrB.IsUnspecified() {
+		return true
+	}
+	if addrA.IsUnspecified() {
+		return addrA.Is6() || addrB.Is4()
+	}
+	if addrB.IsUnspecified() {
+		return addrB.Is6() || addrA.Is4()
+	}
+	return addrA == addrB
 }
 
 func normalizeListenIP(value string) string {
 	trimmed := strings.TrimSpace(value)
 	switch trimmed {
-	case "", "0.0.0.0", "::", "[::]":
+	case "", "*", "::", "[::]":
 		return ""
 	default:
-		return trimmed
+		return strings.Trim(trimmed, "[]")
 	}
 }
 

@@ -21,6 +21,7 @@ export function ServerNetworkDialog({ server, initialTab='overview', data, clien
   const tabs: Array<{id:Tab,label:string; disabled?:boolean; hint?:string}> = [
     { id:'overview', label:'连接概况' },
     { id:'traffic', label:'流量统计' },
+    { id:'settings', label:'网络设置', disabled: isViewer, hint: isViewer? '需要管理员权限': undefined },
     { id:'dns', label:'DNS' },
     { id:'mtu', label:'MTU' },
     { id:'diagnostics', label:'连通诊断', disabled: isViewer || !enrolled || !isOnline, hint: isViewer? '需要管理员权限' : !enrolled ? '未接入 Agent' : !isOnline ? 'Agent 离线' : undefined },

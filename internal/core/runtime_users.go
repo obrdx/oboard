@@ -69,28 +69,9 @@ func ProtocolSupportsRuntimeUsers(protocol model.Protocol, inbound model.Inbound
 	case model.ProtocolSnell:
 		return SnellSharedPort(inbound)
 	case model.ProtocolSS:
-		return inboundAuthorizedUserCount(inbound) > 1
+		return InboundSupportsMultipleUsers(inbound)
 	default:
 		return false
-	}
-}
-
-func inboundAuthorizedUserCount(inbound model.Inbound) int {
-	raw := strings.TrimSpace(inbound.ConfigJSON)
-	if raw == "" || raw == "{}" {
-		return 0
-	}
-	var extra map[string]any
-	if err := json.Unmarshal([]byte(raw), &extra); err != nil {
-		return 0
-	}
-	switch users := extra["users"].(type) {
-	case []any:
-		return len(users)
-	case []map[string]any:
-		return len(users)
-	default:
-		return 0
 	}
 }
 
@@ -380,14 +361,17 @@ func rewriteRuntimeUserStructure(config *SingBoxConfig, managed map[string]struc
 		}
 	}
 	sort.Strings(needed)
-	remaining := make([]map[string]any, 0, len(rules))
+	remaining := make([]map[string]any, 0, len(rules)+len(needed))
+	firstRemovedIndex := map[string]int{}
 	for _, rule := range rules {
 		if isPureAuthRoute(rule) {
 			hit := false
 			for _, inboundTag := range stringList(rule["inbound"]) {
 				if _, ok := managed[inboundTag]; ok {
 					hit = true
-					break
+					if _, recorded := firstRemovedIndex[inboundTag]; !recorded {
+						firstRemovedIndex[inboundTag] = len(remaining)
+					}
 				}
 			}
 			if hit {
@@ -396,10 +380,39 @@ func rewriteRuntimeUserStructure(config *SingBoxConfig, managed map[string]struc
 		}
 		remaining = append(remaining, rule)
 	}
+	// Insert each managed inbound's userselector route at the original position
+	// of its first stripped auth_user route so server-wide rules never shadow
+	// proxy-path branch routing.
+	type pendingInsert struct {
+		index int
+		rule  map[string]any
+	}
+	inserts := make([]pendingInsert, 0, len(needed))
+	tailRules := make([]map[string]any, 0)
 	for _, tag := range needed {
-		remaining = append(remaining, map[string]any{"inbound": []string{tag}, "action": "route", "outbound": "userselector-" + tag})
+		selectorRule := map[string]any{"inbound": []string{tag}, "action": "route", "outbound": "userselector-" + tag}
+		if idx, ok := firstRemovedIndex[tag]; ok {
+			inserts = append(inserts, pendingInsert{index: idx, rule: selectorRule})
+		} else {
+			tailRules = append(tailRules, selectorRule)
+		}
 		config.Outbounds = append(config.Outbounds, map[string]any{"type": "user-selector", "tag": "userselector-" + tag, "users": map[string]string{}})
 	}
+	if len(inserts) > 0 {
+		sort.SliceStable(inserts, func(i, j int) bool { return inserts[i].index < inserts[j].index })
+		merged := make([]map[string]any, 0, len(remaining)+len(inserts)+len(tailRules))
+		cursor := 0
+		for _, ins := range inserts {
+			for cursor < ins.index && cursor < len(remaining) {
+				merged = append(merged, remaining[cursor])
+				cursor++
+			}
+			merged = append(merged, ins.rule)
+		}
+		merged = append(merged, remaining[cursor:]...)
+		remaining = merged
+	}
+	remaining = append(remaining, tailRules...)
 	if config.Route == nil {
 		config.Route = map[string]any{}
 	}

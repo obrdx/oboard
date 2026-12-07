@@ -259,13 +259,13 @@ func TestSubscriptionTargetCapabilityMatrix(t *testing.T) {
 		contains   []string
 		excludes   []string
 	}{
-		{format: model.SubscriptionFormatSingBox, proxyCount: 7, contains: []string{`"udp_over_tcp": {`, `"version": 2`, `"type": "snell"`, `"version": 4`, `"obfs_mode": "http"`, `"userkey": "snell-v4-userkey"`}, excludes: []string{`"type": "mieru"`, `"version": 1`, `"padding_scheme"`, "oboard_group", "must-not-leak"}},
+		{format: model.SubscriptionFormatSingBox, proxyCount: 7, contains: []string{`"type": "selector"`, `"final": "自动选择"`, `"udp_over_tcp": {`, `"version": 2`, `"type": "snell"`, `"version": 4`, `"obfs_mode": "http"`, `"userkey": "snell-v4-userkey"`}, excludes: []string{`"type": "mieru"`, `"version": 1`, `"padding_scheme"`, "oboard_group", "must-not-leak"}},
 		{format: model.SubscriptionFormatMihomo, proxyCount: 6, contains: []string{"reality-opts:", "udp-over-tcp: true", "udp-over-tcp-version: 2", "type: mieru", "port-range: 25250-25252", "traffic-pattern: AA=="}, excludes: []string{"udp-over-tcp-version: 1", "snell-v4-psk", "snell-v6-psk", "type: snell"}},
 		{format: model.SubscriptionFormatStash, proxyCount: 5, contains: []string{"auth: hy2-pass", "up-speed: 100", "down-speed: 200"}, excludes: []string{"type: mieru", "type: snell"}},
 		{format: model.SubscriptionFormatShadowrocket, proxyCount: 8, contains: []string{"vless://", "hysteria2://", "mierus://", "snell://", "version=4", "version=6"}, excludes: []string{"proxies:", "proxy-groups:", "rules:"}},
 		{format: model.SubscriptionFormatEgern, proxyCount: 6, contains: []string{"shadowsocks:", "method: chacha20-poly1305", "bandwidth: 100", "user_id:", "snell:", "psk: snell-v4-psk"}, excludes: []string{"mieru:", "snell-v6-psk"}},
-		{format: model.SubscriptionFormatLoon, proxyCount: 5, contains: []string{"=vless,", "=Hysteria2,", "udp-over-tcp=true"}, excludes: []string{"mieru", "snell"}},
-		{format: model.SubscriptionFormatQX, proxyCount: 4, contains: []string{"vless=", "anytls=", "udp-over-tcp=sp.v2"}, excludes: []string{"udp-over-tcp=sp.v1", "hysteria2=", "mieru", "snell"}},
+		{format: model.SubscriptionFormatLoon, proxyCount: 5, contains: []string{"=vless,", "=Hysteria2,", "udp-over-tcp=true", `tls-name="edge.example.com"`}, excludes: []string{"mieru", "snell"}},
+		{format: model.SubscriptionFormatQX, proxyCount: 4, contains: []string{"[general]", "[server_local]", "[policy]", "[filter_local]", "static=自动选择,", "final, 自动选择", "vless=", "anytls=", "udp-over-tcp=sp.v2"}, excludes: []string{"[Proxy]", "[Proxy Group]", "[Rule]", "udp-over-tcp=sp.v1", "hysteria2=", "mieru", "snell"}},
 		{format: model.SubscriptionFormatSurge, proxyCount: 7, contains: []string{"=vless,", "=hysteria2,", "=anytls,", "download-bandwidth=200", "udp-relay=true", "=snell,", "psk=\"snell-v4-psk\"", "version=4", "obfs=http", "obfs-host=\"bing.com\"", "version=6", "mode=unshaped"}, excludes: []string{"mieru"}},
 		{format: model.SubscriptionFormatSurgeMac, proxyCount: 9, contains: []string{"=hysteria2,", "=snell,", "snell-v6", "=socks5,127.0.0.1,", "=external,", `exec="/usr/local/bin/mihomo"`, "=vless,"}, excludes: []string{"VLESS IPv6=socks5,"}},
 		{format: model.SubscriptionFormatSurfboard, proxyCount: 5, contains: []string{"=hysteria2,", "download-bandwidth=200", `SOCKS=socks5,socks.example.com,1080,"alice","socks-pass"`, "=snell,", "snell-v4"}, excludes: []string{"=vless,", "mieru", "snell-v6", "mode=unshaped"}},
@@ -305,8 +305,11 @@ func TestSSHSubscriptionTargetMappings(t *testing.T) {
 	if err := json.Unmarshal([]byte(singBox), &singBoxConfig); err != nil {
 		t.Fatal(err)
 	}
-	if len(singBoxConfig.Outbounds) != 2 {
+	if len(singBoxConfig.Outbounds) != 3 {
 		t.Fatalf("sing-box outbounds = %#v", singBoxConfig.Outbounds)
+	}
+	if singBoxConfig.Outbounds[0]["type"] != "selector" || singBoxConfig.Outbounds[0]["tag"] != "SSH" || singBoxConfig.Route["final"] != "SSH" {
+		t.Fatalf("sing-box selector/route = %#v / %#v", singBoxConfig.Outbounds[0], singBoxConfig.Route)
 	}
 	sshOutbound := singBoxConfig.Outbounds[1]
 	if sshOutbound["type"] != "ssh" || sshOutbound["user"] != "oboard-7" || sshOutbound["password"] != sshSubscriptionPassword || !stringSetContains(stringListFromAny(sshOutbound["host_key"]), sshSubscriptionHostKey) {
@@ -839,13 +842,22 @@ func countRenderedSubscriptionProxies(t *testing.T, format model.SubscriptionFor
 		if err := json.Unmarshal([]byte(output), &parsed); err != nil {
 			t.Fatal(err)
 		}
-		return len(parsed.Outbounds) - 1
+		count := 0
+		for _, outbound := range parsed.Outbounds {
+			if outbound["type"] == "direct" || outbound["type"] == "selector" {
+				continue
+			}
+			count++
+		}
+		return count
 	case model.SubscriptionFormatShadowrocket, model.SubscriptionFormatV2RayURI:
 		if strings.TrimSpace(output) == "" {
 			return 0
 		}
 		return len(strings.Split(strings.TrimSpace(output), "\n"))
-	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatSurfboard, model.SubscriptionFormatLoon, model.SubscriptionFormatQX:
+	case model.SubscriptionFormatQX:
+		return countINISectionLines(output, "[server_local]")
+	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatSurfboard, model.SubscriptionFormatLoon:
 		return countINISectionLines(output, "[Proxy]")
 	case model.SubscriptionFormatMihomo, model.SubscriptionFormatStash, model.SubscriptionFormatEgern:
 		var parsed struct {
@@ -925,5 +937,132 @@ func TestYAMLTLSServerNameKeyFollowsProtocol(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSubscriptionAuditFixesQXSingBoxLoonSurgeMihomoURIEgernAndSSUDPBlock(t *testing.T) {
+	// 1. Quantumult X: valid syntax, empty output routes to lowercase direct, rejects Surge sections.
+	qxEmpty, err := renderSubscriptionTarget(nil, model.SubscriptionFormatQX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(qxEmpty, "[server_local]") || !strings.Contains(qxEmpty, "[policy]") || !strings.Contains(qxEmpty, "final, direct") {
+		t.Fatalf("empty QX output invalid:\n%s", qxEmpty)
+	}
+	if err := validateRenderedSubscription(model.SubscriptionFormatQX, qxEmpty); err != nil {
+		t.Fatalf("empty QX failed validation: %v", err)
+	}
+	if err := validateRenderedSubscription(model.SubscriptionFormatQX, "[General]\n[Proxy]\n[Proxy Group]\n[Rule]\n"); err == nil {
+		t.Fatal("QX validator must reject Surge section headers")
+	}
+
+	// 2. sing-box: selector tag collision with node name is disambiguated; custom template without OBOARD_PRIMARY_GROUP still works.
+	collisionNode := SubscriptionNode{Name: "HK", Group: "HK", Raw: map[string]any{
+		"type": "vless", "server": "hk.example.com", "server_port": 443,
+		"uuid": "11111111-1111-4111-8111-111111111111", "tls": map[string]any{"enabled": true, "server_name": "hk.example.com"},
+	}}
+	sbOut, err := renderSubscriptionTarget([]SubscriptionNode{collisionNode}, model.SubscriptionFormatSingBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sbCfg SingBoxConfig
+	if err := json.Unmarshal([]byte(sbOut), &sbCfg); err != nil {
+		t.Fatal(err)
+	}
+	if sbCfg.Outbounds[0]["type"] != "selector" || sbCfg.Outbounds[0]["tag"] == "HK" || sbCfg.Route["final"] != sbCfg.Outbounds[0]["tag"] {
+		t.Fatalf("expected collision-safe selector tag and matching route.final: %#v / %#v", sbCfg.Outbounds, sbCfg.Route)
+	}
+	legacySingBoxTemplate := "{\n  \"outbounds\": {{ OBOARD_OUTBOUNDS_JSON }},\n  \"route\": {\"rules\": {{ OBOARD_ROUTE_RULES_JSON }}, \"final\": \"direct\"}\n}"
+	if err := ValidateSubscriptionTemplateWithPreview(model.SubscriptionFormatSingBox, legacySingBoxTemplate); err != nil {
+		t.Fatalf("custom sing-box template without OBOARD_PRIMARY_GROUP should remain valid: %v", err)
+	}
+
+	// 3. Loon VLESS Reality emits tls-name alongside public-key/short-id.
+	realityNode := SubscriptionNode{Name: "Reality", Group: "g", Raw: map[string]any{
+		"type": "vless", "server": "203.0.113.5", "server_port": 443,
+		"uuid": "11111111-1111-4111-8111-111111111111", "flow": "xtls-rprx-vision",
+		"tls": map[string]any{
+			"enabled": true, "server_name": "cdn.example.com",
+			"reality": map[string]any{"public_key": "pub-key", "short_id": "1234"},
+		},
+	}}
+	loonOut, err := renderSubscriptionTarget([]SubscriptionNode{realityNode}, model.SubscriptionFormatLoon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(loonOut, `public-key="pub-key"`) || !strings.Contains(loonOut, `tls-name="cdn.example.com"`) {
+		t.Fatalf("Loon VLESS Reality missing tls-name:\n%s", loonOut)
+	}
+
+	// 4. Surge / Surfboard Snell emits reuse=true when enabled.
+	snellReuse := SubscriptionNode{Name: "Snell Reuse", Group: "g", Raw: map[string]any{
+		"type": "snell", "server": "snell.example.com", "server_port": 6160,
+		"version": 4, "psk": "snell-psk-123456", "reuse": true,
+	}}
+	for _, format := range []model.SubscriptionFormat{model.SubscriptionFormatSurge, model.SubscriptionFormatSurfboard} {
+		out, err := renderSubscriptionTarget([]SubscriptionNode{snellReuse}, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "reuse=true") {
+			t.Fatalf("%s Snell missing reuse=true:\n%s", format, out)
+		}
+	}
+
+	// 5. Mihomo httpupgrade & xhttp + HY2 Mbps strings + VLESS URI encryption & transports.
+	httpUpgradeNode := SubscriptionNode{Name: "VLESS HU", Group: "g", Raw: map[string]any{
+		"type": "vless", "server": "hu.example.com", "server_port": 443,
+		"uuid": "11111111-1111-4111-8111-111111111111", "encryption": "mlkem768x25519plus.native.0rtt.key",
+		"transport": map[string]any{"type": "httpupgrade", "path": "/up", "host": "cdn.example.com"},
+		"tls":       map[string]any{"enabled": true, "server_name": "hu.example.com", "alpn": []string{"h2", "http/1.1"}},
+	}}
+	xhttpNode := SubscriptionNode{Name: "VLESS XHTTP", Group: "g", Raw: map[string]any{
+		"type": "vless", "server": "xh.example.com", "server_port": 443,
+		"uuid": "11111111-1111-4111-8111-111111111111",
+		"transport": map[string]any{"type": "xhttp", "path": "/xh", "host": "xh-cdn.example.com", "mode": "packet-up"},
+		"tls":       map[string]any{"enabled": true, "server_name": "xh.example.com"},
+	}}
+	hy2Node := subscriptionFormatFixtureNodes()[1]
+	mihomoOut, err := renderSubscriptionTarget([]SubscriptionNode{httpUpgradeNode, xhttpNode, hy2Node}, model.SubscriptionFormatMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mihomoOut, "v2ray-http-upgrade: true") || !strings.Contains(mihomoOut, "xhttp-opts:") || !strings.Contains(mihomoOut, "mode: packet-up") || !strings.Contains(mihomoOut, "up: 100 Mbps") || !strings.Contains(mihomoOut, "down: 200 Mbps") {
+		t.Fatalf("Mihomo transport/HY2 output unexpected:\n%s", mihomoOut)
+	}
+	uriOut, err := renderSubscriptionTarget([]SubscriptionNode{httpUpgradeNode, xhttpNode}, model.SubscriptionFormatV2RayURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(uriOut, "encryption=mlkem768x25519plus.native.0rtt.key") || !strings.Contains(uriOut, "path=%2Fup") || !strings.Contains(uriOut, "host=cdn.example.com") || !strings.Contains(uriOut, "mode=packet-up") {
+		t.Fatalf("VLESS URI missing encryption or httpupgrade/xhttp params:\n%s", uriOut)
+	}
+
+	// 6. Egern preserves ALPN on VLESS/HY2/AnyTLS.
+	anytlsALPN := SubscriptionNode{Name: "AnyTLS ALPN", Group: "g", Raw: map[string]any{
+		"type": "anytls", "server": "anytls.example.com", "server_port": 443, "password": "pw",
+		"tls": map[string]any{"enabled": true, "server_name": "anytls.example.com", "alpn": []string{"h2"}},
+	}}
+	egernOut, err := renderSubscriptionTarget([]SubscriptionNode{hy2Node, anytlsALPN}, model.SubscriptionFormatEgern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(egernOut, "alpn:") || !strings.Contains(egernOut, "- h3") || !strings.Contains(egernOut, "- h2") {
+		t.Fatalf("Egern output dropped ALPN:\n%s", egernOut)
+	}
+
+	// 7. Standalone SS inbound on udp_inbound_mode=block advertises UDP disabled.
+	user := model.User{ID: 5, Username: "ss-user", Status: "active", ProxyPassword: "user-pass"}
+	server := model.Server{ID: 1, Name: "edge", PublicIPv4: "203.0.113.50", UDPInboundMode: model.UDPInboundBlock}
+	inbound := model.Inbound{ID: 41, ServerID: server.ID, Name: "ss-block", Protocol: model.ProtocolSS, ListenIP: "0.0.0.0", Port: 8388, ConfigJSON: `{"method":"aes-128-gcm"}`, Enabled: true}
+	ssSub, err := generateFixtureSubscription(user, []model.Server{server}, []model.Inbound{inbound}, SubscriptionOptions{
+		Format:         model.SubscriptionFormatMihomo,
+		EffectiveNodes: map[string]bool{NodeKeyOf(model.AssignableNodeInbound, inbound.ID): true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ssSub, "udp: false") {
+		t.Fatalf("standalone SS under udp_inbound_mode=block must advertise udp: false:\n%s", ssSub)
 	}
 }

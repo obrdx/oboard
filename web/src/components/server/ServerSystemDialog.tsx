@@ -19,6 +19,7 @@ export function ServerSystemDialog({ server, initialTab='overview', data, client
     { id:'overview', label:'主机信息' },
     { id:'security', label:'运行安全' },
     { id:'agent', label:'接入与更新', disabled: isViewer, hint: isViewer? '需要管理员权限': undefined },
+    { id:'settings', label:'系统设置', disabled: isViewer, hint: isViewer? '需要管理员权限': undefined },
     { id:'logs', label:'日志', disabled: isViewer || !enrolled || !isOnline, hint: isViewer? '需要管理员权限' : !enrolled? '未接入 Agent' : !isOnline? 'Agent 离线' : undefined },
   ]
 
@@ -43,12 +44,14 @@ export function ServerSystemDialog({ server, initialTab='overview', data, client
     const payload: any = {}
     if(patch.time_correction_mode) payload.time_correction_mode = patch.time_correction_mode
     if(patch.connection_audit_enabled!==undefined) payload.connection_audit_enabled = patch.connection_audit_enabled
-    await client.request(`/servers/${server.id}`, { method:'PATCH', body: JSON.stringify(payload) })
+    const modeChanged = Boolean(patch.time_correction_mode) && server.time_correction_mode !== patch.time_correction_mode
+    const result = await client.request(`/servers/${server.id}`, { method:'PATCH', body: JSON.stringify(payload) }) as { time_check_error?: string } | undefined
     onUpdated?.()
-    notify?.('系统设置已保存','success')
-  }
-  const handleCheckTime=async()=>{
-    notify?.('已触发时间检查','info')
+    if (modeChanged) {
+      notify?.(result?.time_check_error ? `时间校准设置已保存，但检测未能启动：${result.time_check_error}` : '时间校准设置已保存，已开始检测', result?.time_check_error ? 'warning' : 'success')
+    } else {
+      notify?.('系统设置已保存','success')
+    }
   }
 
   return (
@@ -56,7 +59,7 @@ export function ServerSystemDialog({ server, initialTab='overview', data, client
       {tab==='security' && <SystemRuntimeSecurityTab serverID={server.id} client={client} disabled={isViewer} />}
       {tab==='overview' && <SystemOverviewTab server={server} />}
       {tab==='agent' && <SystemAgentTab server={server} expectedBuild={expectedBuild} onEnroll={handleEnroll} onUpdateAgent={handleUpdateAgent} notify={notify} disabled={isViewer} disabledReason="当前账号只有查看权限" />}
-      {tab==='settings' && <SystemSettingsTab server={server} onSave={handleSaveSystem} onCheckTime={handleCheckTime} disabled={isViewer} disabledReason="当前账号只有查看权限" />}
+      {tab==='settings' && <SystemSettingsTab server={server} onSave={handleSaveSystem} disabled={isViewer} disabledReason="当前账号只有查看权限" />}
       {tab==='logs' && <SystemLogsTab server={server} data={data} client={client} disabled={isViewer||offline||!enrolled} disabledReason={isViewer ? '当前账号只有查看权限' : !enrolled? '未接入 Agent，无法获取日志' : 'Agent 当前离线'} />}
     </ServerWorkspaceDialog>
   )

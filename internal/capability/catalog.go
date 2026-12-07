@@ -74,12 +74,24 @@ type Catalog struct {
 
 func NewCatalog() *Catalog {
 	c := &Catalog{items: map[string]Descriptor{}, rbac: authorization.NewRBAC()}
+	specs := map[string]authorization.PermissionSpec{}
 	for _, item := range defaultDescriptors() {
-		if item.RBACPermission == "" {
+		if item.RBACPermission == "" || (item.AdminOnly && item.RBACPermission == "admin.settings") {
 			item.RBACPermission = item.Name
 		}
 		c.items[item.Name] = item
-		c.rbac.Register(item.RBACPermission, authorization.PermissionSpec{ReadOnly: item.ReadOnly, ManagementOnly: item.ManagementOnly(), AdminOnly: item.AdminOnly})
+		next := authorization.PermissionSpec{
+			ReadOnly:       item.ReadOnly,
+			ManagementOnly: item.ManagementOnly(),
+			AdminOnly:      item.AdminOnly,
+		}
+		if prev, exists := specs[item.RBACPermission]; exists {
+			next.ReadOnly = prev.ReadOnly && next.ReadOnly
+			next.ManagementOnly = prev.ManagementOnly || next.ManagementOnly
+			next.AdminOnly = prev.AdminOnly || next.AdminOnly
+		}
+		specs[item.RBACPermission] = next
+		c.rbac.Register(item.RBACPermission, next)
 	}
 	c.rbac.Register(PermissionServersRemoteAccess, authorization.PermissionSpec{ManagementOnly: true})
 	return c
@@ -87,7 +99,7 @@ func NewCatalog() *Catalog {
 
 // ManagementOnly reports whether the capability is hidden from viewers.
 func (d Descriptor) ManagementOnly() bool {
-	return d.RBACPermission == "admin.settings" || d.RBACPermission == PermissionServersRemoteAccess
+	return d.AdminOnly || d.RBACPermission == "admin.settings" || d.RBACPermission == PermissionServersRemoteAccess
 }
 
 // RBAC returns the shared role-based permission service. The Controller wires
@@ -622,10 +634,22 @@ func usersAccessDescriptors(user, userGroup, userDevice, userGroupMember, positi
 		"subscription_custom_path_policy": map[string]any{"type": "string", "enum": []string{"inherit", "allow", "deny"}},
 	})
 	return []Descriptor{
-		adminRead("users.get", "读取单个用户的管理摘要，不含任何凭据", rawSchema(userFull), schemaObject(map[string]any{"id": positiveID}, "id")),
+		func() Descriptor {
+			d := adminRead("users.get", "读取单个用户的管理摘要，不含任何凭据", rawSchema(userFull), schemaObject(map[string]any{"id": positiveID}, "id"))
+			d.ResourceTypes = []string{"user"}
+			d.ResourceEvaluator = "user_ids"
+			d.ResolveResourceRefs = userRefFromIDField
+			return d
+		}(),
 		adminRead("user_groups.list", "列出全部用户分组", rawSchema(arrayOf(userGroup)), schemaObject(nil)),
 		adminRead("user_group_members.list", "列出全部用户分组与用户的成员关系", rawSchema(arrayOf(userGroupMember)), schemaObject(nil)),
-		adminRead("user_devices.list", "列出指定用户的已登记设备", schemaObject(map[string]any{"devices": arrayOf(userDevice)}, "devices"), schemaObject(map[string]any{"user_id": positiveID}, "user_id")),
+		func() Descriptor {
+			d := adminRead("user_devices.list", "列出指定用户的已登记设备", schemaObject(map[string]any{"devices": arrayOf(userDevice)}, "devices"), schemaObject(map[string]any{"user_id": positiveID}, "user_id"))
+			d.ResourceTypes = []string{"user"}
+			d.ResourceEvaluator = "user_ids"
+			d.ResolveResourceRefs = userRefFromID
+			return d
+		}(),
 		adminRead("user_devices.list_all", "列出全部用户的已登记设备", schemaObject(map[string]any{"devices": arrayOf(userDevice), "count": map[string]any{"type": "integer"}}, "devices"), schemaObject(nil)),
 		adminWrite("users.create", "创建面板用户并分配角色与额度", schemaObject(map[string]any{"user": userCreate}, "user"), schemaObject(map[string]any{"user": userFull, "generated_password": stringValue, "change_id": map[string]any{"type": "integer", "minimum": 0}, "pending_servers": map[string]any{"type": "array", "items": positiveID}, "completion": stringValue}, "user"), 2, false),
 		adminWrite("users.update", "修改用户角色、状态、额度与订阅设置", schemaObject(map[string]any{"user_id": positiveID, "changes": userUpdateChanges}, "user_id", "changes"), schemaObject(map[string]any{"user": userFull, "changed_fields": stringArray(1, 32), "change_id": map[string]any{"type": "integer", "minimum": 0}, "pending_servers": map[string]any{"type": "array", "items": positiveID}, "completion": stringValue}, "user"), 2, false),
@@ -664,8 +688,10 @@ func usersWriteResolver(name string) func(context.Context, any) ([]mcpauth.Resou
 
 func writeResolver(name string) func(context.Context, any) ([]mcpauth.ResourceRef, error) {
 	switch name {
-	case "subscriptions.resume", "subscriptions.rotate", "subscriptions.custom_paths.set_alias", "subscriptions.custom_paths.set_policy":
+	case "subscriptions.resume", "subscriptions.rotate", "subscriptions.custom_paths.set_alias":
 		return userRefFromID
+	case "subscriptions.custom_paths.set_policy":
+		return subscriptionCustomPathPolicyRefs
 	case "topology.write":
 		return topologyWriteRefs
 	case "inbounds.create":

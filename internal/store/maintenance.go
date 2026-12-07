@@ -87,6 +87,7 @@ const (
 	trafficReportRetention           = 14 * 24 * time.Hour
 	trafficStatsRetention            = 45 * 24 * time.Hour
 	trafficReconciliationRetention   = 30 * 24 * time.Hour
+	trafficSupersededStreamRetention = 24 * time.Hour
 	toolCallAuditRetention           = 90 * 24 * time.Hour
 	agentTaskPayloadCompactionAge    = 7 * 24 * time.Hour
 	accessChangePayloadCompactionAge = 14 * 24 * time.Hour
@@ -119,6 +120,9 @@ type MaintenanceResult struct {
 	TrafficReportsDeleted         int64
 	TrafficStatsDeleted           int64
 	TrafficReconciliationDeleted  int64
+	TrafficStreamsDeleted         int64
+	TrafficTailStreamsDeleted     int64
+	StaleOAuthPoliciesDeleted     int64
 	ToolCallAuditsDeleted         int64
 	AgentTaskPayloadsCompacted    int64
 	AccessChangePayloadsCompacted int64
@@ -233,7 +237,7 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 		{name: "SLA projection retention", custom: s.purgeSLAProjection, cutoff: at.Add(-monitoringRetention), count: &result.SLAProjectionBucketsDeleted},
 		{
 			name:   "agent task retention",
-			query:  `delete from agent_tasks where id in (select id from agent_tasks where status in ('succeeded','failed','rollback_failed') and completed_at < ? order by completed_at limit ?)`,
+			custom: s.pruneExpiredAgentTasks,
 			cutoff: at.Add(-historicalTaskRetention),
 			count:  &result.AgentTasksDeleted,
 		},
@@ -284,7 +288,7 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 		},
 		{
 			name:   "notification delivery retention",
-			query:  `delete from notification_deliveries where id in (select id from notification_deliveries where status in ('sent','failed') and created_at < ? order by created_at limit ?)`,
+			query:  `delete from notification_deliveries where id in (select id from notification_deliveries where status in ('sent','failed','cancelled') and created_at < ? order by created_at limit ?)`,
 			cutoff: at.Add(-historicalTaskRetention),
 			count:  &result.NotificationDeliveriesDeleted,
 		},
@@ -311,6 +315,29 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 			},
 			cutoff: at.Add(-trafficReconciliationRetention),
 			count:  &result.TrafficReconciliationDeleted,
+		},
+		{
+			name: "traffic counter stream retention",
+			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+				return s.pruneTrafficCounterStreams(ctx, at)
+			},
+			cutoff: at.Add(-trafficStatsRetention),
+			count:  &result.TrafficStreamsDeleted,
+		},
+		{
+			name:   "traffic tail stream retention",
+			query:  `delete from traffic_tail_streams where id in (select id from traffic_tail_streams where julianday(captured_at) < julianday(?) order by id limit ?)`,
+			cutoff: at.Add(-trafficReportRetention),
+			count:  &result.TrafficTailStreamsDeleted,
+		},
+		{
+			name: "stale oauth approval policy cleanup",
+			custom: func(ctx context.Context, _ time.Time) (int64, bool, error) {
+				n, err := s.PruneStaleOAuthApprovalPolicies(ctx)
+				return n, false, err
+			},
+			cutoff: at,
+			count:  &result.StaleOAuthPoliciesDeleted,
 		},
 		{
 			name: "tool call audit retention",
@@ -471,9 +498,9 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 func (s *Store) shrinkSQLiteMemory(ctx context.Context) {
 	_, _ = s.db.ExecContext(ctx, `pragma shrink_memory`)
 	shrinkSQLitePool(ctx, s.db.reader)
-	if s.history != nil {
-		_, _ = s.history.ExecContext(ctx, `pragma shrink_memory`)
-		shrinkSQLitePool(ctx, s.history.reader)
+	if history, err := s.historyDB(); err == nil {
+		_, _ = history.ExecContext(ctx, `pragma shrink_memory`)
+		shrinkSQLitePool(ctx, history.reader)
 	}
 }
 
@@ -523,7 +550,7 @@ func (s *Store) CheckpointWALIfNeeded(ctx context.Context, minWALBytes int64) (M
 			return result, err
 		}
 	}
-	if s.history != nil && (minWALBytes <= 0 || s.walBytesAtLeast(s.historyPath, minWALBytes)) {
+	if s.HistoryAvailable() && (minWALBytes <= 0 || s.walBytesAtLeast(s.historyPath, minWALBytes)) {
 		if err := s.recordHistoryWALCheckpoint(ctx, &result); err != nil {
 			s.recordHistoryError(err)
 		}
@@ -683,7 +710,10 @@ func (s *Store) deleteLatencyRetentionBatches(ctx context.Context, query string,
 func (s *Store) deleteMaintenanceBatchesWithProjection(ctx context.Context, query string, cutoff time.Time, reportServers bool, projection string) (int64, bool, error) {
 	var deleted int64
 	cutoffText := cutoff.UTC().Format(time.RFC3339Nano)
-	db := s.maintenanceDB(query)
+	db, err := s.maintenanceDB(query)
+	if err != nil {
+		return 0, false, err
+	}
 	for batch := 0; batch < maintenanceMaxBatches; batch++ {
 		if err := ctx.Err(); err != nil {
 			return deleted, true, err
@@ -851,6 +881,84 @@ func (s *Store) deleteIndexedMaintenanceBatches(ctx context.Context, indexName, 
 		}
 		deleted += rows
 		if rows < int64(batchSize) {
+			return deleted, false, nil
+		}
+		if (batch+1)%maintenanceCheckpointEveryBatches == 0 {
+			if _, err := s.CheckpointWAL(ctx); err != nil {
+				return deleted, true, err
+			}
+		}
+	}
+	return deleted, true, nil
+}
+
+func (s *Store) pruneExpiredAgentTasks(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `select max(id) from agent_tasks where type in ('apply_deployment','apply_core_config') group by server_id, type`)
+	if err != nil {
+		return 0, false, err
+	}
+	keepIDs := make([]int64, 0, 64)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, false, err
+		}
+		keepIDs = append(keepIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, false, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, false, err
+	}
+	notKeep := ""
+	if len(keepIDs) > 0 {
+		notKeep = "and id not in (" + formatInt64SQLList(keepIDs) + ")"
+	}
+	query := `delete from agent_tasks where id in (
+		select id from agent_tasks
+		where status in ('succeeded','failed','rollback_failed')
+			and completed_at is not null and completed_at < ?
+			` + notKeep + `
+		order by completed_at
+		limit ?
+	)`
+	return s.deleteMaintenanceBatches(ctx, query, cutoff)
+}
+
+func (s *Store) pruneTrafficCounterStreams(ctx context.Context, at time.Time) (int64, bool, error) {
+	supersededCutoff := at.UTC().Add(-trafficSupersededStreamRetention).Format(time.RFC3339Nano)
+	closedCutoff := at.UTC().Add(-trafficStatsRetention).Format(time.RFC3339Nano)
+	const query = `delete from traffic_counter_streams where id in (
+		select id from (
+			select id, last_seen_at, period_key, user_id,
+				row_number() over (partition by server_id, counter_source, stream_id, period_key order by last_seen_at desc, id desc) as rn
+			from traffic_counter_streams
+		) ranked
+		where (ranked.rn > 1 and ranked.last_seen_at < ?)
+			or (ranked.last_seen_at < ? and not exists (
+				select 1 from traffic_periods tp
+				where tp.user_id = ranked.user_id and tp.period_key = ranked.period_key and julianday(tp.ends_at) >= julianday(?)
+			))
+		limit ?
+	)`
+	var deleted int64
+	for batch := 0; batch < largeTableMaintenanceMaxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return deleted, true, err
+		}
+		res, err := s.db.ExecContext(ctx, query, supersededCutoff, closedCutoff, closedCutoff, largeTableMaintenanceBatchSize)
+		if err != nil {
+			return deleted, deleted > 0, err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return deleted, deleted > 0, err
+		}
+		deleted += rows
+		if rows < int64(largeTableMaintenanceBatchSize) {
 			return deleted, false, nil
 		}
 		if (batch+1)%maintenanceCheckpointEveryBatches == 0 {

@@ -159,15 +159,9 @@ func (s *Server) reconcileOnePlanRules(ctx context.Context, plan *model.Subscrip
 		_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "current", LastReconciledAt: &now, UpdatedAt: now})
 		return true
 	}
-	plan.PendingRevisionID = result.PendingRevisionID
-	change, err := s.createPlanPublishChange(ctx, nil, plan, result.Revision.ID)
-	status, lastError := "applying", ""
-	if err != nil {
-		status, lastError = "failed", err.Error()
-	}
-	_ = change
-	_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: status, LastError: lastError, LastReconciledAt: &now, UpdatedAt: now})
-	return err == nil
+	s.signalPlanReconcile(plan.ID)
+	_ = s.store.SetPlanRuleReconcileState(ctx, model.PlanRuleReconcileState{PlanID: plan.ID, CatalogDigest: catalogDigest, DesiredDigest: resolution.Digest, Status: "applying", LastReconciledAt: &now, UpdatedAt: now})
+	return true
 }
 
 func planNodeRuleSourceChanged(before, after []model.SubscriptionPlanNode) bool {

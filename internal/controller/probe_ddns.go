@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -117,6 +118,9 @@ func (s *Server) registerProbeDDNSOperations() {
 					return nil, err
 				}
 			}
+			if action == "run" && !current.Enabled {
+				return nil, errors.New("DDNS 记录已停用，请先启用")
+			}
 			return map[string]any{"server_id": input.ServerID, "id": input.ID}, nil
 		}
 		s.automation.RegisterValidator(name, validate)
@@ -155,13 +159,14 @@ func (s *Server) registerProbeDDNSOperations() {
 				if err = s.prepareProbeDDNS(ctx, *server, &record); err != nil {
 					return nil, err
 				}
-				if current != nil && (current.Domain != record.Domain || credentialID(current.DNSCredentialID) != credentialID(record.DNSCredentialID)) {
-					if err = s.deleteProbeDDNSNames(ctx, *current); err != nil {
-						return nil, err
-					}
-				}
 				if err = s.store.SaveProbeDDNS(ctx, *server, &record); err != nil {
 					return nil, err
+				}
+				delete(s.dnsDDNSNext, record.ID)
+				if current != nil && (current.Domain != record.Domain || credentialID(current.DNSCredentialID) != credentialID(record.DNSCredentialID)) {
+					if err = s.deleteProbeDDNSNames(ctx, *current); err != nil {
+						log.Printf("probe ddns: cleanup old remote records id=%d domain=%s error=%v", current.ID, current.Domain, err)
+					}
 				}
 				return map[string]any{"id": record.ID, "revision": record.Revision}, nil
 			}
@@ -169,9 +174,11 @@ func (s *Server) registerProbeDDNSOperations() {
 				if err = s.deleteProbeDDNSNames(ctx, *current); err != nil {
 					return nil, err
 				}
+				delete(s.dnsDDNSNext, input.ID)
 				err = s.store.DeleteProbeDDNS(ctx, input.ID, input.Revision)
 				return map[string]any{"id": input.ID, "revision": input.Revision}, err
 			}
+			delete(s.dnsDDNSNext, input.ID)
 			err = s.store.TouchProbeDDNS(ctx, input.ID, input.Revision)
 			return map[string]any{"id": input.ID, "revision": input.Revision}, err
 		})

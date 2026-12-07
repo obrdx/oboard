@@ -16,6 +16,7 @@ type SearchableMultiSelectProps = {
   searchPlaceholder?: string
   ariaLabel?: string
   className?: string
+  disabled?: boolean
 }
 
 type MenuPosition = {
@@ -33,6 +34,7 @@ export function SearchableMultiSelect({
   searchPlaceholder = '搜索选项',
   ariaLabel,
   className = '',
+  disabled = false,
 }: SearchableMultiSelectProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -109,11 +111,16 @@ export function SearchableMultiSelect({
     }
   }, [open, updateMenuPosition])
 
+  useEffect(() => {
+    if (disabled && open) setOpen(false)
+  }, [disabled, open])
+
   const toggle = (optionValue: string) => {
+    if (disabled) return
     onChange(selected.has(optionValue) ? value.filter(item => item !== optionValue) : [...value, optionValue])
   }
 
-  return <div ref={rootRef} className={`searchable-multi-select${open ? ' open' : ''}${className ? ` ${className}` : ''}`}>
+  return <div ref={rootRef} className={`searchable-multi-select${open ? ' open' : ''}${disabled ? ' is-disabled' : ''}${className ? ` ${className}` : ''}`}>
     <button
       ref={triggerRef}
       type="button"
@@ -122,7 +129,8 @@ export function SearchableMultiSelect({
       aria-label={ariaLabel || placeholder}
       aria-expanded={open}
       aria-controls={listID}
-      onClick={() => setOpen(current => !current)}
+      disabled={disabled}
+      onClick={() => { if (!disabled) setOpen(current => !current) }}
     >
       <span className={selectedLabels.length ? '' : 'placeholder'}>{displayValue}</span>
       <ChevronDown size={15} aria-hidden="true" />
@@ -157,7 +165,7 @@ export function SearchableMultiSelect({
             </button>
           }) : <span className="searchable-multi-select-empty">没有匹配项</span>}
         </div>
-        {value.length > 0 && <button type="button" className="searchable-multi-select-clear" onClick={() => onChange([])}>清除已选</button>}
+        {value.length > 0 && <button type="button" className="searchable-multi-select-clear" disabled={disabled} onClick={() => { if (!disabled) onChange([]) }}>清除已选</button>}
       </div>,
       document.body,
     )}

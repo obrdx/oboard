@@ -114,7 +114,7 @@ func applyTCPOnlyOutbound(item map[string]any) {
 	case "oproto":
 		item["udp"] = "off"
 		item["quic_mode"] = "reject"
-	case "shadowsocks", "vless", "vmess", "trojan", "socks", "snell", "hysteria2", "anytls":
+	case "shadowsocks", "vless", "vmess", "trojan", "socks", "snell", "hysteria2":
 		item["network"] = "tcp"
 		delete(item, "udp_over_tcp")
 	}

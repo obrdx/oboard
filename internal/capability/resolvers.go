@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/OboardProject/oboard/internal/mcpauth"
 )
@@ -29,6 +30,30 @@ func serverRefFromServerID(ctx context.Context, input any) ([]mcpauth.ResourceRe
 
 func userRefFromID(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
 	return refsFromSingleID(ctx, input, "user_id", "user")
+}
+
+func userRefFromIDField(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	return refsFromSingleID(ctx, input, "id", "user")
+}
+
+func subscriptionCustomPathPolicyRefs(_ context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	object, err := canonicalMap(input)
+	if err != nil {
+		return nil, err
+	}
+	targetType, _ := object["target_type"].(string)
+	switch strings.ToLower(strings.TrimSpace(targetType)) {
+	case "global", "group":
+		return nil, nil
+	case "user":
+		id, ok := int64Value(object["target_id"])
+		if !ok || id <= 0 {
+			return nil, errors.New("target_id must be a positive integer ID when target_type is user")
+		}
+		return []mcpauth.ResourceRef{{Type: "user", ID: strconv.FormatInt(id, 10)}}, nil
+	default:
+		return nil, errors.New("target_type must be global, user, or group")
+	}
 }
 
 func auditIncidentRefFromID(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {

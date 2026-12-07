@@ -79,6 +79,15 @@ func unixHTTPClient(socketPath string) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 35 * time.Second}
 }
 
+type rpcHTTPError struct {
+	status  int
+	message string
+}
+
+func (e *rpcHTTPError) Error() string {
+	return fmt.Sprintf("Controller RPC returned HTTP %d: %s", e.status, e.message)
+}
+
 func rpcJSON(ctx context.Context, client *http.Client, method, target string, input, output any) error {
 	body, err := json.Marshal(input)
 	if err != nil {
@@ -96,7 +105,7 @@ func rpcJSON(ctx context.Context, client *http.Client, method, target string, in
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("Controller RPC returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+		return &rpcHTTPError{status: response.StatusCode, message: strings.TrimSpace(string(message))}
 	}
 	if output == nil || response.StatusCode == http.StatusNoContent {
 		return nil
@@ -115,10 +124,13 @@ func sleepContext(ctx context.Context, duration time.Duration) bool {
 	}
 }
 func bounded(value string, limit int) string {
-	if len(value) <= limit {
+	if limit <= 0 {
 		return value
 	}
-	return value[:limit]
+	if runes := []rune(value); len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return value
 }
 func env(key, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {

@@ -579,6 +579,12 @@ func (s *Server) queueAccessChangePhase(ctx context.Context, change *model.Acces
 	if err != nil {
 		return 0, err
 	}
+	doneStatus := model.AccessChangeTargetPrepared
+	queuedStatus := model.AccessChangeTargetPreparing
+	if phase == "finalize" {
+		doneStatus = model.AccessChangeTargetFinalized
+		queuedStatus = model.AccessChangeTargetFinalizing
+	}
 	type preparedCoreRefresh struct {
 		serverID int64
 		payload  model.ApplyCoreConfigTaskPayload
@@ -587,8 +593,11 @@ func (s *Server) queueAccessChangePhase(ctx context.Context, change *model.Acces
 	for _, target := range targets {
 		server, ok := serverByID[target.ServerID]
 		if !ok || strings.TrimSpace(server.AgentID) == "" {
-			if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, target.ServerID, 0, phase, model.AccessChangeTargetPrepared); err != nil {
+			if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, target.ServerID, 0, phase, doneStatus); err != nil {
 				return 0, err
+			}
+			if target.Error != "" {
+				_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, doneStatus, "")
 			}
 			continue
 		}
@@ -619,8 +628,11 @@ func (s *Server) queueAccessChangePhase(ctx context.Context, change *model.Acces
 			return 0, err
 		}
 		if unchanged && sshUnchanged {
-			if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, target.ServerID, 0, phase, model.AccessChangeTargetPrepared); err != nil {
+			if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, target.ServerID, 0, phase, doneStatus); err != nil {
 				return 0, err
+			}
+			if target.Error != "" {
+				_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, doneStatus, "")
 			}
 			continue
 		}
@@ -640,9 +652,10 @@ func (s *Server) queueAccessChangePhase(ctx context.Context, change *model.Acces
 		if err != nil {
 			return 0, err
 		}
-		if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, item.serverID, task.ID, phase, model.AccessChangeTargetPreparing); err != nil {
+		if err := s.store.SetAccessChangeTargetTask(ctx, change.ID, item.serverID, task.ID, phase, queuedStatus); err != nil {
 			return 0, err
 		}
+		_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, item.serverID, queuedStatus, "")
 	}
 	return len(prepared), nil
 }
@@ -672,31 +685,61 @@ func (s *Server) accessChangePhaseDone(ctx context.Context, change *model.Access
 	if err != nil {
 		return false, err.Error()
 	}
+	doneStatus := model.AccessChangeTargetPrepared
+	if phase == "finalize" {
+		doneStatus = model.AccessChangeTargetFinalized
+	}
 	for _, target := range targets {
 		taskID := target.PrepareTaskID
 		if phase == "finalize" {
 			taskID = target.FinalizeTaskID
 		}
 		if taskID == 0 {
+			if target.Status != doneStatus || target.Error != "" {
+				_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, doneStatus, "")
+			}
 			continue
 		}
 		task, err := s.store.GetTask(ctx, taskID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
+				if target.Status != doneStatus || target.Error != "" {
+					_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, doneStatus, "")
+				}
 				continue
 			}
 			return false, err.Error()
 		}
 		switch task.Status {
 		case "succeeded":
+			if target.Status != doneStatus || target.Error != "" {
+				_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, doneStatus, "")
+			}
 			continue
 		case "failed":
-			return false, fmt.Sprintf("server %d task %d failed", target.ServerID, taskID)
+			errMsg := fmt.Sprintf("server %d task %d failed", target.ServerID, taskID)
+			_ = s.store.SetAccessChangeTargetStatus(ctx, change.ID, target.ServerID, model.AccessChangeTargetFailed, errMsg)
+			return false, errMsg
 		default:
 			return false, ""
 		}
 	}
 	return true, ""
+}
+
+func accessChangeTargetsNeedFinalizeQueue(targets []model.AccessChangeTarget) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		if target.FinalizeTaskID != 0 ||
+			target.Status == model.AccessChangeTargetFinalizing ||
+			target.Status == model.AccessChangeTargetFinalized ||
+			target.Status == model.AccessChangeTargetFailed {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -830,12 +873,17 @@ func (s *Server) proceedAccessChangeActivation(ctx context.Context, change *mode
 		s.markAccessChangeFailed(ctx, change, "activate: "+err.Error())
 		return
 	}
+	// Persist activated_at and finalizing status immediately after durable
+	// activation succeeds, before queuing finalize tasks, so a finalize-queue
+	// failure never leaves activated_at NULL and cannot be misclassified as
+	// pre-activation.
+	if err := s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangePreparing, model.AccessChangeActivating}, model.AccessChangeFinalizing, ""); err != nil {
+		s.markAccessChangeFailed(ctx, change, err.Error())
+		return
+	}
 	if _, err := s.queueAccessChangePhase(ctx, change, "finalize"); err != nil {
 		s.markAccessChangeFailed(ctx, change, "finalize queue: "+err.Error())
 		return
-	}
-	if err := s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangePreparing, model.AccessChangeActivating}, model.AccessChangeFinalizing, ""); err != nil {
-		s.markAccessChangeFailed(ctx, change, err.Error())
 	}
 }
 
@@ -914,6 +962,12 @@ func (s *Server) reconcileAccessChanges(ctx context.Context) {
 			}
 			s.proceedAccessChangeActivation(ctx, &change)
 		case model.AccessChangeFinalizing:
+			if targets, err := s.store.ListAccessChangeTargets(ctx, change.ID); err == nil && accessChangeTargetsNeedFinalizeQueue(targets) {
+				if _, qErr := s.queueAccessChangePhase(ctx, &change, "finalize"); qErr != nil {
+					s.markAccessChangeFailed(ctx, &change, "finalize queue: "+qErr.Error())
+					continue
+				}
+			}
 			done, failure := s.accessChangePhaseDone(ctx, &change, "finalize")
 			if failure != "" {
 				s.markAccessChangeFailed(ctx, &change, failure)
@@ -1002,6 +1056,141 @@ func (s *Server) accessChangeRetry(w http.ResponseWriter, r *http.Request, id in
 	write(w, 200, map[string]any{"access_change_id": id, "phase": phase, "queued_tasks": queued, "status": phaseStatusName(phase)})
 }
 
+func (s *Server) accessChangeRetryable(ctx context.Context, change *model.AccessChange) bool {
+	return s.accessChangeRetryBlockReason(ctx, change) == ""
+}
+
+func (s *Server) accessChangeRetryBlockReason(ctx context.Context, change *model.AccessChange) string {
+	if change == nil || change.Status != model.AccessChangeFailed {
+		return "only failed access changes can be retried"
+	}
+	switch change.ChangeType {
+	case model.AccessChangePlanPublish, model.AccessChangePlanRestore:
+		plan, err := s.store.GetSubscriptionPlan(ctx, change.SourcePlanID)
+		if err != nil {
+			return "subscription plan no longer exists; access change cannot be retried"
+		}
+		if change.ActivatedAt == nil {
+			if change.CandidateRevisionID != 0 && plan.LatestRevisionID != change.CandidateRevisionID {
+				return "subscription plan has a newer revision; access change is superseded"
+			}
+			if change.ExpectedActiveRevisionID != 0 && plan.CurrentRevisionID != change.ExpectedActiveRevisionID && plan.CurrentRevisionID != change.CandidateRevisionID {
+				return "subscription plan active revision has changed; access change is superseded"
+			}
+		} else {
+			if change.CandidateRevisionID != 0 && plan.CurrentRevisionID != change.CandidateRevisionID {
+				return "subscription plan active revision has moved on; access change is superseded"
+			}
+		}
+	case model.AccessChangePlanDisable:
+		plan, err := s.store.GetSubscriptionPlan(ctx, change.SourcePlanID)
+		if err != nil {
+			return "subscription plan no longer exists; access change cannot be retried"
+		}
+		if change.ActivatedAt == nil && !plan.Enabled {
+			return "subscription plan is already disabled; access change is obsolete"
+		}
+		if change.ActivatedAt != nil && plan.Enabled {
+			return "subscription plan was re-enabled; access change is superseded"
+		}
+	case model.AccessChangePlanDelete:
+		if _, err := s.store.GetSubscriptionPlan(ctx, change.SourcePlanID); err != nil {
+			return "subscription plan is already deleted; access change is obsolete"
+		}
+	case model.AccessChangeUserBindings:
+		var payload accessChangePayload
+		_ = json.Unmarshal([]byte(change.PayloadJSON), &payload)
+		if len(payload.UserIDs) == 0 {
+			return "access change has no user bindings to retry"
+		}
+	case model.AccessChangeExceptions:
+		var payload accessChangePayload
+		_ = json.Unmarshal([]byte(change.PayloadJSON), &payload)
+		if len(payload.ExceptionIDs) == 0 {
+			return "access change has no exceptions to retry"
+		}
+		exceptions, err := s.store.ListUserNodeExceptions(ctx)
+		if err == nil {
+			byID := make(map[int64]model.UserNodeException, len(exceptions))
+			for _, ex := range exceptions {
+				byID[ex.ID] = ex
+			}
+			for _, exID := range payload.ExceptionIDs {
+				ex, ok := byID[exID]
+				if !ok {
+					return "target exception no longer exists; access change is obsolete"
+				}
+				if change.ActivatedAt == nil && payload.TargetStatus == string(model.UserNodeExceptionActive) &&
+					(ex.Status == model.UserNodeExceptionRevoked || ex.Status == model.UserNodeExceptionExpired) {
+					return "target exception is already revoked or expired; access change is obsolete"
+				}
+			}
+		}
+	}
+	targets := change.Targets
+	if len(targets) == 0 {
+		if loaded, err := s.store.ListAccessChangeTargets(ctx, change.ID); err == nil {
+			targets = loaded
+		}
+	}
+	targetServers := make(map[int64]bool, len(targets))
+	for _, target := range targets {
+		targetServers[target.ServerID] = true
+	}
+	var payload accessChangePayload
+	if change.ChangeType == model.AccessChangeUserBindings || change.ChangeType == model.AccessChangeExceptions {
+		_ = json.Unmarshal([]byte(change.PayloadJSON), &payload)
+	}
+	userSet := make(map[int64]bool, len(payload.UserIDs))
+	for _, uid := range payload.UserIDs {
+		userSet[uid] = true
+	}
+	exceptionSet := make(map[int64]bool, len(payload.ExceptionIDs))
+	for _, exID := range payload.ExceptionIDs {
+		exceptionSet[exID] = true
+	}
+	recent, err := s.store.ListAccessChanges(ctx, 200)
+	if err == nil {
+		for _, other := range recent {
+			if other.ID <= change.ID {
+				break
+			}
+			if other.Status == model.AccessChangeCancelled {
+				continue
+			}
+			if change.SourcePlanID > 0 && other.SourcePlanID == change.SourcePlanID {
+				return "superseded by a newer access change for this subscription plan"
+			}
+			if change.ChangeType == model.AccessChangeUserBindings && other.ChangeType == model.AccessChangeUserBindings && len(userSet) > 0 {
+				var otherPayload accessChangePayload
+				_ = json.Unmarshal([]byte(other.PayloadJSON), &otherPayload)
+				for _, uid := range otherPayload.UserIDs {
+					if userSet[uid] {
+						return "superseded by a newer user plan binding change"
+					}
+				}
+			}
+			if change.ChangeType == model.AccessChangeExceptions && other.ChangeType == model.AccessChangeExceptions && len(exceptionSet) > 0 {
+				var otherPayload accessChangePayload
+				_ = json.Unmarshal([]byte(other.PayloadJSON), &otherPayload)
+				for _, exID := range otherPayload.ExceptionIDs {
+					if exceptionSet[exID] {
+						return "superseded by a newer exception access change"
+					}
+				}
+			}
+			if len(targetServers) > 0 && other.Status != model.AccessChangeFailed {
+				for _, otherTarget := range other.Targets {
+					if targetServers[otherTarget.ServerID] {
+						return "superseded by a newer access change targeting the same server"
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // retryAccessChange resumes a failed access change from its durable failure
 // point: the prepare phase (or only the finalize phase when activation already
 // completed) is re-queued and the Controller worker continues the state
@@ -1011,19 +1200,17 @@ func (s *Server) retryAccessChange(ctx context.Context, id int64) (phase string,
 	if err != nil {
 		return "", 0, err
 	}
-	if change.Status != model.AccessChangeFailed {
-		return "", 0, errors.New("only failed access changes can be retried")
+	if reason := s.accessChangeRetryBlockReason(ctx, change); reason != "" {
+		return "", 0, errors.New(reason)
 	}
 	phase = "prepare"
+	targetStatus := model.AccessChangePreparing
 	if change.ActivatedAt != nil {
 		phase = "finalize"
+		targetStatus = model.AccessChangeFinalizing
 	}
-	if err := s.store.UpdateAccessChangeStatus(ctx, id, []model.AccessChangeStatus{model.AccessChangeFailed}, model.AccessChangePreparing, ""); err != nil {
+	if err := s.store.UpdateAccessChangeStatus(ctx, id, []model.AccessChangeStatus{model.AccessChangeFailed}, targetStatus, ""); err != nil {
 		return "", 0, err
-	}
-	if phase == "finalize" {
-		// Keep the durable activation; only the finalize phase is retried.
-		_ = s.store.UpdateAccessChangeStatus(ctx, id, []model.AccessChangeStatus{model.AccessChangePreparing}, model.AccessChangeFinalizing, "")
 	}
 	queued, err = s.queueAccessChangePhase(ctx, change, phase)
 	if err != nil {
@@ -1385,6 +1572,9 @@ func (s *Server) createUserBindingChange(ctx context.Context, r *http.Request, d
 func (s *Server) createExceptionChange(ctx context.Context, r *http.Request, data store.FullRoutingConfig, before, after []model.UserNodeException, changed model.UserNodeException, targetStatus model.UserNodeExceptionStatus) (*model.AccessChange, error) {
 	now := time.Now()
 	at := effectiveWindow(now, changed.StartsAt, changed.ExpiresAt)
+	if targetStatus == model.UserNodeExceptionRevoked {
+		at = now
+	}
 	change, err := s.createExceptionChanges(ctx, r, data, before, after, []int64{changed.ID}, targetStatus, 1, at)
 	if err != nil {
 		return nil, err

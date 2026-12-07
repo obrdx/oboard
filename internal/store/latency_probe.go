@@ -282,6 +282,9 @@ func (s *Store) ListLatencyProbeResults(ctx context.Context, serverID int64, lim
 	if limit <= 0 || limit > 4096 {
 		limit = 512
 	}
+	if _, err := s.historyDB(); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `select probe_id,kind,task_id,task_name,mode,province,carrier,host,ip,port,available,latency_ms,min_latency_ms,p95_latency_ms,jitter_ms,sample_count,success_count,error,checked_at from server_latency_probe_results where server_id=? order by checked_at desc,id desc limit ?`, serverID, limit)
 	if err != nil {
 		return nil, err
@@ -384,6 +387,9 @@ func (s *Store) queryLatencyBuckets(ctx context.Context, serverID int64, from, t
 		return result, errors.New("latency probe target stat query exceeds 360 buckets")
 	}
 
+	if _, err := s.historyDB(); err != nil {
+		return result, err
+	}
 	if includeDataStart {
 		var dataStartText sql.NullString
 		if err := s.db.QueryRowContext(ctx, `select min(checked_at) from (select min(checked_at) as checked_at from server_latency_probe_results where server_id=? and kind='regional' union all select min(checked_at) from server_latency_probe_results where server_id=? and kind='custom')`, serverID, serverID).Scan(&dataStartText); err != nil {
@@ -651,15 +657,20 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 	if err := historyTx.Commit(); err != nil {
 		return err
 	}
+	if insertedAny {
+		s.invalidateLateLatency(serverID, checkedAt)
+		s.invalidateMonitoringDisplay(serverID)
+	}
 	if len(publicItems) > 0 {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
+		publicInserted := false
 		for _, item := range publicItems {
 			available := item.Available
-			if _, err := insertConnectivityEvent(ctx, tx, model.ServerConnectivityEvent{
+			created, err := insertConnectivityEvent(ctx, tx, model.ServerConnectivityEvent{
 				ServerID:    serverID,
 				Kind:        model.ConnectivityEventProbeResult,
 				Available:   &available,
@@ -668,8 +679,12 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 				Source:      "latency_probe",
 				EffectiveAt: checkedAt,
 				EventKey:    "latency:" + report.ReportID + ":" + item.ProbeID,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
+			}
+			if created {
+				publicInserted = true
 			}
 			var previousChecked sql.NullString
 			if err := tx.QueryRowContext(ctx, `select connectivity_checked_at from server_telemetry where server_id=?`, serverID).Scan(&previousChecked); err != nil && err != sql.ErrNoRows {
@@ -701,10 +716,10 @@ func (s *Store) SaveLatencyProbeResults(ctx context.Context, serverID int64, rep
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-	}
-	if insertedAny {
-		s.invalidateLateLatency(serverID, checkedAt)
-		s.invalidateMonitoringDisplay(serverID)
+		if !insertedAny && publicInserted {
+			s.invalidateLateLatency(serverID, checkedAt)
+			s.invalidateMonitoringDisplay(serverID)
+		}
 	}
 	return nil
 }

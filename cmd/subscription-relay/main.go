@@ -128,6 +128,10 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set("User-Agent", r.UserAgent())
 	request.Header.Set("Accept", r.Header.Get("Accept"))
 	request.Header.Set("If-None-Match", r.Header.Get("If-None-Match"))
+	agePublicKey := strings.TrimSpace(r.Header.Get(subrelay.HeaderAgePublicKey))
+	if agePublicKey != "" {
+		request.Header.Set(subrelay.HeaderAgePublicKey, agePublicKey)
+	}
 	timestamp := fmt.Sprint(time.Now().Unix())
 	nonceBytes := make([]byte, 16)
 	if _, err := rand.Read(nonceBytes); err != nil {
@@ -139,7 +143,7 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set(subrelay.HeaderNonce, nonce)
 	request.Header.Set(subrelay.HeaderClientIP, clientIP)
 	request.Header.Set(subrelay.HeaderRelayID, s.id)
-	request.Header.Set(subrelay.HeaderSignature, subrelay.Sign(s.secret, s.id, request.Method, request.URL.RequestURI(), timestamp, nonce, clientIP, request.UserAgent(), request.Header.Get("If-None-Match")))
+	request.Header.Set(subrelay.HeaderSignature, subrelay.Sign(s.secret, s.id, request.Method, request.URL.RequestURI(), timestamp, nonce, clientIP, request.UserAgent(), request.Header.Get("If-None-Match"), agePublicKey))
 	response, err := s.client.Do(request)
 	if err != nil {
 		http.Error(w, "subscription upstream unavailable", http.StatusBadGateway)
@@ -218,13 +222,16 @@ func (s *relay) clientIP(r *http.Request) (string, error) {
 	if !trusted {
 		return direct, nil
 	}
-	forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	for index := len(forwarded) - 1; index >= 0; index-- {
-		value := strings.TrimSpace(forwarded[index])
-		if value == "" && len(forwarded) == 1 {
-			return direct, nil
+	var forwarded []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(header, ",") {
+			if value := strings.TrimSpace(part); value != "" {
+				forwarded = append(forwarded, value)
+			}
 		}
-		candidate, parseErr := netip.ParseAddr(value)
+	}
+	for index := len(forwarded) - 1; index >= 0; index-- {
+		candidate, parseErr := netip.ParseAddr(forwarded[index])
 		if parseErr != nil {
 			return "", errors.New("invalid X-Forwarded-For address")
 		}
@@ -244,7 +251,7 @@ func (s *relay) clientIP(r *http.Request) (string, error) {
 }
 
 func copyResponseHeaders(target, source http.Header) {
-	for _, name := range []string{"Content-Type", "Content-Disposition", "Cache-Control", "Pragma", "ETag", "Last-Modified", "Retry-After", "Subscription-Encryption", "Subscription-Userinfo", "Profile-Update-Interval", "Profile-Web-Page-Url", "X-OBoard-Subscription"} {
+	for _, name := range []string{"Content-Type", "Content-Disposition", "Cache-Control", "Pragma", "ETag", "Last-Modified", "Retry-After", "Vary", "Subscription-Encryption", "Subscription-Userinfo", "Profile-Update-Interval", "Profile-Web-Page-Url", "X-OBoard-Subscription"} {
 		for _, value := range source.Values(name) {
 			target.Add(name, value)
 		}

@@ -178,7 +178,7 @@ func singBoxOutboundForTest(t *testing.T, node SubscriptionNode) map[string]any 
 		t.Fatalf("sing-box output is not valid JSON: %v\n%s", err, rendered)
 	}
 	for _, outbound := range doc.Outbounds {
-		if outbound["type"] != "direct" {
+		if outbound["type"] != "direct" && outbound["type"] != "selector" {
 			return outbound
 		}
 	}

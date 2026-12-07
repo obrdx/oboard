@@ -39,7 +39,12 @@ func (s *Store) databaseHealth(ctx context.Context, role, path string, db *count
 		health.WALBytes = fileSizeOrZero(health.Path + "-wal")
 		health.SHMBytes = fileSizeOrZero(health.Path + "-shm")
 	}
-	if db != nil {
+	if role == "history" && !s.HistoryAvailable() {
+		health.Status = "error"
+		if err := s.lastHistoryError(); err != nil {
+			health.LastError = err.Error()
+		}
+	} else if db != nil {
 		if err := db.QueryRowContext(ctx, `pragma page_count`).Scan(&health.PageCount); err != nil {
 			health.Status = "error"
 			health.LastError = err.Error()
@@ -53,15 +58,13 @@ func (s *Store) databaseHealth(ctx context.Context, role, path string, db *count
 			health.LastError = err.Error()
 		}
 	}
-	if role == "history" {
-		if !s.HistoryAvailable() {
+	if role == "history" && s.HistoryAvailable() && health.LastError == "" {
+		if history, err := s.historyDB(); err != nil {
 			health.Status = "error"
-			if err := s.lastHistoryError(); err != nil {
-				health.LastError = err.Error()
-			}
-		} else if health.LastError == "" {
+			health.LastError = err.Error()
+		} else {
 			var value int
-			if err := s.history.QueryRowContext(ctx, `select 1 from oboard_history_meta where id=1`).Scan(&value); err != nil {
+			if err := history.QueryRowContext(ctx, `select 1 from oboard_history_meta where id=1`).Scan(&value); err != nil {
 				health.Status = "error"
 				health.LastError = err.Error()
 			}
@@ -129,9 +132,9 @@ func (s *Store) refreshTableSpace() {
 func (s *Store) scanTableSpace(ctx context.Context) ([]HistoryTableSpace, bool) {
 	core, coreOK := collectDatabaseTableSpace(ctx, s.db, "core")
 	history := []HistoryTableSpace{}
-	historyOK := false
-	if s.history != nil {
-		history, historyOK = collectDatabaseTableSpace(ctx, s.history, "history")
+	historyOK := true
+	if historyDB, err := s.historyDB(); err == nil {
+		history, historyOK = collectDatabaseTableSpace(ctx, historyDB, "history")
 	}
 	out := append([]HistoryTableSpace(nil), core...)
 	out = append(out, history...)
@@ -145,7 +148,7 @@ func (s *Store) scanTableSpace(ctx context.Context) ([]HistoryTableSpace, bool) 
 	if len(out) > 30 {
 		out = out[:30]
 	}
-	return out, coreOK && (s.history == nil || historyOK)
+	return out, coreOK && historyOK
 }
 
 func (s *Store) recordTableSpaceSnapshot(ctx context.Context, role string, tables []HistoryTableSpace) {

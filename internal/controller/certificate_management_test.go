@@ -279,7 +279,8 @@ func TestSavedGoogleEABCredentialAPIAndCertificateSelection(t *testing.T) {
 	settingsResponse := request(t, h, http.MethodPost, "/api/v1/ui/settings", token, map[string]any{
 		"certificate_auto_issue_acme_ca": "google", "certificate_auto_issue_google_eab_credential_id": credentialID,
 	}, http.StatusOK)["settings"].(map[string]any)
-	if settingsResponse[settingCertificateAutoIssueACMECA] != "google" || settingsResponse[settingCertificateAutoIssueGoogleEABCredential] != strconv.FormatInt(credentialID, 10) {
+	eabID, _ := settingsResponse[settingCertificateAutoIssueGoogleEABCredential].(float64)
+	if settingsResponse[settingCertificateAutoIssueACMECA] != "google" || int64(eabID) != credentialID {
 		t.Fatalf("automatic certificate issuer settings = %#v", settingsResponse)
 	}
 	request(t, h, http.MethodDelete, "/api/v1/ui/google-eab-credentials/"+strconv.FormatInt(credentialID, 10), token, nil, http.StatusConflict)

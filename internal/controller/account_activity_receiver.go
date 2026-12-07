@@ -94,30 +94,39 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 		Items:                make([]store.AccountActivityBatchItem, 0, len(report.Items)),
 	}
 	for _, item := range report.Items {
+		prefix, err := parseActivityWirePrefix(item.SourcePrefix)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
 		inbound, exists := routing.inboundsByID[item.InboundID]
 		if !exists {
-			terminal("subject_removed")
-			return
+			continue
 		}
 		location := inbound.ServerID == server.ID
 		if item.PathID > 0 {
 			path, exists := routing.pathsByID[item.PathID]
 			if !exists {
-				terminal("subject_removed")
-				return
+				continue
 			}
 			if path.InboundID != inbound.ID {
 				fail(w, errors.New("activity path ownership mismatch"), 403)
 				return
 			}
 			location = accounting.isPathLocation(server.ID, path.ID)
-			if !path.Enabled {
-				terminal("subject_removed")
+			if !location {
+				fail(w, errors.New("activity accounting location mismatch"), 403)
 				return
 			}
+			if !path.Enabled {
+				continue
+			}
 		} else if accounting.requiresPathID[inbound.ID] {
-			fail(w, errors.New("activity accounting path required"), 403)
-			return
+			if inbound.ServerID != server.ID {
+				fail(w, errors.New("activity accounting location mismatch"), 403)
+				return
+			}
+			continue
 		}
 		if !location {
 			fail(w, errors.New("activity accounting location mismatch"), 403)
@@ -129,17 +138,10 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 		}
 		user, exists := routing.usersByID[item.UserID]
 		if !exists || user.Status != "active" || !inbound.Enabled {
-			terminal("subject_removed")
-			return
+			continue
 		}
 		if _, exists := allowed[accessPair{inboundID: inbound.ID, userID: item.UserID, pathID: item.PathID}]; !exists {
-			terminal("subject_removed")
-			return
-		}
-		prefix, err := parseActivityWirePrefix(item.SourcePrefix)
-		if err != nil {
-			fail(w, err, 400)
-			return
+			continue
 		}
 		group, err := auditactivity.SourceGroupFromPrefix(mac, item.UserID, prefix, sourcePolicy)
 		if err != nil {

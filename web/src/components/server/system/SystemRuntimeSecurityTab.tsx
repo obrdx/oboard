@@ -11,7 +11,7 @@ const checks: Record<string, string> = { passed: '通过', warning: '注意', fa
 const phases: Record<string,string> = { preflight: '环境检查', lock: '等待生命周期锁', storage: '敏感状态保护', prepare: '准备配置', verify: '运行状态验证', rollback: '回滚', confirmed: 'Agent 已确认', checked: '检查完成', permissions: '文件权限修复' }
 const categories: Record<string,string> = {filesystem:'敏感文件与本地接口',process:'进程权限与信息暴露',storage:'配置存储',service:'服务隔离',binary:'二进制完整性',interface:'本地管理接口'}
 
-export function SystemRuntimeSecurityTab({ serverID, client, disabled }: { serverID: number; client: { requestV2: (path: string, init?: RequestInit) => Promise<any> }; disabled: boolean }) {
+export function SystemRuntimeSecurityTab({ serverID, client, disabled }: { serverID: number; client: { requestV2: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any> }; disabled: boolean }) {
   const [view, setView] = useState<View | null>(null)
   const [mode, setMode] = useState('standard')
   const [error, setError] = useState('')
@@ -29,7 +29,7 @@ export function SystemRuntimeSecurityTab({ serverID, client, disabled }: { serve
     let attempts = 0
     const load = async () => {
       try {
-        const value: View = await client.requestV2('/query', { method: 'POST', body: JSON.stringify({ capability: 'servers.runtime_security.read', arguments: { server_id: serverID } }), signal: abort.signal })
+        const value: View = await client.requestV2('/query', { method: 'POST', readOnly: true, body: JSON.stringify({ capability: 'servers.runtime_security.read', arguments: { server_id: serverID } }), signal: abort.signal })
         if (abort.signal.aborted) return
         setView(value)
         if (!value.queued && ['succeeded', 'failed', 'rollback_failed'].includes(value.last_task_status || '')) setNotice(previous => previous ? (value.last_task_status === 'succeeded' ? '任务已完成，已刷新 Agent 检查结果。' : '任务未完成，请查看失败阶段。') : '')

@@ -183,6 +183,9 @@ func inspectRenderedNames(t *testing.T, format model.SubscriptionFormat, body st
 		}
 		out := []string{}
 		for _, o := range cfg.Outbounds {
+			if o["type"] == "direct" || o["type"] == "block" || o["type"] == "selector" {
+				continue
+			}
 			if tag, ok := o["tag"].(string); ok && tag != "direct" && tag != "block" {
 				out = append(out, tag)
 			}
@@ -239,7 +242,7 @@ func inspectRenderedNames(t *testing.T, format model.SubscriptionFormat, body st
 		for _, line := range strings.Split(body, "\n") {
 			trim := strings.TrimSpace(line)
 			if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
-				inProxy = strings.EqualFold(trim, "[Proxy]")
+				inProxy = strings.EqualFold(trim, "[server_local]")
 				continue
 			}
 			if !inProxy || trim == "" || strings.HasPrefix(trim, "#") {

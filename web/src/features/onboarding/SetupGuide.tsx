@@ -790,7 +790,11 @@ function PasswordStep({ item, view, client, busy, run }: DetailProps) {
 
 function suggestedControllerURL() {
   try {
-    return new URL('./', window.location.href).href.replace(/\/$/, '')
+    const baseHref = document.querySelector('base')?.getAttribute('href')
+    const basePath = baseHref
+      ? new URL(baseHref, window.location.origin).pathname.replace(/\/+$/, '')
+      : ''
+    return `${window.location.origin}${basePath}`
   } catch {
     return window.location.origin
   }

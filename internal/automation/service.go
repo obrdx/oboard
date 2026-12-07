@@ -303,6 +303,14 @@ func (s *Service) Approve(ctx context.Context, principal application.Principal, 
 	if item.RiskClass >= 4 && !model.HasManagementAccess(principal.Role) {
 		return nil, errors.New("risk class 4 changes require a management role")
 	}
+	for _, op := range item.Operations {
+		if _, authorized := s.catalog.Authorize(principal, op.Capability); !authorized {
+			return nil, fmt.Errorf("approver is not authorized for capability %q", op.Capability)
+		}
+	}
+	if _, err := s.automaticAllowed(ctx, principal, item); err != nil {
+		return nil, err
+	}
 	approvalID, err := prefixedID("apr")
 	if err != nil {
 		return nil, err

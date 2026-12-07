@@ -46,7 +46,6 @@ func (s *Server) mcpRecipes() []mcpRecipe {
 		{ID: "user.credentials.manage", Version: mcpRecipeVersion, Aliases: []string{"user.credentials.manage", "rotate subscription", "rotate node password", "更换订阅地址", "轮换订阅", "更换节点密码", "用户凭证"}, Verbs: []string{"rotate", "replace", "change", "更换", "轮换"}, Nouns: []string{"subscription", "subscription address", "node password", "proxy password", "user credentials", "订阅地址", "节点密码", "用户凭证"}, Prepare: s.prepareUserCredentialsRecipe},
 		{ID: "user.traffic.ledger", Version: mcpRecipeVersion, Aliases: []string{"user.traffic.ledger", "traffic ledger", "user traffic ledger", "流量账本", "用户流量账本", "为什么流量不对", "流量看起来不对", "流量对账"}, Verbs: []string{"view", "read", "query", "show", "check", "diagnose", "查看", "查询", "读取", "检查", "对账"}, Nouns: []string{"traffic ledger", "user traffic", "reconciliation", "流量账本", "用户流量", "对账"}, Prepare: s.prepareUserTrafficLedgerRecipe},
 		{ID: "user_group.manage", Version: mcpRecipeVersion, Aliases: []string{"user_group.manage", "manage user group", "user group", "用户分组", "分组管理", "用户组"}, Verbs: []string{"create", "update", "delete", "创建", "新增", "修改", "删除"}, Nouns: []string{"user group", "group", "分组", "用户组", "群组"}, Prepare: s.prepareUserGroupRecipe},
-		{ID: "user_device.manage", Version: mcpRecipeVersion, Aliases: []string{"user_device.manage", "manage device", "rename device", "revoke device", "设备管理", "重命名设备", "吊销设备"}, Verbs: []string{"rename", "revoke", "重命名", "吊销", "删除"}, Nouns: []string{"device", "设备"}, Prepare: s.prepareUserDeviceRecipe},
 		{ID: "server.manage", Version: mcpRecipeVersion, Aliases: []string{"server.manage", "update server", "server settings", "delete server", "修改服务器", "服务器设置", "删除服务器", "清零已用流量", "已用流量清零", "清零服务器流量", "重试授权", "授权没下去", "服务器续费", "延长到期"}, Verbs: []string{"update", "change", "set", "modify", "delete", "remove", "reset", "clear", "extend", "retry", "修改", "设置", "调整", "开启", "关闭", "删除", "清零", "重置", "续费", "延长", "重试"}, Nouns: []string{"server", "服务器", "节点", "已用流量", "used traffic", "到期", "到期日", "授权下发"}, Prepare: s.prepareServerManageRecipe},
 		{ID: "server.metrics.query", Version: mcpRecipeVersion, Aliases: []string{"server.metrics.query", "server query", "server metrics", "服务器指标", "看流量", "查看流量", "查询流量", "连接数", "延迟", "负载"}, Verbs: []string{"view", "read", "query", "show", "check", "查看", "看", "查询", "读取", "检查"}, Nouns: []string{"server metrics", "server traffic", "traffic", "latency", "connection count", "resource metrics", "指标", "流量", "延迟", "连接数", "负载", "资源"}, Prepare: s.prepareServerMetricsQueryRecipe},
 		{ID: "inbound.create", Version: mcpRecipeVersion, Aliases: []string{"inbound.create", "create inbound", "add inbound", "创建入口", "新增入口", "添加入口", "创建入站", "新增入站"}, Verbs: []string{"create", "add", "新增", "添加", "创建"}, Nouns: []string{"inbound", "入口", "入站"}, Prepare: s.prepareInboundCreateRecipe},
@@ -1645,43 +1644,6 @@ func (s *Server) prepareUserGroupRecipe(ctx context.Context, principal applicati
 	}
 	operation := mcpOperationRef{Capability: "user_groups.update", Input: map[string]any{"group_id": groupID, "changes": changes}}
 	return &mcpPreparedRecipe{Status: "ready", Intent: "user_group.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "update_user_group", "group_id": groupID, "changes": changes}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
-}
-
-// prepareUserDeviceRecipe routes device rename / revoke operations.
-func (s *Server) prepareUserDeviceRecipe(ctx context.Context, principal application.Principal, input mcpTaskInput) (*mcpPreparedRecipe, error) {
-	userID := int64(0)
-	if value := taskIntParam(input.Params, "user_id"); value > 0 {
-		userID = int64(value)
-	} else if target := firstTaskRef(input, "user", "target_user", "user"); target != "" {
-		resolved, err := s.resolveUserRef(ctx, principal, target)
-		if err != nil {
-			return nil, err
-		}
-		if len(resolved.Candidates) > 0 {
-			return &mcpPreparedRecipe{Status: "choose_candidate", Intent: "user_device.manage", Field: "user", Candidates: resolved.Candidates}, nil
-		}
-		userID = resolved.Value.ID
-	}
-	if userID <= 0 {
-		return &mcpPreparedRecipe{Status: "needs_input", Intent: "user_device.manage", Questions: []map[string]any{{"field": "user_id", "type": "integer", "reason": "需要指定设备所属用户"}}}, nil
-	}
-	deviceID := taskStringParam(input.Params, "device_id")
-	if deviceID == "" {
-		deviceID = strings.TrimPrefix(firstTaskRef(input, "device", "target_device", "device"), "device:")
-	}
-	if deviceID == "" {
-		return &mcpPreparedRecipe{Status: "needs_input", Intent: "user_device.manage", Questions: []map[string]any{{"field": "device_id", "type": "string", "reason": "需要指定设备 ID"}}}, nil
-	}
-	if containsAnyFold(input.Goal, "吊销", "revoke", "删除") {
-		operation := mcpOperationRef{Capability: "user_devices.revoke", Input: map[string]any{"user_id": userID, "device_id": deviceID, "revoked": true}}
-		return &mcpPreparedRecipe{Status: "ready", Intent: "user_device.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "revoke_device", "user_id": userID, "device_id": deviceID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
-	}
-	name := taskStringParam(input.Params, "name")
-	if name == "" {
-		return &mcpPreparedRecipe{Status: "needs_input", Intent: "user_device.manage", Questions: []map[string]any{{"field": "name", "type": "string", "reason": "需要指定新的设备名称"}}}, nil
-	}
-	operation := mcpOperationRef{Capability: "user_devices.update", Input: map[string]any{"user_id": userID, "device_id": deviceID, "name": name}}
-	return &mcpPreparedRecipe{Status: "ready", Intent: "user_device.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "rename_device", "user_id": userID, "device_id": deviceID, "name": name}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
 }
 
 func inferredUserName(goal string) string {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/plugin"
@@ -120,7 +121,11 @@ func boundedAgentMessage(message string) string {
 		return r
 	}, message)
 	if len(message) > 200 {
-		message = message[:200]
+		cut := 200
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 	return message
 }

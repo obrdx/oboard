@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/core"
+	"github.com/OboardProject/oboard/internal/core/agentpresence"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/store"
 )
@@ -469,10 +470,55 @@ func (s *Server) reconcileConfiguration(ctx context.Context) {
 	for _, state := range claimed {
 		claimedByServer[state.ServerID] = state
 	}
+	deferred := make(map[int64]bool)
 	for serverID := range plan.changed {
 		state, ok := claimedByServer[serverID]
-		if ok && s.deferOfflineConfiguration(ctx, state) {
+		if ok {
+			if s.deferOfflineConfiguration(ctx, state) {
+				delete(plan.changed, serverID)
+				deferred[serverID] = true
+			}
+			continue
+		}
+		if !s.configurationServerDispatchReady(ctx, serverID) {
 			delete(plan.changed, serverID)
+			deferred[serverID] = true
+		}
+	}
+	if len(plan.changed) > 0 {
+		grouped := plan.transparentGrouped
+		if grouped == nil {
+			grouped = s.transparentForwardGroupedServers(ctx)
+		}
+		touchesGroup := false
+		for serverID := range grouped {
+			if plan.changed[serverID] {
+				touchesGroup = true
+				break
+			}
+		}
+		if touchesGroup {
+			groupOffline := false
+			for memberID := range grouped {
+				if deferred[memberID] || !s.configurationServerDispatchReady(ctx, memberID) {
+					groupOffline = true
+					break
+				}
+			}
+			if groupOffline {
+				for memberID := range grouped {
+					if !plan.changed[memberID] {
+						continue
+					}
+					delete(plan.changed, memberID)
+					if state, ok := claimedByServer[memberID]; ok {
+						delay := agentpresence.OfflineBackoff(state.RetryCount)
+						if err := s.store.DeferConfigurationSync(ctx, state.ServerID, state.WantedRevision, time.Now().UTC().Add(delay), agentpresence.DispatchBlockedOffline, "关联的透明转发成员当前不可下发，待成员恢复后成组同步"); err != nil {
+							logConfigurationError("defer transparent group member", err)
+						}
+					}
+				}
+			}
 		}
 	}
 	if len(plan.changed) == 0 {
@@ -484,9 +530,15 @@ func (s *Server) reconcileConfiguration(ctx context.Context) {
 			logConfigurationError("supersede stale task", err)
 		}
 	}
-	preparedTasks, version, deployErr := s.deployConfigurationScoped(withAutomaticConfigurationSync(ctx), 0, true, plan.changed, nil, false)
+	preparedTasks, version, deployErr := s.deployConfigurationScoped(withAutomaticConfigurationSync(ctx), 0, true, cloneInt64BoolMap(plan.changed), nil, false)
 	if deployErr != nil {
-		if s.reconcileConfigurationAroundDuplicateDirectPaths(ctx, claimed) {
+		changedClaimed := make([]store.ConfigurationSyncState, 0, len(plan.changed))
+		for _, state := range claimed {
+			if plan.changed[state.ServerID] {
+				changedClaimed = append(changedClaimed, state)
+			}
+		}
+		if s.reconcileConfigurationAroundDuplicateDirectPaths(ctx, changedClaimed) {
 			s.publishRealtime("configuration", "deployments", "tasks")
 			return
 		}
@@ -506,10 +558,12 @@ func (s *Server) reconcileConfiguration(ctx context.Context) {
 	for _, task := range preparedTasks {
 		tasksByServer[task.ServerID] = task
 	}
+	markedServers := make(map[int64]bool, len(claimed))
 	for _, state := range claimed {
 		if !plan.changed[state.ServerID] {
 			continue
 		}
+		markedServers[state.ServerID] = true
 		task, ok := tasksByServer[state.ServerID]
 		if !ok {
 			_ = s.store.MarkConfigurationSyncWaiting(ctx, state.ServerID, state.WantedRevision, time.Now().UTC().Add(certificateConfigurationRetryDelay), "等待证书签发完成", configurationLocalProblem(state.ServerID, "certificate_pending", "waiting", "automatic", "等待证书签发完成"))
@@ -519,15 +573,97 @@ func (s *Server) reconcileConfiguration(ctx context.Context) {
 			logConfigurationError("mark queued", err)
 		}
 	}
+	var extraTasks []model.AgentTask
+	for _, task := range preparedTasks {
+		if !markedServers[task.ServerID] {
+			extraTasks = append(extraTasks, task)
+		}
+	}
+	if len(extraTasks) > 0 {
+		s.recordDirectDeploymentQueued(ctx, extraTasks, version)
+	}
 	s.publishRealtime("configuration", "deployments", "tasks")
 }
 
+func cloneInt64BoolMap(src map[int64]bool) map[int64]bool {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[int64]bool, len(src))
+	for k, v := range src {
+		if v {
+			dst[k] = true
+		}
+	}
+	return dst
+}
+
+func (s *Server) configurationServerDispatchReady(ctx context.Context, serverID int64) bool {
+	server, err := s.store.GetServer(ctx, serverID)
+	if err != nil || server == nil {
+		return true
+	}
+	var syncPtr *store.ConfigurationSyncState
+	if st, err := s.store.ConfigurationSyncState(ctx, serverID); err == nil {
+		syncPtr = &st
+	}
+	health := s.agentHealthView(ctx, server, syncPtr)
+	return health.Dispatch == agentpresence.DispatchReady
+}
+
+func (s *Server) transparentForwardGroupedServers(ctx context.Context) map[int64]bool {
+	data, err := s.store.FullRoutingConfigData(ctx)
+	if err != nil {
+		return nil
+	}
+	return core.TransparentForwardServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds)
+}
+
+func (s *Server) recordDirectDeploymentQueued(ctx context.Context, tasks []model.AgentTask, configVersion int64) {
+	if s.store == nil || len(tasks) == 0 || configVersion <= 0 {
+		return
+	}
+	revision, err := s.store.ConfigurationRevision(ctx)
+	if err != nil {
+		return
+	}
+	for _, task := range tasks {
+		if task.Type != model.AgentTaskTypeApplyDeployment || task.ServerID <= 0 {
+			continue
+		}
+		state, stateErr := s.store.ConfigurationSyncState(ctx, task.ServerID)
+		wanted := revision
+		if stateErr == nil {
+			if state.WantedRevision > wanted {
+				wanted = state.WantedRevision
+			}
+			if state.LastConfigVersion > configVersion {
+				continue
+			}
+			if wanted > state.WantedRevision {
+				_, _ = s.store.MarkConfigurationSyncPending(ctx, wanted, []int64{task.ServerID})
+			}
+		} else if errors.Is(stateErr, sql.ErrNoRows) {
+			if wanted == 0 {
+				continue
+			}
+			_, _ = s.store.MarkConfigurationSyncPending(ctx, wanted, []int64{task.ServerID})
+		} else {
+			continue
+		}
+		if err := s.store.MarkConfigurationSyncQueued(ctx, task.ServerID, wanted, configVersion, task.ID, configurationTaskPayloadDigest(task)); err != nil {
+			logConfigurationError("record direct deployment queued", err)
+		}
+	}
+}
+
 type configurationProjectionPlan struct {
-	changed    map[int64]bool
-	noop       []store.ConfigurationSyncState
-	keepFailed []store.ConfigurationSyncState
-	retrySame  []store.ConfigurationSyncState
-	inFlight   []store.ConfigurationSyncState
+	changed            map[int64]bool
+	transparentGrouped map[int64]bool
+	noop               []store.ConfigurationSyncState
+	keepFailed         []store.ConfigurationSyncState
+	retrySame          []store.ConfigurationSyncState
+	inFlight           []store.ConfigurationSyncState
 }
 
 func (p *configurationProjectionPlan) excludeChanged() {
@@ -585,6 +721,7 @@ func (s *Server) automaticProjectionChanges(ctx context.Context, claimed []store
 		tunnels = append(tunnels, derived...)
 	}
 	grouped := core.TransparentForwardServerIDs(data.ProxyPaths, data.ProxyPathSteps, data.Inbounds)
+	plan.transparentGrouped = grouped
 	for _, state := range claimed {
 		server, ok := serverByID(data.Servers, state.ServerID)
 		if !ok {
@@ -749,7 +886,7 @@ func (s *Server) deployConfigurationIsolatingServers(ctx context.Context, claime
 	var upstreamByTarget map[int64]map[int64]bool
 	for attempt := 0; ; attempt++ {
 		if failure == nil {
-			tasks, version, err := s.deployConfigurationScoped(withAutomaticConfigurationSync(ctx), 0, true, serverIDs, ignoredPathIDs, false)
+			tasks, version, err := s.deployConfigurationScoped(withAutomaticConfigurationSync(ctx), 0, true, cloneInt64BoolMap(serverIDs), ignoredPathIDs, false)
 			if err == nil {
 				return tasks, version, nil
 			}
@@ -915,17 +1052,30 @@ func (s *Server) reconcileConfigurationAroundDuplicateDirectPaths(ctx context.Co
 	for _, task := range preparedTasks {
 		tasksByServer[task.ServerID] = task
 	}
+	markedServers := make(map[int64]bool, len(validServerIDs))
 	for serverID := range validServerIDs {
 		state, ok := claimedByServer[serverID]
 		if !ok {
 			continue
 		}
+		markedServers[serverID] = true
 		task, ok := tasksByServer[serverID]
 		if !ok {
 			_ = s.store.MarkConfigurationSyncWaiting(ctx, state.ServerID, state.WantedRevision, time.Now().UTC().Add(certificateConfigurationRetryDelay), "等待证书签发完成", configurationLocalProblem(state.ServerID, "certificate_pending", "waiting", "automatic", "等待证书签发完成"))
 			continue
 		}
-		_ = s.store.MarkConfigurationSyncQueued(ctx, state.ServerID, state.WantedRevision, version, task.ID, configurationTaskPayloadDigest(task))
+		if err := s.store.MarkConfigurationSyncDeploymentQueued(ctx, state.ServerID, state.WantedRevision, version, task.ID, configurationTaskPayloadDigest(task)); err != nil {
+			logConfigurationError("mark queued after duplicate direct isolation", err)
+		}
+	}
+	var extraTasks []model.AgentTask
+	for _, task := range preparedTasks {
+		if !markedServers[task.ServerID] {
+			extraTasks = append(extraTasks, task)
+		}
+	}
+	if len(extraTasks) > 0 {
+		s.recordDirectDeploymentQueued(ctx, extraTasks, version)
 	}
 	return true
 }

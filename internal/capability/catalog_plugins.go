@@ -22,6 +22,7 @@ func pluginDescriptors() []Descriptor {
 	boolean := map[string]any{"type": "boolean"}
 	integer := map[string]any{"type": "integer"}
 	id := map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+	runID := map[string]any{"type": "string", "pattern": "^([1-9][0-9]{0,18}|prun_[A-Za-z0-9_-]{1,64})$"}
 	jsonValue := map[string]any{"type": []string{"string", "number", "integer", "boolean", "array", "object", "null"}}
 	freeObject := map[string]any{"type": "object", "additionalProperties": jsonValue}
 	freeArray := map[string]any{"type": "array", "items": jsonValue}
@@ -35,7 +36,7 @@ func pluginDescriptors() []Descriptor {
 	}
 	pluginRef := refResolver("plugin_id", "plugin")
 	instanceRef := refResolver("instance_id", "plugin_instance")
-	runRef := refResolver("run_id", "plugin_run")
+	runRef := pluginRunRefResolver("run_id")
 	scheduleRef := refResolver("schedule_id", "plugin_schedule")
 	source := map[string]any{"type": "object", "additionalProperties": jsonValue, "description": "{kind:\"upload\",package_base64} 或 {kind:\"github\",repository_url,ref|commit}"}
 	read := func(name, description, permission string, input map[string]any, required []string, output map[string]any, refs func(context.Context, any) ([]mcpauth.ResourceRef, error)) Descriptor {
@@ -70,13 +71,13 @@ func pluginDescriptors() []Descriptor {
 		read("plugin_instances.state", "读取插件实例的私有状态键值与配额占用", "plugins.read", map[string]any{"instance_id": id}, []string{"instance_id"}, closedObject(map[string]any{"entries": freeArray, "usage": freeObject}, "entries", "usage"), instanceRef),
 		read("plugin_instances.audit", "读取插件实例的敏感能力调用审计（不含请求/响应内容与密钥）", "plugins.read", map[string]any{"instance_id": id, "before_id": id, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}, []string{"instance_id"}, closedObject(map[string]any{"events": freeArray}, "events"), instanceRef),
 		read("plugin_runs.list", "按插件或实例列出执行记录", "plugins.read", map[string]any{"plugin_id": id, "instance_id": id, "before_id": id, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}, nil, closedObject(map[string]any{"runs": freeArray}, "runs"), noRefs),
-		read("plugin_runs.get", "读取一次执行的状态、触发来源、错误码与结果", "plugins.read", map[string]any{"run_id": id}, []string{"run_id"}, closedObject(map[string]any{"run": freeObject}, "run"), runRef),
-		read("plugin_runs.logs", "读取一次执行的日志（已按密钥脱敏）", "plugins.read", map[string]any{"run_id": id, "after_seq": integer}, []string{"run_id"}, closedObject(map[string]any{"logs": freeArray}, "logs"), runRef),
+		read("plugin_runs.get", "读取一次执行的状态、触发来源、错误码与结果", "plugins.read", map[string]any{"run_id": runID}, []string{"run_id"}, closedObject(map[string]any{"run": freeObject}, "run"), runRef),
+		read("plugin_runs.logs", "读取一次执行的日志（已按密钥脱敏）", "plugins.read", map[string]any{"run_id": runID, "after_seq": integer}, []string{"run_id"}, closedObject(map[string]any{"logs": freeArray}, "logs"), runRef),
 		write("plugin_instances.create", "为已安装插件新增一个停用、未授权的实例", "plugins.configure", "plugins:configure", 2, map[string]any{"plugin_id": id, "name": text}, []string{"plugin_id", "name"}, freeObject, pluginRef),
 		write("plugin_instances.update", "重命名实例或解除自动暂停；启用与停用请用 plugin_instances.enable / plugin_instances.disable", "plugins.configure", "plugins:configure", 2, map[string]any{"instance_id": id, "name": text, "resume": boolean}, []string{"instance_id"}, freeObject, instanceRef),
 		write("plugin_instances.environment.update", "按清单 Schema 校验并保存实例环境变量与自定义变量；环境变量只是配置，不扩大任何权限。密钥不能经此写入", "plugins.configure", "plugins:configure", 2, map[string]any{"instance_id": id, "expected_revision": map[string]any{"type": "integer", "minimum": 1}, "values": freeObject, "custom": arrayOf(customVar)}, []string{"instance_id", "expected_revision"}, freeObject, instanceRef),
 		write("plugin_instances.run", "手动执行一次实例；需已启用、已授权且配置完整。每次 SDK 调用仍复核调用者权限", "plugins.execute", "plugins:execute", 3, map[string]any{"instance_id": id, "idempotency_key": idempotency}, []string{"instance_id", "idempotency_key"}, closedObject(map[string]any{"run": freeObject}, "run"), instanceRef),
-		write("plugin_runs.cancel", "取消排队或执行中的插件运行，撤销租约并终止 Runner", "plugins.execute", "plugins:execute", 2, map[string]any{"run_id": id}, []string{"run_id"}, closedObject(map[string]any{"run": freeObject}, "run"), runRef),
+		write("plugin_runs.cancel", "取消排队或执行中的插件运行，撤销租约并终止 Runner", "plugins.execute", "plugins:execute", 2, map[string]any{"run_id": runID}, []string{"run_id"}, closedObject(map[string]any{"run": freeObject}, "run"), runRef),
 		write("plugin_schedules.create", "为实例新增 interval、cron 或 event 触发器；同一实例并发为 1，重叠时合并跳过", "plugins.configure", "plugins:configure", 3, mergeProperties(map[string]any{"instance_id": id}, scheduleInput), []string{"instance_id", "kind"}, freeObject, instanceRef),
 		write("plugin_schedules.update", "修改或启停触发器", "plugins.configure", "plugins:configure", 3, mergeProperties(map[string]any{"schedule_id": id}, scheduleInput), []string{"schedule_id", "kind"}, freeObject, scheduleRef),
 		write("plugin_schedules.delete", "删除触发器", "plugins.configure", "plugins:configure", 2, map[string]any{"schedule_id": id}, []string{"schedule_id"}, closedObject(map[string]any{"deleted": boolean}, "deleted"), scheduleRef),
@@ -133,6 +134,38 @@ func mergeProperties(a, b map[string]any) map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+func pluginRunRefResolver(field string) func(context.Context, any) ([]mcpauth.ResourceRef, error) {
+	return func(_ context.Context, input any) ([]mcpauth.ResourceRef, error) {
+		values, err := canonicalMap(input)
+		if err != nil {
+			return nil, err
+		}
+		raw, ok := values[field].(string)
+		if !ok {
+			return nil, errors.New(field + " must be a positive integer string or prun_ UUID")
+		}
+		raw = strings.TrimSpace(raw)
+		if strings.HasPrefix(raw, "prun_") {
+			suffix := strings.TrimPrefix(raw, "prun_")
+			if len(suffix) == 0 || len(suffix) > 64 {
+				return nil, errors.New("invalid " + field)
+			}
+			for i := 0; i < len(suffix); i++ {
+				ch := suffix[i]
+				if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '-') {
+					return nil, errors.New("invalid " + field)
+				}
+			}
+			return []mcpauth.ResourceRef{{Type: "plugin_run", ID: raw}}, nil
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			return nil, errors.New("invalid " + field)
+		}
+		return []mcpauth.ResourceRef{{Type: "plugin_run", ID: strconv.FormatInt(n, 10)}}, nil
+	}
 }
 
 func refResolver(field, resourceType string) func(context.Context, any) ([]mcpauth.ResourceRef, error) {

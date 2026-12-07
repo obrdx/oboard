@@ -135,7 +135,7 @@ func (s *Service) handleNetwork(ctx context.Context, call callContext, raw json.
 	if !server.PluginsGate {
 		return nil, resource, detail, Fail(CodeAgentPolicyDenied, "server "+common.ServerID+" does not allow plugin operations locally (obag remote-access allow plugins)")
 	}
-	limits, _ := EffectiveLimits(call.loaded.manifest.Limits, s.Settings(ctx).MaxTimeout)
+	limits, _ := s.effectiveRunLimits(*call.loaded.manifest, call.draft, s.Settings(ctx).MaxTimeout)
 	allowed, err := s.store.ConsumePluginRunBudget(ctx, call.run.UUID, call.run.LeaseGeneration, "agent", limits.AgentOperations)
 	if err != nil {
 		return nil, resource, detail, Fail(CodeInternal, "internal error")

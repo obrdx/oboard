@@ -9,8 +9,15 @@ function formatBytes(v:number){
 }
 function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
 
-export function SystemOverviewTab({ server, connectivity }: { server: Server; connectivity?: any }) {
-  const isOnline = String(server.status||'').toLowerCase()==='online'
+export function SystemOverviewTab({ server }: { server: Server }) {
+  const isOnline = server.agent_health ? server.agent_health.heartbeat_online : String(server.status || '').toLowerCase() === 'online'
+  const coreStatus = !isOnline
+    ? { tone: 'fail', label: '未知（节点离线）' }
+    : server.agent_health
+      ? (server.agent_health.config_applied
+          ? { tone: 'ok', label: '配置已应用' }
+          : { tone: 'fail', label: '配置未应用' })
+      : { tone: '', label: '未上报' }
   return (
     <div className="server-system-overview">
       <section className="server-detail-section">
@@ -35,8 +42,8 @@ export function SystemOverviewTab({ server, connectivity }: { server: Server; co
       <section className="server-detail-section">
         <h3>OBoard 服务</h3>
         <dl className="server-detail-grid">
-          <div className="server-about-item"><dt className="server-about-label">oboard-agent</dt><dd className={`server-about-value ${isOnline?'ok':'fail'}`}>● {isOnline?'running':'offline'}</dd></div>
-          <div className="server-about-item"><dt className="server-about-label">oboard-sb</dt><dd className={`server-about-value ${isOnline?'ok':'fail'}`}>● {isOnline?'running':'offline'}</dd></div>
+          <div className="server-about-item"><dt className="server-about-label">oboard-agent</dt><dd className={`server-about-value ${isOnline?'ok':'fail'}`}>● {isOnline?'在线':'离线'}</dd></div>
+          <div className="server-about-item"><dt className="server-about-label">oboard-sb</dt><dd className={`server-about-value ${coreStatus.tone}`.trim()}>● {coreStatus.label}</dd></div>
           <div className="server-about-item"><dt className="server-about-label">Agent 版本</dt><dd className="server-about-value">{server.agent_version||'—'}</dd></div>
           <div className="server-about-item"><dt className="server-about-label">Kernel 版本</dt><dd className="server-about-value">{server.sing_box_version||'—'}</dd></div>
           <div className="server-about-item"><dt className="server-about-label">最后心跳</dt><dd className="server-about-value">{server.telemetry_updated_at ? formatTableTime(server.telemetry_updated_at) : '—'}</dd></div>

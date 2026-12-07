@@ -184,15 +184,27 @@ func (s *Server) validateFamilyBranchGraft(ctx context.Context, sourcePathID int
 			mode = model.ProxyPathTransportSingBox
 		}
 		if first.NodeType == model.ProxyPathStepWARP || first.NodeType == model.ProxyPathStepImported {
+			if mode != model.ProxyPathTransportSingBox {
+				return fmt.Errorf("%s family branch %s hop must use singbox transport", branch.family, first.NodeType)
+			}
 			continue
+		}
+		if first.NodeType != model.ProxyPathStepServerInbound {
+			return fmt.Errorf("%s family branch must enter a controlled server through a sing-box or tunnel hop", branch.family)
 		}
 		if mode == model.ProxyPathTransportTunnel {
+			if len(remaining) == len(steps) {
+				return fmt.Errorf("%s family branch first hop cannot use tunnel transport", branch.family)
+			}
+			if err := s.validateFamilyBranchFirstHopTarget(ctx, first, false, branch.family, *sourceServer); err != nil {
+				return fmt.Errorf("%s family branch: %w", branch.family, err)
+			}
 			continue
 		}
-		if mode != model.ProxyPathTransportSingBox || first.NodeType != model.ProxyPathStepServerInbound {
+		if mode != model.ProxyPathTransportSingBox {
 			return fmt.Errorf("%s family branch must enter a controlled server through a sing-box hop", branch.family)
 		}
-		if err := s.validateFamilyBranchFirstHopReachability(ctx, first, branch.family, *sourceServer); err != nil {
+		if err := s.validateFamilyBranchFirstHopTarget(ctx, first, true, branch.family, *sourceServer); err != nil {
 			return fmt.Errorf("%s family branch: %w", branch.family, err)
 		}
 	}
@@ -201,6 +213,10 @@ func (s *Server) validateFamilyBranchGraft(ctx context.Context, sourcePathID int
 }
 
 func (s *Server) validateFamilyBranchFirstHopReachability(ctx context.Context, step model.ProxyPathStep, family string, sourceServer model.Server) error {
+	return s.validateFamilyBranchFirstHopTarget(ctx, step, true, family, sourceServer)
+}
+
+func (s *Server) validateFamilyBranchFirstHopTarget(ctx context.Context, step model.ProxyPathStep, requireReachability bool, family string, sourceServer model.Server) error {
 	var inbound model.Inbound
 	var targetServerID int64
 	if step.InboundID != nil && *step.InboundID > 0 {
@@ -224,6 +240,9 @@ func (s *Server) validateFamilyBranchFirstHopReachability(ctx context.Context, s
 	}
 	if targetServer.Status != model.ServerOnline {
 		return fmt.Errorf("target server %s is offline", targetServer.Name)
+	}
+	if !requireReachability {
+		return nil
 	}
 	if inbound.ID == 0 {
 		inbound = model.Inbound{ServerID: targetServer.ID, ListenIP: targetServer.ListenIP, EntryIPMode: model.EntryIPModeAuto, Enabled: true}

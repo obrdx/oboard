@@ -87,3 +87,16 @@ it('replaces event pages without accumulating history and refreshes once on visi
   expect(pending[3].path).not.toContain('cursor=')
   expect(pending.every(item => !item.path.includes('view=sla'))).toBe(true)
 })
+
+it('resets the events pagination cursor when windowKey or serverID changes in place', async () => {
+  await act(async () => root.render(<ConnectivityDetails serverID={1} windowKey="1h" client={client} anomalyPanel={<p>异常摘要内容</p>} />))
+  await click('诊断事件')
+  await act(async () => pending[0].resolve(page(1, 'cursor-page-2')))
+  await click('下一页')
+  expect(pending[1].path).toContain('cursor=cursor-page-2')
+
+  await act(async () => root.render(<ConnectivityDetails serverID={1} windowKey="24h" client={client} anomalyPanel={<p>异常摘要内容</p>} />))
+  const last = pending.at(-1)!
+  expect(last.path).toContain('window=24h')
+  expect(last.path).not.toContain('cursor=')
+})

@@ -346,116 +346,112 @@ func (s *Server) addMCPValidateFormTool(server *mcp.Server, principal applicatio
 		}, "input")),
 		OutputSchema: mustRawSchema(map[string]any{"type": "object"}), Annotations: mcpAnnotations(true, true),
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input mcpValidateFormInput) (*mcp.CallToolResult, any, error) {
-		principal, _ := s.mcpPrincipalFromRequest(ctx, request)
-		// Prefer form_id when supplied, otherwise fall back to capability for backward compatibility
+		principal, err := s.mcpPrincipalFromRequest(ctx, request)
+		if err != nil {
+			return mcpFailureResult(mcpauth.DenyDecision(mcpauth.CodeInvalidToken, "authenticated OAuth grant is required", false), ""), nil, nil
+		}
+		// Prefer form_id when supplied, otherwise fall back to capability.
 		formID := strings.TrimSpace(input.FormID)
 		capabilityName := normalizeValidateFormCapability(input.Capability)
+		registry := s.formRegistry()
+		var (
+			def        FormDefinition
+			found      bool
+			legacyPath bool
+		)
 		if formID != "" {
-			def, ok := s.formRegistry()[formID]
-			if !ok {
-				// Try to resolve via capability name as alias
-				found := false
-				for _, candidate := range s.formRegistry() {
+			if candidate, ok := registry[formID]; ok {
+				def, found = candidate, true
+			} else if capabilityName != "" {
+				for _, candidate := range registry {
 					if candidate.Capability == capabilityName || candidate.ID == capabilityName {
-						def = candidate
-						formID = candidate.ID
-						found = true
+						def, formID, found = candidate, candidate.ID, true
 						break
 					}
 				}
-				if !found {
-					return mcpPlainFailureResult("", fmt.Sprintf("unknown form %q", formID)), nil, nil
+			}
+			if !found {
+				return mcpPlainFailureResult("", fmt.Sprintf("unknown form %q", formID)), nil, nil
+			}
+		} else if capabilityName != "" {
+			for _, candidate := range registry {
+				if candidate.Capability == capabilityName {
+					def, found = candidate, true
+					break
 				}
 			}
-			rawInput, err := json.Marshal(input.Input)
-			if err != nil {
-				return mcpPlainFailureResult("", "input must be a JSON object"), nil, nil
+			if !found {
+				return mcpPlainFailureResult("", "oboard_validate_form currently supports servers.onboard, inbounds.create, inbounds.update, external_outbounds.create, external_outbounds.update"), nil, nil
 			}
-			normalized, applied, warnings, errs, revisions, err := def.Validate(ctx, principal, rawInput)
-			if err != nil {
-				return mcpPlainFailureResult("", err.Error()), nil, nil
+			if capabilityName == "servers.onboard" {
+				legacyPath = true
 			}
-			valid := len(errs) == 0
-			digest := formValidationDigest(def.ID, normalized, revisions)
-			s.recordToolCall(ctx, principal, "forms.validate", input, "succeeded", capability.DataInternal)
-			return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", map[string]any{
-				"valid":              valid,
-				"form_id":            def.ID,
-				"mode":               string(def.Mode),
-				"normalized_values":  normalized,
-				"applied_defaults":   applied,
-				"warnings":           warnings,
-				"errors":             errs,
-				"validation_context": revisions,
-				"validation_digest":  digest,
-				"submit_capability":  def.Capability,
-			}), nil
+		} else {
+			def, found = registry["server-create"]
+			legacyPath = true
 		}
-		if capabilityName != "servers.onboard" && capabilityName != "" {
-			// Try to find form by capability
-			for _, def := range s.formRegistry() {
-				if def.Capability == capabilityName {
-					rawInput, err := json.Marshal(input.Input)
-					if err != nil {
-						return mcpPlainFailureResult("", "input must be a JSON object"), nil, nil
-					}
-					normalized, applied, warnings, errs, revisions, err := def.Validate(ctx, principal, rawInput)
-					if err != nil {
-						return mcpPlainFailureResult("", err.Error()), nil, nil
-					}
-					valid := len(errs) == 0
-					digest := formValidationDigest(def.ID, normalized, revisions)
-					s.recordToolCall(ctx, principal, "forms.validate", input, "succeeded", capability.DataInternal)
-					return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", map[string]any{
-						"valid":              valid,
-						"form_id":            def.ID,
-						"mode":               string(def.Mode),
-						"normalized_values":  normalized,
-						"applied_defaults":   applied,
-						"warnings":           warnings,
-						"errors":             errs,
-						"validation_context": revisions,
-						"validation_digest":  digest,
-						"submit_capability":  def.Capability,
-					}), nil
-				}
-			}
+
+		// Authorize against the target capability and principal before reading or
+		// validating any existing record.
+		authInput := normalizeValidateFormAuthInput(def.Capability, input.Input)
+		decision := s.authorizePlanOperation(ctx, def.Capability, authInput)
+		if !decision.Allowed {
+			return mcpFailureResult(decision, ""), nil, nil
 		}
-		// Fallback to legacy server onboard path
-		if capabilityName != "servers.onboard" && capabilityName != "" {
-			return mcpPlainFailureResult("", "oboard_validate_form currently supports servers.onboard, inbounds.create, inbounds.update, external_outbounds.create, external_outbounds.update"), nil, nil
+		if def.Capability == "servers.onboard" && !principal.AllowsCreate("server") {
+			return mcpFailureResult(mcpauth.DenyDecision(mcpauth.CodeResourceDenied, "resource filter does not allow creating servers", false), ""), nil, nil
 		}
-		if !principal.AllowsCreate("server") {
-			return mcpPlainFailureResult("", "resource filter does not allow creating servers"), nil, nil
-		}
+
 		rawInput, err := json.Marshal(input.Input)
 		if err != nil {
 			return mcpPlainFailureResult("", "input must be a JSON object"), nil, nil
 		}
-		normalized, applied, warnings, err := s.materializeServerOnboardForm(ctx, rawInput)
+		normalized, applied, warnings, errs, revisions, err := def.Validate(ctx, principal, rawInput)
 		if err != nil {
 			return mcpPlainFailureResult("", err.Error()), nil, nil
 		}
-		// Wrap legacy response in new unified format as well
-		revisions := map[string]string{}
-		digest := formValidationDigest("server-create", normalized, revisions)
+		valid := len(errs) == 0
+		if errs == nil {
+			errs = []formValidationError{}
+		}
+		digest := formValidationDigest(def.ID, normalized, revisions)
 		s.recordToolCall(ctx, principal, "forms.validate", input, "succeeded", capability.DataInternal)
-		return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", map[string]any{
-			"valid":              true,
-			"form_id":            "server-create",
-			"mode":               "create",
+		payload := map[string]any{
+			"valid":              valid,
+			"form_id":            def.ID,
+			"mode":               string(def.Mode),
 			"normalized_values":  normalized,
 			"applied_defaults":   applied,
 			"warnings":           warnings,
-			"errors":             []formValidationError{},
+			"errors":             errs,
 			"validation_context": revisions,
 			"validation_digest":  digest,
-			"capability":         "servers.onboard",
-			"normalized_input":   normalized,
-			"submit_capability":  "servers.onboard",
-			"notes":              []string{"Commit through oboard_task when possible. If fallback is required, submit normalized_input rather than reconstructing omitted booleans as false."},
-		}), nil
+			"submit_capability":  def.Capability,
+		}
+		if legacyPath && valid {
+			payload["capability"] = "servers.onboard"
+			payload["normalized_input"] = normalized
+			payload["notes"] = []string{"Commit through oboard_task when possible. If fallback is required, submit normalized_input rather than reconstructing omitted booleans as false."}
+		}
+		return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", payload), nil
 	})
+}
+
+func normalizeValidateFormAuthInput(capabilityName string, input map[string]any) map[string]any {
+	if input == nil {
+		return map[string]any{}
+	}
+	switch capabilityName {
+	case "inbounds.create":
+		if _, hasWrapped := input["inbound"]; !hasWrapped {
+			return map[string]any{"inbound": input}
+		}
+	case "external_outbounds.create":
+		if _, hasWrapped := input["external_outbound"]; !hasWrapped {
+			return map[string]any{"external_outbound": input}
+		}
+	}
+	return input
 }
 
 func parseDesiredStatePlan(raw map[string]any) (*mcpDesiredStatePlan, error) {
@@ -502,15 +498,6 @@ func (s *Server) validatePlanRevisions(ctx context.Context, principal applicatio
 		}
 	}
 	requiredApprovals := []map[string]any{}
-	for _, operation := range plan.Operations {
-		descriptor, known := s.capabilities.Get(operation.Capability)
-		if !known {
-			continue
-		}
-		if descriptor.ApprovalPolicy == "required" && descriptor.RiskClass >= 4 {
-			requiredApprovals = append(requiredApprovals, map[string]any{"capability": operation.Capability, "reason": "risk_4_requires_admin"})
-		}
-	}
 	return map[string]any{
 		"valid":                 validated.Valid,
 		"validation_digest":     mcpPlanDigest(plan.CapabilityID, plan.Operations, plan.ExpectedRevisions),
@@ -546,6 +533,10 @@ func (s *Server) addMCPSubmitChangesetTool(server *mcp.Server, principal applica
 		principal, _ := s.mcpPrincipalFromRequest(ctx, request)
 		result, err := s.submitMCPChangeset(ctx, principal, input)
 		if err != nil {
+			if result != nil && result.Status == "failed" && result.Error != nil {
+				encoded, _ := json.Marshal(result)
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil, nil
+			}
 			if errors.Is(err, automation.ErrIdempotencyConflict) {
 				return mcpPlainFailureResult(mcpauth.CodeIdempotencyConflict, err.Error()), nil, nil
 			}
@@ -661,6 +652,9 @@ func (s *Server) planHasExternalAction(item *model.AutomationChangeset) bool {
 		if token, _ := operation["api_token"].(string); token != "" {
 			return true
 		}
+		if password, _ := operation["generated_password"].(string); password != "" {
+			return true
+		}
 	}
 	return false
 }
@@ -745,6 +739,9 @@ func (s *Server) storeOneTimeExternalAction(ctx context.Context, principal appli
 		}
 		if update, ok := operation["update_command"].(string); ok && update != "" {
 			action["update_command"] = update
+		}
+		if uninstall, ok := operation["uninstall_command"].(string); ok && uninstall != "" {
+			action["uninstall_command"] = uninstall
 		}
 		// Windows targets run the PowerShell installer with the same
 		// environment; the security-process layout is Linux-only.
@@ -839,6 +836,38 @@ func (s *Server) storeOneTimeExternalAction(ctx context.Context, principal appli
 		}
 		return actionID, nil
 	}
+	for _, operation := range result.Operations {
+		password, _ := operation["generated_password"].(string)
+		if password == "" {
+			continue
+		}
+		action := map[string]any{
+			"type": "present_secret", "title": "OBoard 新建用户初始密码",
+			"generated_password": password, "user": operation["user"],
+			"sensitive": true, "must_not_log": true,
+		}
+		encoded, err := json.Marshal(action)
+		if err != nil {
+			return "", err
+		}
+		encrypted, err := security.EncryptSecret(s.sessionSecret, "external-action", string(encoded))
+		if err != nil {
+			return "", err
+		}
+		id, err := security.RandomToken(18)
+		if err != nil {
+			return "", err
+		}
+		expiresAt := time.Now().UTC().Add(10 * time.Minute)
+		actionID := "ext_" + id
+		if err := s.store.CreateExternalAction(ctx, &store.ExternalAction{ID: actionID, GrantID: principal.GrantID, WorkflowID: workflow.ID, Kind: "present_secret", Payload: encrypted, ExpiresAt: expiresAt}); err != nil {
+			if existing, findErr := s.store.FindExternalActionByWorkflow(ctx, workflow.ID); findErr == nil && existing.GrantID == principal.GrantID && existing.ConsumedAt == nil && existing.ExpiresAt.After(time.Now().UTC()) {
+				return existing.ID, nil
+			}
+			return "", err
+		}
+		return actionID, nil
+	}
 	return "", nil
 }
 
@@ -858,7 +887,7 @@ func (s *Server) addMCPGetChangesetTool(server *mcp.Server, principal applicatio
 			return mcpPlainFailureResult("", "changeset not found"), nil, nil
 		}
 		s.recordToolCall(ctx, principal, "changesets.get", input, "succeeded", capability.DataInternal)
-		return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", mcpChangesetView(item)), nil
+		return &mcp.CallToolResult{}, newToolEnvelope("succeeded", "", s.mcpChangesetView(item)), nil
 	})
 }
 
@@ -928,8 +957,20 @@ func (s *Server) addMCPCancelWorkflowTool(server *mcp.Server, principal applicat
 		InputSchema:  mustRawSchema(closedMCPSchema(map[string]any{"workflow_id": map[string]any{"type": "string", "minLength": 1}, "idempotency_key": map[string]any{"type": "string", "minLength": 8, "maxLength": 200}, "reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 4000}}, "workflow_id", "idempotency_key", "reason")),
 		OutputSchema: mustRawSchema(map[string]any{"type": "object"}), Annotations: mcpAnnotationsWrite(true),
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input mcpCancelWorkflowInput) (*mcp.CallToolResult, any, error) {
-		principal, _ := s.mcpPrincipalFromRequest(ctx, request)
-		item, err := s.cancelWorkflow(ctx, principal, strings.TrimSpace(input.WorkflowID))
+		principal, err := s.mcpPrincipalFromRequest(ctx, request)
+		if err != nil {
+			return mcpFailureResult(mcpauth.DenyDecision(mcpauth.CodeInvalidToken, "authenticated OAuth grant is required", false), ""), nil, nil
+		}
+		if !s.grantAllowsOperate(principal) {
+			return mcpFailureResult(mcpauth.DenyScope(mcpauth.AccessOperate), ""), nil, nil
+		}
+		workflowID := strings.TrimSpace(input.WorkflowID)
+		idempotencyKey := strings.TrimSpace(input.IdempotencyKey)
+		reason := strings.TrimSpace(input.Reason)
+		if workflowID == "" || len(idempotencyKey) < 8 || reason == "" {
+			return mcpPlainFailureResult("", "workflow_id, idempotency_key (min 8 chars), and reason are required"), nil, nil
+		}
+		item, err := s.cancelWorkflow(ctx, principal, workflowID)
 		if err != nil {
 			return mcpPlainFailureResult("", "workflow cannot be cancelled in its current state"), nil, nil
 		}
@@ -974,7 +1015,13 @@ func (s *Server) addMCPRetryWorkflowStepTool(server *mcp.Server, principal appli
 		InputSchema:  mustRawSchema(closedMCPSchema(map[string]any{"workflow_id": map[string]any{"type": "string", "minLength": 1}, "step_id": map[string]any{"type": "string", "minLength": 1}}, "workflow_id", "step_id")),
 		OutputSchema: mustRawSchema(map[string]any{"type": "object"}), Annotations: mcpAnnotationsWrite(false),
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input mcpRetryWorkflowInput) (*mcp.CallToolResult, any, error) {
-		principal, _ := s.mcpPrincipalFromRequest(ctx, request)
+		principal, err := s.mcpPrincipalFromRequest(ctx, request)
+		if err != nil {
+			return mcpFailureResult(mcpauth.DenyDecision(mcpauth.CodeInvalidToken, "authenticated OAuth grant is required", false), ""), nil, nil
+		}
+		if !s.grantAllowsOperate(principal) {
+			return mcpFailureResult(mcpauth.DenyScope(mcpauth.AccessOperate), ""), nil, nil
+		}
 		workflowID, stepID := strings.TrimSpace(input.WorkflowID), strings.TrimSpace(input.StepID)
 		workflow, err := s.automation.GetWorkflow(ctx, principal, workflowID)
 		if err != nil {
@@ -1063,7 +1110,13 @@ func (s *Server) addMCPRedeemExternalActionTool(server *mcp.Server, principal ap
 		InputSchema:  mustRawSchema(closedMCPSchema(map[string]any{"action_id": map[string]any{"type": "string", "minLength": 1}}, "action_id")),
 		OutputSchema: mustRawSchema(map[string]any{"type": "object"}), Annotations: mcpAnnotationsWrite(false),
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input mcpRedeemExternalActionInput) (*mcp.CallToolResult, any, error) {
-		principal, _ := s.mcpPrincipalFromRequest(ctx, request)
+		principal, err := s.mcpPrincipalFromRequest(ctx, request)
+		if err != nil {
+			return mcpFailureResult(mcpauth.DenyDecision(mcpauth.CodeInvalidToken, "authenticated OAuth grant is required", false), ""), nil, nil
+		}
+		if !s.grantAllowsOperate(principal) {
+			return mcpFailureResult(mcpauth.DenyScope(mcpauth.AccessOperate), ""), nil, nil
+		}
 		actionID := strings.TrimSpace(input.ActionID)
 		action, err := s.store.GetExternalAction(ctx, actionID)
 		if err != nil || action.GrantID != principal.GrantID || action.ConsumedAt != nil {

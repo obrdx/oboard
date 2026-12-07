@@ -403,20 +403,21 @@ func publicControllerBackupSettings(settings controllerBackupSettingsState) map[
 		"update_retention":       settings.UpdateRetention,
 		"destination":            settings.Destination,
 		"password_configured":    settings.Secrets.RecoveryPassword != "",
-		"destination_configured": !settings.Destination.Enabled || destinationSecretsConfigured(settings.Destination, settings.Secrets.Remote),
+		"destination_configured": settings.Destination.Enabled && destinationSecretsConfigured(settings.Destination, settings.Secrets.Remote),
 		"last_success_at":        settings.LastSuccessAt,
 		"last_error":             localizeBackupErrorMessage(settings.LastError),
 	}
 }
 
 func destinationSecretsConfigured(destination backup.Destination, secrets backup.RemoteSecrets) bool {
-	if !destination.Enabled {
-		return true
-	}
-	if destination.Provider == "s3" {
+	switch strings.ToLower(strings.TrimSpace(destination.Provider)) {
+	case "s3":
 		return strings.TrimSpace(secrets.AccessKey) != "" && strings.TrimSpace(secrets.SecretKey) != ""
+	case "webdav":
+		return strings.TrimSpace(secrets.Username) != "" && strings.TrimSpace(secrets.Password) != ""
+	default:
+		return false
 	}
-	return strings.TrimSpace(secrets.Username) != "" && strings.TrimSpace(secrets.Password) != ""
 }
 
 func controllerBackupRemoteReady(item model.ControllerBackup, settings controllerBackupSettingsState) bool {
@@ -664,7 +665,7 @@ func (s *Server) controllerBackupUpload(w http.ResponseWriter, r *http.Request) 
 		fail(w, errors.New("主控备份目录不可用，请检查 OBOARD_BACKUP_DIR"), http.StatusServiceUnavailable)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, int64(4<<30)+1)
+	r.Body = http.MaxBytesReader(w, r.Body, int64(8<<30)+(16<<20))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		fail(w, errors.New("备份文件无法读取或超过允许大小"), 400)
 		return
@@ -1006,11 +1007,13 @@ func (s *Server) enforcePreRestoreRetention(ctx context.Context, items []model.C
 			if err := s.store.ExpireControllerBackupLocal(ctx, item.ID); err != nil {
 				return err
 			}
+			item.LocalPath = ""
 		}
 		if item.RemoteStatus == "available" && item.RemoteKey != "" {
 			if err := s.store.ExpireControllerBackupRemote(ctx, item.ID); err != nil {
 				return err
 			}
+			item.RemoteStatus = "expired"
 		}
 		if item.LocalPath == "" && item.RemoteStatus != "available" {
 			_ = s.store.DeleteControllerBackup(ctx, item.ID)
@@ -1025,7 +1028,8 @@ func (s *Server) pruneExpiredPreRestoreBackups(ctx context.Context) error {
 		return err
 	}
 	now := time.Now()
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.Origin != "pre_restore" || !item.Protected {
 			continue
 		}
@@ -1034,7 +1038,9 @@ func (s *Server) pruneExpiredPreRestoreBackups(ctx context.Context) error {
 		}
 		if item.LocalPath != "" && s.backupManager != nil && s.backupManager.ContainsLocal(item.LocalPath) {
 			_ = s.backupManager.RemoveLocal(item.LocalPath)
-			_ = s.store.ExpireControllerBackupLocal(ctx, item.ID)
+			if err := s.store.ExpireControllerBackupLocal(ctx, item.ID); err == nil {
+				item.LocalPath = ""
+			}
 		}
 	}
 	return s.enforcePreRestoreRetention(ctx, items)

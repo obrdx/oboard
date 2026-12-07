@@ -44,19 +44,23 @@ func runAITestOnce(ctx context.Context, runtime *workerRuntime, client *http.Cli
 	if lease.Request == nil {
 		return nil
 	}
-	outcome := testProvider(ctx, runtime, lease.Request)
+	jobCtx, cancelJob := context.WithTimeout(ctx, 85*time.Second)
+	outcome := testProvider(jobCtx, runtime, lease.Request)
+	cancelJob()
+	secrets := []string{lease.Request.APIKey, lease.Request.Endpoint.Credential}
 	callback, cancel := callbackContext()
 	defer cancel()
 	if outcome.capability != nil {
 		detail := ""
 		if outcome.err != nil {
-			detail = bounded(outcome.err.Error(), 1000)
+			detail = bounded(aiprovider.Redact(outcome.err.Error(), secrets...), 1000)
 		}
 		return rpcJSON(callback, client, http.MethodPost, "http://unix/v1/ai-test/"+lease.Request.ID+"/complete", airpc.AITestCompleteRequest{WorkerID: workerID, OK: outcome.err == nil, Error: detail, RequestJSON: outcome.requestJSON, ResponseJSON: outcome.responseJSON, StatusCode: outcome.statusCode, DurationMS: outcome.durationMS, Content: outcome.content, Capability: outcome.capability}, nil)
 	}
 	if outcome.err != nil {
-		_ = rpcJSON(callback, client, http.MethodPost, "http://unix/v1/ai-test/"+lease.Request.ID+"/fail", airpc.AITestFailRequest{WorkerID: workerID, Error: bounded(outcome.err.Error(), 1000), RequestJSON: outcome.requestJSON, ResponseJSON: outcome.responseJSON, StatusCode: outcome.statusCode, DurationMS: outcome.durationMS}, nil)
-		return outcome.err
+		safeErr := bounded(aiprovider.Redact(outcome.err.Error(), secrets...), 1000)
+		_ = rpcJSON(callback, client, http.MethodPost, "http://unix/v1/ai-test/"+lease.Request.ID+"/fail", airpc.AITestFailRequest{WorkerID: workerID, Error: safeErr, RequestJSON: outcome.requestJSON, ResponseJSON: outcome.responseJSON, StatusCode: outcome.statusCode, DurationMS: outcome.durationMS}, nil)
+		return errors.New(safeErr)
 	}
 	return errors.New("AI provider test completed without a capability profile")
 }
@@ -183,7 +187,7 @@ func testProvider(ctx context.Context, runtime *workerRuntime, test *airpc.AITes
 	summary, _ := json.Marshal(map[string]any{"audit_ready": auditReady, "output_mode": mode, "strict_schema_success": strictSuccess, "json_object_success": objectSuccess, "prompted_json_success": promptedSuccess, "models_supported": modelsSupported, "usage_supported": usageSupported, "finish_reason_supported": finishSupported, "streaming_supported": streaming})
 	outcome.responseJSON = string(summary)
 	if last != nil {
-		outcome.content = bounded(last.Text, 500)
+		outcome.content = bounded(aiprovider.Redact(last.Text, test.APIKey, endpoint.Credential), 500)
 	}
 	outcome.capability = &model.AIProviderCapability{ProviderProfileVersion: model.AuditProviderProfileVersion, ProviderID: providerID, EndpointID: endpoint.ID, APIStyle: string(endpoint.APIStyle), Model: test.Model, ConfigDigest: aiprovider.ConfigDigest(endpoint, test.Model), TestedAt: time.Now().UTC(), ConnectivityOK: connectivityOK, AuthenticationOK: authenticationOK, TextSupported: textSupported, ModelsSupported: modelsSupported, AuditReady: auditReady, StructuredOutput: structured, OutputMode: mode, UsageSupported: usageSupported, FinishReasonSupported: finishSupported, StreamingSupported: streaming, ProviderRequestIDSupported: last != nil && last.ProviderRequestID != "", MaxVerifiedOutputTokens: 4096, LatencyMS: outcome.durationMS, Notes: notes}
 	return outcome

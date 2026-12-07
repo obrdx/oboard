@@ -539,20 +539,49 @@ func ApplyPendingRestore(config Config) error {
 	}
 	databaseExisted := pathExists(config.DatabasePath)
 	databaseRollback := config.DatabasePath + ".restore-rollback-" + pending.ID
+	databaseSidecars, err := stashSQLiteSidecars(config.DatabasePath, pending.ID)
+	if err != nil {
+		return err
+	}
 	if err := replaceFile(pending.Database, config.DatabasePath, pending.ID); err != nil {
+		if rollbackErr := restoreSQLiteSidecars(databaseSidecars); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
 		return err
 	}
 	historyExisted := pathExists(targetHistory)
 	historyRollback := targetHistory + ".restore-rollback-" + pending.ID
+	historySidecars, err := stashSQLiteSidecars(targetHistory, pending.ID)
+	if err != nil {
+		rollbackErr := errors.Join(
+			rollbackPath(config.DatabasePath, databaseRollback, databaseExisted),
+			restoreSQLiteSidecars(databaseSidecars),
+		)
+		if rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复核心数据库回滚失败：%w", rollbackErr))
+		}
+		return err
+	}
 	if err := replaceFile(pending.HistoryDatabase, targetHistory, pending.ID); err != nil {
-		if rollbackErr := rollbackPath(config.DatabasePath, databaseRollback, databaseExisted); rollbackErr != nil {
+		rollbackErr := errors.Join(
+			restoreSQLiteSidecars(historySidecars),
+			rollbackPath(config.DatabasePath, databaseRollback, databaseExisted),
+			restoreSQLiteSidecars(databaseSidecars),
+		)
+		if rollbackErr != nil {
 			return errors.Join(err, fmt.Errorf("恢复核心数据库回滚失败：%w", rollbackErr))
 		}
 		return err
 	}
 	if err := replaceTree(pending.ACME, config.ACMEHome, pending.ID); err != nil {
-		historyRollbackErr := rollbackPath(targetHistory, historyRollback, historyExisted)
-		if rollbackErr := rollbackPath(config.DatabasePath, databaseRollback, databaseExisted); rollbackErr != nil {
+		historyRollbackErr := errors.Join(
+			rollbackPath(targetHistory, historyRollback, historyExisted),
+			restoreSQLiteSidecars(historySidecars),
+		)
+		if rollbackErr := errors.Join(
+			rollbackPath(config.DatabasePath, databaseRollback, databaseExisted),
+			restoreSQLiteSidecars(databaseSidecars),
+		); rollbackErr != nil {
 			return errors.Join(err, historyRollbackErr, fmt.Errorf("恢复数据库回滚失败：%w", rollbackErr))
 		}
 		if historyRollbackErr != nil {
@@ -565,6 +594,8 @@ func ApplyPendingRestore(config Config) error {
 	}
 	_ = os.Remove(databaseRollback)
 	_ = os.Remove(historyRollback)
+	removeStashedSidecars(databaseSidecars)
+	removeStashedSidecars(historySidecars)
 	_ = os.RemoveAll(config.ACMEHome + ".restore-rollback-" + pending.ID)
 	return os.RemoveAll(pending.StageRoot)
 }
@@ -1331,6 +1362,44 @@ func replaceTree(source, destination, id string) error {
 		return err
 	}
 	return nil
+}
+
+type stashedSidecar struct {
+	original string
+	rollback string
+}
+
+func stashSQLiteSidecars(dbPath, id string) ([]stashedSidecar, error) {
+	var stashed []stashedSidecar
+	for _, suffix := range []string{"-wal", "-shm"} {
+		sidecar := dbPath + suffix
+		if !pathExists(sidecar) {
+			continue
+		}
+		rollback := sidecar + ".restore-rollback-" + id
+		_ = os.Remove(rollback)
+		if err := os.Rename(sidecar, rollback); err != nil {
+			return nil, errors.Join(err, restoreSQLiteSidecars(stashed))
+		}
+		stashed = append(stashed, stashedSidecar{original: sidecar, rollback: rollback})
+	}
+	return stashed, nil
+}
+
+func restoreSQLiteSidecars(stashed []stashedSidecar) error {
+	var errs []error
+	for _, item := range stashed {
+		if err := rollbackPath(item.original, item.rollback, true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func removeStashedSidecars(stashed []stashedSidecar) {
+	for _, item := range stashed {
+		_ = os.Remove(item.rollback)
+	}
 }
 
 func rollbackPath(destination, rollback string, existed bool) error {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,12 +56,18 @@ func (s *Server) isControllerUpdateRunStaleOnStartup(run *store.ControllerUpdate
 	if run == nil {
 		return false
 	}
+	if controllerUpdateRunIsStale(run, now) {
+		return true
+	}
+	// If the Controller is already running the update's target build while the
+	// updater socket is briefly unavailable (for example during updater re-exec),
+	// keep the run alive so the watcher can confirm health instead of failing it.
+	if statusErr != nil && strings.TrimSpace(run.TargetBuild) != "" && strings.TrimSpace(run.TargetBuild) == strings.TrimSpace(version.Build) {
+		return false
+	}
 	// Any active phase outside installing/restarting cannot survive a restart:
 	// the background goroutine that drives preflight/backup/download is gone.
 	if run.Phase != store.ControllerUpdatePhaseInstalling && run.Phase != store.ControllerUpdatePhaseRestarting && run.Phase != store.ControllerUpdatePhaseVerifying {
-		return true
-	}
-	if controllerUpdateRunIsStale(run, now) {
 		return true
 	}
 	if statusErr == nil && !isActiveControllerUpdateStatus(status.State) && status.State != "installing" {
@@ -88,7 +95,7 @@ func (s *Server) recoverControllerUpdateRun(ctx context.Context) {
 		s.clearStaleControllerUpdateRunOnStartup(ctx, run)
 		return
 	}
-	if run.Phase == store.ControllerUpdatePhaseInstalling || run.Phase == store.ControllerUpdatePhaseRestarting || run.Phase == store.ControllerUpdatePhaseVerifying {
+	if run.Phase == store.ControllerUpdatePhaseInstalling || run.Phase == store.ControllerUpdatePhaseRestarting || run.Phase == store.ControllerUpdatePhaseVerifying || (strings.TrimSpace(run.TargetBuild) != "" && strings.TrimSpace(run.TargetBuild) == strings.TrimSpace(version.Build)) {
 		s.startControllerUpdateWatch()
 	}
 }
@@ -178,9 +185,11 @@ func controllerUpdateOperationFromRun(run *store.ControllerUpdateRun, progress *
 	if !run.StartedAt.IsZero() {
 		op.StartedAt = run.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if progress != nil && progress.TotalPages > 0 {
+	if progress != nil && (progress.TotalPages > 0 || progress.Percent > 0) {
 		op.ProgressPercent = progress.Percent
-		op.Backup = &controllerupdate.UpdateBackupProgress{TotalPages: progress.TotalPages, RemainingPages: progress.RemainingPages, SizeBytes: run.BackupSizeBytes}
+		if progress.TotalPages > 0 {
+			op.Backup = &controllerupdate.UpdateBackupProgress{TotalPages: progress.TotalPages, RemainingPages: progress.RemainingPages, SizeBytes: run.BackupSizeBytes}
+		}
 	} else if run.BackupTotalPages > 0 {
 		completed := run.BackupTotalPages - run.BackupRemainingPages
 		if run.BackupTotalPages > 0 {
@@ -337,12 +346,7 @@ func parseIntString(raw string) (int, error) {
 	if raw == "" {
 		return 0, errors.New("empty")
 	}
-	var n int
-	_, err := fmt.Sscanf(raw, "%d", &n)
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	return strconv.Atoi(raw)
 }
 
 func (s *Server) failControllerUpdateRun(ctx context.Context, run *store.ControllerUpdateRun, message string) {

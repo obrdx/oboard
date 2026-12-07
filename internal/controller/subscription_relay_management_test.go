@@ -191,8 +191,8 @@ func TestSubscriptionRelayHeartbeatClearsStaleUpdateError(t *testing.T) {
 	relayToken := enrolled["relay_token"].(string)
 	signingSecret := enrolled["signing_secret"].(string)
 
-	sendHeartbeat := func(updateError *string) map[string]any {
-		payload := map[string]any{"version": "dev", "build": "old-build", "commit": "abc", "os": "linux", "arch": "amd64", "service_manager": "systemd"}
+	sendHeartbeat := func(build string, updateError *string) map[string]any {
+		payload := map[string]any{"version": "dev", "build": build, "commit": "abc", "os": "linux", "arch": "amd64", "service_manager": "systemd"}
 		if updateError != nil {
 			payload["update_error"] = *updateError
 		}
@@ -217,16 +217,20 @@ func TestSubscriptionRelayHeartbeatClearsStaleUpdateError(t *testing.T) {
 	}
 
 	failed := "relay update failed: exit status 2: Cannot mkdir: Function not implemented"
-	afterFailure := sendHeartbeat(&failed)
+	afterFailure := sendHeartbeat("old-build", &failed)
 	if afterFailure["status"] != "failed" || afterFailure["last_update_error"] != failed {
 		t.Fatalf("failed heartbeat did not persist update error: %#v", afterFailure)
 	}
-	recovered := sendHeartbeat(nil)
+	recovered := sendHeartbeat("old-build", nil)
 	if recovered["status"] != "online" {
 		t.Fatalf("healthy heartbeat did not recover online status: %#v", recovered)
 	}
-	if errText, _ := recovered["last_update_error"].(string); errText != "" {
-		t.Fatalf("healthy heartbeat did not clear stale update error: %#v", recovered)
+	if errText, _ := recovered["last_update_error"].(string); errText != failed {
+		t.Fatalf("healthy heartbeat on same build auto-wiped last_update_error: %#v", recovered)
+	}
+	upgraded := sendHeartbeat("new-build", nil)
+	if errText, _ := upgraded["last_update_error"].(string); errText != "" {
+		t.Fatalf("heartbeat on new build did not clear stale update error: %#v", upgraded)
 	}
 }
 

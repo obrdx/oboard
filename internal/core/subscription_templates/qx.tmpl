@@ -1,11 +1,11 @@
-[General]
-loglevel = notify
+[general]
+server_check_url = http://www.gstatic.com/generate_204
 
-[Proxy]
+[server_local]
 {{ OBOARD_PROXY_LINES }}
 
-[Proxy Group]
+[policy]
 {{ OBOARD_PROXY_GROUP_LINES }}
 
-[Rule]
-FINAL,{{ OBOARD_PRIMARY_GROUP }}
+[filter_local]
+final, {{ OBOARD_PRIMARY_GROUP }}

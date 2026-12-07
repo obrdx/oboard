@@ -114,6 +114,11 @@ func (s *Server) callRemoteAccessMCPTool(ctx context.Context, request *mcp.CallT
 	default:
 		kind := remoteOperationKind(descriptor.Name)
 		service, _ := arguments["service"].(string)
+		if descriptor.Name == "node.get_logs" {
+			if services, ok := arguments["services"].(string); ok && services != "" {
+				service = services
+			}
+		}
 		body, err := newRemoteOperationPayload(serverID, grantID, kind, service, intFromAny(arguments["lines"]))
 		if err != nil {
 			return mcpPlainFailureResult("", err.Error()), nil

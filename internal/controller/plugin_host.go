@@ -19,23 +19,68 @@ import (
 	"github.com/OboardProject/oboard/internal/security"
 )
 
-// pluginWorkerState is the last heartbeat of the plugin worker.
-type pluginWorkerState struct {
-	mu        sync.Mutex
+// pluginWorkerState tracks the latest heartbeats of connected plugin workers.
+type pluginWorkerHeartbeat struct {
 	lastSeen  time.Time
 	isolation pluginsandbox.IsolationStatus
 }
 
+type pluginWorkerState struct {
+	mu      sync.Mutex
+	workers map[string]pluginWorkerHeartbeat
+}
+
 func (w *pluginWorkerState) record(isolation pluginsandbox.IsolationStatus) {
+	w.recordFor("", isolation)
+}
+
+func (w *pluginWorkerState) recordFor(workerID string, isolation pluginsandbox.IsolationStatus) {
+	id := strings.TrimSpace(workerID)
+	if id == "" {
+		id = "default"
+	}
+	now := time.Now()
 	w.mu.Lock()
-	w.lastSeen, w.isolation = time.Now(), isolation
+	if w.workers == nil {
+		w.workers = make(map[string]pluginWorkerHeartbeat)
+	}
+	for existing, entry := range w.workers {
+		if now.Sub(entry.lastSeen) >= 30*time.Second {
+			delete(w.workers, existing)
+		}
+	}
+	w.workers[id] = pluginWorkerHeartbeat{lastSeen: now, isolation: isolation}
 	w.mu.Unlock()
 }
 
 func (w *pluginWorkerState) snapshot() (bool, pluginsandbox.IsolationStatus) {
+	return w.snapshotFor("")
+}
+
+func (w *pluginWorkerState) snapshotFor(workerID string) (bool, pluginsandbox.IsolationStatus) {
+	now := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return !w.lastSeen.IsZero() && time.Since(w.lastSeen) < 30*time.Second, w.isolation
+	if id := strings.TrimSpace(workerID); id != "" {
+		entry, ok := w.workers[id]
+		if ok && now.Sub(entry.lastSeen) < 30*time.Second {
+			return true, entry.isolation
+		}
+		return false, pluginsandbox.IsolationStatus{}
+	}
+	var connected bool
+	var chosen pluginWorkerHeartbeat
+	for id, entry := range w.workers {
+		if now.Sub(entry.lastSeen) >= 30*time.Second {
+			delete(w.workers, id)
+			continue
+		}
+		if !connected || (entry.isolation.Available && !chosen.isolation.Available) || (entry.isolation.Available == chosen.isolation.Available && entry.lastSeen.After(chosen.lastSeen)) {
+			connected = true
+			chosen = entry
+		}
+	}
+	return connected, chosen.isolation
 }
 
 // pluginHost exposes existing, validated Controller services to the plugin
@@ -148,13 +193,31 @@ func (h *pluginHost) ServerMetrics(ctx context.Context, id int64) (map[string]an
 
 func (h *pluginHost) NotificationChannelExists(ctx context.Context, id int64) bool {
 	channel, err := h.server.store.GetNotificationChannel(ctx, id)
-	return err == nil && channel != nil
+	if err != nil || channel == nil || !channel.Enabled {
+		return false
+	}
+	if channel.OwnerUserID > 0 {
+		owner, err := h.server.store.GetUser(ctx, channel.OwnerUserID)
+		if err != nil || owner == nil || owner.Status != "active" {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *pluginHost) SendNotification(ctx context.Context, channelID int64, title, body string) error {
 	channel, err := h.server.store.GetNotificationChannel(ctx, channelID)
 	if err != nil || channel == nil {
 		return plugin.Fail(plugin.CodeResourceDenied, "notification channel no longer exists")
+	}
+	if !channel.Enabled {
+		return plugin.Fail(plugin.CodeResourceDenied, "notification channel is disabled")
+	}
+	if channel.OwnerUserID > 0 {
+		owner, err := h.server.store.GetUser(ctx, channel.OwnerUserID)
+		if err != nil || owner == nil || owner.Status != "active" {
+			return plugin.Fail(plugin.CodeResourceDenied, "notification channel owner is inactive")
+		}
 	}
 	sender := h.server.notificationSender
 	if sender == nil {
@@ -275,6 +338,26 @@ func (h *pluginHost) NotifyUsers(ctx context.Context, request plugin.UserNotifyR
 	return result, nil
 }
 
+func parseDeniedServerAddr(raw string) (netip.Addr, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "[")
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}
+
 // HTTPDenied refuses the Controller's own addresses and every enrolled
 // node's addresses in addition to the public-address rule, so http.request
 // can never be turned against OBoard itself.
@@ -282,20 +365,26 @@ func (h *pluginHost) HTTPDenied(ctx context.Context, ip netip.Addr) bool {
 	h.denyMu.Lock()
 	defer h.denyMu.Unlock()
 	if time.Now().After(h.denyUntil) {
+		servers, err := h.server.store.ListServers(ctx)
+		if err != nil {
+			// Fail closed on transient store errors without caching an incomplete deny set.
+			return true
+		}
 		denied := map[netip.Addr]bool{}
 		if addresses, err := net.InterfaceAddrs(); err == nil {
 			for _, address := range addresses {
 				if prefix, err := netip.ParsePrefix(address.String()); err == nil {
-					denied[prefix.Addr().Unmap()] = true
+					addr := prefix.Addr().Unmap()
+					if !addr.IsUnspecified() {
+						denied[addr] = true
+					}
 				}
 			}
 		}
-		if servers, err := h.server.store.ListServers(ctx); err == nil {
-			for _, server := range servers {
-				for _, raw := range []string{server.PublicIPv4, server.PublicIPv6, server.InterfaceIPv6} {
-					if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
-						denied[addr.Unmap()] = true
-					}
+		for _, server := range servers {
+			for _, raw := range []string{server.EntryAddress, server.PublicIPv4, server.PublicIPv6, server.InterfaceIPv6, server.ListenIP} {
+				if addr, ok := parseDeniedServerAddr(raw); ok {
+					denied[addr] = true
 				}
 			}
 		}

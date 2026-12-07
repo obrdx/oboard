@@ -303,38 +303,36 @@ func (s *Store) widenPluginRunTriggers(ctx context.Context) error {
 	if !strings.Contains(ddl, "plugin_version") || !strings.Contains(ddl, "idempotency_key") || strings.Contains(ddl, "'ui'") {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `pragma foreign_keys=off`); err != nil {
-		return fmt.Errorf("plugin schema: %w", err)
-	}
-	defer func() { _, _ = s.db.ExecContext(ctx, `pragma foreign_keys=on`) }()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	create := strings.Replace(pluginRunsTableSQL, "create table if not exists plugin_runs", "create table plugin_runs__next", 1)
-	if _, err := tx.ExecContext(ctx, create); err != nil {
-		return fmt.Errorf("plugin schema: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `insert into plugin_runs__next(`+pluginRunLegacyColumns+`) select `+pluginRunLegacyColumns+` from plugin_runs`); err != nil {
-		return fmt.Errorf("plugin schema: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `drop table plugin_runs`); err != nil {
-		return fmt.Errorf("plugin schema: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `alter table plugin_runs__next rename to plugin_runs`); err != nil {
-		return fmt.Errorf("plugin schema: %w", err)
-	}
-	for _, index := range []string{
-		`create index idx_plugin_runs_queue on plugin_runs(status, queued_at, id)`,
-		`create index idx_plugin_runs_instance on plugin_runs(instance_id, queued_at desc)`,
-		`create index idx_plugin_runs_installation on plugin_runs(installation_id, queued_at desc)`,
-	} {
-		if _, err := tx.ExecContext(ctx, index); err != nil {
+	return s.withForeignKeysDisabled(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		create := strings.Replace(pluginRunsTableSQL, "create table if not exists plugin_runs", "create table plugin_runs__next", 1)
+		if _, err := tx.ExecContext(ctx, create); err != nil {
 			return fmt.Errorf("plugin schema: %w", err)
 		}
-	}
-	return tx.Commit()
+		if _, err := tx.ExecContext(ctx, `insert into plugin_runs__next(`+pluginRunLegacyColumns+`) select `+pluginRunLegacyColumns+` from plugin_runs`); err != nil {
+			return fmt.Errorf("plugin schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `drop table plugin_runs`); err != nil {
+			return fmt.Errorf("plugin schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `alter table plugin_runs__next rename to plugin_runs`); err != nil {
+			return fmt.Errorf("plugin schema: %w", err)
+		}
+		for _, index := range []string{
+			`create index idx_plugin_runs_queue on plugin_runs(status, queued_at, id)`,
+			`create index idx_plugin_runs_instance on plugin_runs(instance_id, queued_at desc)`,
+			`create index idx_plugin_runs_installation on plugin_runs(installation_id, queued_at desc)`,
+		} {
+			if _, err := tx.ExecContext(ctx, index); err != nil {
+				return fmt.Errorf("plugin schema: %w", err)
+			}
+		}
+		return tx.Commit()
+	})
 }
 
 func dropRetiredPluginRuntime(ctx context.Context, tx *sql.Tx) error {

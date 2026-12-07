@@ -374,14 +374,19 @@ func (s *Store) DeleteFamilySplitTemplate(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return errors.New("family split template id is required")
 	}
-	count, err := s.CountFamilySplitTemplateReferences(ctx, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRowContext(ctx, `select count(*) from routing_rules where family_split_template_id=?`, id).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
 		return errors.New("双栈模板仍被分流规则引用")
 	}
-	result, err := s.db.ExecContext(ctx, `delete from family_split_templates where id=?`, id)
+	result, err := tx.ExecContext(ctx, `delete from family_split_templates where id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -392,7 +397,7 @@ func (s *Store) DeleteFamilySplitTemplate(ctx context.Context, id int64) error {
 	if affected != 1 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) GetFamilySplitTemplate(ctx context.Context, id int64) (*model.FamilySplitTemplate, error) {

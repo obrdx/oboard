@@ -178,7 +178,7 @@ func (s *Server) runScheduledControllerUpdate(ctx context.Context) {
 	autoUpdateEnabled := settingBool(settings, controllerAutoUpdateSetting, false)
 	activeRun, activeErr := s.store.GetActiveControllerUpdateRun(ctx)
 	hasActiveRun := activeErr == nil && activeRun != nil
-	if !autoUpdateEnabled && !hasActiveRun && strings.TrimSpace(settings[controllerBackupSetting]) == "" {
+	if !autoUpdateEnabled && !hasActiveRun && strings.TrimSpace(settings[controllerBackupTargetBuildSetting]) == "" {
 		return
 	}
 	s.retainControllerUpdateBackups()
@@ -278,6 +278,26 @@ func (s *Server) markControllerScheduledCheck(at time.Time) {
 	s.controllerUpdateScheduleMu.Unlock()
 }
 
+func syncControllerUpdateRunTarget(run *store.ControllerUpdateRun, status controllerupdate.Status) bool {
+	if run == nil {
+		return false
+	}
+	changed := false
+	targetBuild := strings.TrimSpace(status.Available.Build)
+	if targetBuild == "" && status.Download != nil {
+		targetBuild = strings.TrimSpace(status.Download.TargetBuild)
+	}
+	if targetBuild != "" && targetBuild != strings.TrimSpace(run.TargetBuild) {
+		run.TargetBuild = targetBuild
+		changed = true
+	}
+	if targetVersion := strings.TrimSpace(status.Available.Version); targetVersion != "" && targetVersion != strings.TrimSpace(run.TargetVersion) {
+		run.TargetVersion = targetVersion
+		changed = true
+	}
+	return changed
+}
+
 func (s *Server) installScheduledControllerUpdate(ctx context.Context, status controllerupdate.Status) {
 	if active, _ := s.store.GetActiveControllerUpdateRun(ctx); active != nil {
 		return
@@ -293,9 +313,19 @@ func (s *Server) installScheduledControllerUpdate(ctx context.Context, status co
 	if err := s.store.CreateControllerUpdateRun(ctx, run); err != nil {
 		return
 	}
+	installCtx, cancel := context.WithTimeout(ctx, controllerUpdateInstallTimeout)
+	s.setControllerUpdateCancel(cancel)
+	defer s.cancelControllerUpdateContext()
+
 	prepared := true
-	prepareStatus, err := s.controllerUpdater.Prepare(ctx)
+	prepareStatus, err := s.controllerUpdater.Prepare(installCtx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(installCtx.Err(), context.Canceled) {
+			s.cancelPreparedControllerUpdate()
+			s.cancelControllerUpdateRun(context.Background(), run)
+			_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
+			return
+		}
 		if !controllerUpdaterPrepareUnsupported(err) {
 			publicErr := controllerUpdateOperationError("启动自动更新下载失败", prepareStatus, err)
 			_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, publicErr.Error())
@@ -309,10 +339,10 @@ func (s *Server) installScheduledControllerUpdate(ctx context.Context, status co
 		s.startControllerUpdateWatch()
 	}
 	status = prepareStatus
-	if strings.TrimSpace(run.TargetBuild) == "" {
-		run.TargetBuild = status.Available.Build
+	if syncControllerUpdateRunTarget(run, status) {
+		_ = s.store.UpdateControllerUpdateRun(installCtx, run)
 	}
-	s.applyPreparedControllerUpdate(ctx, status, prepared, run, false)
+	s.applyPreparedControllerUpdate(installCtx, status, prepared, run, false)
 }
 
 func (s *Server) cancelPreparedControllerUpdate() {
@@ -438,6 +468,26 @@ func (s *Server) controllerUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	s.writeControllerUpdateStatus(w, r, status)
 }
 
+func (s *Server) setControllerUpdateChannel(ctx context.Context, channel string) (controllerupdate.Status, int, error) {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if channel != "dev" && channel != "stable" {
+		return controllerupdate.Status{}, http.StatusBadRequest, errors.New("更新通道只能是 dev 或 stable")
+	}
+	if !s.controllerUpdateRunMu.TryLock() {
+		return controllerupdate.Status{}, http.StatusConflict, errControllerUpdateBusy
+	}
+	defer s.controllerUpdateRunMu.Unlock()
+	status, err := s.controllerUpdater.SetChannel(ctx, channel)
+	if err != nil {
+		var statusErr *controllerupdate.UpdaterStatusError
+		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
+			return status, http.StatusConflict, errors.New(statusErr.Status.LastError)
+		}
+		return status, http.StatusBadGateway, controllerUpdateOperationError("切换更新通道失败", status, err)
+	}
+	return status, http.StatusOK, nil
+}
+
 func (s *Server) controllerUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		method(w)
@@ -454,23 +504,9 @@ func (s *Server) controllerUpdateChannel(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	channel := strings.ToLower(strings.TrimSpace(request.Channel))
-	if channel != "dev" && channel != "stable" {
-		fail(w, errors.New("更新通道只能是 dev 或 stable"), http.StatusBadRequest)
-		return
-	}
-	if !s.controllerUpdateRunMu.TryLock() {
-		fail(w, errControllerUpdateBusy, http.StatusConflict)
-		return
-	}
-	defer s.controllerUpdateRunMu.Unlock()
-	status, err := s.controllerUpdater.SetChannel(r.Context(), channel)
+	status, code, err := s.setControllerUpdateChannel(r.Context(), channel)
 	if err != nil {
-		var statusErr *controllerupdate.UpdaterStatusError
-		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
-			fail(w, errors.New(statusErr.Status.LastError), http.StatusConflict)
-			return
-		}
-		fail(w, controllerUpdateOperationError("切换更新通道失败", status, err), http.StatusBadGateway)
+		fail(w, err, code)
 		return
 	}
 	auditReq(s, r, "channel", "controller_update", channel)
@@ -584,6 +620,9 @@ func (s *Server) beginManualControllerUpdate(ctx context.Context, skipBackup boo
 		prepared = false
 		status = checkedStatus
 	} else {
+		if syncControllerUpdateRunTarget(run, status) {
+			_ = s.store.UpdateControllerUpdateRun(ctx, run)
+		}
 		s.startControllerUpdateWatch()
 	}
 	_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
@@ -606,6 +645,18 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 	if run == nil {
 		return
 	}
+	if err := ctx.Err(); err != nil {
+		if prepared {
+			s.cancelPreparedControllerUpdate()
+		}
+		if errors.Is(err, context.Canceled) {
+			s.cancelControllerUpdateRun(context.Background(), run)
+			_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
+			return
+		}
+		s.failControllerUpdateRun(context.Background(), run, err.Error())
+		return
+	}
 	run.Phase = store.ControllerUpdatePhasePreflight
 	_ = s.store.UpdateControllerUpdateRun(ctx, run)
 	s.publishRealtime("controller_update")
@@ -618,12 +669,29 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 		if prepared {
 			s.cancelPreparedControllerUpdate()
 		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			s.cancelControllerUpdateRun(context.Background(), run)
+			_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
+			return
+		}
 		message := "更新前检查失败: " + localizeBackupErrorMessage(err.Error())
 		_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, message)
 		s.failControllerUpdateRun(ctx, run, message)
 		return
 	}
 	if !skipBackup {
+		if err := ctx.Err(); err != nil {
+			if prepared {
+				s.cancelPreparedControllerUpdate()
+			}
+			if errors.Is(err, context.Canceled) {
+				s.cancelControllerUpdateRun(context.Background(), run)
+				_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
+				return
+			}
+			s.failControllerUpdateRun(context.Background(), run, err.Error())
+			return
+		}
 		run.Phase = store.ControllerUpdatePhaseBackingUp
 		_ = s.store.UpdateControllerUpdateRun(ctx, run)
 		s.publishRealtime("controller_update")
@@ -635,9 +703,9 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 			if prepared {
 				s.cancelPreparedControllerUpdate()
 			}
-			if errors.Is(err, context.Canceled) {
-				s.cancelControllerUpdateRun(ctx, run)
-				_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				s.cancelControllerUpdateRun(context.Background(), run)
+				_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
 				return
 			}
 			message := "创建数据库备份失败，已取消更新: " + localizeBackupErrorMessage(err.Error())
@@ -650,7 +718,11 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 			run.BackupSizeBytes = info.Size()
 			run.BackupRemainingPages = 0
 		}
-		if err := s.recordControllerUpdateBackup(ctx, backup, status.Available.Build); err != nil {
+		backupTargetBuild := strings.TrimSpace(run.TargetBuild)
+		if backupTargetBuild == "" {
+			backupTargetBuild = strings.TrimSpace(status.Available.Build)
+		}
+		if err := s.recordControllerUpdateBackup(ctx, backup, backupTargetBuild); err != nil {
 			log.Printf("Controller update backup recording failed: %v", err)
 			if prepared {
 				s.cancelPreparedControllerUpdate()
@@ -668,6 +740,18 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 		s.cancelControllerUpdateRun(ctx, run)
 		return
 	}
+	if err := ctx.Err(); err != nil {
+		if prepared {
+			s.cancelPreparedControllerUpdate()
+		}
+		if errors.Is(err, context.Canceled) {
+			s.cancelControllerUpdateRun(context.Background(), run)
+			_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
+			return
+		}
+		s.failControllerUpdateRun(context.Background(), run, err.Error())
+		return
+	}
 	run.Phase = store.ControllerUpdatePhaseInstalling
 	_ = s.store.UpdateControllerUpdateRun(ctx, run)
 	s.publishRealtime("controller_update")
@@ -676,19 +760,12 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 	if targetBuild == "" {
 		targetBuild = status.Available.Build
 	}
-	if err := ctx.Err(); err != nil {
-		if prepared {
-			s.cancelPreparedControllerUpdate()
-		}
-		s.failControllerUpdateRun(context.Background(), run, err.Error())
-		return
-	}
 	status, err := s.installControllerUpdate(ctx, targetBuild)
 	run.InstallDurationMS = status.InstallDurationMS
 	if err != nil {
-		if (status.State == "cancelled" || status.State == "cancelling") && strings.TrimSpace(status.LastError) == "" {
-			s.cancelControllerUpdateRun(ctx, run)
-			_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || ((status.State == "cancelled" || status.State == "cancelling") && strings.TrimSpace(status.LastError) == "") {
+			s.cancelControllerUpdateRun(context.Background(), run)
+			_ = s.store.SetSetting(context.Background(), controllerUpdateErrorSetting, "")
 			return
 		}
 		publicErr := controllerUpdateOperationError("启动主控更新失败", status, err)
@@ -697,13 +774,39 @@ func (s *Server) applyPreparedControllerUpdate(ctx context.Context, status contr
 		s.failControllerUpdateRun(ctx, run, publicErr.Error())
 		return
 	}
-	if status.State == "downloading" || status.State == "ready" {
-		run.Phase = store.ControllerUpdatePhaseDownloading
-	}
+	syncControllerUpdateRunTarget(run, status)
 	_ = s.store.UpdateControllerUpdateRun(ctx, run)
 	s.startControllerUpdateWatch()
 	_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
 	s.publishRealtime("controller_update")
+}
+
+func (s *Server) cancelControllerUpdate(ctx context.Context) (controllerupdate.Status, string, error) {
+	run, _ := s.store.GetActiveControllerUpdateRun(ctx)
+	if run != nil && controllerUpdatePhaseCancellable(run.Phase) {
+		s.cancelControllerUpdateContext()
+		s.cancelPreparedControllerUpdate()
+		s.cancelControllerUpdateRun(ctx, run)
+		_ = s.store.SetSetting(ctx, controllerUpdateErrorSetting, "")
+		status, err := s.controllerUpdater.Status(ctx)
+		if err != nil {
+			status = s.fallbackControllerUpdateStatus()
+		}
+		status.State = store.ControllerUpdatePhaseCancelled
+		status.CanCancel = false
+		return status, run.TargetBuild, nil
+	}
+	status, err := s.controllerUpdater.Cancel(ctx)
+	if err != nil {
+		if strings.TrimSpace(status.LastError) != "" {
+			return status, "", errors.New(status.LastError)
+		}
+		return status, "", errors.New("当前没有可以中断的更新")
+	}
+	if run != nil {
+		s.cancelControllerUpdateRun(ctx, run)
+	}
+	return status, status.Channel + ":" + status.Available.Version, nil
 }
 
 func (s *Server) controllerUpdateCancel(w http.ResponseWriter, r *http.Request) {
@@ -711,34 +814,12 @@ func (s *Server) controllerUpdateCancel(w http.ResponseWriter, r *http.Request) 
 		method(w)
 		return
 	}
-	run, _ := s.store.GetActiveControllerUpdateRun(r.Context())
-	if run != nil && controllerUpdatePhaseCancellable(run.Phase) {
-		s.cancelControllerUpdateContext()
-		s.cancelPreparedControllerUpdate()
-		s.cancelControllerUpdateRun(r.Context(), run)
-		_ = s.store.SetSetting(r.Context(), controllerUpdateErrorSetting, "")
-		auditReq(s, r, "cancel", "controller_update", run.TargetBuild)
-		status, err := s.controllerUpdater.Status(r.Context())
-		if err != nil {
-			status = s.fallbackControllerUpdateStatus()
-		}
-		status.State = store.ControllerUpdatePhaseCancelled
-		s.writeControllerUpdateStatus(w, r, status)
-		return
-	}
-	status, err := s.controllerUpdater.Cancel(r.Context())
+	status, auditTarget, err := s.cancelControllerUpdate(r.Context())
 	if err != nil {
-		if strings.TrimSpace(status.LastError) != "" {
-			fail(w, errors.New(status.LastError), http.StatusConflict)
-		} else {
-			fail(w, errors.New("当前没有可以中断的更新"), http.StatusConflict)
-		}
+		fail(w, err, http.StatusConflict)
 		return
 	}
-	if run != nil {
-		s.cancelControllerUpdateRun(r.Context(), run)
-	}
-	auditReq(s, r, "cancel", "controller_update", status.Channel+":"+status.Available.Version)
+	auditReq(s, r, "cancel", "controller_update", auditTarget)
 	s.writeControllerUpdateStatus(w, r, status)
 }
 
@@ -900,14 +981,35 @@ func (s *Server) createControllerBackup(ctx context.Context) (string, error) {
 	}
 	s.backupRunMu.Lock()
 	defer s.backupRunMu.Unlock()
+	totalPages := 100
+	if pageCount, _, _, pageErr := s.store.DatabasePageStats(ctx); pageErr == nil && pageCount > 0 {
+		totalPages = int(pageCount)
+	}
 	ctx = backup.WithArchiveProgress(ctx, func(progress backup.ArchiveProgress) {
 		s.noteBackupProgress("pre_update", progress.Phase, progress.Percent)
-		if progress.Phase == "snapshot" {
-			s.controllerUpdateProgress.Store(store.BackupProgress{Percent: progress.Percent})
+		if progress.Phase == "snapshot" || progress.Phase == "encrypt" {
+			pct := progress.Percent
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			completed := int(float64(totalPages) * pct / 100)
+			if completed > totalPages {
+				completed = totalPages
+			}
+			s.controllerUpdateProgress.Store(store.BackupProgress{
+				TotalPages:     totalPages,
+				RemainingPages: totalPages - completed,
+				CompletedPages: completed,
+				Percent:        pct,
+			})
 			s.publishRealtime("controller_update")
 		}
 	})
 	item, err := s.createControllerDataBackup(ctx, settings, "pre_update", false, true)
+	s.controllerUpdateProgress.Store(store.BackupProgress{})
 	s.clearBackupProgress()
 	if err != nil {
 		return "", err
@@ -1107,6 +1209,7 @@ func (s *Server) removeSuccessfulControllerUpdateBackup(ctx context.Context, set
 		return
 	}
 	s.retainControllerUpdateBackupsWithLimit(retain)
+	_ = s.store.SetSetting(ctx, controllerBackupTargetBuildSetting, "")
 }
 
 func (s *Server) removeRecordedBackup(ctx context.Context, path string) {
@@ -1140,11 +1243,37 @@ func (s *Server) removeRecordedBackup(ctx context.Context, path string) {
 }
 
 func (s *Server) isControllerUpdateBackupPath(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
 	dir := s.controllerBackupDir
 	if strings.TrimSpace(dir) == "" {
 		dir = filepath.Join("data", "backups")
 	}
-	return filepath.Clean(filepath.Dir(path)) == filepath.Clean(dir) && isControllerUpdateBackupName(filepath.Base(path))
+	inDir := filepath.Clean(filepath.Dir(path)) == filepath.Clean(dir) || (s.backupManager != nil && s.backupManager.ContainsLocal(path))
+	if !inDir {
+		return false
+	}
+	base := filepath.Base(path)
+	if isControllerUpdateBackupName(base) {
+		return true
+	}
+	if strings.HasPrefix(base, "oboard-backup-") && strings.HasSuffix(base, ".obk") {
+		if s.store == nil {
+			return true
+		}
+		items, err := s.store.ListControllerBackups(context.Background())
+		if err == nil {
+			cleaned := filepath.Clean(path)
+			for _, item := range items {
+				if item.Origin == "pre_update" && filepath.Clean(item.LocalPath) == cleaned {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isControllerUpdateBackupName(name string) bool {

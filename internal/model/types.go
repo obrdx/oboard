@@ -3779,10 +3779,10 @@ const hostBootJitter = 2 * time.Minute
 // the Controller clock, so a skewed node clock never shifts it. A missing or
 // implausible uptime keeps the previous value.
 func DeriveHostBootedAt(previous *time.Time, uptimeSeconds uint64, seenAt time.Time) *time.Time {
-	uptime := time.Duration(uptimeSeconds) * time.Second
-	if uptimeSeconds == 0 || uptime > MaxReportedHostUptime {
+	if uptimeSeconds == 0 || uptimeSeconds > uint64(MaxReportedHostUptime/time.Second) {
 		return previous
 	}
+	uptime := time.Duration(uptimeSeconds) * time.Second
 	booted := seenAt.Add(-uptime).UTC().Truncate(time.Second)
 	if previous != nil {
 		diff := booted.Sub(*previous)

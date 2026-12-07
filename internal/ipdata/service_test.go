@@ -238,3 +238,49 @@ func TestIPapiIsTestSendsUnsavedKey(t *testing.T) {
 		t.Fatalf("unsaved key leaked or was cached: %+v sources=%+v", bodies, again.Attribution.Sources)
 	}
 }
+
+func TestCanonicalIPv6LookupAndEphemeralTestIsolation(t *testing.T) {
+	fake := &fakeUpstream{calls: map[string]int{}, status: map[string]int{}, bodies: map[string]string{
+		"api.ipinfo.io":     `{"ip":"2606:4700:4700::1111","asn":"AS13335","as_name":"Cloudflare","country_code":"US","country":"United States"}`,
+		"ipinfo.io":         `{"ip":"2606:4700:4700::1111","org":"AS13335 Cloudflare","country":"US"}`,
+		"api.ipapi.is":      `{"ip":"2606:4700:4700::1111","is_proxy":false,"is_vpn":false,"is_tor":false,"is_datacenter":true,"is_abuser":false,"asn":{"asn":13335,"org":"Cloudflare"},"location":{"country_code":"US"}}`,
+		"ipwho.is":          `{"ip":"2606:4700:4700::1111","success":true,"country_code":"US","connection":{"asn":13335,"org":"Cloudflare"}}`,
+		"proxycheck.io":     `{"status":"ok","2606:4700:4700::1111":{"network":{"asn":"AS13335","provider":"Cloudflare"},"location":{"country_code":"US"},"detections":{"proxy":false,"vpn":false,"tor":false,"hosting":true,"risk":0,"confidence":99}}}`,
+		"api.abuseipdb.com": `{"data":{"ipAddress":"2606:4700:4700::1111","abuseConfidenceScore":0,"totalReports":0,"usageType":"Data Center"}}`,
+	}}
+	svc := New(nil)
+	svc.HTTP.Transport = fake.transport()
+	svc.SetKeys(Keys{ProviderIPinfo: "good-key", ProviderAbuseIPDB: "abuse-key"})
+
+	// Non-canonical uppercase expanded IPv6 must normalize and match all providers including Proxycheck.
+	report := svc.Lookup(context.Background(), "2606:4700:4700:0000:0000:0000:0000:1111", Scope{Attribution: true, Quality: true})
+	if report.IP != "2606:4700:4700::1111" || report.Attribution.Status != "ok" || report.Quality.Status != "ok" {
+		t.Fatalf("non-canonical IPv6 lookup failed: ip=%s attr=%+v qual=%+v", report.IP, report.Attribution, report.Quality)
+	}
+
+	// Put IPinfo into cooldown using a bad saved key, then run an ephemeral Test with a working key.
+	// Ephemeral test must succeed without overwriting s.last or clearing s.cooling!
+	svc.SetKeys(Keys{ProviderIPinfo: "bad-key"})
+	fake.status["api.ipinfo.io"] = 401
+	_ = svc.Lookup(context.Background(), "2606:4700:4700::1111", Scope{Attribution: true})
+	svc.mu.Lock()
+	_, wasCooling := svc.cooling[ProviderIPinfo]
+	prevLast := svc.last[ProviderIPinfo]
+	svc.mu.Unlock()
+	if !wasCooling || prevLast.Status != StatusInvalidKey {
+		t.Fatalf("expected IPinfo in invalid_key cooldown: cooling=%v last=%+v", wasCooling, prevLast)
+	}
+
+	fake.status["api.ipinfo.io"] = 200
+	tested := svc.Test(context.Background(), ProviderIPinfo, "2606:4700:4700::1111", "ephemeral-good-key")
+	if tested.Status != StatusOK {
+		t.Fatalf("ephemeral test should bypass saved-key cooldown: %+v", tested)
+	}
+	svc.mu.Lock()
+	_, stillCooling := svc.cooling[ProviderIPinfo]
+	afterLast := svc.last[ProviderIPinfo]
+	svc.mu.Unlock()
+	if !stillCooling || afterLast.Status != StatusInvalidKey {
+		t.Fatalf("ephemeral test polluted saved provider state: cooling=%v last=%+v", stillCooling, afterLast)
+	}
+}

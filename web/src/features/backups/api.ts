@@ -7,7 +7,7 @@ export function backupAPI(client: APIClient) {
   return {
     list: async () => await client.request('/backups') as ControllerBackupSnapshot,
     upload: async (form: FormData) => await client.upload('/backups/upload', form) as UploadResult,
-    download: (id: string) => client.download(`/backups/${id}/download`),
+    download: (id: string) => client.download(`/backups/${id}/download`, `oboard-backup-${id}.obk`),
     restore: (id: string, password: string) => client.request(`/backups/${id}/restore`, {
       method: 'POST', body: JSON.stringify({ recovery_password: password }),
     }),

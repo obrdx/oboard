@@ -26,18 +26,25 @@ export function RemoteAccessStatus({
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
 
-  const load = async () => {
-    try {
-      const result = await client.request(`/servers/${serverId}/remote-access`)
-      setView(result.remote_access)
-      setError('')
-    } catch (err: any) {
-      setError(err?.message || '无法读取远程访问状态')
-      notify?.(err?.message || '无法读取远程访问状态', 'error')
+  useEffect(() => {
+    let active = true
+    setView(null)
+    setError('')
+    const load = async () => {
+      try {
+        const result = await client.request(`/servers/${serverId}/remote-access`)
+        if (!active) return
+        setView(result.remote_access)
+        setError('')
+      } catch (err: any) {
+        if (!active) return
+        setError(err?.message || '无法读取远程访问状态')
+        notify?.(err?.message || '无法读取远程访问状态', 'error')
+      }
     }
-  }
-
-  useEffect(() => { void load() }, [serverId])
+    void load()
+    return () => { active = false }
+  }, [serverId, client])
 
   const patch = async (body: Record<string, boolean>, success: string) => {
     if (saving || !editable) return

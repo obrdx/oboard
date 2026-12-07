@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/model"
@@ -17,11 +18,11 @@ func (s *Server) trackAgentDisconnection(server *model.Server) {
 
 type agentConnSession struct {
 	agentID string
-	conn    *websocket.Conn
+	closer  io.Closer
 }
 
-func (s *Server) registerAgentConn(serverID int64, agentID string, conn *websocket.Conn) {
-	if s == nil || conn == nil {
+func (s *Server) registerAgentSession(serverID int64, agentID string, closer io.Closer) {
+	if s == nil || closer == nil {
 		return
 	}
 	s.agentConnsMu.Lock()
@@ -29,18 +30,18 @@ func (s *Server) registerAgentConn(serverID int64, agentID string, conn *websock
 	if s.agentConns == nil {
 		s.agentConns = map[int64][]agentConnSession{}
 	}
-	s.agentConns[serverID] = append(s.agentConns[serverID], agentConnSession{agentID: agentID, conn: conn})
+	s.agentConns[serverID] = append(s.agentConns[serverID], agentConnSession{agentID: agentID, closer: closer})
 }
 
-func (s *Server) unregisterAgentConn(serverID int64, conn *websocket.Conn) {
-	if s == nil || conn == nil {
+func (s *Server) unregisterAgentSession(serverID int64, closer io.Closer) {
+	if s == nil || closer == nil {
 		return
 	}
 	s.agentConnsMu.Lock()
 	defer s.agentConnsMu.Unlock()
 	sessions := s.agentConns[serverID]
 	for index, item := range sessions {
-		if item.conn != conn {
+		if item.closer != closer {
 			continue
 		}
 		sessions = append(sessions[:index], sessions[index+1:]...)
@@ -53,9 +54,24 @@ func (s *Server) unregisterAgentConn(serverID int64, conn *websocket.Conn) {
 	s.agentConns[serverID] = sessions
 }
 
-// evictAgentSessions closes every live Agent websocket for the server. Used
-// after enrollment replaces the Agent identity so a still-connected previous
-// process cannot receive tasks signed with the revoked token hash.
+func (s *Server) registerAgentConn(serverID int64, agentID string, conn *websocket.Conn) {
+	if conn == nil {
+		return
+	}
+	s.registerAgentSession(serverID, agentID, conn)
+}
+
+func (s *Server) unregisterAgentConn(serverID int64, conn *websocket.Conn) {
+	if conn == nil {
+		return
+	}
+	s.unregisterAgentSession(serverID, conn)
+}
+
+// evictAgentSessions closes every live Agent websocket or AgentLink session for
+// the server. Used after enrollment replaces the Agent identity or on deletion
+// so a still-connected previous process cannot receive tasks or frames signed
+// with the revoked token hash.
 func (s *Server) evictAgentSessions(serverID int64) {
 	if s == nil {
 		return
@@ -64,6 +80,8 @@ func (s *Server) evictAgentSessions(serverID int64) {
 	sessions := append([]agentConnSession(nil), s.agentConns[serverID]...)
 	s.agentConnsMu.Unlock()
 	for _, item := range sessions {
-		_ = item.conn.Close()
+		if item.closer != nil {
+			_ = item.closer.Close()
+		}
 	}
 }

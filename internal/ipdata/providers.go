@@ -107,7 +107,7 @@ var specs = map[string]spec{
 				asn, name, _ := strings.Cut(strings.TrimSpace(v.Org), " ")
 				out.ASN, out.ASName, out.CountryCode, out.Region, out.City = asn, name, v.Country, v.Region, v.City
 			}
-			if v.IP != "" && v.IP != ip {
+			if v.IP != "" && !sameIP(v.IP, ip) {
 				return errors.New("address mismatch")
 			}
 			return requireAttribution(out)
@@ -157,7 +157,7 @@ var specs = map[string]spec{
 				}
 				return errors.New("provider error")
 			}
-			if v.IP != "" && v.IP != ip {
+			if v.IP != "" && !sameIP(v.IP, ip) {
 				return errors.New("address mismatch")
 			}
 			if v.Connection.ASN > 0 {
@@ -210,8 +210,18 @@ var specs = map[string]spec{
 					Confidence *int  `json:"confidence"`
 				} `json:"detections"`
 			}
-			if err := json.Unmarshal(envelope[ip], &v); err != nil {
-				return err
+			rawEntry, ok := envelope[ip]
+			if !ok {
+				for key, candidate := range envelope {
+					if sameIP(key, ip) {
+						rawEntry = candidate
+						ok = true
+						break
+					}
+				}
+			}
+			if !ok || json.Unmarshal(rawEntry, &v) != nil {
+				return errors.New("address mismatch")
 			}
 			if v.Detections.Proxy == nil {
 				return errors.New("missing detection")
@@ -248,7 +258,7 @@ var specs = map[string]spec{
 			if v.Data.Score == nil {
 				return errors.New("missing score")
 			}
-			if v.Data.IP != "" && v.Data.IP != ip {
+			if v.Data.IP != "" && !sameIP(v.Data.IP, ip) {
 				return errors.New("address mismatch")
 			}
 			out.AbuseScore, out.Reports, out.Organization, out.CountryCode = boundedScore(v.Data.Score), v.Data.Reports, v.Data.ISP, v.Data.Country
@@ -488,6 +498,15 @@ func normalizeAttribution(out *Source) {
 			*field = string(runes[:120])
 		}
 	}
+}
+
+func sameIP(a, b string) bool {
+	ca, okA := canonicalIP(a)
+	cb, okB := canonicalIP(b)
+	if okA && okB {
+		return ca == cb
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
 func requireAttribution(out *Source) error {

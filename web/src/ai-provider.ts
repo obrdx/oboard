@@ -44,10 +44,21 @@ export function tokenLimitToDisplay(limit: number): { amount: string; unit: Toke
   return { amount: String(normalized), unit: 'Token' }
 }
 
+const tokenUnitDecimals: Record<TokenDisplayUnit, number> = {
+  Token: 0,
+  K: 3,
+  M: 6,
+}
+
 export function tokenDisplayToLimit(amount: string, unit: TokenDisplayUnit): number | null {
   const trimmed = amount.trim()
   if (!/^\d+(?:\.\d{1,3})?$/.test(trimmed)) return null
-  const value = Number(trimmed) * tokenUnitMultipliers[unit]
+  const [intPart, rawFraction = ''] = trimmed.split('.')
+  const fraction = rawFraction.replace(/0+$/, '')
+  const shift = tokenUnitDecimals[unit]
+  if (fraction.length > shift) return null
+  const scaled = `${intPart}${fraction}${'0'.repeat(shift - fraction.length)}`
+  const value = Number(scaled)
   if (!Number.isSafeInteger(value) || value < 0) return null
   return value
 }

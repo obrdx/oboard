@@ -60,9 +60,9 @@ export function SystemAgentTab({ server, expectedBuild, onEnroll, onUpdateAgent,
     } catch(e:any){ notify?.(e?.message||String(e),'error') } finally{ setLoading(false) }
   }
   const handleUpdate=async()=>{
-    if(disabled) return
+    if(disabled || updating) return
     setUpdating(true)
-    try{ await onUpdateAgent() } finally{ setUpdating(false) }
+    try{ await onUpdateAgent() } catch { /* error already reported by onUpdateAgent */ } finally{ setUpdating(false) }
   }
 
   if(!enrolled){

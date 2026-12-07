@@ -141,6 +141,10 @@ func (s *Server) certificateSubroutes(w http.ResponseWriter, r *http.Request) {
 		auditReq(s, r, "update", "certificate", strconv.FormatInt(id, 10))
 		write(w, 200, map[string]any{"certificate": certificate})
 	case http.MethodDelete:
+		if s.isCertificateActivelyIssuing(r.Context(), *current) {
+			fail(w, errors.New("证书正在签发中，请等待完成后再删除"), http.StatusConflict)
+			return
+		}
 		if err := s.ensureCertificateUnused(r.Context(), id); err != nil {
 			fail(w, err, http.StatusConflict)
 			return
@@ -831,7 +835,7 @@ func containsCertificateDomain(domains []string, want string) bool {
 func selectCertificate(certificates []model.Certificate, mode string, explicitID *int64, domain, preference string, now time.Time) (model.Certificate, error) {
 	var exact, wildcard []model.Certificate
 	for _, certificate := range certificates {
-		if certificate.Status != model.CertificateStatusReady || certificate.Revision == "" || certificate.NotAfter == nil || !certificate.NotAfter.After(now) {
+		if (certificate.Status != model.CertificateStatusReady && certificate.Status != model.CertificateStatusIssuing) || certificate.Revision == "" || certificate.NotAfter == nil || !certificate.NotAfter.After(now) {
 			continue
 		}
 		if mode == model.CertificateModeExplicit && explicitID != nil && certificate.ID == *explicitID {

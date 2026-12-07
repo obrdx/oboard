@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,10 @@ type ipDataRuntime struct {
 type routeFiller interface {
 	Fill(context.Context, *model.NetworkTraceResult) error
 	SetToken(string)
+}
+
+type routeTester interface {
+	Test(ctx context.Context, ip, tokenOverride string) (model.NetworkTraceGeography, error)
 }
 
 func (s *Server) ipDataState() *ipDataRuntime {
@@ -193,13 +198,24 @@ func (s *Server) ipDataTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	service := s.ipDataService(ctx)
 	if req.Provider == ipdata.ProviderNextTrace {
-		trace := model.NetworkTraceResult{Hops: []model.NetworkTraceHop{{Hop: 1, Addresses: []string{"1.1.1.1"}}}}
 		state := s.ipDataState()
-		if err := state.nextTrace.Fill(ctx, &trace); err != nil {
-			write(w, 200, map[string]any{"result": ipdata.Source{Provider: req.Provider, Status: ipdata.StatusUnavailable, Error: err.Error(), CheckedAt: time.Now().UTC().Format(time.RFC3339)}})
+		keyed := req.Key != "" || service.Key(ipdata.ProviderNextTrace) != ""
+		if tester, ok := state.nextTrace.(routeTester); ok {
+			geo, err := tester.Test(ctx, "1.1.1.1", req.Key)
+			if err != nil {
+				write(w, 200, map[string]any{"result": ipdata.Source{Provider: req.Provider, Status: ipdata.StatusUnavailable, Error: err.Error(), CheckedAt: time.Now().UTC().Format(time.RFC3339), Keyed: keyed}})
+				return
+			}
+			result := ipdata.Source{Provider: req.Provider, Status: ipdata.StatusOK, CheckedAt: time.Now().UTC().Format(time.RFC3339), Keyed: keyed, ASN: geo.ASN, ASName: geo.Owner, Country: geo.Country}
+			write(w, 200, map[string]any{"result": result})
 			return
 		}
-		result := ipdata.Source{Provider: req.Provider, Status: ipdata.StatusOK, CheckedAt: time.Now().UTC().Format(time.RFC3339), Keyed: service.Key(ipdata.ProviderNextTrace) != ""}
+		trace := model.NetworkTraceResult{Hops: []model.NetworkTraceHop{{Hop: 1, Addresses: []string{"1.1.1.1"}}}}
+		if err := state.nextTrace.Fill(ctx, &trace); err != nil {
+			write(w, 200, map[string]any{"result": ipdata.Source{Provider: req.Provider, Status: ipdata.StatusUnavailable, Error: err.Error(), CheckedAt: time.Now().UTC().Format(time.RFC3339), Keyed: keyed}})
+			return
+		}
+		result := ipdata.Source{Provider: req.Provider, Status: ipdata.StatusOK, CheckedAt: time.Now().UTC().Format(time.RFC3339), Keyed: keyed}
 		if geo := trace.Hops[0].Geography; len(geo) > 0 {
 			result.ASN, result.ASName, result.Country = geo[0].ASN, geo[0].Owner, geo[0].Country
 		}
@@ -252,7 +268,19 @@ func (s *Server) apiIPData(w http.ResponseWriter, r *http.Request) {
 	name, raw := "ip_data.providers.list", json.RawMessage(`{}`)
 	if r.URL.Path == "/api/v1/ip-data/lookup" {
 		name = "ip_data.lookup"
-		raw, _ = json.Marshal(ipDataLookupInput{IP: r.URL.Query().Get("ip")})
+		q := r.URL.Query()
+		lookupInput := ipDataLookupInput{IP: q.Get("ip")}
+		if rawAttr := strings.TrimSpace(q.Get("attribution")); rawAttr != "" {
+			if parsed, err := strconv.ParseBool(rawAttr); err == nil {
+				lookupInput.Attribution = &parsed
+			}
+		}
+		if rawQuality := strings.TrimSpace(q.Get("quality")); rawQuality != "" {
+			if parsed, err := strconv.ParseBool(rawQuality); err == nil {
+				lookupInput.Quality = &parsed
+			}
+		}
+		raw, _ = json.Marshal(lookupInput)
 	}
 	if _, ok := s.capabilities.Authorize(p, name); !ok {
 		v2Error(w, r, 403, "capability_denied", "没有读取权限")
@@ -297,6 +325,7 @@ func (s *Server) completeTraceGeography(ctx context.Context, trace *model.Networ
 	service := s.ipDataService(ctx)
 	state := s.ipDataState()
 	nextTraceErr := state.nextTrace.Fill(ctx, trace)
+	dedupeTraceGeography(trace)
 	pending := missing()
 	if len(pending) == 0 {
 		trace.GeographyError = ""
@@ -311,7 +340,7 @@ func (s *Server) completeTraceGeography(ctx context.Context, trace *model.Networ
 			if a == nil || a.ASN == "" {
 				continue
 			}
-			trace.Hops[i].Geography = append(trace.Hops[i].Geography, model.NetworkTraceGeography{Address: address, ASN: a.ASN, Owner: a.ASName, Country: a.Country, Province: a.Region, City: a.City, Source: a.Primary})
+			upsertHopGeography(&trace.Hops[i], model.NetworkTraceGeography{Address: address, ASN: a.ASN, Owner: a.ASName, Country: a.Country, Province: a.Region, City: a.City, Source: a.Primary})
 		}
 	}
 	if left := missing(); len(left) > 0 {
@@ -323,4 +352,48 @@ func (s *Server) completeTraceGeography(ctx context.Context, trace *model.Networ
 		return
 	}
 	trace.GeographyError = ""
+}
+
+func upsertHopGeography(hop *model.NetworkTraceHop, geo model.NetworkTraceGeography) {
+	for i := range hop.Geography {
+		if hop.Geography[i].Address != geo.Address {
+			continue
+		}
+		if geo.ASN != "" {
+			hop.Geography[i].ASN = geo.ASN
+		}
+		if geo.Owner != "" {
+			hop.Geography[i].Owner = geo.Owner
+		}
+		if geo.ISP != "" {
+			hop.Geography[i].ISP = geo.ISP
+		}
+		if geo.Country != "" {
+			hop.Geography[i].Country = geo.Country
+		}
+		if geo.Province != "" {
+			hop.Geography[i].Province = geo.Province
+		}
+		if geo.City != "" {
+			hop.Geography[i].City = geo.City
+		}
+		if geo.Source != "" {
+			hop.Geography[i].Source = geo.Source
+		}
+		return
+	}
+	hop.Geography = append(hop.Geography, geo)
+}
+
+func dedupeTraceGeography(trace *model.NetworkTraceResult) {
+	for i := range trace.Hops {
+		if len(trace.Hops[i].Geography) <= 1 {
+			continue
+		}
+		tmp := model.NetworkTraceHop{Geography: make([]model.NetworkTraceGeography, 0, len(trace.Hops[i].Geography))}
+		for _, geo := range trace.Hops[i].Geography {
+			upsertHopGeography(&tmp, geo)
+		}
+		trace.Hops[i].Geography = tmp.Geography
+	}
 }

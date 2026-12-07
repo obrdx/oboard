@@ -13,14 +13,15 @@ import (
 // countingTx below so their statements are included without replacing the
 // registered SQLite driver.
 type countingDB struct {
-	db      *sql.DB
-	reader  *sql.DB
-	history *countingDB
-	role    string
-	metrics *databaseMetrics
-	stmts   atomic.Int64
-	txs     atomic.Int64
-	writes  atomic.Int64
+	db          *sql.DB
+	reader      *sql.DB
+	history     *countingDB
+	unavailable func() error
+	role        string
+	metrics     *databaseMetrics
+	stmts       atomic.Int64
+	txs         atomic.Int64
+	writes      atomic.Int64
 }
 
 func newCountingDB(db *sql.DB) *countingDB { return &countingDB{db: db} }
@@ -32,6 +33,9 @@ func isAutocommitWriteQuery(query string) bool {
 
 func (d *countingDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if target := d.historyTarget(query); target != nil {
 		return target.ExecContext(ctx, query, args...)
 	}
@@ -86,6 +90,9 @@ func (s *Store) WithReadSnapshot(ctx context.Context, fn func(context.Context) e
 
 func (d *countingDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if target := d.historyTarget(query); target != nil {
 		return target.QueryContext(ctx, query, args...)
 	}
@@ -118,6 +125,9 @@ func (d *countingDB) QueryRowContext(ctx context.Context, query string, args ...
 
 func (d *countingDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if opts != nil && opts.ReadOnly {
 		return d.readDB().BeginTx(ctx, opts)
 	}
@@ -137,6 +147,9 @@ func (d *countingDB) Begin() (*sql.Tx, error) { return d.BeginTx(context.Backgro
 
 func (d *countingDB) Exec(query string, args ...any) (sql.Result, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if target := d.historyTarget(query); target != nil {
 		return target.Exec(query, args...)
 	}
@@ -151,6 +164,9 @@ func (d *countingDB) Exec(query string, args ...any) (sql.Result, error) {
 
 func (d *countingDB) Query(query string, args ...any) (*sql.Rows, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if target := d.historyTarget(query); target != nil {
 		return target.Query(query, args...)
 	}
@@ -236,6 +252,9 @@ func (d *countingDB) historyTarget(query string) *countingDB {
 
 func (d *countingDB) Conn(ctx context.Context) (*sql.Conn, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	return d.db.Conn(ctx)
 }
 
@@ -249,6 +268,9 @@ func (d *countingDB) readDB() *sql.DB {
 // WriteQuery methods keep statements with RETURNING on the serialized writer.
 func (d *countingDB) WriteQueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	if isAutocommitWriteQuery(query) {
 		d.writes.Add(1)
 	}
@@ -269,6 +291,9 @@ func (d *countingDB) WriteQueryRowContext(ctx context.Context, query string, arg
 }
 func (d *countingDB) ReadConn(ctx context.Context) (*sql.Conn, error) {
 	d.stmts.Add(1)
+	if d.unavailable != nil {
+		return nil, d.unavailable()
+	}
 	return d.readDB().Conn(ctx)
 }
 func (d *countingDB) Stats() sql.DBStats {

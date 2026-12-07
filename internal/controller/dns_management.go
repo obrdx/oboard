@@ -219,6 +219,9 @@ func selectDNSCredentialZone(credential model.DNSCredential, domain string, serv
 		if domain != zone.ZoneName && !strings.HasSuffix(domain, "."+zone.ZoneName) {
 			continue
 		}
+		if zone.ServerID != nil && (serverID <= 0 || *zone.ServerID != serverID) {
+			continue
+		}
 		score := len(zone.ZoneName) * 10
 		if zone.ServerID == nil {
 			score++
@@ -296,6 +299,15 @@ func (s *Server) ensureDNSCredentialUnused(ctx context.Context, id int64) error 
 			return fmt.Errorf("DNS credential is used by certificate %d", certificate.ID)
 		}
 	}
+	ddnsRecords, err := s.store.ListProbeDDNS(ctx)
+	if err != nil {
+		return err
+	}
+	for _, record := range ddnsRecords {
+		if record.DNSCredentialID != nil && *record.DNSCredentialID == id {
+			return fmt.Errorf("DNS credential is used by probe DDNS %d", record.ID)
+		}
+	}
 	return nil
 }
 
@@ -358,6 +370,10 @@ func (s *Server) dnsRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		saved, err := client.UpsertRecord(r.Context(), record)
 		if err != nil {
+			if saved.ID != "" {
+				saved.CredentialZoneID, saved.ServerID, saved.InboundID = zoneID, record.ServerID, record.InboundID
+				_ = s.store.UpsertDNSRecordMetadata(r.Context(), zoneID, saved)
+			}
 			fail(w, err, 502)
 			return
 		}
@@ -710,6 +726,11 @@ func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient
 		}
 		saved, err := client.UpsertRecord(ctx, record)
 		if err != nil {
+			if saved.ID != "" {
+				saved.ProbeDDNSID = owner
+				saved.CredentialZoneID, saved.ServerID, saved.InboundID = zone.ID, record.ServerID, record.InboundID
+				_ = s.store.UpsertDNSRecordMetadata(ctx, zone.ID, saved)
+			}
 			return "", err
 		}
 		saved.ProbeDDNSID = owner
@@ -868,21 +889,11 @@ func (s *Server) runDNSDDNS(ctx context.Context) {
 		return
 	}
 	now := time.Now()
-	previousAttempts := s.dnsDDNSNext
-	s.dnsDDNSNext = make(map[int64]time.Time)
+	if s.dnsDDNSNext == nil {
+		s.dnsDDNSNext = make(map[int64]time.Time)
+	}
 	for _, record := range records {
 		if !record.Enabled {
-			continue
-		}
-		if next := previousAttempts[record.ID]; next.After(now) {
-			s.dnsDDNSNext[record.ID] = next
-			continue
-		}
-		interval := time.Duration(record.IntervalSeconds) * time.Second
-		if interval < 5*time.Minute {
-			interval = 5 * time.Minute
-		}
-		if record.LastSyncedAt != nil && now.Sub(*record.LastSyncedAt) < interval {
 			continue
 		}
 		claimed, err := s.store.ClaimProbeDDNS(ctx, record, now)
@@ -897,7 +908,6 @@ func (s *Server) runDNSDDNS(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			s.dnsDDNSNext[record.ID] = time.Now().Add(interval)
 			log.Printf("dns ddns: record=%d error=%v", record.ID, err)
 		}
 	}

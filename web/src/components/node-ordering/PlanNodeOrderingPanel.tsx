@@ -179,12 +179,18 @@ export function PlanNodeOrderingPanel({ plan, data, client, notify, onSaved, onD
   const [copyMode, setCopyMode] = React.useState('copy_rules_preserve_manual')
   const [copyPreview, setCopyPreview] = React.useState<{ nodes: OrderingNode[]; warnings: string[] } | null>(null)
 
+  const loadSeqRef = React.useRef(0)
+  const previewSeqRef = React.useRef(0)
+
   const loadOrdering = React.useCallback(async () => {
+    const seq = ++loadSeqRef.current
+    previewSeqRef.current += 1
     setLoading(true)
     setError('')
     try {
       // Defaults to the latest saved version: the editor's working base.
       const res = await client.request<OrderingState>(`/subscription-plans/${plan.id}/ordering`)
+      if (seq !== loadSeqRef.current) return
       setState(res)
       setWorkingPolicy(normalizeOrderingPolicy(JSON.parse(JSON.stringify(res.policy))))
       const placed = (res.nodes || []).filter(n => n.manual_position !== undefined).sort((a, b) => (a.manual_position ?? 0) - (b.manual_position ?? 0))
@@ -193,15 +199,22 @@ export function PlanNodeOrderingPanel({ plan, data, client, notify, onSaved, onD
       setPreviewWarnings([])
       setPreviewUnplaced(0)
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return
       setError(e?.message || String(e))
       setState(null)
       setWorkingPolicy(null)
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [plan.id, client])
 
-  React.useEffect(() => { void loadOrdering() }, [loadOrdering])
+  React.useEffect(() => {
+    void loadOrdering()
+    return () => {
+      loadSeqRef.current += 1
+      previewSeqRef.current += 1
+    }
+  }, [loadOrdering])
   React.useEffect(() => {
     const originalOrder = (state?.nodes || []).filter(node => node.manual_position !== undefined).sort((a, b) => (a.manual_position ?? 0) - (b.manual_position ?? 0)).map(node => node.key)
     onDirtyChange?.(Boolean(state && workingPolicy && (JSON.stringify(normalizeOrderingPolicy(state.policy)) !== JSON.stringify(workingPolicy) || JSON.stringify(originalOrder) !== JSON.stringify(manualOrder))))
@@ -285,6 +298,7 @@ export function PlanNodeOrderingPanel({ plan, data, client, notify, onSaved, onD
 
   const runPreview = async (policyOverride?: OrderingPolicy, manualOverride?: string[]) => {
     if (!state) return
+    const seq = ++previewSeqRef.current
     setPreviewing(true)
     setError('')
     try {
@@ -294,18 +308,20 @@ export function PlanNodeOrderingPanel({ plan, data, client, notify, onSaved, onD
         method: 'POST',
         body: JSON.stringify({ base_revision_id: state.base_revision_id, policy, manual_node_order: order }),
       })
+      if (seq !== previewSeqRef.current) return
       setPreviewNodes(res.nodes || [])
       setPreviewUnplaced(res.unplaced_count || 0)
       setPreviewWarnings(res.warnings || [])
     } catch (e: any) {
-      setError(e?.message || String(e))
+      if (seq === previewSeqRef.current) setError(e?.message || String(e))
     } finally {
-      setPreviewing(false)
+      if (seq === previewSeqRef.current) setPreviewing(false)
     }
   }
 
   const generateManualSeed = async () => {
     if (!workingPolicy) return
+    const seq = ++previewSeqRef.current
     const seedPolicy: OrderingPolicy = { ...workingPolicy, mode: 'manual', manual_seed: workingPolicy.manual_seed || 'exit_region' }
     setPreviewing(true)
     setError('')
@@ -314,6 +330,7 @@ export function PlanNodeOrderingPanel({ plan, data, client, notify, onSaved, onD
         method: 'POST',
         body: JSON.stringify({ base_revision_id: state?.base_revision_id || 0, policy: seedPolicy, manual_node_order: [] }),
       })
+      if (seq !== previewSeqRef.current) return
       const ordered = (res.nodes || []).map(n => n.key)
       setManualOrder(ordered)
       setWorkingPolicy(seedPolicy)

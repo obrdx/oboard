@@ -200,7 +200,7 @@ func HTTPExternalUsesTLS(v model.ExternalOutbound) bool {
 }
 
 func httpExternalOutboundToSingBox(v model.ExternalOutbound, server model.Server, outboundTag string) (map[string]any, error) {
-	if strings.TrimSpace(server.AgentID) != "" && len(server.KernelCapabilities) > 0 && !stringSliceContains(server.KernelCapabilities, KernelCapabilityHTTPOutbound) {
+	if strings.TrimSpace(server.AgentID) != "" && !stringSliceContains(server.KernelCapabilities, KernelCapabilityHTTPOutbound) {
 		return nil, fmt.Errorf("服务器 %s 的内核缺少 %s 能力，不能使用 HTTP/HTTPS 第三方节点；请先更新 Agent/内核", server.Name, KernelCapabilityHTTPOutbound)
 	}
 	cfg, err := ParseHTTPExternalConfig(v.ConfigJSON)

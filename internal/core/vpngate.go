@@ -463,8 +463,31 @@ func SanitizeVPNGateOpenVPNConfig(text string) (model.OpenVPNSpec, error) {
 	return spec, nil
 }
 
+var vpngateDisallowedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+}
+
 func vpngatePublicAddr(addr netip.Addr) bool {
-	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !addr.IsLoopback() && !addr.IsLinkLocalUnicast()
+	addr = addr.Unmap()
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range vpngateDisallowedPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
 // VPNGatePlanDigest is the content identity bound to a membership revision.
@@ -525,6 +548,11 @@ func VPNGateEligibility(pool model.VPNGatePool, candidate model.VPNGateCandidate
 	egress, err := netip.ParseAddr(candidate.EgressIP)
 	if err != nil || !vpngatePublicAddr(egress.Unmap()) {
 		return "出口 IP 无效"
+	}
+	if wantNet := strings.ToLower(strings.TrimSpace(pool.Network)); wantNet == "tcp" || wantNet == "udp" {
+		if gotNet := strings.ToLower(strings.TrimSpace(candidate.Network)); gotNet != "" && gotNet != wantNet {
+			return "传输协议不符"
+		}
 	}
 	if len(pool.Countries) > 0 {
 		if !vpngateContains(pool.Countries, candidate.CountryCode) {

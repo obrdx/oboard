@@ -10,7 +10,7 @@ import { Select } from "../ui/select"
 import type { Server } from "../proxy-path/types"
 import { RegionFlag, serverRegionCode } from "../ui/RegionFlag"
 
-type Client = { request: (path: string, init?: RequestInit) => Promise<any>; requestV2?: (path: string, init?: RequestInit) => Promise<any> }
+type Client = { request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>; requestV2?: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any> }
 type Kind = "ping" | "trace" | "best_path"
 type Destination = { kind: "server" | "target"; server_id?: number; target?: string }
 type ProbeRequest = { kind: Kind; target?: string; ip_family?: string; mode?: string; port?: number; all_servers?: boolean; server_ids?: number[]; source_server_id?: number; destination?: Destination; max_relays?: number; relay_penalty_ms?: number; relay_port?: number; count?: number }
@@ -255,9 +255,19 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const [relayPort, setRelayPort] = useState("")
   const [attempted, setAttempted] = useState(false)
   const best = kind === "best_path"
+  const excludedRelayIDs = useMemo(() => {
+    const ids = new Set<number>()
+    if (best && source) ids.add(source)
+    if (best && destKind === "server" && destServer) ids.add(destServer)
+    return ids
+  }, [best, source, destKind, destServer])
+  const effectiveSelected = useMemo(
+    () => (best ? selected.filter(id => !excludedRelayIDs.has(id)) : selected),
+    [best, selected, excludedRelayIDs],
+  )
   const portInvalid = !best && mode === "tcp" && (!Number.isInteger(port) || port < 1 || port > 65535)
   const penaltyInvalid = !(penalty >= 0 && penalty <= 100)
-  const scopeInvalid = !all && selected.length === 0
+  const scopeInvalid = !all && effectiveSelected.length === 0
   const validPort = (value: string, required: boolean) => value.trim() === "" ? !required : Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 65535
   const destPortInvalid = best && !validPort(destPort, false)
   const relayPortInvalid = best && !validPort(relayPort, false)
@@ -268,7 +278,7 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const submit = () => {
     setAttempted(true)
     if (problem || busy) return
-    const scope = all ? { all_servers: true } : { server_ids: selected }
+    const scope = all ? { all_servers: true } : { server_ids: effectiveSelected }
     if (best) onSubmit({ kind, ip_family: family, port: Number(destPort) || 0, relay_port: Number(relayPort) || 0, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
     else onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
   }
@@ -279,17 +289,30 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
       {best ? <div className="gp-form-section">
         <div className="gp-route-row">
           <FormField label="出发服务器" required>
-            <Select aria-label="出发服务器" value={String(source)} onChange={event => setSource(Number(event.target.value))}>
+            <Select aria-label="出发服务器" value={String(source)} onChange={event => {
+              const nextSource = Number(event.target.value)
+              setSource(nextSource)
+              if (nextSource && destServer === nextSource) setDestServer(0)
+              if (nextSource) setSelected(current => current.filter(id => id !== nextSource))
+            }}>
               <option value="0">选择服务器</option>{serverOptions(0)}
             </Select>
           </FormField>
           <span className="gp-route-arrow" aria-hidden="true"><ArrowRight size={16} /></span>
           <FormField label="终点" required>
             <div className="gp-dest">
-              <Select variant="segmented" aria-label="终点类型" value={destKind} onChange={event => setDestKind(event.target.value as "server" | "target")}>
+              <Select variant="segmented" aria-label="终点类型" value={destKind} onChange={event => {
+                const nextKind = event.target.value as "server" | "target"
+                setDestKind(nextKind)
+                if (nextKind !== "server") setDestServer(0)
+              }}>
                 <option value="server">服务器</option><option value="target">IP / 域名</option>
               </Select>
-              {destKind === "server" ? <Select aria-label="终点服务器" value={String(destServer)} onChange={event => setDestServer(Number(event.target.value))}>
+              {destKind === "server" ? <Select aria-label="终点服务器" value={String(destServer)} onChange={event => {
+                const nextDest = Number(event.target.value)
+                setDestServer(nextDest)
+                if (nextDest) setSelected(current => current.filter(id => id !== nextDest))
+              }}>
                 <option value="0">选择服务器</option>{serverOptions(source)}
               </Select> : <input aria-label="终点 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />}
             </div>
@@ -346,14 +369,14 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
           </FormField>
         </div>
       </div>}
-      <ServerPicker servers={best ? servers.filter(server => server.id !== source && server.id !== destServer) : servers} all={all} selected={selected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
+      <ServerPicker servers={best ? servers.filter(server => !excludedRelayIDs.has(server.id)) : servers} all={all} selected={effectiveSelected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
       <p className="muted gp-note">{best ? "出发服务器先测终点与候选，候选再测终点，表现最好的候选之间互测，最后追踪最优路径每一段的路由。测得的延迟不含中转处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌时稍后重试。只保存结果摘要。"}</p>
       {attempted && problem && <p className="danger-text" role="alert">{problem}</p>}
     </fieldset>
   </form>
 }
 
-function RunDetail({ id, request, serverByID, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit) => Promise<any>; serverByID: Map<number, Server>; canManage: boolean; serverName: (id: number) => string; notify?: ToastNotify; onClose: () => void }) {
+function RunDetail({ id, request, serverByID, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>; serverByID: Map<number, Server>; canManage: boolean; serverName: (id: number) => string; notify?: ToastNotify; onClose: () => void }) {
   const [run, setRun] = useState<GlobalProbeRun | null>(null)
   const [, setError] = useErrorToast(notify)
   const [pathRank, setPathRank] = useState<number | null>(null)
@@ -602,9 +625,12 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
     {best && traces.length > 0 && <section className="gp-card">
       <header className="gp-card-head"><strong>最优路线各段路由</strong></header>
       <div className="gp-trace-servers">{traces.map(item => {
-        const leg = best.legs[item.leg]
+        const leg = best.legs?.[item.leg]
+        const fromNode = leg ? best.nodes?.[leg.from] : undefined
+        const toNode = leg ? best.nodes?.[leg.to] : undefined
+        const legLabel = fromNode && toNode ? `${fromNode.name} → ${toNode.name}` : `第 ${item.leg + 1} 段`
         return <details key={item.leg} className="gp-disclosure" open={item.leg === 0}>
-          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{best.nodes[leg.from].name} → {best.nodes[leg.to].name}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}{item.trace?.intercepted && <span className="probe-task-badge offline">疑似透明代理</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
+          <summary><ChevronRight size={14} className="gp-caret" aria-hidden="true" /><span className="gp-leg-name">{legLabel}</span>{item.trace ? <ASNChips path={item.trace.asn_path} /> : <span className="probe-task-badge offline">{serverStatusText[item.status] || item.status}</span>}{item.trace?.intercepted && <span className="probe-task-badge offline">疑似透明代理</span>}<small className="muted gp-push">{item.trace ? `${item.trace.hops.length} 跳` : item.error}</small></summary>
           {item.trace && <TraceHops trace={item.trace} />}
         </details>
       })}</div>
@@ -618,7 +644,7 @@ type HopSettings = { server_id?: number; target_kind?: string; target_inbound_id
 type InboundOption = { id: number; name: string; protocol: string; port: number; enabled: boolean }
 type Preview = { route: PathRoute; hops: { server_id: number; name: string; exit: boolean; inbounds: InboundOption[]; avg_rtt_ms: number; loss_percent: number }[]; options: { entry_inbounds: InboundOption[] }; validation: { ok: boolean; error?: string; impact?: { affected_servers?: number[]; warnings?: string[] } }; measured_at: string; stale: boolean; exit_note: string }
 
-function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: { run: GlobalProbeRun; rank: number; request: (path: string, init?: RequestInit) => Promise<any>; serverByID: Map<number, Server>; notify?: ToastNotify; onClose: () => void }) {
+function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: { run: GlobalProbeRun; rank: number; request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>; serverByID: Map<number, Server>; notify?: ToastNotify; onClose: () => void }) {
   const [entry, setEntry] = useState(0)
   const [defaults, setDefaults] = useState<HopSettings>({ target_kind: "generated", chain_protocol: "oproto", transport_mode: "singbox", tunnel_type: "ssh", address_family: "" })
   const [hops, setHops] = useState<Record<number, HopSettings>>({})
@@ -637,7 +663,7 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
     const abort = new AbortController()
     setChecking(true)
     const timer = window.setTimeout(() => {
-      void request(`/global-probes/${run.id}/paths/${rank}/preview`, { method: "POST", body: JSON.stringify(selection), signal: abort.signal })
+      void request(`/global-probes/${run.id}/paths/${rank}/preview`, { method: "POST", readOnly: true, body: JSON.stringify(selection), signal: abort.signal })
         .then(result => { if (!abort.signal.aborted) { setPreview(result); setPreviewError("") } })
         .catch(e => { if (!abort.signal.aborted) setPreviewError(e.message || "预览失败") })
         .finally(() => { if (!abort.signal.aborted) setChecking(false) })

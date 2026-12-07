@@ -84,13 +84,25 @@ func buildSubscriptionTemplateFragments(proxies []subscriptionProxy, format mode
 		}
 		fragments.values[MarkerProxyLines] = strings.TrimSuffix(lines, "\n")
 		fragments.values[MarkerProxyGroupLines] = encodeConfGroupLines(proxies, format)
+		if format == model.SubscriptionFormatQX {
+			if primary == "DIRECT" {
+				fragments.values[MarkerPrimaryGroup] = "direct"
+			} else {
+				fragments.values[MarkerPrimaryGroup] = sanitizeConfName(primary)
+			}
+		}
 	case model.SubscriptionFormatSingBox:
-		outbounds, err := encodeSingBoxOutboundsJSON(proxies)
+		outbounds, primaryTag, err := encodeSingBoxOutboundsJSON(proxies)
+		if err != nil {
+			return fragments, err
+		}
+		primaryJSON, err := json.Marshal(primaryTag)
 		if err != nil {
 			return fragments, err
 		}
 		fragments.values[MarkerOutboundsJSON] = outbounds
 		fragments.values[MarkerRouteRulesJSON] = encodeSingBoxRouteRulesJSON()
+		fragments.values[MarkerPrimaryGroup] = string(primaryJSON)
 	case model.SubscriptionFormatShadowrocket, model.SubscriptionFormatV2Ray, model.SubscriptionFormatV2RayURI:
 		list, err := renderCanonicalURIList(proxies)
 		if err != nil {
@@ -159,12 +171,24 @@ func encodeConfGroupLines(proxies []subscriptionProxy, format model.Subscription
 		members := make([]string, 0, len(group.Proxies))
 		for _, member := range group.Proxies {
 			if member == "DIRECT" {
-				members = append(members, member)
+				if format == model.SubscriptionFormatQX {
+					members = append(members, "direct")
+				} else {
+					members = append(members, member)
+				}
 				continue
 			}
-			members = append(members, sanitizeConfName(member))
+			if format == model.SubscriptionFormatQX {
+				members = append(members, escapeConf(member))
+			} else {
+				members = append(members, sanitizeConfName(member))
+			}
 		}
-		lines = append(lines, sanitizeConfName(group.Name)+" = select, "+strings.Join(members, ", "))
+		if format == model.SubscriptionFormatQX {
+			lines = append(lines, "static="+sanitizeConfName(group.Name)+", "+strings.Join(members, ", "))
+		} else {
+			lines = append(lines, sanitizeConfName(group.Name)+" = select, "+strings.Join(members, ", "))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -208,7 +232,12 @@ func validateRenderedSubscription(format model.SubscriptionFormat, body string) 
 			}
 			return fmt.Errorf("rendered %s document is not valid JSON", format)
 		}
-	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatLoon, model.SubscriptionFormatQX, model.SubscriptionFormatSurfboard:
+	case model.SubscriptionFormatQX:
+		lower := strings.ToLower(body)
+		if !strings.Contains(lower, "[general]") || !strings.Contains(lower, "[server_local]") || !strings.Contains(lower, "[policy]") || !strings.Contains(lower, "[filter_local]") {
+			return fmt.Errorf("rendered %s document is missing required sections", format)
+		}
+	case model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac, model.SubscriptionFormatLoon, model.SubscriptionFormatSurfboard:
 		if !strings.Contains(body, "[General]") || !strings.Contains(body, "[Proxy]") || !strings.Contains(body, "[Proxy Group]") || !strings.Contains(body, "[Rule]") {
 			return fmt.Errorf("rendered %s document is missing required sections", format)
 		}

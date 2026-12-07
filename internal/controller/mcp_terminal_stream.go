@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -130,6 +131,13 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 	}
 	done := make(chan struct{})
 	defer close(done)
+	var writeMu sync.Mutex
+	writeWS := func(messageType int, payload []byte, timeout time.Duration) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(timeout))
+		return conn.WriteMessage(messageType, payload)
+	}
 
 	go func() {
 		ticker := time.NewTicker(25 * time.Millisecond)
@@ -150,8 +158,7 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 						session.idleTimer.Reset(terminalIdleTimeout)
 					}
 					session.mu.Unlock()
-					_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					if err := conn.WriteMessage(websocket.BinaryMessage, out); err != nil {
+					if err := writeWS(websocket.BinaryMessage, out, 10*time.Second); err != nil {
 						return
 					}
 					cursor = next
@@ -161,8 +168,7 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 				reason := session.CloseReason
 				session.mu.Unlock()
 				if closed {
-					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"closed","reason":`+jsonString(reason)+`}`))
+					_ = writeWS(websocket.TextMessage, []byte(`{"type":"closed","reason":`+jsonString(reason)+`}`), 5*time.Second)
 					return
 				}
 			}
@@ -175,12 +181,12 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Re-check liveness on every client frame (hot auth). Reload the grant
-		// from the store so an OAuth or Privileged Grant revoke takes effect
-		// even though the handshake principal stays in the request context.
-		if !s.mcpGrantStillActive(r.Context(), session.OAuthGrantID, session.PrivilegedGrantID) {
+		// from the store so an OAuth or Privileged Grant revoke, role downgrade,
+		// or boundary change takes effect even though the handshake principal
+		// stays in the request context.
+		if !s.mcpGrantStillActiveForServer(r.Context(), session.OAuthGrantID, session.PrivilegedGrantID, session.ServerID) {
 			s.closeMCPTerminalSession(sessionID, "privileged_grant_revoked")
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"closed","reason":"privileged_grant_revoked"}`))
+			_ = writeWS(websocket.TextMessage, []byte(`{"type":"closed","reason":"privileged_grant_revoked"}`), 5*time.Second)
 			return
 		}
 		if err := s.assertRemotePrivilegeAllowed(r.Context(), server, model.PrivilegeRemoteInteractive); err != nil {
@@ -189,8 +195,7 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 				code = coded.Code()
 			}
 			s.closeMCPTerminalSession(sessionID, code)
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"closed","reason":`+jsonString(code)+`}`))
+			_ = writeWS(websocket.TextMessage, []byte(`{"type":"closed","reason":`+jsonString(code)+`}`), 5*time.Second)
 			return
 		}
 		if mt == websocket.BinaryMessage {
@@ -198,8 +203,7 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if len(data) > terminalMCPMaxInput {
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","code":"invalid_input","message":"input exceeds 64KiB"}`))
+				_ = writeWS(websocket.TextMessage, []byte(`{"type":"error","code":"invalid_input","message":"input exceeds 64KiB"}`), 5*time.Second)
 				continue
 			}
 			if err := s.mcpTerminalWrite(session, string(data)); err != nil {
@@ -207,8 +211,7 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 				if coded, ok := err.(interface{ Code() string }); ok {
 					code = coded.Code()
 				}
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","code":`+jsonString(code)+`}`))
+				_ = writeWS(websocket.TextMessage, []byte(`{"type":"error","code":`+jsonString(code)+`}`), 5*time.Second)
 				if code == "terminal_closed" || code == "terminal_expired" {
 					return
 				}
@@ -229,17 +232,14 @@ func (s *Server) mcpTerminalStream(w http.ResponseWriter, r *http.Request) {
 					if coded, ok := err.(interface{ Code() string }); ok {
 						code = coded.Code()
 					}
-					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","code":`+jsonString(code)+`}`))
+					_ = writeWS(websocket.TextMessage, []byte(`{"type":"error","code":`+jsonString(code)+`}`), 5*time.Second)
 				}
 			case "close":
 				s.closeMCPTerminalSession(sessionID, "user_close")
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"closed","reason":"user_close"}`))
+				_ = writeWS(websocket.TextMessage, []byte(`{"type":"closed","reason":"user_close"}`), 5*time.Second)
 				return
 			case "ping":
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"pong"}`))
+				_ = writeWS(websocket.TextMessage, []byte(`{"type":"pong"}`), 5*time.Second)
 			default:
 				continue
 			}

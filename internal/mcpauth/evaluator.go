@@ -51,6 +51,13 @@ func (e *Evaluator) Authorize(ctx context.Context, principal GrantPrincipal, spe
 	if !grant.AccessLevel.Allows(spec.MinimumAccess) {
 		return DenyScope(spec.MinimumAccess)
 	}
+	if spec.AdminOnly && principal.Role != model.RoleAdmin {
+		perm := spec.RBACPermission
+		if perm == "" {
+			perm = spec.ID
+		}
+		return DenyRole(perm)
+	}
 	if !e.rbac.Allows(principal.Role, spec.RBACPermission) {
 		return DenyRole(spec.RBACPermission)
 	}

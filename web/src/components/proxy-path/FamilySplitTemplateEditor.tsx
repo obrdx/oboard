@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { GitBranch, Layers, Plus, Trash2, X } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { FormField } from '../ui/form-field'
@@ -24,6 +24,20 @@ type Props = {
 
 type HopKind = 'server' | 'warp' | 'imported'
 type BindMode = 'none' | 'interface' | 'source_prefix'
+type FamilyKey = 'ipv4' | 'ipv6'
+type HopDraft = { kind: HopKind; serverID: number; importedID: number }
+type BindDraft = { mode: BindMode; interface_name: string; source_prefix: string }
+
+function isTerminalStepNodeType(nodeType?: string) {
+  return nodeType === 'warp' || nodeType === 'imported' || nodeType === 'vpngate'
+}
+
+function bindFromHop(hop?: ProxyPathStep): BindDraft {
+  const cfg = parseConfig(hop?.config_json)
+  if (String(cfg.interface_name || '').trim()) return { mode: 'interface', interface_name: String(cfg.interface_name), source_prefix: '' }
+  if (String(cfg.source_prefix || '').trim()) return { mode: 'source_prefix', interface_name: '', source_prefix: String(cfg.source_prefix) }
+  return { mode: 'none', interface_name: '', source_prefix: '' }
+}
 
 function parseConfig(raw?: string): Record<string, any> {
   if (!raw) return {}
@@ -70,11 +84,12 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
   const [selectedID, setSelectedID] = useState(initialTemplateID || templates[0]?.id || 0)
   const [nameDraft, setNameDraft] = useState('')
   const [creating, setCreating] = useState(!templates.length)
-  const [hopFamily, setHopFamily] = useState<'ipv4' | 'ipv6'>('ipv4')
-  const [hopKind, setHopKind] = useState<HopKind>('server')
-  const [hopServerID, setHopServerID] = useState(0)
-  const [hopImportedID, setHopImportedID] = useState(0)
-  const [transport, setTransport] = useState<{ family: 'ipv4' | 'ipv6'; target: { sourceLabel: string; targetLabel: string; targetServerID?: number; importedOnly?: boolean } } | null>(null)
+  const [hopFamily, setHopFamily] = useState<FamilyKey>('ipv4')
+  const [hopDrafts, setHopDrafts] = useState<Record<FamilyKey, HopDraft>>({
+    ipv4: { kind: 'server', serverID: 0, importedID: 0 },
+    ipv6: { kind: 'server', serverID: 0, importedID: 0 },
+  })
+  const [transport, setTransport] = useState<{ family: FamilyKey; target: { sourceLabel: string; targetLabel: string; targetServerID?: number; importedOnly?: boolean } } | null>(null)
   const [saving, setSaving] = useState(false)
 
   const template = templates.find(item => item.id === selectedID)
@@ -84,24 +99,40 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
   const ipv4Hops = hopsFor(template?.ipv4_path_id)
   const ipv6Hops = hopsFor(template?.ipv6_path_id)
 
-  const lastHop = (family: 'ipv4' | 'ipv6') => {
+  const lastHop = (family: FamilyKey) => {
     const hops = family === 'ipv4' ? ipv4Hops : ipv6Hops
     return hops[hops.length - 1]
   }
-  const bindServerID = (family: 'ipv4' | 'ipv6') => {
+  const ipv4LastHop = ipv4Hops[ipv4Hops.length - 1]
+  const ipv6LastHop = ipv6Hops[ipv6Hops.length - 1]
+  const [bindDrafts, setBindDrafts] = useState<Record<FamilyKey, BindDraft>>(() => ({
+    ipv4: bindFromHop(ipv4LastHop),
+    ipv6: bindFromHop(ipv6LastHop),
+  }))
+
+  useEffect(() => {
+    setBindDrafts(current => ({ ...current, ipv4: bindFromHop(ipv4LastHop) }))
+  }, [template?.id, ipv4LastHop?.id, ipv4LastHop?.config_json])
+
+  useEffect(() => {
+    setBindDrafts(current => ({ ...current, ipv6: bindFromHop(ipv6LastHop) }))
+  }, [template?.id, ipv6LastHop?.id, ipv6LastHop?.config_json])
+
+  const updateHopDraft = (family: FamilyKey, patch: Partial<HopDraft>) => {
+    setHopDrafts(current => ({ ...current, [family]: { ...current[family], ...patch } }))
+  }
+  const updateBindDraft = (family: FamilyKey, patch: Partial<BindDraft>) => {
+    setBindDrafts(current => ({ ...current, [family]: { ...current[family], ...patch } }))
+  }
+
+  const bindServerID = (family: FamilyKey) => {
     const list = family === 'ipv4' ? ipv4Hops : ipv6Hops
     for (let index = list.length - 1; index >= 0; index--) {
       if (list[index].node_type === 'server_inbound' && Number(list[index].server_id || 0) > 0) return Number(list[index].server_id)
     }
     return 0
   }
-  const bindOf = (family: 'ipv4' | 'ipv6'): { mode: BindMode; interface_name: string; source_prefix: string } => {
-    const hop = lastHop(family)
-    const cfg = parseConfig(hop?.config_json)
-    if (String(cfg.interface_name || '').trim()) return { mode: 'interface', interface_name: String(cfg.interface_name), source_prefix: '' }
-    if (String(cfg.source_prefix || '').trim()) return { mode: 'source_prefix', interface_name: '', source_prefix: String(cfg.source_prefix) }
-    return { mode: 'none', interface_name: '', source_prefix: '' }
-  }
+  const bindOf = (family: FamilyKey): BindDraft => bindFromHop(lastHop(family))
 
   const alertError = async (title: string, error: any) => {
     await dialogs.alert({ title, message: String(error?.message || error) })
@@ -159,14 +190,23 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
     }
   }
 
-  const beginAddHop = (family: 'ipv4' | 'ipv6') => {
+  const beginAddHop = (family: FamilyKey) => {
     const hops = family === 'ipv4' ? ipv4Hops : ipv6Hops
-    if (hops[hops.length - 1]?.node_type === 'warp') return void dialogs.alert({ title: '无法继续添加', message: 'WARP 必须是该分支的最后一个节点。' })
+    const tail = hops[hops.length - 1]
+    if (isTerminalStepNodeType(tail?.node_type)) {
+      const msg = tail?.node_type === 'warp'
+        ? 'WARP 必须是该分支的最后一个节点。'
+        : tail?.node_type === 'imported'
+          ? '导入节点必须是该分支的最后一个节点。'
+          : '该出口节点必须是分支的最后一个节点。'
+      return void dialogs.alert({ title: '无法继续添加', message: msg })
+    }
+    const draft = hopDrafts[family]
     setHopFamily(family)
-    if (hopKind === 'server') {
-      const server = servers.find(item => item.id === hopServerID) || servers[0]
+    if (draft.kind === 'server') {
+      const server = servers.find(item => item.id === draft.serverID) || servers[0]
       if (!server) return void dialogs.alert({ title: '无法添加节点', message: '请先添加一台受控服务器。' })
-      setHopServerID(server.id)
+      updateHopDraft(family, { serverID: server.id })
       setTransport({
         family,
         target: {
@@ -177,16 +217,19 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
       })
       return
     }
-    void submitHop(family, hopKind === 'warp'
+    void submitHop(family, draft.kind === 'warp'
       ? { node_type: 'warp', transport_mode: 'singbox', config_json: '{}' }
-      : { node_type: 'imported', external_outbound_id: hopImportedID, transport_mode: 'singbox', config_json: '{}', importedOnly: true })
+      : { node_type: 'imported', external_outbound_id: draft.importedID, transport_mode: 'singbox', config_json: '{}', importedOnly: true })
   }
 
-  const submitHop = async (family: 'ipv4' | 'ipv6', payload: Record<string, any>, selection?: TransportSelection) => {
+  const submitHop = async (family: FamilyKey, payload: Record<string, any>, selection?: TransportSelection) => {
     const path = family === 'ipv4' ? ipv4Path : ipv6Path
     if (!path) return
     const hops = family === 'ipv4' ? ipv4Hops : ipv6Hops
-    if (payload.node_type === 'imported' && !Number(payload.external_outbound_id || hopImportedID)) {
+    const draft = hopDrafts[family]
+    const serverID = Number(payload.server_id || draft.serverID || 0)
+    const importedID = Number(payload.external_outbound_id || draft.importedID || 0)
+    if (payload.node_type === 'imported' && !importedID) {
       await dialogs.alert({ title: '无法添加节点', message: '请选择导入节点。' })
       return
     }
@@ -198,8 +241,8 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
           path_id: path.id,
           position: hops.length + 1,
           node_type: payload.node_type,
-          server_id: payload.node_type === 'server_inbound' ? hopServerID : undefined,
-          external_outbound_id: payload.node_type === 'imported' ? hopImportedID : undefined,
+          server_id: payload.node_type === 'server_inbound' ? serverID : undefined,
+          external_outbound_id: payload.node_type === 'imported' ? importedID : undefined,
           transport_mode: selection?.transport_mode || payload.transport_mode || 'singbox',
           config_json: selection?.config_json || payload.config_json || '{}',
         }),
@@ -247,10 +290,17 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
     return hops.length === 0 ? ['singbox'] : ['singbox', 'tunnel']
   }, [hopFamily, ipv4Hops.length, ipv6Hops.length])
 
-  const renderBranch = (family: 'ipv4' | 'ipv6', hops: ProxyPathStep[]) => {
-    const bind = bindOf(family)
+  const renderBranch = (family: FamilyKey, hops: ProxyPathStep[]) => {
+    const savedBind = bindOf(family)
+    const bindDraft = bindDrafts[family]
+    const hopDraft = hopDrafts[family]
     const bindServer = bindServerID(family)
-    const terminal = hops[hops.length - 1]?.node_type === 'warp'
+    const terminal = isTerminalStepNodeType(hops[hops.length - 1]?.node_type)
+    const bindValue = bindDraft.mode === 'interface' ? bindDraft.interface_name.trim() : bindDraft.mode === 'source_prefix' ? bindDraft.source_prefix.trim() : ''
+    const bindDirty = bindDraft.mode !== savedBind.mode
+      || (bindDraft.mode === 'interface' && bindDraft.interface_name.trim() !== savedBind.interface_name.trim())
+      || (bindDraft.mode === 'source_prefix' && bindDraft.source_prefix.trim() !== savedBind.source_prefix.trim())
+    const bindCanSave = bindDirty && (bindDraft.mode === 'none' || Boolean(bindValue))
     return (
       <section className="routing-action-target-panel" style={{ minWidth: 0 }}>
         <div className="routing-config-section-title" style={{ marginBottom: 10 }}>
@@ -269,23 +319,23 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
         {!terminal && (
           <div className="form-grid two" style={{ marginBottom: 12 }}>
             <FormField label="下一跳类型">
-              <Select value={hopKind} onChange={event => { setHopKind(event.target.value as HopKind); setHopFamily(family) }}>
+              <Select value={hopDraft.kind} onChange={event => { updateHopDraft(family, { kind: event.target.value as HopKind }); setHopFamily(family) }}>
                 <option value="server">受控服务器</option>
                 <option value="warp">WARP</option>
                 <option value="imported">导入节点</option>
               </Select>
             </FormField>
-            {hopKind === 'server' && (
+            {hopDraft.kind === 'server' && (
               <FormField label="服务器" required>
-                <Select value={hopServerID} onChange={event => setHopServerID(Number(event.target.value))}>
+                <Select value={hopDraft.serverID} onChange={event => updateHopDraft(family, { serverID: Number(event.target.value) })}>
                   <option value={0}>选择服务器</option>
                   {servers.map(server => <option key={server.id} value={server.id}>{server.name}</option>)}
                 </Select>
               </FormField>
             )}
-            {hopKind === 'imported' && (
+            {hopDraft.kind === 'imported' && (
               <FormField label="导入节点" required>
-                <Select value={hopImportedID} onChange={event => setHopImportedID(Number(event.target.value))}>
+                <Select value={hopDraft.importedID} onChange={event => updateHopDraft(family, { importedID: Number(event.target.value) })}>
                   <option value={0}>选择导入节点</option>
                   {imported.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
                 </Select>
@@ -298,10 +348,13 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
           <div style={{ marginTop: 14 }}>
             <FormField label="最后一跳出站绑定" hint="网卡与源前缀互斥；接到分流规则且第一跳折叠为本机后，绑定作用在剩余出口上。">
               <Select
-                value={bind.mode}
+                value={bindDraft.mode}
                 onChange={event => {
                   const mode = event.target.value as BindMode
-                  void saveBind(family, mode, bind.interface_name, bind.source_prefix)
+                  updateBindDraft(family, {
+                    mode,
+                    ...(mode === 'none' ? { interface_name: '', source_prefix: '' } : {}),
+                  })
                 }}
               >
                 <option value="none">默认</option>
@@ -309,11 +362,30 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
                 <option value="source_prefix">源地址前缀</option>
               </Select>
             </FormField>
-            {bind.mode === 'interface' && (
-              <NetworkInterfacePicker serverID={bindServer} value={bind.interface_name} onChange={value => void saveBind(family, 'interface', value, '')} client={client} />
+            {bindDraft.mode === 'interface' && (
+              <NetworkInterfacePicker serverID={bindServer} value={bindDraft.interface_name} onChange={value => updateBindDraft(family, { interface_name: value })} client={client} />
             )}
-            {bind.mode === 'source_prefix' && (
-              <NetworkInterfacePicker mode="source-prefix" serverID={bindServer} value={bind.source_prefix} onChange={value => void saveBind(family, 'source_prefix', '', value)} client={client} />
+            {bindDraft.mode === 'source_prefix' && (
+              <NetworkInterfacePicker mode="source-prefix" serverID={bindServer} value={bindDraft.source_prefix} onChange={value => updateBindDraft(family, { source_prefix: value })} client={client} />
+            )}
+            {bindDirty && (
+              <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={saving || !bindCanSave}
+                  onClick={() => void saveBind(family, bindDraft.mode, bindDraft.interface_name, bindDraft.source_prefix)}
+                >
+                  保存出站绑定
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={saving}
+                  onClick={() => updateBindDraft(family, savedBind)}
+                >
+                  取消
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -374,7 +446,7 @@ export function FamilySplitTemplateEditor({ data, client, load, chainMethods, in
           allowAddressFamily={false}
           chainMethods={chainMethods}
           onCancel={() => setTransport(null)}
-          onSubmit={selection => void submitHop(transport.family, { node_type: 'server_inbound' }, selection)}
+          onSubmit={selection => void submitHop(transport.family, { node_type: 'server_inbound', server_id: transport.target.targetServerID }, selection)}
         />
       )}
     </MotionDialogPanel>

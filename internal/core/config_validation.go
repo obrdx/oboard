@@ -47,8 +47,9 @@ func markInvalidDesiredState(err error) error {
 // It is shared by REST, MCP, automation and reusable-template writes so every
 // management surface reports the same actionable location before persistence.
 type ConfigFieldError struct {
-	Path    string
-	Problem string
+	Path      string
+	Problem   string
+	Removable bool
 }
 
 func (e *ConfigFieldError) Error() string {
@@ -115,7 +116,7 @@ func ValidatePersistedInboundConfigJSON(protocol model.Protocol, raw string) err
 		return nil
 	}
 	if protocol != model.ProtocolVLESS {
-		return &ConfigFieldError{Path: "config_json.tls.reality", Problem: fmt.Sprintf("is not supported for %s in OBoard", protocol)}
+		return &ConfigFieldError{Path: "config_json.tls.reality", Problem: fmt.Sprintf("is not supported for %s in OBoard", protocol), Removable: true}
 	}
 	if enabled, _ := tls["enabled"].(bool); !enabled {
 		return &ConfigFieldError{Path: "config_json.tls.enabled", Problem: "must be true for Reality"}
@@ -178,14 +179,14 @@ func ValidateInboundConfigObject(protocol model.Protocol, config map[string]any)
 		return nil
 	}
 	if protocol != model.ProtocolVLESS {
-		return &ConfigFieldError{Path: "config_json.tls.reality", Problem: fmt.Sprintf("is not supported for %s in OBoard", protocol)}
+		return &ConfigFieldError{Path: "config_json.tls.reality", Problem: fmt.Sprintf("is not supported for %s in OBoard", protocol), Removable: true}
 	}
 	reality, ok := realityValue.(map[string]any)
 	if !ok {
 		return &ConfigFieldError{Path: "config_json.tls.reality", Problem: "must be an object"}
 	}
 	if field := firstUnsupportedField(reality, inboundRealityFields); field != "" {
-		return &ConfigFieldError{Path: "config_json.tls.reality." + field, Problem: "unsupported field; use handshake.server and handshake.server_port for the Reality fallback target"}
+		return &ConfigFieldError{Path: "config_json.tls.reality." + field, Problem: "unsupported field; use handshake.server and handshake.server_port for the Reality fallback target", Removable: true}
 	}
 	if value, exists := reality["enabled"]; exists && value != nil {
 		if _, ok := value.(bool); !ok {
@@ -208,7 +209,7 @@ func ValidateInboundConfigObject(protocol model.Protocol, config map[string]any)
 		return &ConfigFieldError{Path: "config_json.tls.reality.handshake", Problem: "must be an object"}
 	}
 	if field := firstUnsupportedField(handshake, inboundRealityHandshakeFields); field != "" {
-		return &ConfigFieldError{Path: "config_json.tls.reality.handshake." + field, Problem: "unsupported field"}
+		return &ConfigFieldError{Path: "config_json.tls.reality.handshake." + field, Problem: "unsupported field", Removable: true}
 	}
 	if value, exists := handshake["server"]; exists && value != nil {
 		if _, ok := value.(string); !ok {
@@ -242,6 +243,7 @@ func ValidateGeneratedSingBoxConfig(config SingBoxConfig) error {
 	v := &configValidator{
 		tags:               map[string]string{},
 		outboundTag:        map[string]bool{},
+		dialTarget:         map[string]bool{},
 		dnsTag:             map[string]bool{},
 		routeTarget:        map[string]bool{},
 		listens:            []listenResource{},
@@ -250,6 +252,7 @@ func ValidateGeneratedSingBoxConfig(config SingBoxConfig) error {
 	v.validateDNS(config.DNS)
 	v.validateOutbounds(config.Outbounds)
 	v.validateEndpoints(config.Endpoints)
+	v.validateDialReferences(config.Outbounds, config.Endpoints)
 	v.validateInbounds(config.Inbounds)
 	v.validateRoute(config.Route)
 	if len(v.issues) > 0 {
@@ -265,6 +268,7 @@ type configValidator struct {
 	issues             []string
 	tags               map[string]string
 	outboundTag        map[string]bool
+	dialTarget         map[string]bool
 	dnsTag             map[string]bool
 	routeTarget        map[string]bool
 	listens            []listenResource
@@ -382,6 +386,7 @@ func (v *configValidator) validateOutbounds(outbounds []map[string]any) {
 		v.addTag(path, tag)
 		if tag != "" {
 			v.outboundTag[tag] = true
+			v.dialTarget[tag] = true
 			v.routeTarget[tag] = true
 		}
 		typ := stringFromAny(outbound["type"])
@@ -424,26 +429,6 @@ func (v *configValidator) validateOutbounds(outbounds []map[string]any) {
 		}
 		v.validateDomainResolver(path, outbound["domain_resolver"])
 	}
-	for i, outbound := range outbounds {
-		if detour := stringFromAny(outbound["detour"]); detour != "" && !v.outboundTag[detour] {
-			v.addf("outbounds[%d].detour references unknown outbound %q", i, detour)
-		}
-		if stringFromAny(outbound["type"]) == "family-selector" {
-			for _, field := range []string{"ipv4_outbound", "ipv6_outbound"} {
-				target := strings.TrimSpace(stringFromAny(outbound[field]))
-				if target != "" && !v.outboundTag[target] {
-					v.addf("outbounds[%d].%s references unknown outbound %q", i, field, target)
-				}
-			}
-		}
-		if stringFromAny(outbound["type"]) == "user-selector" {
-			for user, target := range outboundUserSelectorUsers(outbound["users"]) {
-				if target == "" || !v.outboundTag[target] {
-					v.addf("outbounds[%d] user-selector user %q references unknown outbound %q", i, user, target)
-				}
-			}
-		}
-	}
 }
 
 func (v *configValidator) validateEndpoints(endpoints []map[string]any) {
@@ -452,15 +437,41 @@ func (v *configValidator) validateEndpoints(endpoints []map[string]any) {
 		tag := stringFromAny(endpoint["tag"])
 		v.addTag(path, tag)
 		if tag != "" {
+			v.dialTarget[tag] = true
 			v.routeTarget[tag] = true
 		}
 		if stringFromAny(endpoint["type"]) == "" {
 			v.addf("%s missing type", path)
 		}
-		if detour := stringFromAny(endpoint["detour"]); detour != "" && !v.outboundTag[detour] {
-			v.addf("%s.detour references unknown outbound %q", path, detour)
-		}
 		v.validateDomainResolver(path, endpoint["domain_resolver"])
+	}
+}
+
+func (v *configValidator) validateDialReferences(outbounds, endpoints []map[string]any) {
+	for i, outbound := range outbounds {
+		if detour := stringFromAny(outbound["detour"]); detour != "" && !v.dialTarget[detour] {
+			v.addf("outbounds[%d].detour references unknown outbound %q", i, detour)
+		}
+		if stringFromAny(outbound["type"]) == "family-selector" {
+			for _, field := range []string{"ipv4_outbound", "ipv6_outbound"} {
+				target := strings.TrimSpace(stringFromAny(outbound[field]))
+				if target != "" && !v.dialTarget[target] {
+					v.addf("outbounds[%d].%s references unknown outbound %q", i, field, target)
+				}
+			}
+		}
+		if stringFromAny(outbound["type"]) == "user-selector" {
+			for user, target := range outboundUserSelectorUsers(outbound["users"]) {
+				if target == "" || !v.dialTarget[target] {
+					v.addf("outbounds[%d] user-selector user %q references unknown outbound %q", i, user, target)
+				}
+			}
+		}
+	}
+	for i, endpoint := range endpoints {
+		if detour := stringFromAny(endpoint["detour"]); detour != "" && !v.dialTarget[detour] {
+			v.addf("endpoints[%d].detour references unknown outbound %q", i, detour)
+		}
 	}
 }
 
@@ -576,7 +587,7 @@ func (v *configValidator) validateInbounds(inbounds []map[string]any) {
 
 func (v *configValidator) validateSocksInbound(path string, inbound map[string]any) {
 	users := mapList(inbound["users"])
-	if len(users) == 0 {
+	if len(users) == 0 && !v.allowsEmptyRuntimeUsers(inbound) {
 		v.addf("%s socks users missing", path)
 	}
 	seen := map[string]bool{}
@@ -815,7 +826,7 @@ func (v *configValidator) validateSnellInbound(path string, inbound map[string]a
 
 func (v *configValidator) validateMieruInbound(path string, inbound map[string]any) {
 	users := mapList(inbound["users"])
-	if len(users) == 0 {
+	if len(users) == 0 && !v.allowsEmptyRuntimeUsers(inbound) {
 		v.addf("%s mieru users missing", path)
 	}
 	seen := map[string]bool{}

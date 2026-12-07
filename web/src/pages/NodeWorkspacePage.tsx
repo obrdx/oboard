@@ -189,8 +189,8 @@ function PersonalWorkspace({ data, client, notify, role, subjectID, subscription
             <NodeLibraryPanel nodes={nodes} groups={groups} busy={busy} onCopy={async node => {
               try {
                 const result = await client.request<{ url: string }>(`/node-library/share${subjectQuery}`, { method: 'POST', body: JSON.stringify({ node_id: node.id }) })
-                await copyText(result.url)
-                message('节点链接已复制')
+                const ok = await copyText(result.url)
+                message(ok ? '节点链接已复制' : '未能复制节点链接，请检查浏览器剪贴板权限', ok ? 'success' : 'warning')
               } catch (requestError) { message(errorText(requestError), 'error') }
             }} onEdit={async (node, patch) => {
               await client.request(`/node-library/${node.id}${subjectQuery}`, { method: 'PATCH', body: JSON.stringify(patch) })

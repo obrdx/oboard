@@ -86,6 +86,7 @@ type CapabilitySpec struct {
 	ResolveResourceRefs func(ctx context.Context, input any) ([]ResourceRef, error)
 	PrivilegeClass      string
 	ApprovalPolicy      string
+	AdminOnly           bool
 }
 
 // PrivilegedGrantPolicy is the extra host-execution authorization bound to an

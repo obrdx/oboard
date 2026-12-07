@@ -78,6 +78,8 @@ export function InstanceDialog(props: InstanceDialogProps) {
   const [nameDraft, setNameDraft] = useState('')
   const [grantDraft, setGrantDraft] = useState<Grant>({ capabilities: {} })
   const grantKey = useRef('')
+  const loadGenRef = useRef(0)
+  const pollGenRef = useRef(0)
 
   const applyInstance = useCallback((next: InstanceDetail, preserveDraft = false) => {
     setInstance(next)
@@ -98,50 +100,74 @@ export function InstanceDialog(props: InstanceDialogProps) {
   }, [installation.permissions])
 
   const load = useCallback(async () => {
+    const gen = ++loadGenRef.current
     setError('')
-    try { applyInstance(await api.getInstance(request, instanceID)); setError('') } catch (e) { setError(errorMessage(e, '读取实例失败')) }
+    try {
+      const detail = await api.getInstance(request, instanceID)
+      if (gen !== loadGenRef.current) return
+      applyInstance(detail)
+      setError('')
+    } catch (e) {
+      if (gen === loadGenRef.current) setError(errorMessage(e, '读取实例失败'))
+    }
   }, [applyInstance, instanceID, request])
 
-  useEffect(() => { void load() }, [load])
   useEffect(() => {
+    void load()
+    return () => {
+      loadGenRef.current += 1
+      pollGenRef.current += 1
+    }
+  }, [load])
+  useEffect(() => {
+    let active = true
     setError('')
-    if (view === 'runs') void api.listInstanceRuns(request, instanceID).then(page => setRuns(page.runs || []), e => setError(errorMessage(e, '读取执行记录失败')))
+    if (view === 'runs') void api.listInstanceRuns(request, instanceID).then(page => { if (active) setRuns(page.runs || []) }, e => { if (active) setError(errorMessage(e, '读取执行记录失败')) })
     if (view === 'pages') void api.listPages(request, instanceID).then(page => {
+      if (!active) return
       const items = page.pages || []
       setPages(items)
       setPageID(current => items.some(item => item.id === current) ? current : (items[0]?.id || ''))
       setError('')
-    }, e => setError(errorMessage(e, '读取界面失败')))
-    if (view === 'state') void api.listState(request, instanceID).then(page => setState(page.entries || []), e => setError(errorMessage(e, '读取状态失败')))
-    if (view === 'activity') void api.listAudit(request, instanceID).then(page => setAudit(page.events || []), e => setError(errorMessage(e, '读取活动失败')))
+    }, e => { if (active) setError(errorMessage(e, '读取界面失败')) })
+    if (view === 'state') void api.listState(request, instanceID).then(page => { if (active) setState(page.entries || []) }, e => { if (active) setError(errorMessage(e, '读取状态失败')) })
+    if (view === 'activity') void api.listAudit(request, instanceID).then(page => { if (active) setAudit(page.events || []) }, e => { if (active) setError(errorMessage(e, '读取活动失败')) })
+    return () => { active = false }
   }, [view, instanceID, request])
 
-  const reloadPages = async () => {
+  const reloadPages = async (expectedGen?: number) => {
     const listed = await api.listPages(request, instanceID)
+    if (expectedGen !== undefined && expectedGen !== pollGenRef.current) return
     const items = listed.pages || []
     setPages(items)
     setPageID(current => items.some(item => item.id === current) ? current : (items[0]?.id || ''))
   }
 
   const submitPageRun = async (queue: () => Promise<{ run: Run }>, success: string) => {
+    const gen = ++pollGenRef.current
     setBusy(true)
     setError('')
     try {
       const result = await queue()
+      if (gen !== pollGenRef.current) return
       notify(success, 'success')
       onOpenRun(result.run.id)
       setBusy(false)
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise(resolve => window.setTimeout(resolve, 1000))
+        if (gen !== pollGenRef.current) return
         const current = await api.getRun(request, result.run.id)
+        if (gen !== pollGenRef.current) return
         if (current.run.status !== 'queued' && current.run.status !== 'running') {
-          await reloadPages()
+          await reloadPages(gen)
           return
         }
       }
     } catch (e) {
-      setError(errorMessage(e, '操作失败'))
-      setBusy(false)
+      if (gen === pollGenRef.current) {
+        setError(errorMessage(e, '操作失败'))
+        setBusy(false)
+      }
     }
   }
 

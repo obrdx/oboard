@@ -125,10 +125,17 @@ func (s *Server) routingRuleSets(w http.ResponseWriter, r *http.Request) {
 			}
 			now := time.Now().UTC()
 			input.Content, input.Revision = fetched.content, fetched.revision
+			input.PreResolveError = nil
 			input.ETag, input.LastModified = fetched.etag, fetched.lastModified
 			input.Status, input.LastError = model.RoutingRuleSetStatusReady, ""
 			input.LastAttemptAt, input.LastSuccessAt = &now, &now
 			contentChanged = input.Revision != current.Revision
+			if contentChanged {
+				if err := s.validateRoutingRuleSetDNSOverrides(r.Context(), input); err != nil {
+					fail(w, err, 400)
+					return
+				}
+			}
 		}
 		var saveErr error
 		if contentChanged {
@@ -286,21 +293,12 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 	if !fetched.notModified && fetched.revision != item.Revision {
 		candidate := *item
 		candidate.Content, candidate.Revision = fetched.content, fetched.revision
-		rules, err := s.store.ListRoutingRules(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, rule := range rules {
-			if rule.RuleSetID == nil || *rule.RuleSetID != id {
-				continue
+		if err := s.validateRoutingRuleSetDNSOverrides(ctx, candidate); err != nil {
+			item.Status, item.LastError = model.RoutingRuleSetStatusError, err.Error()
+			if saveErr := s.store.UpdateRoutingRuleSetMetadata(ctx, item); saveErr != nil {
+				return nil, false, saveErr
 			}
-			if err := core.ValidateRoutingDNSOverride(rule, []model.RoutingRuleSet{candidate}); err != nil {
-				item.Status, item.LastError = model.RoutingRuleSetStatusError, err.Error()
-				if saveErr := s.store.UpdateRoutingRuleSetMetadata(ctx, item); saveErr != nil {
-					return nil, false, saveErr
-				}
-				return item, false, err
-			}
+			return item, false, err
 		}
 	}
 	item.Status, item.LastError = model.RoutingRuleSetStatusReady, ""
@@ -308,6 +306,7 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 	changed := !fetched.notModified && fetched.revision != item.Revision
 	if !fetched.notModified {
 		item.Content, item.Revision = fetched.content, fetched.revision
+		item.PreResolveError = nil
 		item.ETag, item.LastModified = fetched.etag, fetched.lastModified
 	}
 	var saveErr error
@@ -329,6 +328,23 @@ func (s *Server) refreshRoutingRuleSet(ctx context.Context, id int64) (*model.Ro
 		}
 	}
 	return item, changed, nil
+}
+
+func (s *Server) validateRoutingRuleSetDNSOverrides(ctx context.Context, candidate model.RoutingRuleSet) error {
+	candidate.PreResolveError = nil
+	rules, err := s.store.ListRoutingRules(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if rule.RuleSetID == nil || *rule.RuleSetID != candidate.ID {
+			continue
+		}
+		if err := core.ValidateRoutingDNSOverride(rule, []model.RoutingRuleSet{candidate}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) StartRoutingRuleSetRefresh(ctx context.Context) {

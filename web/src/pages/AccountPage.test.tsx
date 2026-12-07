@@ -280,4 +280,58 @@ describe('AccountPage component unit & interaction tests', () => {
     expect(copyText).toHaveBeenCalledExactlyOnceWith(url)
   })
 
+  it('triggers onSessionRevoked when password change revokes the current session', async () => {
+    const request = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/auth/password' && init?.method === 'POST') return { session_revoked: true }
+      return { totp_enabled: false, recovery_codes_remaining: 0, passkeys: [], passkey_supported: true }
+    })
+    const load = vi.fn().mockResolvedValue(undefined)
+    const notify = vi.fn()
+    const onSessionRevoked = vi.fn()
+
+    await act(async () => {
+      root.render(
+        <AccountPage
+          data={dummyData}
+          client={{ request }}
+          load={load}
+          notify={notify}
+          onSessionRevoked={onSessionRevoked}
+          useDialogs={() => ({ prompt: vi.fn(), confirm: vi.fn() })}
+          passkeyAvailable={() => true}
+          createPasskeyCredential={vi.fn()}
+          copyText={vi.fn().mockResolvedValue(true)}
+          formatDate={d => d}
+          localizeErrorMessage={String}
+          Panel={DummyPanel}
+          TOTPSetupDialog={DummyDialog}
+          RecoveryCodesDialog={DummyDialog}
+        />
+      )
+    })
+
+    const changePassBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === '修改密码')
+    await act(async () => { changePassBtn?.click() })
+
+    const inputs = container.querySelectorAll<HTMLInputElement>('input[type="password"]')
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(inputs[0], 'old-password-1')
+      inputs[0].dispatchEvent(new Event('input', { bubbles: true }))
+      setter.call(inputs[1], 'new-password-123')
+      inputs[1].dispatchEvent(new Event('input', { bubbles: true }))
+      setter.call(inputs[2], 'new-password-123')
+      inputs[2].dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const submitBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button[type="submit"]')).find(b => b.textContent?.includes('修改密码'))!
+    expect(submitBtn).toBeTruthy()
+    await act(async () => { submitBtn.click() })
+
+    expect(request).toHaveBeenCalledWith('/auth/password', expect.objectContaining({ method: 'POST' }))
+    expect(onSessionRevoked).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith('密码已修改，当前会话已失效，请使用新密码重新登录', 'info')
+    expect(load).not.toHaveBeenCalled()
+  })
+
 })

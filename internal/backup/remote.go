@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -678,7 +679,54 @@ func canonicalQuery(u *url.URL) string {
 	if err != nil {
 		return u.RawQuery
 	}
-	return values.Encode()
+	type pair struct {
+		key   string
+		value string
+	}
+	pairs := make([]pair, 0, len(values))
+	for k, vals := range values {
+		ek := awsSigV4Encode(k)
+		if len(vals) == 0 {
+			pairs = append(pairs, pair{key: ek, value: ""})
+			continue
+		}
+		for _, v := range vals {
+			pairs = append(pairs, pair{key: ek, value: awsSigV4Encode(v)})
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].key != pairs[j].key {
+			return pairs[i].key < pairs[j].key
+		}
+		return pairs[i].value < pairs[j].value
+	})
+	var out strings.Builder
+	for i, p := range pairs {
+		if i > 0 {
+			out.WriteByte('&')
+		}
+		out.WriteString(p.key)
+		out.WriteByte('=')
+		out.WriteString(p.value)
+	}
+	return out.String()
+}
+
+func awsSigV4Encode(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 func sha256Hex(value []byte) string {

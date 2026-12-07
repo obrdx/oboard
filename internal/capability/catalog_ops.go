@@ -25,7 +25,7 @@ func opsDescriptors(positiveID map[string]any, stringValue, boolValue map[string
 	reads := []Descriptor{
 		{Name: "task_operations.list", Description: "分页读取完整授权的操作及全部目标结果，包括未入队失败", InputSchema: schemaObject(map[string]any{"before_time": stringValue, "before_id": stringValue, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}), OutputSchema: schemaObject(map[string]any{"operations": arrayOf(operation)}, "operations"), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
 		{Name: "task_operations.get", Description: "读取完整授权的操作及全部目标结果", InputSchema: schemaObject(map[string]any{"id": stringValue}, "id"), OutputSchema: rawSchema(operation), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
-		{Name: "configuration_sync.get", Description: "读取服务器的配置同步状态与结构化问题", InputSchema: schemaObject(map[string]any{"server_id": positiveID}, "server_id"), OutputSchema: rawSchema(syncState), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
+		{Name: "configuration_sync.get", Description: "读取服务器的配置同步状态与结构化问题", InputSchema: schemaObject(map[string]any{"server_id": positiveID}, "server_id"), OutputSchema: rawSchema(syncState), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: serverRefFromServerID},
 		{Name: "agent_tasks.list", Description: "列出 Agent 任务（部署、检测、日志等），已脱敏不包含秘密", InputSchema: schemaObject(map[string]any{"server_id": nullableInteger(), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 500}}), OutputSchema: schemaObject(map[string]any{"tasks": arrayOf(agentTask), "count": map[string]any{"type": "integer"}}, "tasks"), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
 		{Name: "agent_tasks.get", Description: "读取单个 Agent 任务详情，已脱敏不包含秘密", InputSchema: schemaObject(map[string]any{"task_id": positiveID}, "task_id"), OutputSchema: rawSchema(agentTask), RequiredScopes: []string{"tasks:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
 	}
@@ -61,8 +61,11 @@ func opsDescriptors(positiveID map[string]any, stringValue, boolValue map[string
 		if write.admin {
 			descriptor.RBACPermission = "admin.settings"
 		}
-		if write.name == "servers.runtime.refresh" {
+		if write.name == "servers.runtime.refresh" || write.name == "servers.uninstall_agent" {
 			descriptor.Destructive = true
+		}
+		if write.name == "agents.update_all" {
+			descriptor.AdminOnly = true
 		}
 		reads = append(reads, descriptor)
 	}

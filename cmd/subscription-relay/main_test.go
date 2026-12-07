@@ -20,8 +20,13 @@ import (
 func TestRelaySignsAndRestrictsRequests(t *testing.T) {
 	secret := "0123456789abcdef0123456789abcdef"
 	relayID := "7"
+	wantAgeKey := "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := subrelay.Verify(secret, relayID, r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), r.Header.Get(subrelay.HeaderClientIP), r.UserAgent(), r.Header.Get("If-None-Match"), r.Header.Get(subrelay.HeaderSignature), time.Now()); err != nil {
+		ageKey := r.Header.Get(subrelay.HeaderAgePublicKey)
+		if ageKey != wantAgeKey {
+			t.Errorf("X-Age-Public-Key = %q, want %q", ageKey, wantAgeKey)
+		}
+		if err := subrelay.Verify(secret, relayID, r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), r.Header.Get(subrelay.HeaderClientIP), r.UserAgent(), r.Header.Get("If-None-Match"), r.Header.Get(subrelay.HeaderSignature), time.Now(), ageKey); err != nil {
 			t.Error(err)
 		}
 		if got := r.Header.Get(subrelay.HeaderRelayID); got != relayID {
@@ -33,6 +38,7 @@ func TestRelaySignsAndRestrictsRequests(t *testing.T) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("Subscription-Encryption", "age")
 		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Vary", "User-Agent, X-Age-Public-Key")
 		w.Header().Set("Set-Cookie", "secret=value")
 		_, _ = w.Write([]byte("subscription"))
 	}))
@@ -42,6 +48,7 @@ func TestRelaySignsAndRestrictsRequests(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/token?format=mihomo", nil)
 	request.RemoteAddr = "203.0.113.9:1234"
+	request.Header.Set(subrelay.HeaderAgePublicKey, wantAgeKey)
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "subscription" {
 		t.Fatalf("unexpected response: %d %q", recorder.Code, recorder.Body.String())
@@ -51,6 +58,9 @@ func TestRelaySignsAndRestrictsRequests(t *testing.T) {
 	}
 	if recorder.Header().Get("Subscription-Encryption") != "age" || recorder.Header().Get("Pragma") != "no-cache" {
 		t.Fatal("subscription protocol response headers were dropped")
+	}
+	if recorder.Header().Get("Vary") != "User-Agent, X-Age-Public-Key" {
+		t.Fatalf("Vary header dropped or altered: %q", recorder.Header().Get("Vary"))
 	}
 
 	recorder = httptest.NewRecorder()
@@ -75,6 +85,16 @@ func TestRelayTrustsForwardedIPOnlyFromConfiguredProxy(t *testing.T) {
 	request.RemoteAddr = "198.51.100.10:1234"
 	if got, err := handler.clientIP(request); err != nil || got != "198.51.100.10" {
 		t.Fatalf("untrusted peer client = %q, %v", got, err)
+	}
+
+	// Multiple X-Forwarded-For headers must be walked across all lines right-to-left
+	// so an attacker-supplied first header cannot spoof the proxy-appended client IP.
+	multiReq := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/token", nil)
+	multiReq.RemoteAddr = "127.0.0.1:1234"
+	multiReq.Header.Add("X-Forwarded-For", "198.51.100.99")
+	multiReq.Header.Add("X-Forwarded-For", "203.0.113.42, 127.0.0.2, ")
+	if got, err := handler.clientIP(multiReq); err != nil || got != "203.0.113.42" {
+		t.Fatalf("multi-header XFF client = %q, %v (want 203.0.113.42)", got, err)
 	}
 }
 

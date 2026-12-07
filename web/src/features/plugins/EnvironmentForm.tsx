@@ -85,7 +85,7 @@ export function FieldInput({ field, value, onChange, servers, secret, onSetSecre
         {(field.options || []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </Select>
     case 'multi_select':
-      return <SearchableMultiSelect ariaLabel={field.label} placeholder="选择一项或多项" value={Array.isArray(value) ? value.map(String) : []} onChange={next => onChange(next)}
+      return <SearchableMultiSelect disabled={disabled} ariaLabel={field.label} placeholder="选择一项或多项" value={Array.isArray(value) ? value.map(String) : []} onChange={next => onChange(next)}
         options={(field.options || []).map(option => ({ value: option.value, label: option.label }))} />
     case 'server':
       return <Select {...common} aria-label={field.label} value={typeof value === 'string' ? value : ''} placeholder="选择服务器" onChange={event => onChange(event.target.value || undefined)}>
@@ -93,7 +93,7 @@ export function FieldInput({ field, value, onChange, servers, secret, onSetSecre
         {serverChoices(field, servers).map(server => <option key={server.id} value={server.id}>{serverLabel(server)}</option>)}
       </Select>
     case 'servers':
-      return <SearchableMultiSelect ariaLabel={field.label} placeholder="选择服务器" searchPlaceholder="搜索服务器" value={Array.isArray(value) ? value.map(String) : []} onChange={next => onChange(next)}
+      return <SearchableMultiSelect disabled={disabled} ariaLabel={field.label} placeholder="选择服务器" searchPlaceholder="搜索服务器" value={Array.isArray(value) ? value.map(String) : []} onChange={next => onChange(next)}
         options={serverChoices(field, servers).map(server => ({ value: server.id, label: serverLabel(server), keywords: server.region_code }))} />
     case 'secret':
       return <div className="plugin-secret-slot">

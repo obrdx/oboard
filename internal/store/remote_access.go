@@ -137,23 +137,25 @@ func (s *Store) UpsertMCPPrivilegedGrant(ctx context.Context, grant model.MCPPri
 	if grant.ExpiresAt != nil && !grant.ExpiresAt.IsZero() {
 		expires = grant.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
-	existing, err := s.GetMCPPrivilegedGrantByOAuthGrant(ctx, grant.OAuthGrantID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if errors.Is(err, sql.ErrNoRows) || existing == nil {
-		res, err := s.db.ExecContext(ctx, `insert into mcp_privileged_grants(oauth_grant_id,oauth_client_id,authorized_user_id,capabilities_json,resource_boundary_json,expires_at,created_by_user_id,created_at,updated_at,last_step_up_at,revision) values(?,?,?,?,?,?,?,?,?,?,1)`, grant.OAuthGrantID, grant.OAuthClientID, grant.AuthorizedUserID, string(capabilities), string(grant.ResourceBoundaryJSON), expires, grant.CreatedByUserID, ts, ts, ts)
-		if err != nil {
-			return nil, err
-		}
-		id, _ := res.LastInsertId()
-		return s.GetMCPPrivilegedGrant(ctx, id)
-	}
-	_, err = s.db.ExecContext(ctx, `update mcp_privileged_grants set oauth_client_id=?,authorized_user_id=?,capabilities_json=?,resource_boundary_json=?,expires_at=?,revoked_at=null,created_by_user_id=?,updated_at=?,last_step_up_at=?,revision=revision+1 where id=?`, grant.OAuthClientID, grant.AuthorizedUserID, string(capabilities), string(grant.ResourceBoundaryJSON), expires, grant.CreatedByUserID, ts, ts, existing.ID)
+	var id int64
+	err = s.db.WriteQueryRowContext(ctx, `insert into mcp_privileged_grants(oauth_grant_id,oauth_client_id,authorized_user_id,capabilities_json,resource_boundary_json,expires_at,created_by_user_id,created_at,updated_at,last_step_up_at,revision) values(?,?,?,?,?,?,?,?,?,?,1)
+		on conflict(oauth_grant_id) do update set
+			oauth_client_id=excluded.oauth_client_id,
+			authorized_user_id=excluded.authorized_user_id,
+			capabilities_json=excluded.capabilities_json,
+			resource_boundary_json=excluded.resource_boundary_json,
+			expires_at=excluded.expires_at,
+			revoked_at=null,
+			created_by_user_id=excluded.created_by_user_id,
+			updated_at=excluded.updated_at,
+			last_step_up_at=excluded.last_step_up_at,
+			revision=mcp_privileged_grants.revision+1
+		returning id`,
+		grant.OAuthGrantID, grant.OAuthClientID, grant.AuthorizedUserID, string(capabilities), string(grant.ResourceBoundaryJSON), expires, grant.CreatedByUserID, ts, ts, ts).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetMCPPrivilegedGrant(ctx, existing.ID)
+	return s.GetMCPPrivilegedGrant(ctx, id)
 }
 
 func (s *Store) RevokeMCPPrivilegedGrant(ctx context.Context, id int64) error {

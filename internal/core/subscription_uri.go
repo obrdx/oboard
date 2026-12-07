@@ -30,7 +30,7 @@ func canonicalShareURI(proxy subscriptionProxy) (string, error) {
 	switch proxy.Type {
 	case "vless":
 		query := url.Values{}
-		query.Set("encryption", "none")
+		query.Set("encryption", defaultString(proxy.Encryption, "none"))
 		appendURITransport(query, proxy)
 		setQueryIfNotEmpty(query, "flow", proxy.Flow)
 		setQueryIfNotEmpty(query, "packetEncoding", proxy.PacketEncoding)
@@ -185,11 +185,17 @@ func appendURITransport(query url.Values, proxy subscriptionProxy) {
 	}
 	query.Set("type", network)
 	switch network {
-	case "ws", "http":
+	case "ws", "http", "httpupgrade":
 		setQueryIfNotEmpty(query, "path", proxy.Transport.Path)
 		setQueryIfNotEmpty(query, "host", proxy.Transport.Host)
+	case "xhttp":
+		setQueryIfNotEmpty(query, "path", proxy.Transport.Path)
+		setQueryIfNotEmpty(query, "host", proxy.Transport.Host)
+		setQueryIfNotEmpty(query, "mode", proxy.Transport.Mode)
 	case "grpc":
 		setQueryIfNotEmpty(query, "serviceName", proxy.Transport.ServiceName)
+		setQueryIfNotEmpty(query, "mode", proxy.Transport.Mode)
+		setQueryIfNotEmpty(query, "authority", proxy.Transport.Authority)
 	}
 }
 

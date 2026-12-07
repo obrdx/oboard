@@ -111,16 +111,16 @@ func renderSurgeLine(proxy subscriptionProxy, format model.SubscriptionFormat) (
 			if proxy.Mode != "" && proxy.Mode != "default" {
 				parts = append(parts, "mode="+proxy.Mode)
 			}
-			parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
-		} else {
-			if proxy.ObfsType != "" {
-				parts = append(parts, "obfs="+proxy.ObfsType)
-				if proxy.ObfsHost != "" {
-					parts = append(parts, "obfs-host="+quoteConf(proxy.ObfsHost))
-				}
+		} else if proxy.ObfsType != "" {
+			parts = append(parts, "obfs="+proxy.ObfsType)
+			if proxy.ObfsHost != "" {
+				parts = append(parts, "obfs-host="+quoteConf(proxy.ObfsHost))
 			}
-			parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 		}
+		if proxy.Reuse {
+			parts = append(parts, "reuse=true")
+		}
+		parts = append(parts, "udp-relay="+strconv.FormatBool(!proxy.UDPDisabled))
 	default:
 		return "", fmt.Errorf("Surge does not support subscription proxy type %q", proxy.Type)
 	}
@@ -229,7 +229,8 @@ func appendLoonTLS(parts *[]string, proxy subscriptionProxy) {
 			*parts = append(*parts, "short-id="+proxy.TLS.RealityShortID)
 		}
 		*parts = append(*parts, "tls-profile="+loonTLSProfile(proxy.TLS.Fingerprint))
-	} else if proxy.TLS.ServerName != "" {
+	}
+	if proxy.TLS.ServerName != "" {
 		*parts = append(*parts, "tls-name="+quoteConf(proxy.TLS.ServerName))
 	}
 }

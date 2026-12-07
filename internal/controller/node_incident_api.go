@@ -274,6 +274,7 @@ func (s *Server) apiV1NodeIncidentConfirm(w http.ResponseWriter, r *http.Request
 			v2Error(w, r, http.StatusConflict, "deployment_failed", deployErr.Error())
 			return
 		}
+		s.recordDirectDeploymentQueued(r.Context(), tasks, version)
 		if err := s.store.CreateNodeIncidentAction(r.Context(), &action); err != nil {
 			v2HandleError(w, r, err)
 			return
@@ -537,7 +538,7 @@ func (s *Server) apiV1NotificationBroadcasts(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		operation := automation.OperationRequest{Capability: "notification_broadcasts.create", Input: json.RawMessage(raw), ResourceRefs: json.RawMessage(`{}`)}
-		changeset, err := s.applyConfirmedNodeChangeset(r.Context(), principal, []automation.OperationRequest{operation}, security.HashSecret(request.Token))
+		changeset, err := s.applyConfirmedChangeset(r.Context(), principal, []automation.OperationRequest{operation}, "notification-broadcast:"+security.HashSecret(request.Token), "通知广播确认发送")
 		if err != nil {
 			v2Error(w, r, http.StatusConflict, "changeset_failed", err.Error())
 			return

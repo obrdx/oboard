@@ -1,4 +1,4 @@
-export type Client = { request<T = any>(path: string, init?: RequestInit): Promise<T> }
+export type Client = { request<T = any>(path: string, init?: RequestInit & { readOnly?: boolean }): Promise<T> }
 export type Notify = (message: string, tone?: 'success' | 'error' | 'warning') => void
 
 export type NodeGroup = { id: number; kind: 'oboard' | 'remote' | 'manual'; system_key?: string; name: string; node_count: number }

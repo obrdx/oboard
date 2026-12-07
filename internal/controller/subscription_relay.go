@@ -69,8 +69,9 @@ func (s *Server) withSubscriptionRelay(next http.Handler) http.Handler {
 			http.Error(w, "invalid subscription relay", http.StatusUnauthorized)
 			return
 		}
-		err = subrelay.Verify(secret, relayID, r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), clientIP, r.UserAgent(), r.Header.Get("If-None-Match"), r.Header.Get(subrelay.HeaderSignature), time.Now())
-		if err != nil || !s.consumeSubscriptionRelayNonce(r.Header.Get(subrelay.HeaderNonce), time.Now()) {
+		now := time.Now()
+		err = subrelay.Verify(secret, relayID, r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), clientIP, r.UserAgent(), r.Header.Get("If-None-Match"), r.Header.Get(subrelay.HeaderSignature), now, r.Header.Get(subrelay.HeaderAgePublicKey))
+		if err != nil || !s.consumeSubscriptionRelayNonce(relayID+":"+r.Header.Get(subrelay.HeaderNonce), now) {
 			http.Error(w, "invalid subscription relay", http.StatusUnauthorized)
 			return
 		}
@@ -112,6 +113,6 @@ func (s *Server) consumeSubscriptionRelayNonce(nonce string, now time.Time) bool
 	if len(s.subscriptionRelayNonces) >= 65536 {
 		return false
 	}
-	s.subscriptionRelayNonces[nonce] = now.Add(subrelay.MaxClockSkew)
+	s.subscriptionRelayNonces[nonce] = now.Add(subrelay.NonceTTL)
 	return true
 }

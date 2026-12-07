@@ -91,7 +91,11 @@ func (s *Service) authorizeChangesetResult(ctx context.Context, principal applic
 			if validator == nil {
 				return errors.New("replay resource is not authorized")
 			}
-			if _, err := validator(ctx, principal, op.Input); err != nil {
+			opened, openErr := s.openInput(op.Capability, op.Input)
+			if openErr != nil {
+				return errors.New("replay resource is not authorized")
+			}
+			if _, err := validator(ctx, principal, opened); err != nil {
 				return errors.New("replay resource is not authorized")
 			}
 		}

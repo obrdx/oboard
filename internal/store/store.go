@@ -27,9 +27,9 @@ import (
 )
 
 type Store struct {
-	subscriptionLimiter            subscriptionMemoryLimiter
-	subscriptionActivitySchemaOnce sync.Once
-	subscriptionActivitySchemaErr  error
+	subscriptionLimiter             subscriptionMemoryLimiter
+	subscriptionActivitySchemaMu    sync.Mutex
+	subscriptionActivitySchemaReady bool
 	db                             *countingDB
 	history                        *countingDB
 	historyReady                   bool
@@ -250,58 +250,50 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	s.databaseMetrics = newDatabaseMetrics()
 	s.db.role = "core"
 	s.db.metrics = s.databaseMetrics
+	opened := false
+	defer func() {
+		if !opened {
+			_ = s.Close()
+		}
+	}()
 	if opts.MetricSampleMinInterval < 0 {
 		opts.MetricSampleMinInterval = 0
 	}
 	s.metricSampleMinInterval = opts.MetricSampleMinInterval
 	legacyHistory, err := s.legacyHistoryTablesPresent(ctx)
 	if err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	s.legacyHistory = legacyHistory
 	if err := s.ensureHistoryMetadata(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.migrate(ctx, restore); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.openHistory(ctx, opts, restore, allowHistoryReset); err != nil {
-		if s.history != nil {
-			_ = s.history.Close()
-		}
-		_ = db.Close()
 		return nil, err
 	}
 	if _, err := db.ExecContext(ctx, deviceRetirementSchema); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.InitTaskOperations(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.initConfigurationOperations(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.InitAccountAuditSchema(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.InitAccountActivityPipelineSchema(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := s.EnsureAccountSubscriptionActivitySchema(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if !restore {
 		if _, err := db.ExecContext(ctx, `pragma optimize=0x10002`); err != nil {
-			_ = db.Close()
 			return nil, fmt.Errorf("optimize SQLite database: %w", err)
 		}
 	}
@@ -309,7 +301,6 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 	// mode after open so session secrets, encrypted DNS tokens, and certificate
 	// private keys are not world-readable on multi-user hosts.
 	if err := secureSQLiteFile(path); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	// Startup, in-memory databases and restore use the original connection.
@@ -317,12 +308,10 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 		readerCacheKB := resolvedReaderCacheKB(opts)
 		readerDSN, err := sqliteDSNWithSync(path, opts.BusyTimeout, readerCacheKB, mmapBytes, false, 0, true)
 		if err != nil {
-			_ = db.Close()
 			return nil, err
 		}
 		reader, err := sql.Open("sqlite", readerDSN)
 		if err != nil {
-			_ = db.Close()
 			return nil, err
 		}
 		reader.SetMaxOpenConns(opts.MaxOpenConns)
@@ -332,11 +321,11 @@ func openPairWithOptions(path, historyPath string, opts SQLiteOptions, restore, 
 		}
 		if err := reader.PingContext(ctx); err != nil {
 			_ = reader.Close()
-			_ = db.Close()
 			return nil, err
 		}
 		s.db.reader = reader
 	}
+	opened = true
 	return s, nil
 }
 
@@ -1123,6 +1112,7 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 	if err := s.ensureColumn(ctx, "server_telemetry", "connectivity_probe_target", `alter table server_telemetry add column connectivity_probe_target text not null default 'auto'`); err != nil {
 		return err
 	}
+	snellTFOColumnAdded := false
 	for _, column := range []struct {
 		table, name, statement string
 	}{
@@ -1154,11 +1144,15 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		if !s.legacyHistory && isHistoryTable(column.table) {
 			continue
 		}
-		if err := s.ensureColumn(ctx, column.table, column.name, column.statement); err != nil {
+		added, err := s.ensureColumnAdded(ctx, column.table, column.name, column.statement)
+		if err != nil {
 			return err
 		}
+		if column.table == "snell_profiles" && column.name == "tcp_fast_open" && added {
+			snellTFOColumnAdded = true
+		}
 	}
-	if err := s.migratePresetTCPFastOpen(ctx); err != nil {
+	if err := s.migratePresetTCPFastOpen(ctx, snellTFOColumnAdded); err != nil {
 		return err
 	}
 	if err := s.migrateUnifiedLatencyProbeSettings(ctx); err != nil {
@@ -2037,7 +2031,7 @@ func (s *Store) proxyPathPortAllocationUniqueKeyColumnsTx(ctx context.Context, t
 		}
 		indexes = append(indexes, name)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
 	best := []string{}
@@ -2132,22 +2126,29 @@ func (s *Store) ensureProxyPathStepPositions(ctx context.Context) error {
 }
 
 func (s *Store) ensureColumn(ctx context.Context, table, column, alterSQL string) error {
+	_, err := s.ensureColumnAdded(ctx, table, column, alterSQL)
+	return err
+}
+
+func (s *Store) ensureColumnAdded(ctx context.Context, table, column, alterSQL string) (bool, error) {
 	var tableCount int
 	if err := s.db.QueryRowContext(ctx, `select count(*) from sqlite_master where type='table' and name=?`, table).Scan(&tableCount); err != nil {
-		return err
+		return false, err
 	}
 	if tableCount == 0 {
-		return nil
+		return false, nil
 	}
 	var count int
 	if err := s.db.QueryRowContext(ctx, `select count(*) from pragma_table_info(?) where name=?`, table, column).Scan(&count); err != nil {
-		return err
+		return false, err
 	}
 	if count > 0 {
-		return nil
+		return false, nil
 	}
-	_, err := s.db.ExecContext(ctx, alterSQL)
-	return err
+	if _, err := s.db.ExecContext(ctx, alterSQL); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) migrateRoutingRuleScopes(ctx context.Context) error {
@@ -2407,8 +2408,12 @@ func (s *Store) GetSettingPair(ctx context.Context, first, second string) (strin
 
 func (s *Store) SetSettingIfAbsent(ctx context.Context, key, value string) (string, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx, `insert into app_settings(key,value,updated_at) values(?,?,?) on conflict(key) do nothing`, key, value, now); err != nil {
+	res, err := s.db.ExecContext(ctx, `insert into app_settings(key,value,updated_at) values(?,?,?) on conflict(key) do nothing`, key, value, now)
+	if err != nil {
 		return "", err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.settingsRevision.Add(1)
 	}
 	return s.GetSetting(ctx, key)
 }
@@ -2508,12 +2513,13 @@ func (s *Store) CheckIntegrity(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if s.historyPath != "" && s.history == nil {
-		return s.lastHistoryError()
-	}
-	if s.history != nil {
+	if s.historyPath != "" || s.history != nil {
+		history, err := s.historyDB()
+		if err != nil {
+			return err
+		}
 		var historyIntegrity string
-		if err := s.history.QueryRowContext(ctx, `pragma integrity_check`).Scan(&historyIntegrity); err != nil {
+		if err := history.QueryRowContext(ctx, `pragma integrity_check`).Scan(&historyIntegrity); err != nil {
 			return err
 		}
 		if historyIntegrity != "ok" {
@@ -2679,6 +2685,7 @@ func (s *Store) BootstrapAdmin(ctx context.Context, u *model.User) (created bool
 		return false, err
 	}
 	committed = true
+	s.settingsRevision.Add(1)
 	return true, nil
 }
 
@@ -2754,7 +2761,7 @@ func (s *Store) ensureSSHUserAliases(ctx context.Context) error {
 		}
 		userIDs = append(userIDs, userID)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, userID := range userIDs {
@@ -2990,41 +2997,122 @@ func (s *Store) Delete(ctx context.Context, table string, id int64) error {
 		return errors.New("invalid table")
 	}
 	if table == "users" {
+		if err := s.deleteUserCoreTx(ctx, query, id); err != nil {
+			return err
+		}
 		if err := s.deleteUserAuditHistory(ctx, id); err != nil {
 			log.Printf("queue history cleanup for deleted user %d: %v", id, err)
 			if queueErr := s.QueueHistoryCleanup(ctx, "user", id); queueErr != nil {
 				return queueErr
 			}
 		}
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, query, id); err != nil {
+		return err
+	}
+	if table == "inbounds" || table == "external_outbounds" {
+		s.nodeMetadataRevision.Add(1)
 	}
 	if table == "inbounds" || table == "proxy_paths" {
+		kind := "inbound"
+		column := "inbound_id"
+		if table == "proxy_paths" {
+			kind = "proxy_path"
+			column = "path_id"
+		}
 		history, err := s.historyDB()
 		if err != nil {
-			kind := "inbound"
-			if table == "proxy_paths" {
-				kind = "proxy_path"
-			}
 			if queueErr := s.QueueHistoryCleanup(ctx, kind, id); queueErr != nil {
 				return queueErr
 			}
-			history = nil
+			return nil
 		}
-		if history != nil {
-			column := "inbound_id"
-			kind := "inbound"
-			if table == "proxy_paths" {
-				column = "path_id"
-				kind = "proxy_path"
-			}
-			if _, err := history.ExecContext(ctx, `update connection_audit_reports set `+column+`=null where `+column+`=?`, id); err != nil {
-				if queueErr := s.QueueHistoryCleanup(ctx, kind, id); queueErr != nil {
-					return err
-				}
+		if _, err := history.ExecContext(ctx, `update connection_audit_reports set `+column+`=null where `+column+`=?`, id); err != nil {
+			if queueErr := s.QueueHistoryCleanup(ctx, kind, id); queueErr != nil {
+				return err
 			}
 		}
 	}
-	_, err := s.db.ExecContext(ctx, query, id)
-	return err
+	return nil
+}
+
+func (s *Store) deleteUserCoreTx(ctx context.Context, deleteQuery string, userID int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var principalIDs, profileIDs []string
+	seenPrincipal := map[string]struct{}{}
+	seenProfile := map[string]struct{}{}
+	rows, err := tx.QueryContext(ctx, `select principal_id,approval_profile_id from oauth_grants where user_id=?`, userID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var principalID, profileID string
+		if err := rows.Scan(&principalID, &profileID); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if principalID != "" {
+			if _, ok := seenPrincipal[principalID]; !ok {
+				seenPrincipal[principalID] = struct{}{}
+				principalIDs = append(principalIDs, principalID)
+			}
+		}
+		if profileID != "" {
+			if _, ok := seenProfile[profileID]; !ok {
+				seenProfile[profileID] = struct{}{}
+				profileIDs = append(profileIDs, profileID)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	pRows, err := tx.QueryContext(ctx, `select id from api_principals where owner_user_id=? and type=?`, userID, model.APIPrincipalOAuth)
+	if err != nil {
+		return err
+	}
+	for pRows.Next() {
+		var principalID string
+		if err := pRows.Scan(&principalID); err != nil {
+			return errors.Join(err, pRows.Close())
+		}
+		if principalID != "" {
+			if _, ok := seenPrincipal[principalID]; !ok {
+				seenPrincipal[principalID] = struct{}{}
+				principalIDs = append(principalIDs, principalID)
+			}
+		}
+	}
+	if err := pRows.Err(); err != nil {
+		return errors.Join(err, pRows.Close())
+	}
+	if err := pRows.Close(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, deleteQuery, userID); err != nil {
+		return err
+	}
+	for _, principalID := range principalIDs {
+		if _, err := tx.ExecContext(ctx, `delete from approval_policies where principal_id=?`, principalID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `delete from api_principals where id=? and type=?`, principalID, model.APIPrincipalOAuth); err != nil {
+			return err
+		}
+	}
+	for _, profileID := range profileIDs {
+		if _, err := tx.ExecContext(ctx, `delete from oauth_approval_profiles where id=? and not exists (select 1 from oauth_grants where approval_profile_id=?)`, profileID, profileID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UsernameExists(ctx context.Context, username string) (bool, error) {
@@ -3244,6 +3332,12 @@ func (s *Store) createServer(ctx context.Context, v *model.Server, used *int64, 
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if recycled {
+		s.invalidateMonitoringDisplay(v.ID)
+		s.invalidateLatencyHistory(v.ID)
+		s.ForgetMetricSampleAdmission(v.ID)
+		s.nodeMetadataRevision.Add(1)
 	}
 	*result = *v
 	return nil
@@ -3904,8 +3998,8 @@ func (s *Store) attachServerTelemetry(ctx context.Context, servers []model.Serve
 	for rows.Next() {
 		var id int64
 		var mode, resetMode, correctionMode, timeStatus, timeSource, timeError, timeUnsupportedPathsJSON, periodStart, periodEnd, reportedAt, checkedAt, connectivityError string
-		var resourceHistoryEnabled, resetDay, trafficLimit, logicalActive, available, offlineNotifyEnabled, offlineAfterSeconds, autoRenewEnabled, expiryNotifyEnabled int
-		var timeOffset, timeEffectiveOffset int64
+		var resourceHistoryEnabled, resetDay, logicalActive, available, offlineNotifyEnabled, offlineAfterSeconds, autoRenewEnabled, expiryNotifyEnabled int
+		var timeOffset, timeEffectiveOffset, trafficLimit int64
 		var up, down, upBPS, downBPS uint64
 		var latency int64
 		var renewalCycle string
@@ -3923,7 +4017,7 @@ func (s *Store) attachServerTelemetry(ctx context.Context, servers []model.Serve
 		server.ResourceHistoryEnabled = resourceHistoryEnabled != 0
 		server.TrafficResetMode = normalizeTrafficResetMode(resetMode)
 		server.TrafficResetDay = normalizeTrafficResetDay(resetDay)
-		server.TrafficLimitBytes = int64(trafficLimit)
+		server.TrafficLimitBytes = trafficLimit
 		server.OfflineNotifyEnabled = offlineNotifyEnabled != 0
 		server.OfflineAfterSeconds = offlineAfterSeconds
 		server.ServiceStartAt = parseNullTime(serviceStartAt)
@@ -4749,24 +4843,67 @@ func (s *Store) CreateUserGroup(ctx context.Context, v *model.UserGroup) error {
 	if v.Role == "" {
 		v.Role = model.RoleViewer
 	}
+	policy := v.SubscriptionCustomPathPolicy
+	if policy == "" {
+		policy = model.SubscriptionCustomPathInherit
+	}
+	switch policy {
+	case model.SubscriptionCustomPathInherit, model.SubscriptionCustomPathAllow, model.SubscriptionCustomPathDeny:
+	default:
+		return fmt.Errorf("invalid subscription custom path policy %q", policy)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	ts := now()
 	v.CreatedAt = parseTime(ts)
 	v.UpdatedAt = v.CreatedAt
-	res, err := s.db.ExecContext(ctx, `insert into user_groups(name,description,role,system_key,enabled,created_at,updated_at) values(?,?,?,?,?,?,?)`, v.Name, v.Description, v.Role, v.SystemKey, boolInt(v.Enabled), ts, ts)
+	v.SubscriptionCustomPathPolicy = policy
+	res, err := tx.ExecContext(ctx, `insert into user_groups(name,description,role,system_key,enabled,created_at,updated_at) values(?,?,?,?,?,?,?)`, v.Name, v.Description, v.Role, v.SystemKey, boolInt(v.Enabled), ts, ts)
 	if err != nil {
 		return err
 	}
 	v.ID, _ = res.LastInsertId()
-	return nil
+	if policy != model.SubscriptionCustomPathInherit {
+		if _, err := tx.ExecContext(ctx, `insert into subscription_custom_path_group_policies(group_id,mode,updated_at) values(?,?,?) on conflict(group_id) do update set mode=excluded.mode,updated_at=excluded.updated_at`, v.ID, policy, ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateUserGroup(ctx context.Context, v *model.UserGroup) error {
-	_, err := s.db.ExecContext(ctx, `update user_groups set name=?,description=?,role=?,system_key=?,enabled=?,updated_at=? where id=?`, v.Name, v.Description, v.Role, v.SystemKey, boolInt(v.Enabled), now(), v.ID)
-	return err
+	switch v.SubscriptionCustomPathPolicy {
+	case "", model.SubscriptionCustomPathInherit, model.SubscriptionCustomPathAllow, model.SubscriptionCustomPathDeny:
+	default:
+		return fmt.Errorf("invalid subscription custom path policy %q", v.SubscriptionCustomPathPolicy)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ts := now()
+	if _, err := tx.ExecContext(ctx, `update user_groups set name=?,description=?,role=?,system_key=?,enabled=?,updated_at=? where id=?`, v.Name, v.Description, v.Role, v.SystemKey, boolInt(v.Enabled), ts, v.ID); err != nil {
+		return err
+	}
+	switch v.SubscriptionCustomPathPolicy {
+	case model.SubscriptionCustomPathInherit:
+		if _, err := tx.ExecContext(ctx, `delete from subscription_custom_path_group_policies where group_id=?`, v.ID); err != nil {
+			return err
+		}
+	case model.SubscriptionCustomPathAllow, model.SubscriptionCustomPathDeny:
+		if _, err := tx.ExecContext(ctx, `insert into subscription_custom_path_group_policies(group_id,mode,updated_at) select id,?,? from user_groups where id=? on conflict(group_id) do update set mode=excluded.mode,updated_at=excluded.updated_at`, v.SubscriptionCustomPathPolicy, ts, v.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ListUserGroups(ctx context.Context) ([]model.UserGroup, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,name,description,role,system_key,enabled,created_at,updated_at from user_groups order by case system_key when 'administrators' then 0 when 'users' then 1 else 2 end,id desc`)
+	rows, err := s.db.QueryContext(ctx, `select g.id,g.name,g.description,g.role,g.system_key,g.enabled,coalesce(p.mode,'inherit'),g.created_at,g.updated_at from user_groups g left join subscription_custom_path_group_policies p on p.group_id=g.id order by case g.system_key when 'administrators' then 0 when 'users' then 1 else 2 end,g.id desc`)
 	if err != nil {
 		return nil, err
 	}
@@ -4775,7 +4912,7 @@ func (s *Store) ListUserGroups(ctx context.Context) ([]model.UserGroup, error) {
 }
 
 func (s *Store) GetUserGroup(ctx context.Context, id int64) (*model.UserGroup, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,name,description,role,system_key,enabled,created_at,updated_at from user_groups where id=?`, id)
+	rows, err := s.db.QueryContext(ctx, `select g.id,g.name,g.description,g.role,g.system_key,g.enabled,coalesce(p.mode,'inherit'),g.created_at,g.updated_at from user_groups g left join subscription_custom_path_group_policies p on p.group_id=g.id where g.id=?`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -4795,11 +4932,13 @@ func scanUserGroups(rows *sql.Rows) ([]model.UserGroup, error) {
 	for rows.Next() {
 		var v model.UserGroup
 		var enabled int
+		var policy string
 		var ca, ua string
-		if err := rows.Scan(&v.ID, &v.Name, &v.Description, &v.Role, &v.SystemKey, &enabled, &ca, &ua); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Description, &v.Role, &v.SystemKey, &enabled, &policy, &ca, &ua); err != nil {
 			return nil, err
 		}
 		v.Enabled = enabled == 1
+		v.SubscriptionCustomPathPolicy = model.SubscriptionCustomPathPolicy(policy)
 		v.CreatedAt = parseTime(ca)
 		v.UpdatedAt = parseTime(ua)
 		out = append(out, v)
@@ -6267,16 +6406,23 @@ func (s *Store) ListDNSLists(ctx context.Context, enabledOnly bool) ([]model.DNS
 }
 
 func (s *Store) GetDNSList(ctx context.Context, id int64) (*model.DNSList, error) {
-	items, err := s.ListDNSLists(ctx, false)
+	var item model.DNSList
+	var candidates, created, updated string
+	var enabled, protected int
+	err := s.db.QueryRowContext(ctx, `select l.id,l.name,l.kind,l.revision,l.candidates_json,l.enabled,l.protected,coalesce(l.owner_server_id,0),l.created_at,l.updated_at,
+		(select count(*) from server_dns_policies p where p.encrypted_list_id=l.id or p.bootstrap_list_id=l.id)
+		from dns_lists l where l.id=?`, id).Scan(&item.ID, &item.Name, &item.Kind, &item.Revision, &candidates, &enabled, &protected, &item.OwnerServerID, &created, &updated, &item.UsageCount)
 	if err != nil {
 		return nil, err
 	}
-	for i := range items {
-		if items[i].ID == id {
-			return &items[i], nil
-		}
+	if err := json.Unmarshal([]byte(candidates), &item.Candidates); err != nil {
+		return nil, fmt.Errorf("decode dns list %d: %w", item.ID, err)
 	}
-	return nil, sql.ErrNoRows
+	item.Enabled = enabled == 1
+	item.Protected = protected == 1
+	item.CreatedAt = parseTime(created)
+	item.UpdatedAt = parseTime(updated)
+	return &item, nil
 }
 
 func (s *Store) DeleteDNSList(ctx context.Context, id int64) error {
@@ -7421,8 +7567,17 @@ func (s *Store) FailTimedOutTasks(ctx context.Context, pendingOlderThan, running
 }
 
 func (s *Store) CompleteTask(ctx context.Context, id int64, status, result string) error {
+	_, err := s.CompleteTaskChanged(ctx, id, status, result)
+	return err
+}
+
+// CompleteTaskChanged transitions a pending or running task to a terminal
+// status and reports whether this call actually performed the transition. An
+// idempotent replay of the same terminal status returns (false, nil) so callers
+// do not double-count fleet or retry metrics.
+func (s *Store) CompleteTaskChanged(ctx context.Context, id int64, status, result string) (bool, error) {
 	if !isTerminalTaskStatus(status) {
-		return fmt.Errorf("invalid terminal task status %q", status)
+		return false, fmt.Errorf("invalid terminal task status %q", status)
 	}
 	if result == "" {
 		result = "{}"
@@ -7430,25 +7585,25 @@ func (s *Store) CompleteTask(ctx context.Context, id int64, status, result strin
 	ts := now()
 	res, err := s.db.ExecContext(ctx, `update agent_tasks set status=?, result_json=?, updated_at=?, completed_at=? where id=? and status in ('pending','running')`, status, result, ts, ts, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n == 1 {
-		return nil
+		return true, nil
 	}
 	// Idempotent success when the task is already in the requested terminal state.
 	var current string
 	err = s.db.QueryRowContext(ctx, `select status from agent_tasks where id=?`, id).Scan(&current)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if current == status {
-		return nil
+		return false, nil
 	}
-	return fmt.Errorf("task %d is not completable (status=%s)", id, current)
+	return false, fmt.Errorf("task %d is not completable (status=%s)", id, current)
 }
 
 // RequeueTaskIfRunning returns an in-flight task to the pending queue after an
@@ -8096,7 +8251,7 @@ func (s *Store) QueueNotificationDelivery(ctx context.Context, v *model.Notifica
 		contextJSON = "{}"
 	}
 	v.ContextJSON = contextJSON
-	res, err := s.db.ExecContext(ctx, `insert or ignore into notification_deliveries(channel_id,event,event_key,title,body,context_json,status,attempts,error,next_attempt_at,created_at,updated_at) select ?,?,?,?,?,?,'pending',0,'',?,?,? where exists (select 1 from notification_channels where id=? and enabled=1 and (enabled_since='' or enabled_since<=?))`, v.ChannelID, v.Event, v.EventKey, v.Title, v.Body, contextJSON, v.NextAttemptAt.UTC().Format(time.RFC3339Nano), ts, ts, v.ChannelID, v.OccurredAt.UTC().Format(time.RFC3339Nano))
+	res, err := s.db.ExecContext(ctx, `insert or ignore into notification_deliveries(channel_id,event,event_key,title,body,context_json,status,attempts,error,next_attempt_at,created_at,updated_at) select ?,?,?,?,?,?,'pending',0,'',?,?,? where exists (select 1 from notification_channels where id=? and enabled=1 and (enabled_since='' or julianday(enabled_since)<=julianday(?)))`, v.ChannelID, v.Event, v.EventKey, v.Title, v.Body, contextJSON, v.NextAttemptAt.UTC().Format(time.RFC3339Nano), ts, ts, v.ChannelID, v.OccurredAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return false, err
 	}
@@ -8130,7 +8285,7 @@ func (s *Store) ListPendingNotificationDeliveries(ctx context.Context, at time.T
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `select d.id,d.channel_id,d.event,d.event_key,d.title,d.body,coalesce(d.context_json,'{}'),d.status,d.attempts,d.error,d.next_attempt_at,d.created_at,d.updated_at,d.sent_at,c.owner_user_id,coalesce(u.username,''),c.name,c.type,c.enabled,c.events,c.config_json,c.templates_json,c.created_at,c.updated_at from notification_deliveries d join notification_channels c on c.id=d.channel_id left join users u on u.id=c.owner_user_id where d.status in ('pending','failed') and d.attempts<3 and d.next_attempt_at<=? and c.enabled=1 order by d.id limit ?`, at.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := s.db.QueryContext(ctx, `select d.id,d.channel_id,d.event,d.event_key,d.title,d.body,coalesce(d.context_json,'{}'),d.status,d.attempts,d.error,d.next_attempt_at,d.created_at,d.updated_at,d.sent_at,c.owner_user_id,coalesce(u.username,''),c.name,c.type,c.enabled,c.events,c.config_json,c.templates_json,c.created_at,c.updated_at from notification_deliveries d join notification_channels c on c.id=d.channel_id left join users u on u.id=c.owner_user_id where d.status in ('pending','failed') and d.attempts<3 and julianday(d.next_attempt_at)<=julianday(?) and c.enabled=1 and (c.enabled_since='' or julianday(d.created_at)>=julianday(c.enabled_since)) order by d.id limit ?`, at.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -8163,11 +8318,15 @@ func (s *Store) CompleteNotificationDelivery(ctx context.Context, id int64, send
 		_, err := s.db.ExecContext(ctx, `update notification_deliveries set status='sent',attempts=attempts+1,error='',updated_at=?,sent_at=? where id=? and status in ('pending','failed')`, ts, ts, id)
 		return err
 	}
-	errorText := strings.TrimSpace(sendErr.Error())
-	if len(errorText) > 500 {
-		errorText = errorText[:500]
-	}
+	errorText := truncateUTF8Bytes(strings.TrimSpace(sendErr.Error()), 500)
 	_, err := s.db.ExecContext(ctx, `update notification_deliveries set status='failed',attempts=attempts+1,error=?,next_attempt_at=?,updated_at=? where id=? and status in ('pending','failed')`, errorText, retryAt.UTC().Format(time.RFC3339Nano), ts, id)
+	return err
+}
+
+// CancelNotificationDelivery marks a pending or retryable notification delivery
+// cancelled so skipped items never starve newer deliveries in the queue.
+func (s *Store) CancelNotificationDelivery(ctx context.Context, id int64, reason string) error {
+	_, err := s.db.ExecContext(ctx, `update notification_deliveries set status='cancelled',error=?,updated_at=? where id=? and status in ('pending','failed')`, truncateUTF8Bytes(strings.TrimSpace(reason), 500), now(), id)
 	return err
 }
 
@@ -8338,7 +8497,8 @@ func (s *Store) EnsureTrafficLeaseAllocation(ctx context.Context, serverID, user
 			_, _ = conn.ExecContext(context.Background(), `rollback`)
 		}
 	}()
-	if last := s.leaseExpirySweepAt.Load(); sweepAt.Sub(time.Unix(0, last)) >= trafficLeaseExpirySweepInterval && s.leaseExpirySweepAt.CompareAndSwap(last, sweepAt.UnixNano()) {
+	shouldSweep := sweepAt.Sub(time.Unix(0, s.leaseExpirySweepAt.Load())) >= trafficLeaseExpirySweepInterval
+	if shouldSweep {
 		if _, err := conn.ExecContext(ctx, `update traffic_leases set state=?, updated_at=? where coalesce(nullif(state,''),'active')=? and valid_until<>'' and valid_until<?`, trafficLeaseExpiredUnsettled, now(), trafficLeaseActive, now()); err != nil {
 			return TrafficLeaseAllocation{}, err
 		}
@@ -8403,6 +8563,9 @@ func (s *Store) EnsureTrafficLeaseAllocation(ctx context.Context, serverID, user
 		return TrafficLeaseAllocation{}, err
 	}
 	committed = true
+	if shouldSweep {
+		s.leaseExpirySweepAt.Store(sweepAt.UnixNano())
+	}
 	return TrafficLeaseAllocation{RemainingBytes: currentRemaining, ResetBytes: currentLease}, nil
 }
 
@@ -8517,9 +8680,9 @@ func (s *Store) PreviousTrafficPeriodKey(ctx context.Context, userID int64, targ
 }
 
 // trafficPeriodConflictState is the state an existing period row takes when the
-// window is re-ensured. It reads the stored limit and counters and compares
-// them against the incoming limit, exactly as the original upsert did.
-const trafficPeriodConflictState = `case when traffic_periods.traffic_limit_bytes>0 and traffic_periods.upload_bytes+traffic_periods.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end`
+// window is re-ensured. It evaluates quota exhaustion against the incoming
+// limit (0 means unlimited and always returns 'active').
+const trafficPeriodConflictState = `case when excluded.traffic_limit_bytes>0 and traffic_periods.upload_bytes+traffic_periods.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end`
 
 // Every traffic report re-ensures the window of every accounting user on the
 // server, so the conflict branch only writes when the window, the limit, or the

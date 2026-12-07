@@ -47,7 +47,13 @@ export function OAuthGrantList({ request, requestV2, notify, confirm }: OAuthGra
 
   useEffect(() => { void load() }, [load])
 
+  useEffect(() => {
+    setDetailGrant(current => (current ? grants.find(item => item.id === current.id) || null : null))
+    setPrivilegedGrant(current => (current ? grants.find(item => item.id === current.id) || null : null))
+  }, [grants])
+
   const revoke = async (grant: OAuthGrant) => {
+    if (working) return
     const confirmed = await confirm({
       title: `撤销 ${grant.client_name || grant.client_id} 的访问？`,
       message: '这会撤销该用户对此 MCP 客户端的全部授权，Access Token 与 Refresh Token 会立即失效。',
@@ -59,6 +65,8 @@ export function OAuthGrantList({ request, requestV2, notify, confirm }: OAuthGra
     try {
       await revokeGrant(requestV2, grant.id)
       setGrants((current) => current.filter((item) => item.id !== grant.id))
+      if (detailGrant?.id === grant.id) setDetailGrant(null)
+      if (privilegedGrant?.id === grant.id) setPrivilegedGrant(null)
       notify?.('授权已撤销', 'success')
     } catch (error: any) {
       notify?.(error?.message || '撤销失败', 'error')
@@ -68,6 +76,7 @@ export function OAuthGrantList({ request, requestV2, notify, confirm }: OAuthGra
   }
 
   const revokeOffline = async (grant: OAuthGrant) => {
+    if (working) return
     const confirmed = await confirm({
       title: '撤销离线访问？',
       message: '现有 Refresh Token 会立即失效；Access Token 会在约 15 分钟内自然过期。',
@@ -101,8 +110,8 @@ export function OAuthGrantList({ request, requestV2, notify, confirm }: OAuthGra
           <div>
             <button type="button" className="ghost icon-button" onClick={() => setDetailGrant(grant)} title="管理" aria-label={`${grant.client_name || grant.id} 管理`}><Settings2 size={15} /></button>
             <button type="button" className="ghost icon-button" onClick={() => setPrivilegedGrant(grant)} title="敏感服务器访问" aria-label={`${grant.client_name || grant.id} 敏感服务器访问`}><KeyRound size={15} /></button>
-            {grant.offline_access ? <button type="button" className="ghost icon-button" disabled={working === `grant-offline-${grant.id}`} onClick={() => void revokeOffline(grant)} title="撤销离线访问" aria-label={`撤销 ${grant.client_name || grant.id} 离线访问`}><ShieldCheck size={15} /></button> : null}
-            <button type="button" className="ghost icon-button danger-text" disabled={working === `grant-revoke-${grant.id}`} onClick={() => void revoke(grant)} title="撤销授权" aria-label={`撤销 ${grant.client_name || grant.id}`}><Trash2 size={15} /></button>
+            {grant.offline_access ? <button type="button" className="ghost icon-button" disabled={Boolean(working)} onClick={() => void revokeOffline(grant)} title="撤销离线访问" aria-label={`撤销 ${grant.client_name || grant.id} 离线访问`}><ShieldCheck size={15} /></button> : null}
+            <button type="button" className="ghost icon-button danger-text" disabled={Boolean(working)} onClick={() => void revoke(grant)} title="撤销授权" aria-label={`撤销 ${grant.client_name || grant.id}`}><Trash2 size={15} /></button>
           </div>
         </div>
       }) : <div className="automation-empty"><ShieldCheck size={20} /><span>暂无已授权访问。客户端首次登录并完成同意后会显示在这里。</span></div>}</div>

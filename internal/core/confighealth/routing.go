@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -58,13 +59,27 @@ func (c *collector) checkRoutingRuleReferences(rule model.RoutingRule) {
 		report("routing_rule.rule_set.missing", "分流规则引用的规则集已不存在",
 			fmt.Sprintf("规则集 %d 已被删除，匹配条件无法展开", *rule.RuleSetID), SeverityBlocking, deleteRemedy)
 	}
-	if rule.OutboundID != nil && *rule.OutboundID > 0 && !c.outboundIDs[*rule.OutboundID] {
-		report("routing_rule.outbound.missing", "分流规则指向的出站已不存在",
-			fmt.Sprintf("出站 %d 已被删除", *rule.OutboundID), SeverityBlocking, deleteRemedy)
+	if rule.OutboundID != nil && *rule.OutboundID > 0 {
+		target, ok := c.outboundByID[*rule.OutboundID]
+		switch {
+		case !ok:
+			report("routing_rule.outbound.missing", "分流规则指向的出站已不存在",
+				fmt.Sprintf("出站 %d 已被删除", *rule.OutboundID), SeverityBlocking, deleteRemedy)
+		case rule.Enabled && !target.Enabled:
+			report("routing_rule.outbound.disabled", "分流规则指向的出站已停用",
+				fmt.Sprintf("出站「%s」(#%d) 已停用，服务器无法生成配置", target.Name, target.ID), SeverityBlocking, disableRemedy)
+		}
 	}
-	if rule.ExternalOutboundID != nil && *rule.ExternalOutboundID > 0 && !c.externalIDs[*rule.ExternalOutboundID] {
-		report("routing_rule.external_outbound.missing", "分流规则指向的外部节点已不存在",
-			fmt.Sprintf("外部节点 %d 已被删除", *rule.ExternalOutboundID), SeverityBlocking, deleteRemedy)
+	if rule.ExternalOutboundID != nil && *rule.ExternalOutboundID > 0 {
+		target, ok := c.externalByID[*rule.ExternalOutboundID]
+		switch {
+		case !ok:
+			report("routing_rule.external_outbound.missing", "分流规则指向的外部节点已不存在",
+				fmt.Sprintf("外部节点 %d 已被删除", *rule.ExternalOutboundID), SeverityBlocking, deleteRemedy)
+		case rule.Enabled && !target.Enabled:
+			report("routing_rule.external_outbound.disabled", "分流规则指向的外部节点已停用",
+				fmt.Sprintf("外部节点「%s」(#%d) 已停用，服务器无法生成配置", target.Name, target.ID), SeverityBlocking, disableRemedy)
+		}
 	}
 	if rule.TargetServerID != nil && *rule.TargetServerID > 0 {
 		if _, ok := c.serverByID[*rule.TargetServerID]; !ok {
@@ -94,30 +109,61 @@ func (c *collector) checkRoutingRuleReferences(rule model.RoutingRule) {
 }
 
 // checkRoutingRuleMatch reports a stored match document that can no longer be
-// decoded. Generation reads the same bytes, so this is always blocking.
+// decoded or violates routing match / DNS override constraints.
 func (c *collector) checkRoutingRuleMatch(rule model.RoutingRule) {
 	raw := strings.TrimSpace(rule.MatchJSON)
-	if raw == "" {
-		return
-	}
-	var match map[string]any
-	if err := json.Unmarshal([]byte(raw), &match); err != nil || match == nil {
-		detail := "匹配条件不是一个合法的 JSON 对象"
-		if err != nil {
-			detail = err.Error()
+	if raw != "" {
+		var match map[string]any
+		if err := json.Unmarshal([]byte(raw), &match); err != nil || match == nil {
+			detail := "匹配条件不是一个合法的 JSON 对象"
+			if err != nil {
+				detail = err.Error()
+			}
+			c.add(Finding{
+				Code:         "routing_rule.match.invalid",
+				Severity:     SeverityBlocking,
+				Scope:        ScopeRoutingRule,
+				ResourceID:   rule.ID,
+				ResourceName: rule.Name,
+				ServerID:     rule.ServerID,
+				Title:        "分流规则的匹配条件无法解析",
+				Detail:       detail,
+				Path:         "match_json",
+				Remedy:       Remedy{Kind: RemedyDelete, Summary: "删除这条无法解析的规则", Destructive: true},
+			})
+			return
 		}
-		c.add(Finding{
-			Code:         "routing_rule.match.invalid",
-			Severity:     SeverityBlocking,
-			Scope:        ScopeRoutingRule,
-			ResourceID:   rule.ID,
-			ResourceName: rule.Name,
-			ServerID:     rule.ServerID,
-			Title:        "分流规则的匹配条件无法解析",
-			Detail:       detail,
-			Path:         "match_json",
-			Remedy:       Remedy{Kind: RemedyDelete, Summary: "删除这条无法解析的规则", Destructive: true},
-		})
+		if err := core.ValidateRoutingMatchJSON(raw); err != nil {
+			c.add(Finding{
+				Code:         "routing_rule.match.invalid",
+				Severity:     SeverityBlocking,
+				Scope:        ScopeRoutingRule,
+				ResourceID:   rule.ID,
+				ResourceName: rule.Name,
+				ServerID:     rule.ServerID,
+				Title:        "分流规则的匹配条件不合法",
+				Detail:       err.Error(),
+				Path:         "match_json",
+				Remedy:       Remedy{Kind: RemedyDisable, Summary: "先停用或删除这条匹配条件不合法的规则"},
+			})
+			return
+		}
+	}
+	if rule.Enabled {
+		if err := core.ValidateRoutingDNSOverride(rule, c.input.RoutingRuleSets); err != nil {
+			c.add(Finding{
+				Code:         "routing_rule.dns_override.invalid",
+				Severity:     SeverityBlocking,
+				Scope:        ScopeRoutingRule,
+				ResourceID:   rule.ID,
+				ResourceName: rule.Name,
+				ServerID:     rule.ServerID,
+				Title:        "分流规则的 DNS 覆盖与匹配条件不兼容",
+				Detail:       err.Error(),
+				Path:         "dns_resolver",
+				Remedy:       Remedy{Kind: RemedyDisable, Summary: "停用规则或移除仅支持域名匹配前的 DNS 覆盖"},
+			})
+		}
 	}
 }
 

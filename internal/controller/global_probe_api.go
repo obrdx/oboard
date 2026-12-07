@@ -284,12 +284,10 @@ func globalProbeRunServerIDs(plan *globalProbePlan) []int64 {
 	return ids
 }
 
-// globalProbeVisible: the creator always sees a run; anyone else only when
-// every server it touched is inside their resource boundary.
+// globalProbeVisible checks that every server touched by a run is inside the
+// principal's live resource boundary (even if the principal created the run
+// before its server_ids scope was narrowed).
 func globalProbeVisible(p application.Principal, run model.GlobalProbeRun) bool {
-	if run.PrincipalID != "" && run.PrincipalID == p.ID {
-		return true
-	}
 	for _, id := range run.ServerIDs {
 		if !p.AllowsInt64("server_ids", id) {
 			return false
@@ -327,7 +325,7 @@ func (s *Server) visibleGlobalProbeRun(ctx context.Context, p application.Princi
 	}
 	visible := run.ServerResults[:0]
 	for _, item := range run.ServerResults {
-		if p.AllowsInt64("server_ids", item.ServerID) || run.PrincipalID == p.ID {
+		if p.AllowsInt64("server_ids", item.ServerID) {
 			visible = append(visible, item)
 		}
 	}

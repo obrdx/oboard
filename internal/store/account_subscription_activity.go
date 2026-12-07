@@ -23,17 +23,23 @@ type AccountSubscriptionFeatures struct {
 }
 
 func (s *Store) EnsureAccountSubscriptionActivitySchema(ctx context.Context) error {
-	s.subscriptionActivitySchemaOnce.Do(func() {
-		_, s.subscriptionActivitySchemaErr = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS account_subscription_activity (
+	s.subscriptionActivitySchemaMu.Lock()
+	defer s.subscriptionActivitySchemaMu.Unlock()
+	if s.subscriptionActivitySchemaReady {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS account_subscription_activity (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  state_json TEXT NOT NULL CHECK(length(state_json)<=32768), updated_at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS account_subscription_activity_expiry ON account_subscription_activity(updated_at);
  CREATE TABLE IF NOT EXISTS account_subscription_coverage (
  id INTEGER PRIMARY KEY CHECK(id=1), started_at INTEGER NOT NULL, last_at INTEGER NOT NULL, enabled INTEGER NOT NULL);
  INSERT OR IGNORE INTO account_subscription_coverage VALUES(1,0,0,0);
- CREATE TABLE IF NOT EXISTS account_activity_v1_dirty(account INTEGER PRIMARY KEY,revision INTEGER NOT NULL,evaluated INTEGER NOT NULL DEFAULT 0);`)
-	})
-	return s.subscriptionActivitySchemaErr
+ CREATE TABLE IF NOT EXISTS account_activity_v1_dirty(account INTEGER PRIMARY KEY,revision INTEGER NOT NULL,evaluated INTEGER NOT NULL DEFAULT 0);`); err != nil {
+		return err
+	}
+	s.subscriptionActivitySchemaReady = true
+	return nil
 }
 
 const accountSubscriptionCoverageGap = 15 * time.Minute
@@ -76,7 +82,8 @@ func (s *Store) RecordAccountSubscriptionActivity(ctx context.Context, userID in
 	if err = tx.QueryRowContext(ctx, `SELECT started_at,last_at,enabled FROM account_subscription_coverage WHERE id=1`).Scan(&start, &last, &enabled); err != nil {
 		return err
 	}
-	o.HistoryComplete = enabled && last <= o.At.Unix() && last >= o.At.Add(-accountSubscriptionCoverageGap).Unix()
+	oUnix := o.At.Unix()
+	o.HistoryComplete = enabled && start > 0 && start <= oUnix && last >= o.At.Add(-accountSubscriptionCoverageGap).Unix() && last <= o.At.Add(accountSubscriptionCoverageGap).Unix()
 	if !exists {
 		// A bounded indexed batch reclaims only expired account aggregates, never
 		// historical evidence. Capacity rejection makes the coverage horizon unknown.
@@ -127,13 +134,36 @@ func (s *Store) RecordAccountSubscriptionActivity(ctx context.Context, userID in
 	return tx.Commit()
 }
 func (s *Store) LoadAccountSubscriptionFeatures(ctx context.Context, userID int64, asOf time.Time) (AccountSubscriptionFeatures, error) {
+	return s.LoadAccountSubscriptionFeaturesForVersion(ctx, userID, asOf, "")
+}
+
+// LoadAccountSubscriptionFeaturesForVersion loads persisted subscription
+// activity features for userID. When no activity row exists (never pulled or
+// idle past retention) and global subscription coverage is continuously
+// complete for the 7-day horizon, the account has zero observed pulls and is
+// reported with HistoryComplete=true and CandidateUpper=0 (populating
+// SourceVersion when supplied).
+func (s *Store) LoadAccountSubscriptionFeaturesForVersion(ctx context.Context, userID int64, asOf time.Time, sourceVersion string) (AccountSubscriptionFeatures, error) {
 	var out AccountSubscriptionFeatures
 	if err := s.EnsureAccountSubscriptionActivitySchema(ctx); err != nil {
 		return out, err
 	}
+	var start, last int64
+	var enabled bool
+	if err := s.db.QueryRowContext(ctx, `SELECT started_at,last_at,enabled FROM account_subscription_coverage WHERE id=1`).Scan(&start, &last, &enabled); err != nil {
+		return out, err
+	}
+	coverageComplete := enabled && start > 0 && start <= asOf.Add(-7*24*time.Hour).Unix() && last >= asOf.Add(-accountSubscriptionCoverageGap).Unix() && last <= asOf.Add(accountSubscriptionCoverageGap).Unix()
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT state_json FROM account_subscription_activity WHERE user_id=?`, userID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
+		if coverageComplete {
+			out.HistoryComplete = true
+			out.State.SourceVersion = sourceVersion
+			out.State.HistoryStarted = time.Unix(start, 0).UTC()
+			out.State.AsOf = asOf.UTC()
+			return out, nil
+		}
 		out.CandidateUpper = auditactivity.MaxSources
 		return out, nil
 	}
@@ -147,12 +177,7 @@ func (s *Store) LoadAccountSubscriptionFeatures(ctx context.Context, userID int6
 	if err != nil {
 		return out, err
 	}
-	var start, last int64
-	var enabled bool
-	if err = s.db.QueryRowContext(ctx, `SELECT started_at,last_at,enabled FROM account_subscription_coverage WHERE id=1`).Scan(&start, &last, &enabled); err != nil {
-		return out, err
-	}
-	out.HistoryComplete = enabled && last >= asOf.Add(-accountSubscriptionCoverageGap).Unix() && last <= asOf.Unix() && start <= asOf.Add(-7*24*time.Hour).Unix() && !asOf.Before(out.State.HistoryUnknownUntil)
+	out.HistoryComplete = coverageComplete && !asOf.Before(out.State.HistoryUnknownUntil)
 	if !out.HistoryComplete {
 		out.CandidateUpper = auditactivity.MaxSources
 	}

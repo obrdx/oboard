@@ -515,9 +515,10 @@ type topologyDetachRequest struct {
 }
 
 type topologyDetachPlan struct {
-	Impact      topologyRemovalImpact
-	RootPathIDs []int64 // paths deleted because they are rooted at the target inbound
-	Steps       []model.ProxyPathStep
+	Impact            topologyRemovalImpact
+	RootPathIDs       []int64 // paths deleted because they are rooted at the target inbound
+	Steps             []model.ProxyPathStep
+	AffectedServerIDs []int64
 }
 
 func (s *Server) validateTopologyDetachTarget(ctx context.Context, request topologyDetachRequest) error {
@@ -609,6 +610,22 @@ func (s *Server) planTopologyDetach(ctx context.Context, request topologyDetachR
 	if request.TargetType == topologyTargetServer {
 		impact.PortForwards, impact.Tunnels = forwardsForServer(snap, request.TargetID)
 	}
+	affectedServers := map[int64]bool{request.RootServerID: true}
+	for pathID := range b.paths {
+		if rootID := snap.pathRootServerID(snap.paths[pathID]); rootID > 0 {
+			affectedServers[rootID] = true
+		}
+		for _, step := range snap.stepsByPath[pathID] {
+			if serverID := snap.stepServerID(step); serverID > 0 {
+				affectedServers[serverID] = true
+			}
+		}
+	}
+	plan.AffectedServerIDs = make([]int64, 0, len(affectedServers))
+	for serverID := range affectedServers {
+		plan.AffectedServerIDs = append(plan.AffectedServerIDs, serverID)
+	}
+	sort.Slice(plan.AffectedServerIDs, func(i, j int) bool { return plan.AffectedServerIDs[i] < plan.AffectedServerIDs[j] })
 	plan.Impact = impact
 	return plan, nil
 }
@@ -711,11 +728,46 @@ func (s *Server) registerTopologyRemovalAutomation() {
 		if !principal.AllowsInt64("server_ids", request.RootServerID) {
 			return request, topologyDetachPlan{}, errors.New("authorized root_server_id is required")
 		}
-		if request.TargetType == topologyTargetServer && !principal.AllowsInt64("server_ids", request.TargetID) {
-			return request, topologyDetachPlan{}, errors.New("authorized target server is required")
+		switch request.TargetType {
+		case topologyTargetServer:
+			if !principal.AllowsInt64("server_ids", request.TargetID) {
+				return request, topologyDetachPlan{}, errors.New("authorized target server is required")
+			}
+		case topologyTargetInbound:
+			inbound, err := s.store.GetInbound(ctx, request.TargetID)
+			if err != nil {
+				return request, topologyDetachPlan{}, fmt.Errorf("target inbound: %w", err)
+			}
+			if !principal.AllowsInt64("server_ids", inbound.ServerID) {
+				return request, topologyDetachPlan{}, errors.New("authorized target inbound server is required")
+			}
+		case topologyTargetExternalOutbound:
+			external, err := s.store.GetExternalOutbound(ctx, request.TargetID)
+			if err != nil {
+				return request, topologyDetachPlan{}, fmt.Errorf("target external outbound: %w", err)
+			}
+			if external.ServerID != nil && *external.ServerID > 0 && !principal.AllowsInt64("server_ids", *external.ServerID) {
+				return request, topologyDetachPlan{}, errors.New("authorized target external outbound server is required")
+			}
 		}
 		plan, err := s.planTopologyDetach(ctx, request)
-		return request, plan, err
+		if err != nil {
+			return request, plan, err
+		}
+		for _, item := range plan.Impact.Paths {
+			if !principal.AllowsInt64("proxy_path_ids", item.PathID) {
+				return request, topologyDetachPlan{}, errors.New("affected proxy path is outside the authorized resource boundary")
+			}
+			if item.RootServerID > 0 && !principal.AllowsInt64("server_ids", item.RootServerID) {
+				return request, topologyDetachPlan{}, errors.New("affected root server is outside the authorized resource boundary")
+			}
+		}
+		for _, serverID := range plan.AffectedServerIDs {
+			if serverID > 0 && !principal.AllowsInt64("server_ids", serverID) {
+				return request, topologyDetachPlan{}, errors.New("affected hop server is outside the authorized resource boundary")
+			}
+		}
+		return request, plan, nil
 	}
 	s.automation.RegisterValidator("topology.detach", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 		_, plan, err := candidate(ctx, principal, input)

@@ -170,4 +170,8 @@ func TestCheckSourceNeverLoadsModulesOrSourceMaps(t *testing.T) {
 	if err := CheckSource("function main() { return oboard.require }\n//# sourceMappingURL=/etc/passwd\n"); err != nil {
 		t.Fatalf("source-map comments must be ignored: %v", err)
 	}
+	// Comments and string literals mentioning require(...) or import(...) must not trigger false positives.
+	if err := CheckSource("// require('fs') and import('x') are unsupported\nfunction main() { return 'do not call require(x) or import(y) or importScripts(z)' }\n"); err != nil {
+		t.Fatalf("comments/strings mentioning require/import must be accepted: %v", err)
+	}
 }

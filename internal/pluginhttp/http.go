@@ -182,6 +182,13 @@ func do(parent context.Context, request Request, policy Policy, deps dependencie
 			if !HostAllowed(policy.Hosts, next.URL) {
 				return ErrHostDenied
 			}
+			nextMethod := strings.ToUpper(strings.TrimSpace(next.Method))
+			if nextMethod == "" {
+				nextMethod = http.MethodGet
+			}
+			if !contains(policy.Methods, nextMethod) {
+				return ErrMethodDenied
+			}
 			redirects = len(via)
 			return nil
 		},
@@ -412,6 +419,8 @@ func safeError(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, ErrHostDenied):
 		return ErrHostDenied
+	case errors.Is(err, ErrMethodDenied):
+		return ErrMethodDenied
 	case errors.Is(err, ErrPrivateAddress):
 		return ErrPrivateAddress
 	case errors.Is(err, ErrDNS):

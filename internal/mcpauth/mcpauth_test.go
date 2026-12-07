@@ -182,6 +182,25 @@ func TestEvaluatorRisk4UsesAuthorizerPermissions(t *testing.T) {
 	}
 }
 
+func TestEvaluatorEnforcesAdminOnly(t *testing.T) {
+	now := time.Now().UTC()
+	grant := GrantPolicy{
+		GrantID: "grt_admin", AccessLevel: AccessOperate,
+		ResourceBoundary: ResourceBoundary{Version: 1}, IssuedAt: now,
+	}
+	spec := CapabilitySpec{ID: "settings.update", MinimumAccess: AccessOperate, RBACPermission: "admin.settings", AdminOnly: true}
+	evaluator := NewEvaluator(stubRBAC{allowed: map[string]bool{"admin.settings": true}}, authorization.GrantApprovalResolver{})
+
+	denied := evaluator.Authorize(context.Background(), GrantPrincipal{Grant: grant, Role: model.RoleOperator}, spec, nil)
+	if denied.Allowed || denied.Code != CodeRoleDenied {
+		t.Fatalf("operator must be denied AdminOnly spec: %#v", denied)
+	}
+	allowed := evaluator.Authorize(context.Background(), GrantPrincipal{Grant: grant, Role: model.RoleAdmin}, spec, nil)
+	if !allowed.Allowed {
+		t.Fatalf("admin must be allowed AdminOnly spec: %#v", allowed)
+	}
+}
+
 func TestMCPErrorEnvelope(t *testing.T) {
 	decision := DenyResources([]ResourceRef{{Type: "server", ID: "srv_123"}})
 	envelope := NotAllowedError(decision, "corr_1")

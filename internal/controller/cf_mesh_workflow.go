@@ -1120,7 +1120,7 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 		member.FailureCode != prev.FailureCode ||
 		member.FailedStage != prev.FailedStage ||
 		member.Retryable != prev.Retryable
-	if !stateChanged && prev.LastReportedAt != nil && nowTime.Sub(*prev.LastReportedAt) < 5*time.Minute {
+	if !stateChanged && prev.LastReportedAt != nil && nowTime.Sub(*prev.LastReportedAt) < time.Minute {
 		return
 	}
 	member.LastReportedAt = &nowTime
@@ -1582,6 +1582,60 @@ func (s *Server) scrubTaskPayloadInStore(ctx context.Context, taskID int64, rawP
 	return s.store.UpdateAgentTaskPayload(ctx, taskID, redacted)
 }
 
+var cfMeshSensitiveKeys = map[string]bool{
+	"password":    true,
+	"uuid":        true,
+	"private_key": true,
+	"public_key":  true,
+	"short_id":    true,
+	"short_ids":   true,
+	"psk":         true,
+	"user":        true,
+	"username":    true,
+	"auth":        true,
+	"auth_str":    true,
+	"token":       true,
+	"secret":      true,
+}
+
+func scrubCFMeshValue(v any) bool {
+	switch typed := v.(type) {
+	case map[string]any:
+		changed := false
+		for k, val := range typed {
+			lower := strings.ToLower(k)
+			if cfMeshSensitiveKeys[lower] {
+				if val != "<redacted>" {
+					typed[k] = "<redacted>"
+					changed = true
+				}
+				continue
+			}
+			if lower == "users" {
+				if users, ok := val.([]any); ok && len(users) > 0 {
+					typed[k] = "<redacted>"
+					changed = true
+					continue
+				}
+			}
+			if scrubCFMeshValue(val) {
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for _, elem := range typed {
+			if scrubCFMeshValue(elem) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
+	}
+}
+
 func scrubCFMeshTaskPayloadJSON(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed[0] != '{' {
@@ -1597,14 +1651,7 @@ func scrubCFMeshTaskPayloadJSON(raw string) string {
 		changed = true
 	}
 	if ob, ok := m["outbound"].(map[string]any); ok {
-		for _, k := range []string{"password", "uuid", "private_key", "public_key", "psk", "user"} {
-			if _, exists := ob[k]; exists {
-				ob[k] = "<redacted>"
-				changed = true
-			}
-		}
-		if users, ok := ob["users"].([]any); ok && len(users) > 0 {
-			ob["users"] = "<redacted>"
+		if scrubCFMeshValue(ob) {
 			changed = true
 		}
 	}

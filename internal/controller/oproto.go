@@ -27,13 +27,13 @@ import (
 )
 
 const (
-	settingOProtoCold     = "oproto_cold_0rtt_enabled"
-	settingOProtoLinks    = "oproto_links"
-	oprotoStoredLinks     = "oproto_private_links"
-	oprotoAuthorityURL    = "/api/v1/agent/oproto"
-	oprotoLeaseTTL        = 15 * time.Second
-	oprotoLongPollHold    = 2 * time.Second
-	oprotoRollbackCheck   = 250 * time.Millisecond
+	settingOProtoCold   = "oproto_cold_0rtt_enabled"
+	settingOProtoLinks  = "oproto_links"
+	oprotoStoredLinks   = "oproto_private_links"
+	oprotoAuthorityURL  = "/api/v1/agent/oproto"
+	oprotoLeaseTTL      = 15 * time.Second
+	oprotoLongPollHold  = 2 * time.Second
+	oprotoRollbackCheck = 250 * time.Millisecond
 )
 
 type oprotoShaping struct {
@@ -598,6 +598,7 @@ func (s *Server) managedOProtoConfig(ctx context.Context, serverID int64, value 
 	}
 	var config core.SingBoxConfig
 	var injected []map[string]any
+	loaded := false
 	local := oprotoLocalHops(set.Links)
 	byName := oprotoLinksByName(set.Links)
 	for _, link := range set.Links {
@@ -612,10 +613,11 @@ func (s *Server) managedOProtoConfig(ctx context.Context, serverID int64, value 
 		if err != nil || parseErr != nil || u.Scheme != "https" {
 			return "", errors.New("managed OProto links require an HTTPS controller_url")
 		}
-		if len(injected) == 0 {
+		if !loaded {
 			if err := json.Unmarshal([]byte(value), &config); err != nil {
 				return "", err
 			}
+			loaded = true
 		}
 		remote, _ := oprotoAddress(link.Receiver)
 		tag := "oproto-" + link.Name
@@ -705,19 +707,21 @@ func (s *Server) managedOProtoConfig(ctx context.Context, serverID int64, value 
 			injected = append(injected, rule)
 		}
 	}
-	if len(injected) == 0 {
+	if !loaded {
 		return value, nil
 	}
-	if rules, ok := config.Route["rules"].([]any); ok {
-		for _, rule := range rules {
-			item, ok := rule.(map[string]any)
-			if !ok {
-				return "", errors.New("invalid generated route")
+	if len(injected) > 0 {
+		if rules, ok := config.Route["rules"].([]any); ok {
+			for _, rule := range rules {
+				item, ok := rule.(map[string]any)
+				if !ok {
+					return "", errors.New("invalid generated route")
+				}
+				injected = append(injected, item)
 			}
-			injected = append(injected, item)
 		}
+		config.Route["rules"] = injected
 	}
-	config.Route["rules"] = injected
 	if err := core.ValidateGeneratedSingBoxConfig(config); err != nil {
 		return "", err
 	}

@@ -226,62 +226,269 @@ func (s *Service) PlanProxyPath(ctx context.Context, principal Principal, raw js
 	if input.MaxHops < 1 || input.MaxHops > 5 {
 		return PlanResult{}, errors.New("max_hops must be between 1 and 5")
 	}
-	servers, err := s.ListServers(ctx, principal)
+	rawServers, err := s.store.ListServers(ctx)
 	if err != nil {
 		return PlanResult{}, err
 	}
+	serverDTOs, err := s.ListServers(ctx, principal)
+	if err != nil {
+		return PlanResult{}, err
+	}
+	rawByID := make(map[int64]model.Server, len(rawServers))
+	for _, srv := range rawServers {
+		rawByID[srv.ID] = srv
+	}
+	var entryNode proxyPlanNode
 	entryFound := false
-	exitRegion := strings.ToUpper(strings.TrimSpace(input.ExitRegion))
-	eligible := []ServerDTO{}
-	for _, server := range servers {
-		if server.ID == input.EntryServerID {
-			entryFound = true
-		}
-		if server.Status != model.ServerOnline || slices.Contains(input.AvoidServerIDs, server.ID) || server.ID == input.EntryServerID || strings.TrimSpace(server.EntryAddress) == "" && strings.TrimSpace(server.PublicIPv4) == "" && strings.TrimSpace(server.PublicIPv6) == "" {
+	pool := make([]proxyPlanNode, 0, len(serverDTOs))
+	for _, dto := range serverDTOs {
+		rawSrv, ok := rawByID[dto.ID]
+		if !ok {
 			continue
 		}
-		region := server.RegionCode
-		if region == "" {
-			region = server.DetectedRegionCode
+		if dto.ID == input.EntryServerID {
+			entryNode = proxyPlanNode{model: rawSrv, dto: dto}
+			entryFound = true
+			continue
 		}
-		if exitRegion == "" || strings.EqualFold(region, exitRegion) {
-			eligible = append(eligible, server)
+		if rawSrv.Status != model.ServerOnline || slices.Contains(input.AvoidServerIDs, dto.ID) {
+			continue
 		}
+		pool = append(pool, proxyPlanNode{model: rawSrv, dto: dto})
 	}
 	if !entryFound {
 		return PlanResult{}, sql.ErrNoRows
+	}
+	if entryNode.model.Status != model.ServerOnline {
+		return PlanResult{
+			Kind:       "proxy_path",
+			Valid:      false,
+			Warnings:   []string{"入口服务器当前不在线，无法规划可用代理拓扑"},
+			Candidates: []map[string]any{},
+		}, nil
 	}
 	inbounds, err := s.store.ListInbounds(ctx)
 	if err != nil {
 		return PlanResult{}, err
 	}
-	entryInbounds := make([]model.Inbound, 0)
-	for _, inbound := range inbounds {
-		if inbound.ServerID == input.EntryServerID && inbound.Enabled && inbound.Protocol != model.ProtocolSSH {
-			entryInbounds = append(entryInbounds, inbound)
+	existingPaths, err := s.store.ListProxyPaths(ctx)
+	if err != nil {
+		return PlanResult{}, err
+	}
+	activePathsByInbound := map[int64]int{}
+	for _, path := range existingPaths {
+		if path.Enabled && path.InboundID > 0 {
+			activePathsByInbound[path.InboundID]++
 		}
 	}
+	entryInbounds := make([]model.Inbound, 0)
+	skippedSingleIdentity := 0
+	for _, inbound := range inbounds {
+		if inbound.ServerID != input.EntryServerID || !inbound.Enabled {
+			continue
+		}
+		if activePathsByInbound[inbound.ID] > 0 && !core.InboundSupportsMultipleIdentities(inbound) {
+			skippedSingleIdentity++
+			continue
+		}
+		entryInbounds = append(entryInbounds, inbound)
+	}
 	sort.Slice(entryInbounds, func(i, j int) bool { return entryInbounds[i].ID < entryInbounds[j].ID })
-	sort.SliceStable(eligible, func(i, j int) bool {
-		return relayPreference(eligible[i], input.PreferredRelayRegions) < relayPreference(eligible[j], input.PreferredRelayRegions)
+
+	exitRegion := strings.ToUpper(strings.TrimSpace(input.ExitRegion))
+	preferredRelays := make([]string, 0, len(input.PreferredRelayRegions))
+	for _, region := range input.PreferredRelayRegions {
+		if trimmed := strings.ToUpper(strings.TrimSpace(region)); trimmed != "" && !slices.Contains(preferredRelays, trimmed) {
+			preferredRelays = append(preferredRelays, trimmed)
+		}
+	}
+	sort.SliceStable(pool, func(i, j int) bool {
+		ri := relayPreference(pool[i].dto, preferredRelays)
+		rj := relayPreference(pool[j].dto, preferredRelays)
+		if ri != rj {
+			return ri < rj
+		}
+		return pool[i].dto.ID < pool[j].dto.ID
 	})
+	exits := make([]proxyPlanNode, 0, len(pool))
+	for _, node := range pool {
+		if exitRegion == "" || strings.EqualFold(effectiveRegion(node.dto), exitRegion) {
+			exits = append(exits, node)
+		}
+	}
+	reachCache := map[[2]int64]bool{}
+	canReach := func(from, to model.Server) bool {
+		key := [2]int64{from.ID, to.ID}
+		if ok, cached := reachCache[key]; cached {
+			return ok
+		}
+		_, err := core.ResolveReachableServerEntryAddress(from, to)
+		ok := err == nil
+		reachCache[key] = ok
+		return ok
+	}
+
+	type plannedChain struct {
+		hops           []proxyPlanNode
+		preferredCount int
+		bestRelayRank  int
+	}
+	const maxDirectChains = 32
+	const maxPlannedChains = 96
+	chains := make([]plannedChain, 0, 16)
+	seenChains := map[string]bool{}
+	chainKey := func(nodes []proxyPlanNode) string {
+		parts := make([]string, len(nodes))
+		for i, n := range nodes {
+			parts[i] = formatInt64(n.dto.ID)
+		}
+		return strings.Join(parts, "->")
+	}
+	recordChain := func(nodes []proxyPlanNode) {
+		if len(chains) >= maxPlannedChains {
+			return
+		}
+		key := chainKey(nodes)
+		if seenChains[key] {
+			return
+		}
+		seenChains[key] = true
+		bestRank := len(preferredRelays) + 1
+		preferredCount := 0
+		for _, relay := range nodes[:len(nodes)-1] {
+			rank := relayPreference(relay.dto, preferredRelays)
+			if rank < len(preferredRelays) {
+				preferredCount++
+				if rank < bestRank {
+					bestRank = rank
+				}
+			}
+		}
+		copied := append([]proxyPlanNode(nil), nodes...)
+		chains = append(chains, plannedChain{
+			hops:           copied,
+			preferredCount: preferredCount,
+			bestRelayRank:  bestRank,
+		})
+	}
+
+	// 1-hop direct chains (entry -> exit).
+	for _, exit := range exits {
+		if len(chains) >= maxDirectChains {
+			break
+		}
+		if canReach(entryNode.model, exit.model) {
+			recordChain([]proxyPlanNode{exit})
+		}
+	}
+	// Multi-hop chains (entry -> relay... -> exit) up to max_hops.
+	if input.MaxHops >= 2 && len(exits) > 0 {
+		// Explore by increasing hop count (2..MaxHops) with preferred relays ordered first.
+		var buildRelays func(prefix []proxyPlanNode, targetLen int)
+		buildRelays = func(prefix []proxyPlanNode, targetLen int) {
+			if len(chains) >= maxPlannedChains {
+				return
+			}
+			prev := entryNode.model
+			if len(prefix) > 0 {
+				prev = prefix[len(prefix)-1].model
+			}
+			if len(prefix) == targetLen-1 {
+				for _, exit := range exits {
+					if len(chains) >= maxPlannedChains {
+						return
+					}
+					if containsPlanNode(prefix, exit.dto.ID) {
+						continue
+					}
+					if canReach(prev, exit.model) {
+						recordChain(append(prefix[:len(prefix):len(prefix)], exit))
+					}
+				}
+				return
+			}
+			for _, relay := range pool {
+				if len(chains) >= maxPlannedChains {
+					return
+				}
+				if containsPlanNode(prefix, relay.dto.ID) {
+					continue
+				}
+				if !canReach(prev, relay.model) {
+					continue
+				}
+				buildRelays(append(prefix[:len(prefix):len(prefix)], relay), targetLen)
+			}
+		}
+		for hopCount := 2; hopCount <= input.MaxHops && len(chains) < maxPlannedChains; hopCount++ {
+			buildRelays(nil, hopCount)
+		}
+	}
+
+	objective := strings.ToLower(strings.TrimSpace(input.Objective))
+	preferMinHops := objective == "min_hops" || objective == "direct" || objective == "lowest_hops"
+	sort.SliceStable(chains, func(i, j int) bool {
+		a, b := chains[i], chains[j]
+		if !preferMinHops && len(preferredRelays) > 0 {
+			aHas := a.preferredCount > 0
+			bHas := b.preferredCount > 0
+			if aHas != bHas {
+				return aHas
+			}
+			if a.bestRelayRank != b.bestRelayRank {
+				return a.bestRelayRank < b.bestRelayRank
+			}
+			if a.preferredCount != b.preferredCount {
+				return a.preferredCount > b.preferredCount
+			}
+			if len(a.hops) != len(b.hops) {
+				return len(a.hops) < len(b.hops)
+			}
+		} else {
+			if len(a.hops) != len(b.hops) {
+				return len(a.hops) < len(b.hops)
+			}
+			if a.bestRelayRank != b.bestRelayRank {
+				return a.bestRelayRank < b.bestRelayRank
+			}
+			if a.preferredCount != b.preferredCount {
+				return a.preferredCount > b.preferredCount
+			}
+		}
+		for idx := 0; idx < len(a.hops) && idx < len(b.hops); idx++ {
+			if a.hops[idx].dto.ID != b.hops[idx].dto.ID {
+				return a.hops[idx].dto.ID < b.hops[idx].dto.ID
+			}
+		}
+		return len(a.hops) < len(b.hops)
+	})
+
 	candidates := []map[string]any{}
 	for _, inbound := range entryInbounds {
-		for _, exit := range eligible {
+		for _, chain := range chains {
+			exit := chain.hops[len(chain.hops)-1].dto
 			baseRevisions := map[string]string{
 				"inbound:" + formatInt64(inbound.ID): inbound.UpdatedAt.UTC().Format(time.RFC3339Nano),
-				"server:" + formatInt64(exit.ID):     exit.Revision,
+			}
+			steps := make([]map[string]any, 0, len(chain.hops))
+			for _, hop := range chain.hops {
+				baseRevisions["server:"+formatInt64(hop.dto.ID)] = hop.dto.Revision
+				steps = append(steps, map[string]any{
+					"node_type":      model.ProxyPathStepServerInbound,
+					"transport_mode": model.ProxyPathTransportSingBox,
+					"server_id":      hop.dto.ID,
+				})
 			}
 			operation := map[string]any{
 				"capability": "topology.write",
 				"input": map[string]any{
 					"path":  map[string]any{"kind": model.ProxyPathKindChain, "name_mode": model.ProxyPathNameAuto, "name_template": []any{}, "inbound_id": inbound.ID, "exit_region_mode": "auto", "enabled": true},
-					"steps": []map[string]any{{"node_type": model.ProxyPathStepServerInbound, "transport_mode": model.ProxyPathTransportSingBox, "server_id": exit.ID}},
+					"steps": steps,
 				},
 			}
 			candidates = append(candidates, map[string]any{
 				"entry_server_id": input.EntryServerID, "entry_inbound_id": inbound.ID, "exit_server_id": exit.ID,
-				"exit_region": effectiveRegion(exit), "hops": 1, "objective": strings.TrimSpace(input.Objective),
+				"exit_region": effectiveRegion(exit), "hops": len(chain.hops), "objective": strings.TrimSpace(input.Objective),
 				"requires_topology_changeset": true, "suggested_changeset": map[string]any{"base_revisions": baseRevisions, "operation": operation},
 			})
 			if len(candidates) == 5 {
@@ -294,15 +501,33 @@ func (s *Service) PlanProxyPath(ctx context.Context, principal Principal, raw js
 	}
 	warnings := []string{}
 	if len(entryInbounds) == 0 {
-		warnings = append(warnings, "入口服务器没有可用于代理拓扑的已启用入站")
+		if skippedSingleIdentity > 0 {
+			warnings = append(warnings, "入口服务器已启用的单身份入站均已绑定代理路径，无法新增分支")
+		} else {
+			warnings = append(warnings, "入口服务器没有可用于代理拓扑的已启用入站")
+		}
 	} else if len(candidates) == 0 {
-		warnings = append(warnings, "没有满足地域和在线状态约束的出口节点")
+		warnings = append(warnings, "没有满足地域、在线状态与网络可达性约束的出口或中转路径")
 	}
 	result := PlanResult{Kind: "proxy_path", Valid: len(candidates) > 0, Warnings: warnings, Candidates: candidates}
 	if len(candidates) > 0 {
 		result.SuggestedChangeset = candidates[0]["suggested_changeset"].(map[string]any)
 	}
 	return result, nil
+}
+
+type proxyPlanNode struct {
+	model model.Server
+	dto   ServerDTO
+}
+
+func containsPlanNode(nodes []proxyPlanNode, id int64) bool {
+	for _, node := range nodes {
+		if node.dto.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) PlanDeployment(ctx context.Context, principal Principal, raw json.RawMessage) (PlanResult, error) {

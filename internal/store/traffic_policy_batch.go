@@ -151,8 +151,7 @@ func (s *Store) loadTrafficPeriodsFor(ctx context.Context, requests []TrafficPer
 }
 
 // trafficPeriodNeedsWrite mirrors the WHERE clause of the EnsureTrafficPeriod
-// upsert: the stored limit gates quota exhaustion, but the comparison uses the
-// incoming limit.
+// upsert: quota exhaustion is evaluated against the incoming limit.
 func trafficPeriodNeedsWrite(stored storedTrafficPeriod, request TrafficPeriodRequest) bool {
 	wantStart := request.StartedAt.Format(time.RFC3339Nano)
 	wantEnd := request.EndsAt.Format(time.RFC3339Nano)
@@ -160,7 +159,7 @@ func trafficPeriodNeedsWrite(stored storedTrafficPeriod, request TrafficPeriodRe
 		return true
 	}
 	conflictState := "active"
-	if stored.period.Limit > 0 && stored.period.Upload+stored.period.Download >= request.LimitBytes {
+	if request.LimitBytes > 0 && stored.period.Upload+stored.period.Download >= request.LimitBytes {
 		conflictState = "quota_exceeded"
 	}
 	return stored.period.State != conflictState

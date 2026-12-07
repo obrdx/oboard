@@ -170,9 +170,6 @@ func (s *Server) prepareSubscriptionPlanNodesUpdate(ctx context.Context, princip
 	if request.BaseRevisionID != plan.LatestRevisionID {
 		return nil, store.ErrPlanRevisionConflict
 	}
-	if plan.PendingRevisionID != 0 {
-		return nil, store.ErrPlanVersionApplying
-	}
 	nodes, err := s.validatePlanNodeRequests(ctx, request.Nodes, request.DisplayGroup, request.Op == "remove")
 	if err != nil {
 		return nil, err

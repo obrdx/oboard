@@ -81,17 +81,29 @@ export function ProbeMonitors({ client, servers, kind, canManage, toolbarSlot, n
   const detail = detailID === null ? null : items.find(item => item.id === detailID) || null
   const historyID = detail?.kind === "route" ? detail.id : 0
   const historyServer = detail?.server_id || 0
+  const historyGenRef = useRef(0)
   useEffect(() => {
-    setVersions([]); setMore(false); setHistoryError("")
+    const gen = ++historyGenRef.current
+    setVersions([]); setMore(false); setHistoryError(""); setHistoryLoading(false)
     if (!historyID) return
     const abort = new AbortController(); setHistoryLoading(true)
-    void request(`/probe-monitors?id=${historyID}&server_id=${historyServer}`, { signal: abort.signal }).then(result => { if (!abort.signal.aborted) { setVersions(result.versions || []); setMore(result.versions?.length === 100) } }).catch(e => { if (!abort.signal.aborted) setHistoryError(e.message || "路由历史加载失败") }).finally(() => { if (!abort.signal.aborted) setHistoryLoading(false) })
-    return () => abort.abort()
+    void request(`/probe-monitors?id=${historyID}&server_id=${historyServer}`, { signal: abort.signal }).then(result => { if (!abort.signal.aborted && gen === historyGenRef.current) { setVersions(result.versions || []); setMore(result.versions?.length === 100) } }).catch(e => { if (!abort.signal.aborted && gen === historyGenRef.current) setHistoryError(e.message || "路由历史加载失败") }).finally(() => { if (!abort.signal.aborted && gen === historyGenRef.current) setHistoryLoading(false) })
+    return () => { historyGenRef.current += 1; abort.abort() }
   }, [historyID, historyServer, request])
   const loadMore = async () => {
     if (!detail || historyLoading) return
+    const gen = historyGenRef.current
     setHistoryLoading(true); setHistoryError("")
-    try { const result = await request(`/probe-monitors?id=${detail.id}&server_id=${detail.server_id}&before=${versions[versions.length - 1]?.id}`); setVersions(old => [...old, ...(result.versions || [])]); setMore(result.versions?.length === 100) } catch (e: any) { setHistoryError(e.message || "路由历史加载失败") } finally { setHistoryLoading(false) }
+    try {
+      const result = await request(`/probe-monitors?id=${detail.id}&server_id=${detail.server_id}&before=${versions[versions.length - 1]?.id}`)
+      if (gen !== historyGenRef.current) return
+      setVersions(old => [...old, ...(result.versions || [])])
+      setMore(result.versions?.length === 100)
+    } catch (e: any) {
+      if (gen === historyGenRef.current) setHistoryError(e.message || "路由历史加载失败")
+    } finally {
+      if (gen === historyGenRef.current) setHistoryLoading(false)
+    }
   }
 
   const serverName = (id: number) => servers.find(server => server.id === id)?.name || `#${id}`

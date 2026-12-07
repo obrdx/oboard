@@ -174,15 +174,19 @@ func ResolveAssignableNodeTopologies(input AssignableNodeCatalogInput) (map[stri
 				}
 				addRole(serverID, role)
 			case model.ProxyPathStepWARP:
-				if step.ServerID != nil {
+				warpServerID := lastControlledServerID
+				if step.ServerID != nil && *step.ServerID > 0 {
+					warpServerID = *step.ServerID
+				}
+				if warpServerID > 0 {
 					role := "transit"
 					if position == len(steps)-1 {
 						role = "exit"
 						node.ExitKind = "warp"
-						node.ExitServerID = *step.ServerID
-						node.ExitServerName = proxyPathServerLabel(serverByID[*step.ServerID], *step.ServerID)
+						node.ExitServerID = warpServerID
+						node.ExitServerName = proxyPathServerLabel(serverByID[warpServerID], warpServerID)
 					}
-					addRole(*step.ServerID, role)
+					addRole(warpServerID, role)
 				}
 			case model.ProxyPathStepImported:
 				if position == len(steps)-1 && step.ExternalOutboundID != nil {

@@ -86,7 +86,7 @@ func (s *Server) wakeAccessDeadlineScheduler() {
 // When no precise server set is available it marks every enrolled server stale
 // so Stale*ServerIDs still drives a bounded wake pass.
 func (s *Server) fireAccessDeadlines(ctx context.Context, at time.Time) {
-	s.invalidateAuthorizationProjection()
+	s.invalidateAuthorizationProjectionOnly()
 	s.bumpRuntimeUserPackageGeneration()
 
 	serverIDs, err := s.accessDeadlineAffectedServerIDs(ctx, at)
@@ -208,7 +208,7 @@ func (s *Server) invalidateAccessServers(ctx context.Context, serverIDs []int64)
 		s.wakeAccessDeadlineScheduler()
 		return
 	}
-	s.invalidateAuthorizationProjection()
+	s.invalidateAuthorizationProjectionOnly()
 	s.invalidateRuntimeUserPackagesFor(ids)
 	if err := s.store.MarkAuthorizationEvaluatedStale(ctx, ids); err != nil {
 		log.Printf("invalidate access servers: authorization: %v", err)

@@ -291,6 +291,9 @@ describe('server-unified-chart helper', () => {
     const enabled = { cpu: true, public_latency: true, 'reg_广东 · 电信': true }
     const maxLat = computeMaxLatency(buckets, enabled)
     expect(maxLat).toBeGreaterThanOrEqual(230)
+    // Newly added series omitted from enabledSeries default to enabled unless explicitly false.
+    expect(computeMaxLatency(buckets, {})).toBeGreaterThanOrEqual(230)
+    expect(computeMaxLatency(buckets, { public_latency: false, 'reg_广东 · 电信': false })).toBe(12)
   })
 })
 

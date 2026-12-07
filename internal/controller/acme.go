@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
@@ -47,12 +49,15 @@ func (s *Server) startACMECertificateIssue(ctx context.Context, certificate *mod
 		s.certificateIssueMu.Unlock()
 		return errors.New("certificate issuance is already running")
 	}
-	if certificate.Status == model.CertificateStatusIssuing {
-		s.certificateIssueMu.Unlock()
-		return errors.New("certificate issuance is already running")
-	}
 	s.certificateIssues[certificate.ID] = true
 	s.certificateIssueMu.Unlock()
+
+	if certificate.Status == model.CertificateStatusIssuing && certificate.ChallengeType == model.CertificateChallengeHTTP {
+		if active, _ := s.httpCertificateTaskState(ctx, *certificate); active {
+			s.releaseCertificateIssue(certificate.ID)
+			return errors.New("certificate issuance is already running")
+		}
+	}
 
 	certificate.Status = model.CertificateStatusIssuing
 	certificate.LastError = ""
@@ -88,8 +93,117 @@ func (s *Server) releaseCertificateIssue(id int64) {
 	s.certificateIssueMu.Unlock()
 }
 
+func (s *Server) isCertificateIssuingInMemory(id int64) bool {
+	s.certificateIssueMu.Lock()
+	running := s.certificateIssues[id]
+	s.certificateIssueMu.Unlock()
+	return running
+}
+
+func (s *Server) isCertificateActivelyIssuing(ctx context.Context, certificate model.Certificate) bool {
+	if s.isCertificateIssuingInMemory(certificate.ID) {
+		return true
+	}
+	if certificate.Status != model.CertificateStatusIssuing {
+		return false
+	}
+	if certificate.ChallengeType == model.CertificateChallengeHTTP {
+		active, _ := s.httpCertificateTaskState(ctx, certificate)
+		return active
+	}
+	return false
+}
+
+func (s *Server) httpCertificateTaskState(ctx context.Context, certificate model.Certificate) (bool, string) {
+	if certificate.IssuanceServerID == nil || *certificate.IssuanceServerID <= 0 {
+		return false, "HTTP-01 签发服务器已删除，签发任务已中断"
+	}
+	if _, err := s.store.GetServer(ctx, *certificate.IssuanceServerID); err != nil {
+		return false, "HTTP-01 签发服务器不可用，签发任务已中断"
+	}
+	tasks, err := s.store.ListTasksByServer(ctx, *certificate.IssuanceServerID, 100)
+	if err != nil {
+		return true, ""
+	}
+	for _, task := range tasks {
+		if task.Type != model.AgentTaskTypeIssueCertificateHTTP {
+			continue
+		}
+		var payload model.IssueCertificateHTTPTaskPayload
+		if json.Unmarshal([]byte(task.PayloadJSON), &payload) != nil || payload.CertificateID != certificate.ID {
+			continue
+		}
+		if task.Status == "pending" || task.Status == "running" {
+			return true, ""
+		}
+		var result map[string]any
+		if json.Unmarshal([]byte(task.ResultJSON), &result) == nil {
+			if msg, ok := result["error"].(string); ok && strings.TrimSpace(msg) != "" {
+				return false, strings.TrimSpace(msg)
+			}
+			if msg, ok := result["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				return false, strings.TrimSpace(msg)
+			}
+		}
+		if task.Status == "succeeded" {
+			return false, "HTTP-01 签发任务已完成但未回传证书材料"
+		}
+		return false, "HTTP-01 签发任务已结束"
+	}
+	return false, "未找到进行中的 HTTP-01 签发任务，签发已中断"
+}
+
+func (s *Server) recoverInterruptedCertificates(ctx context.Context) {
+	certificates, err := s.store.ListCertificates(ctx)
+	if err != nil {
+		log.Printf("certificate recovery: list certificates: %v", err)
+		return
+	}
+	for i := range certificates {
+		cert := certificates[i]
+		if cert.Status != model.CertificateStatusIssuing {
+			continue
+		}
+		if s.isCertificateIssuingInMemory(cert.ID) {
+			continue
+		}
+		reason := "主控重启，证书签发任务已中断"
+		if cert.ChallengeType == model.CertificateChallengeHTTP {
+			active, taskReason := s.httpCertificateTaskState(ctx, cert)
+			if active {
+				continue
+			}
+			reason = taskReason
+		}
+		s.certificateIssueMu.Lock()
+		if s.certificateIssues[cert.ID] {
+			s.certificateIssueMu.Unlock()
+			continue
+		}
+		s.certificateIssues[cert.ID] = true
+		s.certificateIssueMu.Unlock()
+
+		fresh, err := s.store.GetCertificate(ctx, cert.ID)
+		if err == nil && fresh != nil && fresh.Status == model.CertificateStatusIssuing {
+			if s.storedCertificateUsable(fresh) {
+				fresh.Status = model.CertificateStatusReady
+			} else {
+				fresh.Status = model.CertificateStatusFailed
+			}
+			fresh.LastError = trimACMEError(reason)
+			if err := s.store.UpdateCertificate(ctx, fresh); err != nil {
+				log.Printf("certificate %d: recover interrupted issuance: %v", fresh.ID, err)
+			} else {
+				s.signalConfigurationReconcile()
+			}
+		}
+		s.releaseCertificateIssue(cert.ID)
+	}
+}
+
 func (s *Server) markCertificateIssueFailed(ctx context.Context, certificate *model.Certificate, issueErr error) {
-	if strings.Contains(strings.ToLower(issueErr.Error()), "skipping. next renewal time is:") && s.storedCertificateUsable(certificate) {
+	usable := s.storedCertificateUsable(certificate)
+	if strings.Contains(strings.ToLower(issueErr.Error()), "skipping. next renewal time is:") && usable {
 		certificate.Status = model.CertificateStatusReady
 		certificate.LastError = ""
 		certificate.ValidationRecords = nil
@@ -99,7 +213,11 @@ func (s *Server) markCertificateIssueFailed(ctx context.Context, certificate *mo
 		s.signalConfigurationReconcile()
 		return
 	}
-	certificate.Status = model.CertificateStatusFailed
+	if usable {
+		certificate.Status = model.CertificateStatusReady
+	} else {
+		certificate.Status = model.CertificateStatusFailed
+	}
 	certificate.LastError = trimACMEError(issueErr.Error())
 	if _, hmacKey, err := s.certificateEABCredentials(ctx, certificate); err == nil && hmacKey != "" {
 		certificate.LastError = strings.ReplaceAll(certificate.LastError, hmacKey, "[已隐藏]")
@@ -542,6 +660,9 @@ func createACMEDNSRecord(ctx context.Context, client dnsProviderClient, record m
 	}
 	saved, err := client.UpsertRecord(ctx, record)
 	if err != nil {
+		if saved.ID != "" {
+			_ = client.DeleteRecord(context.WithoutCancel(ctx), saved.ID)
+		}
 		return nil, err
 	}
 	if saved.ID == "" {
@@ -573,7 +694,7 @@ func acmeDNSWaitDuration() time.Duration {
 func trimACMEError(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > 4000 {
-		value = value[len(value)-4000:]
+		value = trimUTF8SuffixBytes(value, 4000)
 	}
 	if value == "" {
 		return "acme.sh failed without output"
@@ -581,15 +702,32 @@ func trimACMEError(value string) string {
 	return value
 }
 
+func trimUTF8SuffixBytes(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	start := len(value) - maxBytes
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return value[start:]
+}
+
 func (s *Server) StartCertificateRenewal(ctx context.Context) {
+	s.recoverInterruptedCertificates(ctx)
 	s.renewCertificates(ctx)
 	ticker := time.NewTicker(certificateRenewalInterval)
 	defer ticker.Stop()
+	recoveryTicker := time.NewTicker(2 * time.Minute)
+	defer recoveryTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-recoveryTicker.C:
+			s.recoverInterruptedCertificates(ctx)
 		case <-ticker.C:
+			s.recoverInterruptedCertificates(ctx)
 			s.renewCertificates(ctx)
 		}
 	}

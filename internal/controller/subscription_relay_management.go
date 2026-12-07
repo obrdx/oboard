@@ -209,6 +209,9 @@ func (s *Server) subscriptionRelayEnroll(w http.ResponseWriter, r *http.Request)
 		method(w)
 		return
 	}
+	if !s.allowRate(w, r, "subscription-relay-enroll:"+clientIP(r), 10, time.Minute) {
+		return
+	}
 	var request struct {
 		EnrollmentToken string `json:"enrollment_token"`
 	}
@@ -270,6 +273,7 @@ func (s *Server) subscriptionRelayHeartbeat(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	now := time.Now().UTC()
+	prevBuild := relay.Build
 	relay.Version = boundedRelayField(request.Version, 64)
 	relay.Build = boundedRelayField(request.Build, 64)
 	relay.Commit = boundedRelayField(request.Commit, 64)
@@ -283,9 +287,9 @@ func (s *Server) subscriptionRelayHeartbeat(w http.ResponseWriter, r *http.Reque
 		if relay.LastUpdateError != "" {
 			relay.Status = "failed"
 		}
-	} else if relay.LastUpdateError != "" {
-		// A healthy heartbeat without a fresh update failure clears a stale
-		// update error so a still-serving relay is not stuck as "failed".
+	} else if relay.LastUpdateError != "" && prevBuild != "" && relay.Build != "" && relay.Build != prevBuild {
+		// Clear the previous update failure only once the relay reports a new
+		// build (or when an admin triggers a fresh update request).
 		relay.LastUpdateError = ""
 	}
 	if err := s.store.UpdateSubscriptionRelayHeartbeat(r.Context(), relay); err != nil {
@@ -360,7 +364,8 @@ func (s *Server) authenticateSubscriptionRelay(w http.ResponseWriter, r *http.Re
 	}
 	signingSecret, err := security.DecryptSecret(s.sessionSecret, subscriptionRelaySecretPurpose, relay.SigningSecretEncrypted)
 	now := time.Now()
-	if err != nil || subrelay.VerifyControl(signingSecret, strconv.FormatInt(id, 10), r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), body, r.Header.Get(subrelay.HeaderSignature), now) != nil || !s.consumeSubscriptionRelayNonce(r.Header.Get(subrelay.HeaderNonce), now) {
+	relayIDValue := strconv.FormatInt(id, 10)
+	if err != nil || subrelay.VerifyControl(signingSecret, relayIDValue, r.Method, r.URL.RequestURI(), r.Header.Get(subrelay.HeaderTimestamp), r.Header.Get(subrelay.HeaderNonce), body, r.Header.Get(subrelay.HeaderSignature), now) != nil || !s.consumeSubscriptionRelayNonce(relayIDValue+":"+r.Header.Get(subrelay.HeaderNonce), now) {
 		http.Error(w, "invalid relay credentials", http.StatusUnauthorized)
 		return nil, false
 	}

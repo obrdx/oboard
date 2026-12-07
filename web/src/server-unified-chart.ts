@@ -431,7 +431,7 @@ export function computeMaxLatency(buckets: UnifiedBucketPoint[], enabledSeries: 
   let max = 10
   buckets.forEach(b => {
     Object.entries(b.values).forEach(([seriesId, val]) => {
-      if (enabledSeries[seriesId] && val != null && seriesId !== 'cpu' && seriesId !== 'memory') {
+      if (enabledSeries[seriesId] !== false && val != null && seriesId !== 'cpu' && seriesId !== 'memory') {
         if (val > max) max = val
       }
     })

@@ -742,20 +742,10 @@ func (s *Server) buildOAuthGrantMaterial(r *http.Request, user model.User, clien
 		ApprovalProfileID: profile.ID, OfflineAccess: offline, PolicyVersion: 1, RoleVersion: 1,
 		ConsentVersion: 2, Status: model.OAuthGrantActive, ResourceKey: model.OAuthResourceKeyMCP,
 	}
-	principalForEval := application.Principal{ID: appPrincipal.ID, UserID: &user.ID, Name: user.Username, Type: model.APIPrincipalOAuth, Role: role, Scopes: accessLevel.NormalizedScopes(offline), ResourceFilter: appPrincipal.ResourceFilter, AccessLevel: accessLevel}
-	policies := []model.ApprovalPolicy{}
-	for _, descriptor := range s.capabilities.ListMCP(principalForEval) {
-		if !descriptor.Executable {
-			continue
-		}
-		policyToken, randomErr := security.RandomToken(18)
-		if randomErr != nil {
-			return nil, nil, nil, nil, randomErr
-		}
-		mode := model.ApprovalAutomatic
-		policies = append(policies, model.ApprovalPolicy{ID: "pol_" + policyToken, PrincipalID: appPrincipal.ID, Capability: descriptor.Name, ResourceFilter: json.RawMessage(`{}`), Mode: mode})
-	}
-	return grant, appPrincipal, profile, policies, nil
+	// OAuth principals inherit automatic approval from the live OAuth grant
+	// and RBAC (explicit denied policies still apply), so inserting per-capability
+	// mode=automatic rows on every grant is redundant and bloats approval_policies.
+	return grant, appPrincipal, profile, []model.ApprovalPolicy{}, nil
 }
 
 // createOAuthGrantV2 creates an OAuth identity whose access is the requested

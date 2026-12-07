@@ -139,6 +139,9 @@ func (s *Service) queuePageRun(ctx context.Context, actor application.Principal,
 }
 
 func (s *Service) handlePublish(ctx context.Context, call callContext, raw json.RawMessage) (any, string, map[string]any, error) {
+	if call.draft != nil {
+		return nil, "", nil, Fail(CodeDraftSideEffectBlocked, "ui.publish is blocked in a draft trial run because it would overwrite live plugin pages; publish the draft to use it")
+	}
 	var args struct {
 		Page     string          `json:"page"`
 		Document json.RawMessage `json:"document"`

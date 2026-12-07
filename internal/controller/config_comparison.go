@@ -96,10 +96,18 @@ func (s *Server) currentDeploymentProjection(ctx context.Context, server model.S
 	if err != nil {
 		return DeploymentProjectionDigest{}, err
 	}
-	return projectionDigestFromParts(generated.Config, generated.Assets, forwardPlan, tunnelPlan, sshPlan, dnsState, server), nil
+	var mtuPlan *model.MTUDetectionPlan
+	if server.MTUMode != "" && server.MTUMode != model.MTUModeDisabled {
+		candidate := mtuPlanFromServer(0, server, server.MTUMode)
+		if run, mtuErr := s.shouldRunDeploymentMTU(ctx, candidate); mtuErr == nil && run {
+			mtuPlan = &candidate
+		}
+	}
+	return projectionDigestFromParts(generated.Config, generated.Assets, forwardPlan, tunnelPlan, sshPlan, dnsState, mtuPlan), nil
 }
 
 func lastDeploymentProjection(payload model.DeploymentTaskPayload, configJSON string, server model.Server) DeploymentProjectionDigest {
+	_ = server
 	if configJSON == "" {
 		configJSON = payload.Config.Config
 	}
@@ -111,13 +119,17 @@ func lastDeploymentProjection(payload model.DeploymentTaskPayload, configJSON st
 			BootstrapList: &model.DNSList{ID: payload.DNSBenchmark.BootstrapListID, Revision: payload.DNSBenchmark.BootstrapListRevision},
 		}
 	}
-	return projectionDigestFromParts(configJSON, payload.Config.Assets, payload.PortForwards, payload.Tunnels, payload.SSHInbounds, dns, server)
+	return projectionDigestFromParts(configJSON, payload.Config.Assets, payload.PortForwards, payload.Tunnels, payload.SSHInbounds, dns, payload.MTUDetection)
 }
 
-func projectionDigestFromParts(config string, assets []model.ManagedAssetReference, forwards model.PortForwardPlan, tunnels model.TunnelPlan, ssh model.SSHInboundPlan, dns *core.DNSConfigState, server model.Server) DeploymentProjectionDigest {
+func projectionDigestFromParts(config string, assets []model.ManagedAssetReference, forwards model.PortForwardPlan, tunnels model.TunnelPlan, ssh model.SSHInboundPlan, dns *core.DNSConfigState, mtu *model.MTUDetectionPlan) DeploymentProjectionDigest {
 	dataPlane := ""
 	if digest, err := core.SemanticConfigDigest(config); err == nil {
 		dataPlane = digest.DataPlaneDigest
+	}
+	mtuDigest := ""
+	if mtu != nil {
+		mtuDigest = canonicalSHA(mtuPlanIdentity(mtu))
 	}
 	out := DeploymentProjectionDigest{
 		DataPlane:    dataPlane,
@@ -126,7 +138,7 @@ func projectionDigestFromParts(config string, assets []model.ManagedAssetReferen
 		Tunnels:      canonicalSHA(tunnelIdentity(tunnels)),
 		SSH:          sshInboundPlanDigest(ssh),
 		DNS:          canonicalSHA(dnsIdentity(dns)),
-		MTU:          canonicalSHA(mtuIdentity(server)),
+		MTU:          mtuDigest,
 	}
 	out.Digest = canonicalSHA(map[string]string{
 		"data_plane":    out.DataPlane,
@@ -141,7 +153,13 @@ func projectionDigestFromParts(config string, assets []model.ManagedAssetReferen
 }
 
 func (d DeploymentProjectionDigest) topologyEqual(other DeploymentProjectionDigest) bool {
-	return d.Digest != "" && d.Digest == other.Digest
+	if d.Digest == "" || other.Digest == "" {
+		return false
+	}
+	if d.DataPlane != other.DataPlane || d.Assets != other.Assets || d.PortForwards != other.PortForwards || d.Tunnels != other.Tunnels || d.SSH != other.SSH || d.DNS != other.DNS {
+		return false
+	}
+	return d.MTU == "" || d.MTU == other.MTU
 }
 
 func assetIdentity(assets []model.ManagedAssetReference) any {
@@ -237,16 +255,16 @@ func dnsIdentity(state *core.DNSConfigState) any {
 	}
 }
 
-func mtuIdentity(server model.Server) any {
-	if server.ID == 0 {
+func mtuPlanIdentity(plan *model.MTUDetectionPlan) any {
+	if plan == nil {
 		return map[string]any{}
 	}
 	return map[string]any{
-		"mode":           server.MTUMode,
-		"value":          server.MTUValue,
-		"probe_host":     server.MTUProbeHost,
-		"probe_port":     server.MTUProbePort,
-		"overhead_bytes": server.MTUOverheadBytes,
+		"mode":           plan.Mode,
+		"value":          plan.DesiredMTU,
+		"probe_host":     plan.TargetHost,
+		"probe_port":     plan.TargetPort,
+		"overhead_bytes": plan.OverheadBytes,
 	}
 }
 

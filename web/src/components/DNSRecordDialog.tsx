@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react'
+import React, { useEffect, useId, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 
 import { FormField } from './ui/form-field'
@@ -42,9 +42,16 @@ export function dnsRecordDraftFromRecord(record: DNSRecordSource): DNSRecordDraf
 }
 
 export function dnsRecordPayload<T extends { enabled?: boolean }>(draft: DNSRecordDraft, existing?: T) {
+  const rawTTL = Number(draft.ttl)
+  const ttl = draft.proxied
+    ? 1
+    : Number.isFinite(rawTTL) && rawTTL >= 1
+      ? Math.trunc(rawTTL)
+      : 300
   return {
     ...(existing || {} as T),
     ...draft,
+    ttl,
     type: (draft.type || 'A').trim().toUpperCase(),
     enabled: existing?.enabled ?? true,
   }
@@ -94,11 +101,27 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
 
   const handleZoneChange = (nextZoneID: number) => {
     setZoneID(nextZoneID)
-    const nextZoneName = zoneOptions.find(item => item.zone.id === nextZoneID)?.zone.zone_name?.trim() || ''
-    update({ name: hostPrefix === '@' || !hostPrefix ? nextZoneName : `${hostPrefix}.${nextZoneName}` })
+    const nextOption = zoneOptions.find(item => item.zone.id === nextZoneID)
+    const nextZoneName = nextOption?.zone.zone_name?.trim() || ''
+    const nextCloudflare = nextOption?.credential.provider === 'cloudflare'
+    update({
+      name: hostPrefix === '@' || !hostPrefix ? nextZoneName : `${hostPrefix}.${nextZoneName}`,
+      ...(!nextCloudflare && draft.proxied
+        ? { proxied: false, ttl: Number(draft.ttl) <= 1 ? 300 : draft.ttl }
+        : !nextCloudflare
+          ? { proxied: false }
+          : {}),
+    })
   }
 
   const cloudflare = selectedOption?.credential.provider === 'cloudflare'
+  useEffect(() => {
+    if (!cloudflare && draft.proxied) {
+      setDraft(current => current.proxied
+        ? { ...current, proxied: false, ttl: Number(current.ttl) <= 1 ? 300 : current.ttl }
+        : current)
+    }
+  }, [cloudflare, draft.proxied, setDraft])
   const canSubmit = Boolean(zoneID && hostPrefix.trim() && draft.content.trim())
   const submitHint = canSubmit ? undefined : '请填写域名、主机记录和记录值'
 
@@ -107,7 +130,15 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
     <div className="dialog-body">
       <form id={formID} className="form server-dialog-form labeled-form" onSubmit={event => { event.preventDefault(); if (canSubmit && !saving) void onSubmit() }}>
         <FormField label="域名" required><Select aria-label="域名" required disabled={editing} value={zoneID} onChange={event => handleZoneChange(Number(event.target.value))}><option value={0}>选择域名</option>{zoneOptions.map(option => <option key={option.zone.id} value={option.zone.id}>{formatOptionLabel(option)}</option>)}</Select></FormField>
-        <FormField label="记录类型" required><Select aria-label="记录类型" required value={draft.type || 'A'} onChange={event => update({ type: event.target.value, proxied: event.target.value === 'TXT' ? false : draft.proxied })}>{['A', 'AAAA', 'CNAME', 'TXT'].map(type => <option key={type} value={type}>{type}</option>)}</Select></FormField>
+        <FormField label="记录类型" required><Select aria-label="记录类型" required value={draft.type || 'A'} onChange={event => {
+          const nextType = event.target.value
+          const clearProxied = nextType === 'TXT' && draft.proxied
+          update({
+            type: nextType,
+            proxied: nextType === 'TXT' ? false : draft.proxied,
+            ...(clearProxied && Number(draft.ttl) <= 1 ? { ttl: 300 } : {}),
+          })
+        }}>{['A', 'AAAA', 'CNAME', 'TXT'].map(type => <option key={type} value={type}>{type}</option>)}</Select></FormField>
         <FormField label="主机记录" required hint="支持填写子域名前缀（例如 hkp 或 *）；如需解析主域名请填写 @。">
           <div className="dns-domain-input">
             <input aria-label="主机记录" required value={hostPrefix} onChange={event => handlePrefixChange(event.target.value)} placeholder="例如：hkp 或 @" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={!selectedZoneName} />
@@ -133,7 +164,7 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
           />
         </FormField>
         <FormField label="解析备注" hint="备注属于这条子域名解析；自动创建时会写入入口和服务器信息。"><input aria-label="解析备注" value={draft.comment} maxLength={100} onChange={event => update({ comment: event.target.value })} placeholder="例如：东京入口" /></FormField>
-        {cloudflare && <div className="switch-form-row"><span className="switch-form-label">Cloudflare 代理</span><Switch checked={draft.proxied} disabled={draft.type === 'TXT'} onChange={checked => update({ proxied: checked, ttl: checked ? 1 : draft.ttl })} ariaLabel="Cloudflare 代理" /></div>}
+        {cloudflare && <div className="switch-form-row"><span className="switch-form-label">Cloudflare 代理</span><Switch checked={draft.proxied} disabled={draft.type === 'TXT'} onChange={checked => update({ proxied: checked, ttl: checked ? 1 : (Number(draft.ttl) <= 1 ? 300 : draft.ttl) })} ariaLabel="Cloudflare 代理" /></div>}
       </form>
     </div>
     <footer className="dialog-actions"><button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button><button type="submit" form={formID} disabled={saving || !canSubmit} aria-busy={saving} title={submitHint}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{saving ? (editing ? '保存中…' : '创建中…') : (editing ? '保存修改' : '添加记录')}</button></footer>

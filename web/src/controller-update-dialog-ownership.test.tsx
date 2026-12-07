@@ -8,16 +8,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as update from './controller-update'
 import * as diagnostics from './controller-update-diagnostics'
 import { useControllerUpdatePromptAutoDismiss } from './controller-update-prompt'
+import { readSessionValue, writeSessionValue } from './browser-storage'
 
 const source = readFileSync(resolve(__dirname, 'main.tsx'), 'utf8')
 const component = source.slice(source.indexOf('function ControllerUpdatePrompt('), source.indexOf('\nfunction ControllerUpdatePanel('))
 const compiled = ts.transpileModule(component, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText
 const dependencies = {
   React, useEffect, useRef, useState, ...update, ...diagnostics, useControllerUpdatePromptAutoDismiss,
+  readSessionValue, writeSessionValue,
   usePausedInterval: () => {}, localizeErrorMessage: (message: string) => message,
   AnimatePresence: ({ children }: any) => children, m: { aside: 'aside' }, Download: () => null, X: () => null,
-  ControllerUpdateInstallDialog: ({ phase, onInstall }: any) => <div role="dialog">
-    <span>{phase}</span><button onClick={() => onInstall(true)}>install</button>
+  ControllerUpdateInstallDialog: ({ phase, canCancel, cancelling, onInstall, onInterrupt }: any) => <div role="dialog">
+    <span>{phase}</span>
+    <button onClick={() => onInstall(true)}>install</button>
+    {canCancel && <button disabled={cancelling} onClick={() => onInterrupt?.()}>interrupt</button>}
   </div>,
 }
 const Prompt = new Function(...Object.keys(dependencies), `${compiled}\nreturn ControllerUpdatePrompt`)(...Object.values(dependencies))
@@ -73,6 +77,29 @@ it('does not open a second result dialog for an update tracked by settings', asy
   await render()
   expect(container.querySelector('[role="dialog"]')).toBeNull()
 })
+it('cancels an active update started from the global prompt and exits cleanly on cancelled status', async () => {
+  status = { ...status, can_cancel: true }
+  props.client = {
+    request: vi.fn(async (path: string) => {
+      if (path.endsWith('/install')) {
+        status = { ...status, status: 'downloading', can_cancel: true }
+        return status
+      }
+      if (path.endsWith('/cancel')) {
+        status = { ...status, status: 'cancelled', can_cancel: false, last_error: '' }
+        return status
+      }
+      return status
+    }),
+  }
+  await render()
+  await click('确认更新')
+  await click('install')
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('downloading')
+  await click('interrupt')
+  expect(props.client.request).toHaveBeenCalledWith('/controller-update/cancel', { method: 'POST' })
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('cancelled')
+})
 it('shows completion for an update started from the global prompt', async () => {
   await render()
   await click('确认更新')
@@ -93,4 +120,27 @@ it('relinquishes its dialog when settings takes over an active update', async ()
   props.tab = 'dashboard'
   await render()
   expect(container.querySelector('[role="dialog"]')).toBeNull()
+})
+it('cancels an active update started from the global prompt and exits cleanly on cancelled status', async () => {
+  status = { ...status, can_cancel: true }
+  props.client = {
+    request: vi.fn(async (path: string) => {
+      if (path.endsWith('/install')) {
+        status = { ...status, status: 'downloading', can_cancel: true }
+        return status
+      }
+      if (path.endsWith('/cancel')) {
+        status = { ...status, status: 'cancelled', can_cancel: false, last_error: '' }
+        return status
+      }
+      return status
+    }),
+  }
+  await render()
+  await click('确认更新')
+  await click('install')
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('downloading')
+  await click('interrupt')
+  expect(props.client.request).toHaveBeenCalledWith('/controller-update/cancel', { method: 'POST' })
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('cancelled')
 })

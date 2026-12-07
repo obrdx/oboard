@@ -625,11 +625,39 @@ func (s *Service) SetGrant(ctx context.Context, actor application.Principal, ins
 		return InstanceDetail{}, Fail(CodeConflict, "插件还没有已发布的版本")
 	}
 	serverExists := func(id int64) bool { _, ok := s.host.Server(ctx, id); return ok }
-	channelExists := func(id int64) bool { return s.host.NotificationChannelExists(ctx, id) }
+	channelExists := func(id int64) bool {
+		if channel, err := s.store.GetNotificationChannel(ctx, id); err == nil && channel != nil {
+			if !channel.Enabled {
+				return false
+			}
+			if actor.UserID != nil && *actor.UserID > 0 && channel.OwnerUserID != 0 && channel.OwnerUserID != *actor.UserID {
+				return false
+			}
+			return true
+		}
+		return s.host.NotificationChannelExists(ctx, id)
+	}
 	userExists := func(id int64) bool { _, ok := s.host.User(ctx, id); return ok }
 	planExists := func(id int64) bool { _, ok := s.host.Plan(ctx, id); return ok }
 	if err := ValidateGrant(*loaded.manifest, &grant, serverExists, channelExists, userExists, planExists); err != nil {
 		return InstanceDetail{}, err
+	}
+	for _, capGrant := range grant.Capabilities {
+		for _, id := range capGrant.Servers {
+			if !actor.AllowsInt64("server_ids", id) {
+				return InstanceDetail{}, Fail(CodeResourceDenied, "服务器 "+formatID(id)+" 超出当前授权边界")
+			}
+		}
+		for _, id := range capGrant.Users {
+			if !actor.AllowsInt64("user_ids", id) {
+				return InstanceDetail{}, Fail(CodeResourceDenied, "用户 "+formatID(id)+" 超出当前授权边界")
+			}
+		}
+		for _, id := range capGrant.Plans {
+			if !actor.AllowsInt64("subscription_plan_ids", id) {
+				return InstanceDetail{}, Fail(CodeResourceDenied, "套餐 "+formatID(id)+" 超出当前授权边界")
+			}
+		}
 	}
 	if req := manifestServerRequirement(*loaded.manifest); req != nil && req.Min > 0 {
 		hasServerCap := false

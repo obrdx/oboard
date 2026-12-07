@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/pluginhttp"
 )
 
 type lanArgs struct {
@@ -134,7 +135,7 @@ func (s *Service) handleLAN(ctx context.Context, call callContext, raw json.RawM
 	if !server.LANGate {
 		return nil, resource, detail, Fail(CodeAgentPolicyDenied, "server "+args.ServerID+" does not allow plugin LAN requests locally (run obag remote-access allow lan on the node)")
 	}
-	limits, _ := EffectiveLimits(call.loaded.manifest.Limits, s.Settings(ctx).MaxTimeout)
+	limits, _ := s.effectiveRunLimits(*call.loaded.manifest, call.draft, s.Settings(ctx).MaxTimeout)
 	allowed, err := s.store.ConsumePluginRunBudget(ctx, call.run.UUID, call.run.LeaseGeneration, "agent", limits.AgentOperations)
 	if err != nil {
 		return nil, resource, detail, Fail(CodeInternal, "internal error")
@@ -170,30 +171,33 @@ func (s *Service) handleLAN(ctx context.Context, call callContext, raw json.RawM
 	if err != nil || len(decoded) > maxResponse {
 		return nil, resource, detail, Fail(CodeOperationFailed, "the Agent returned an invalid LAN response body")
 	}
+	secrets := s.instanceSecretValues(ctx, call.instance.ID)
+	decoded = pluginhttp.RedactBytes(decoded, secrets)
+	headers := make(map[string]string, len(result.Headers))
+	for k, v := range result.Headers {
+		headers[k] = pluginhttp.Redact(v, secrets)
+	}
 	detail["status"], detail["bytes"] = result.StatusCode, len(decoded)
 	if result.ErrorClass != "" {
 		detail["error_class"] = result.ErrorClass
 	}
 	out := map[string]any{
-		"target": target.ID, "status": result.StatusCode, "headers": result.Headers, "truncated": result.Truncated,
+		"target": target.ID, "status": result.StatusCode, "headers": headers, "truncated": result.Truncated,
 		"duration_ms": result.DurationMS, "side_effect": target.SideEffect,
-	}
-	if out["headers"] == nil {
-		out["headers"] = map[string]string{}
 	}
 	if result.ErrorClass != "" {
 		out["error_class"] = result.ErrorClass
 	}
 	if utf8.Valid(decoded) {
 		out["body"] = string(decoded)
-		if strings.Contains(result.Headers["content-type"], "json") && !result.Truncated {
+		if strings.Contains(headers["content-type"], "json") && !result.Truncated {
 			var value any
 			if json.Unmarshal(decoded, &value) == nil {
 				out["json"] = value
 			}
 		}
 	} else {
-		out["body_base64"] = result.BodyBase64
+		out["body_base64"] = base64.StdEncoding.EncodeToString(decoded)
 	}
 	return out, resource, detail, nil
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OboardProject/oboard/internal/version"
 )
@@ -811,5 +812,34 @@ func TestDefaultHealthTimeoutAllowsDatabaseMigration(t *testing.T) {
 	config := DefaultServiceConfig()
 	if config.HealthTimeout != 10*time.Minute {
 		t.Fatalf("health timeout=%s", config.HealthTimeout)
+	}
+}
+
+func TestDecorateStatusPreservesCheckingAndHealthProbeDetailUTF8Safe(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "oboard-controller")
+	if err := os.WriteFile(bin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(dir, "controller.env")
+	if err := os.WriteFile(envPath, []byte("OBOARD_UPDATE_CHANNEL=stable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceConfig{
+		ControllerBinary: bin,
+		BinaryEnvPath:    envPath,
+	})
+	current := svc.currentBuildInfo()
+	decorated := svc.decorateStatus(Status{
+		State:     "checking",
+		Available: current,
+	})
+	if decorated.State != "checking" {
+		t.Fatalf("decorateStatus clobbered checking state to %q", decorated.State)
+	}
+
+	detail := healthProbeDetail("http://127.0.0.1:8080/healthz", strings.Repeat("健康检查失败", 60))
+	if !utf8.ValidString(detail) {
+		t.Fatalf("healthProbeDetail produced invalid UTF-8: %q", detail)
 	}
 }

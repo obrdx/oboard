@@ -105,21 +105,21 @@ func (s *Server) registerAuditAutomationOperations() {
 	})
 
 	s.automation.RegisterValidator("access_changes.retry", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		change, err := s.accessChangeRetryCandidate(ctx, input)
+		change, err := s.accessChangeRetryCandidate(ctx, principal, input)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"access_change_id": change.ID, "status": change.Status}, nil
 	})
 	s.automation.RegisterRevisionResolver("access_changes.retry", func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
-		change, err := s.accessChangeRetryCandidate(ctx, input)
+		change, err := s.accessChangeRetryCandidate(ctx, principal, input)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]string{"access_change:" + strconv.FormatInt(change.ID, 10): change.CreatedAt.UTC().Format(time.RFC3339Nano)}, nil
+		return map[string]string{"access_change:" + strconv.FormatInt(change.ID, 10): accessChangeRevisionToken(change)}, nil
 	})
 	s.automation.Register("access_changes.retry", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		change, err := s.accessChangeRetryCandidate(ctx, input)
+		change, err := s.accessChangeRetryCandidate(ctx, principal, input)
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +133,27 @@ func (s *Server) registerAuditAutomationOperations() {
 	})
 }
 
-func (s *Server) accessChangeRetryCandidate(ctx context.Context, input json.RawMessage) (*model.AccessChange, error) {
+func accessChangeRevisionToken(change *model.AccessChange) string {
+	if change == nil {
+		return ""
+	}
+	parts := []string{
+		string(change.Status),
+		change.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if change.ActivatedAt != nil {
+		parts = append(parts, "a:"+change.ActivatedAt.UTC().Format(time.RFC3339Nano))
+	}
+	if change.FailedAt != nil {
+		parts = append(parts, "f:"+change.FailedAt.UTC().Format(time.RFC3339Nano))
+	}
+	if change.FinalizedAt != nil {
+		parts = append(parts, "d:"+change.FinalizedAt.UTC().Format(time.RFC3339Nano))
+	}
+	return strings.Join(parts, "|")
+}
+
+func (s *Server) accessChangeRetryCandidate(ctx context.Context, principal application.Principal, input json.RawMessage) (*model.AccessChange, error) {
 	var request struct {
 		ID int64 `json:"id"`
 	}
@@ -144,8 +164,14 @@ func (s *Server) accessChangeRetryCandidate(ctx context.Context, input json.RawM
 	if err != nil {
 		return nil, err
 	}
+	if !accessChangeVisibleToPrincipal(principal, change) {
+		return nil, errMCPResourceDenied
+	}
 	if change.Status != model.AccessChangeFailed {
 		return nil, errors.New("only failed access changes can be retried")
+	}
+	if reason := s.accessChangeRetryBlockReason(ctx, change); reason != "" {
+		return nil, errors.New(reason)
 	}
 	return change, nil
 }
@@ -182,9 +208,19 @@ func (s *Server) auditReviewCreateCandidate(ctx context.Context, principal appli
 			return auditReviewCreateRequest{}, errors.New("审查项只支持订阅拉取和连接来源")
 		}
 	}
+	if strings.TrimSpace(request.Scope.Users.Mode) != "selected" {
+		if !principal.AllowsInt64("user_ids", -1) {
+			return auditReviewCreateRequest{}, errors.New("review scope mode=all requires unrestricted user access")
+		}
+	}
 	for _, userID := range request.Scope.Users.IDs {
 		if !principal.AllowsInt64("user_ids", userID) {
 			return auditReviewCreateRequest{}, errors.New("review scope includes an unauthorized user")
+		}
+	}
+	if strings.TrimSpace(request.Scope.Servers.Mode) != "selected" {
+		if !principal.AllowsInt64("server_ids", -1) {
+			return auditReviewCreateRequest{}, errors.New("review scope mode=all requires unrestricted server access")
 		}
 	}
 	for _, serverID := range request.Scope.Servers.IDs {

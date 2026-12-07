@@ -20,17 +20,17 @@ export const planOptions = (request: RequestFn) => request<{ plans: PlanOption[]
 export const notificationChannelOptions = (request: RequestFn) => request<{ notification_channels: NotificationChannelOption[] }>('/plugins/notification-channels')
 
 export const previewPackage = (request: RequestFn, source: PackageSource) =>
-  request<PackagePreview>('/plugins/packages/preview', { method: 'POST', ...json({ source }) })
+  request<PackagePreview>('/plugins/packages/preview', { method: 'POST', readOnly: true, ...json({ source }) })
 export const installPackage = (request: RequestFn, source: PackageSource, expectedSHA256: string) =>
   request<{ installation_id: number; instance_id?: number; review_required: boolean }>('/plugins/packages/install', { method: 'POST', ...json({ source, expected_sha256: expectedSHA256, confirm: true }) })
 
 export const checkPluginUpdate = (request: RequestFn, id: number) =>
-  request<PluginUpdateCheck>(`/plugins/${id}/source/check`, { method: 'POST', ...json({}) })
+  request<PluginUpdateCheck>(`/plugins/${id}/source/check`, { method: 'POST', readOnly: true, ...json({}) })
 export const updatePluginFromSource = (request: RequestFn, id: number, commit: string, expectedSHA256: string) =>
   request<{ installation_id: number; package_id: number; review_required: boolean }>(`/plugins/${id}/source/update`, { method: 'POST', ...json({ commit, expected_sha256: expectedSHA256, confirm: true }) })
 
 export const diagnoseDraft = (request: RequestFn, manifest: string, source: string) =>
-  request<EditorDiagnostics>('/plugins/drafts/diagnose', { method: 'POST', ...json({ manifest, source }) })
+  request<EditorDiagnostics>('/plugins/drafts/diagnose', { method: 'POST', readOnly: true, ...json({ manifest, source }) })
 export const createDraftPlugin = (request: RequestFn, manifest: string, source: string) =>
   request<{ plugin_id: number }>('/plugins/drafts', { method: 'POST', ...json({ manifest, source }) })
 export const saveDraft = (request: RequestFn, id: number, manifest: string, source: string) =>

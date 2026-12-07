@@ -1636,8 +1636,8 @@ func TestAgentInstallScriptsUseLowSpaceTempFallback(t *testing.T) {
 			for _, want := range []string{
 				"ACTION=${OBOARD_ACTION:-${1:-install}}",
 				"DEFAULT_BASE_URL='http://example.com'",
-				"ALLOW_PANEL_UPDATE=${OBOARD_ALLOW_PANEL_UPDATE:-1}",
-				"UPDATE_SOURCE=${OBOARD_UPDATE_SOURCE:-panel}",
+				"ALLOW_PANEL_UPDATE=${OBOARD_ALLOW_PANEL_UPDATE:-}",
+				"UPDATE_SOURCE=${OBOARD_UPDATE_SOURCE:-}",
 				"OBOARD_PURGE=${OBOARD_PURGE:-1}",
 				"StandardOutput=append:/var/log/oboard-agent.log",
 				"StandardOutput=append:/var/log/oboard-sb.log",

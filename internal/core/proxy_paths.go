@@ -1163,7 +1163,7 @@ func buildProxyPathChainServices(paths []model.ProxyPath, steps []model.ProxyPat
 		seed := int(stableProxyPathResourceID("proxy-path-chain-service", key.Protocol, key.Profile) % 1000000)
 		start, end := proxyPathServerPortRange(server)
 		pool := model.PortPoolPublic
-		listenIP := firstNonEmpty(server.ListenIP, "0.0.0.0")
+		listenIP := EffectiveListenIP(server, server.ListenIP)
 		if key.InterconnectScope != "" {
 			// CF Mesh shared chain services bind strictly to the server's
 			// verified Mesh IP and allocate from the internal port pool so they
@@ -1526,6 +1526,9 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 			var plannedInbound model.Inbound
 			if targetOK {
 				plannedInbound = proxyPathPlanTargetInbound(path, step, targetServerID, targetInbound, serverByID, inboundByID, chainServices, transparentGroups[path.ID], ledger)
+				if path.Enabled && plannedInbound.Port <= 0 {
+					return nil, fmt.Errorf("路径 %s 第 %d 跳的目标服务器管理端口范围已耗尽，无法分配端口", path.Name, step.Position)
+				}
 				if step.TransportMode == model.ProxyPathTransportPortForward && step.ProcessingRole {
 					plannedInbound.Protocol = root.Protocol
 					plannedInbound.ConfigJSON = root.ConfigJSON
@@ -1858,7 +1861,7 @@ func validateProxyPathTransportSet(paths []model.ProxyPath, stepsByPath map[int6
 // ProxyPathWARPServerIDs resolves every enabled WARP terminal to the controlled
 // server immediately before it. The same derivation drives config generation,
 // deployment requests, and UI status so ownership cannot drift between layers.
-func ProxyPathWARPServerIDs(paths []model.ProxyPath, steps []model.ProxyPathStep, inbounds []model.Inbound) (map[int64]bool, error) {
+func ProxyPathWARPServerIDs(paths []model.ProxyPath, steps []model.ProxyPathStep, inbounds []model.Inbound, rulesOpt ...[]model.RoutingRule) (map[int64]bool, error) {
 	inboundByID := make(map[int64]model.Inbound, len(inbounds))
 	for _, inbound := range inbounds {
 		inboundByID[inbound.ID] = inbound
@@ -1866,6 +1869,10 @@ func ProxyPathWARPServerIDs(paths []model.ProxyPath, steps []model.ProxyPathStep
 	stepsByPath := map[int64][]model.ProxyPathStep{}
 	for _, step := range steps {
 		stepsByPath[step.PathID] = append(stepsByPath[step.PathID], step)
+	}
+	var rules []model.RoutingRule
+	if len(rulesOpt) > 0 {
+		rules = rulesOpt[0]
 	}
 	out := map[int64]bool{}
 	for _, path := range paths {
@@ -1895,6 +1902,16 @@ func ProxyPathWARPServerIDs(paths []model.ProxyPath, steps []model.ProxyPathStep
 					return nil, fmt.Errorf("代理路径 %s 的 WARP 必须直接连接在最后一台可控服务器之后", path.Name)
 				}
 				if currentServerID == 0 {
+					if IsFamilyBranch(path) {
+						if path.TemplateID != nil && *path.TemplateID > 0 {
+							for _, rule := range rules {
+								if rule.Enabled && rule.Action == model.RouteActionFamilySplit && rule.FamilySplitTemplateID != nil && *rule.FamilySplitTemplateID == *path.TemplateID && rule.ServerID > 0 {
+									out[rule.ServerID] = true
+								}
+							}
+						}
+						continue
+					}
 					return nil, fmt.Errorf("代理路径 %s 无法确定 WARP 出口服务器", path.Name)
 				}
 				out[currentServerID] = true
@@ -2761,6 +2778,9 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 				return proxyPathTunnelPortWithLedger(source, tunnel.ID, 0, 31, inbounds, ledger, sshOwnerKey)
 			},
 		})
+		if listenPort == 0 {
+			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳的源服务器内部端口范围内没有可用 SSH 转发端口", path.Name, step.Position)
+		}
 		sshPort := intValueFromMap(cfg, "ssh_port", 0)
 		if sshPort == 0 {
 			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳未设置目标端隧道服务端口", path.Name, step.Position)
@@ -2919,7 +2939,7 @@ func proxyPathAvailablePortForProtocolWithLedger(server model.Server, pathSeed i
 		// handing a disabled inbound's port to a generated listener would create a
 		// listener conflict the operator cannot resolve by re-enabling it.
 		if inbound.ServerID == server.ID && inbound.Port > 0 {
-			baseReserved = append(baseReserved, inboundListenResource(inbound))
+			baseReserved = append(baseReserved, inboundListenResources(inbound, server)...)
 		}
 	}
 	if ledger == nil {
@@ -3053,9 +3073,13 @@ func reserveProxyPathTunnelPorts(tunnel model.Tunnel, inbounds map[int64]model.I
 		id := -tunnel.ID
 		inbounds[id] = model.Inbound{ID: id, ServerID: tunnel.TargetServerID, Protocol: model.ProtocolHY2, Port: tunnel.TargetPort, Enabled: true}
 	}
-	if tunnel.Type == model.TunnelTypeSSH && tunnel.SourceServerID != 0 && tunnel.ListenPort > 0 {
-		localID := -tunnel.ID - 1
-		inbounds[localID] = model.Inbound{ID: localID, ServerID: tunnel.SourceServerID, Protocol: model.ProtocolVLESS, ListenIP: "127.0.0.1", Port: tunnel.ListenPort, Enabled: true}
+	if tunnel.Type == model.TunnelTypeSSH {
+		targetID := -tunnel.ID
+		inbounds[targetID] = model.Inbound{ID: targetID, ServerID: tunnel.TargetServerID, Protocol: model.ProtocolVLESS, ListenIP: "*", Port: tunnel.TargetPort, Enabled: true}
+		if tunnel.SourceServerID != 0 && tunnel.ListenPort > 0 {
+			localID := -tunnel.ID - 1
+			inbounds[localID] = model.Inbound{ID: localID, ServerID: tunnel.SourceServerID, Protocol: model.ProtocolVLESS, ListenIP: "127.0.0.1", Port: tunnel.ListenPort, Enabled: true}
+		}
 	}
 }
 

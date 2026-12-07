@@ -86,3 +86,15 @@ it('does not mislabel unreadable policy as a socket marking failure', async () =
     expect(document.querySelector('[role="dialog"]')!.textContent).toContain('DSCP 策略读取失败，可重试')
   } finally { f.close() }
 })
+
+it('refreshes server list only once after patching a server switch', async () => {
+  const f = await fixture(false, true)
+  try {
+    await act(async () => Array.from(f.host.querySelectorAll('button')).find(b => b.textContent?.includes('管理服务器'))!.click())
+    const beforeCalls = f.request.mock.calls.filter(([p]) => p === '/servers').length
+    const toggle = document.querySelector<HTMLInputElement>('input[aria-label="节点甲代理 DSCP"]')!
+    await act(async () => toggle.click())
+    const afterCalls = f.request.mock.calls.filter(([p]) => p === '/servers').length
+    expect(afterCalls - beforeCalls).toBe(1)
+  } finally { f.close() }
+})

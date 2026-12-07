@@ -244,10 +244,7 @@ export function TerminalWorkspace({
     const handle = handlesRef.current.get(key)
     handlesRef.current.delete(key)
     paneCallbacksRef.current.delete(key)
-    const remaining = sessions.filter(entry => entry.key !== key)
-    setSessions(remaining)
-    if (activeKey === key) setActiveKey(remaining.length ? remaining[remaining.length - 1].key : '')
-    if (!remaining.length) setView('picker')
+    setSessions(current => current.filter(entry => entry.key !== key))
     await handle?.release()
   }
 
@@ -283,8 +280,15 @@ export function TerminalWorkspace({
   }, [initialServerId, serverById])
 
   useEffect(() => {
-    if (view === 'sessions' && !activeSession && sessions.length) setActiveKey(sessions[0].key)
-  }, [view, activeSession, sessions])
+    if (!sessions.length) {
+      if (activeKey) setActiveKey('')
+      if (view === 'sessions') setView('picker')
+      return
+    }
+    if (!activeSession) {
+      if (activeKey || view === 'sessions') setActiveKey(sessions[sessions.length - 1].key)
+    }
+  }, [view, activeKey, activeSession, sessions])
 
   const connectableServers = useMemo(() => servers.filter(terminalServerConnectable), [servers])
   const onlineCount = useMemo(() => servers.filter(terminalServerConnectable).length, [servers])

@@ -155,7 +155,7 @@ func (s *Store) CloseOpenControllerConnectionsWithSource(ctx context.Context, ef
 		}
 		serverIDs = append(serverIDs, serverID)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, serverID := range serverIDs {
@@ -465,7 +465,7 @@ func (s *Store) SeedConnectivityHistory(ctx context.Context, migrationAt time.Ti
 		}
 		seeds = append(seeds, item)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

@@ -17,10 +17,15 @@ export function serverExpiryInputValue(iso?: string) {
 }
 
 export function serverExpiryOutputValue(date: string) {
-  if (!date) return undefined
-  const [year, month, day] = date.split('-').map(Number)
-  if (!year || !month || !day) return undefined
-  return new Date(year, month - 1, day, 0, 0, 0, 0).toISOString()
+  const trimmed = String(date || '').trim()
+  if (!trimmed) return undefined
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year, month, day] = trimmed.split('-').map(Number)
+    if (!year || !month || !day) return undefined
+    return new Date(year, month - 1, day, 0, 0, 0, 0).toISOString()
+  }
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
 }
 
 export function serverExpiryStatusValue(expiresAt?: string, autoRenewEnabled = false, now = new Date()): ServerExpiryStatus {

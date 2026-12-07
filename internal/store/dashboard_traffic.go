@@ -25,10 +25,12 @@ type UserPeriodTraffic struct {
 // TrafficHourly sums accepted traffic per UTC hour since the given time. It
 // walks idx_traffic_server once per server so the scan stays a range read.
 func (s *Store) TrafficHourly(ctx context.Context, since time.Time) ([]TrafficHourBucket, error) {
+	sinceUTC := since.UTC()
+	lowerBound := sinceUTC.Format("2006-01-02T15:04:05.000000000Z")
 	rows, err := s.db.QueryContext(ctx, `select substr(created_at,1,13) as hour, coalesce(sum(upload_bytes),0), coalesce(sum(download_bytes),0)
 		from traffic_stats
-		where server_id in (select id from servers) and created_at >= ?
-		group by hour order by hour`, since.UTC().Format(time.RFC3339Nano))
+		where server_id in (select id from servers) and created_at >= ? and julianday(created_at) >= julianday(?)
+		group by hour order by hour`, lowerBound, sinceUTC.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}

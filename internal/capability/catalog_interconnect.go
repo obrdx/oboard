@@ -132,16 +132,20 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Idempotent:  true,
 		}),
 		read(Descriptor{
-			Name:        "servers.mesh.list",
-			Description: "列出当前可见服务器的 CF Mesh 激活状态、在线状态、Mesh 地址、引用连接数及最近操作",
-			InputSchema: schemaObject(map[string]any{}),
-			OutputSchema: object,
+			Name:              "servers.mesh.list",
+			Description:       "列出当前可见服务器的 CF Mesh 激活状态、在线状态、Mesh 地址、引用连接数及最近操作",
+			InputSchema:       schemaObject(map[string]any{}),
+			OutputSchema:      object,
+			ResourceTypes:     []string{"server"},
+			ResourceEvaluator: "server_ids",
 		}),
 		read(Descriptor{
 			Name:                "servers.mesh.get",
 			Description:         "查看单台服务器的 CF Mesh 激活/在线状态、引用连接明细与操作记录",
 			InputSchema:         schemaObject(map[string]any{"server_id": id}, "server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		adminWrite(Descriptor{
@@ -149,6 +153,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "主动激活单台服务器的 CF Mesh（建立持久化激活工作流，不改变现有拓扑路径）",
 			InputSchema:         schemaObject(map[string]any{"server_id": id, "network_id": id}, "server_id", "network_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		adminWrite(Descriptor{
@@ -156,6 +162,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "批量激活多台服务器的 CF Mesh，每台服务器独立记录结果，部分失败不影响已成功服务器；支持 retry_failed_only 仅重试失败节点",
 			InputSchema:         schemaObject(map[string]any{"network_id": id, "server_ids": map[string]any{"type": "array", "items": id, "minItems": 1, "maxItems": 100}, "retry_failed_only": boolean}, "network_id", "server_ids"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefsFromIDs,
 		}),
 		adminWrite(Descriptor{
@@ -163,6 +171,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "重试单台服务器的 CF Mesh 激活（自动复用已创建的独立 CF 节点，避免重复创建）",
 			InputSchema:         schemaObject(map[string]any{"server_id": id}, "server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		opWrite(Descriptor{
@@ -170,6 +180,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "立即检查单台服务器的 CF Mesh 本机身份、连接状态、限定路由与 DNS",
 			InputSchema:         schemaObject(map[string]any{"server_id": id}, "server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		adminWrite(Descriptor{
@@ -177,6 +189,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "停用单台服务器的 CF Mesh（断开本机客户端并保留节点身份）；存在引用连接时需先解除或显式停用受影响路径，不自动改回公网直连",
 			InputSchema:         schemaObject(map[string]any{"server_id": id, "force_disable_paths": boolean}, "server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		adminWrite(Descriptor{
@@ -184,14 +198,18 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "移除单台服务器的 CF Mesh 本机注册并撤销对应云端节点；存在引用连接时先阻断",
 			InputSchema:         schemaObject(map[string]any{"server_id": id, "force_disable_paths": boolean}, "server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			Destructive:         true,
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		read(Descriptor{
-			Name:        "interconnect.operations.list",
-			Description: "列出 CF Mesh 激活/停用/移除/链路探测持久化操作记录",
-			InputSchema: schemaObject(map[string]any{"server_id": id, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}),
-			OutputSchema: object,
+			Name:              "interconnect.operations.list",
+			Description:       "列出 CF Mesh 激活/停用/移除/链路探测持久化操作记录",
+			InputSchema:       schemaObject(map[string]any{"server_id": id, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}),
+			OutputSchema:      object,
+			ResourceTypes:     []string{"server"},
+			ResourceEvaluator: "server_ids",
 		}),
 		adminWrite(Descriptor{
 			Name:        "interconnect.cleanups.retry",
@@ -204,6 +222,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "从源服务器向目标服务器 Mesh 地址发起真实链式协议连接验证",
 			InputSchema:         schemaObject(map[string]any{"source_server_id": id, "target_server_id": id, "step_id": id}, "source_server_id", "target_server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: interconnectServerPairRefs,
 		}),
 		opWrite(Descriptor{
@@ -211,6 +231,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "测试两台已激活并在线的 CF Mesh 服务器之间的网络延迟（最小/平均/最大/抖动/丢包率，支持双向测试）",
 			InputSchema:         schemaObject(map[string]any{"source_server_id": id, "target_server_id": id, "sample_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 10}, "bidirectional": boolean}, "source_server_id", "target_server_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: interconnectServerPairRefs,
 		}),
 		read(Descriptor{
@@ -218,6 +240,7 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "预检代理拓扑中单个连接段是否满足通过 CF Mesh 连接的全部条件及具体阻塞原因",
 			InputSchema:         schemaObject(map[string]any{"step_id": id, "network_id": id}, "step_id"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"proxy_path_step"},
 			ResolveResourceRefs: interconnectStepRefs,
 		}),
 		opWrite(Descriptor{
@@ -225,6 +248,7 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			Description:         "勾选或取消代理拓扑中单个连接段的 CF Mesh 互联（仅作用于当前连接段，不自动激活服务器）",
 			InputSchema:         schemaObject(map[string]any{"step_id": id, "enabled": boolean, "network_id": id, "verify_before_switch": boolean}, "step_id", "enabled"),
 			OutputSchema:        object,
+			ResourceTypes:       []string{"proxy_path_step"},
 			ResolveResourceRefs: interconnectStepRefs,
 		}),
 	}

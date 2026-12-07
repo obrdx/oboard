@@ -151,9 +151,9 @@ func TestAuditSettingsRoundTripAndValidation(t *testing.T) {
 	updated := request(t, h, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{
 		"audit_enabled": true, "subscription_audit_enabled": true, "connection_audit_enabled": true, "audit_action": "warn",
 	}, http.StatusOK)["settings"].(map[string]any)
-	for key, want := range map[string]string{settingAuditEnabled: "true", settingSubscriptionAuditEnabled: "true", settingConnectionAuditEnabled: "true", settingAuditAction: "warn"} {
+	for key, want := range map[string]any{settingAuditEnabled: true, settingSubscriptionAuditEnabled: true, settingConnectionAuditEnabled: true, settingAuditAction: "warn"} {
 		if got := updated[key]; got != want {
-			t.Fatalf("setting %s = %#v, want %s", key, got, want)
+			t.Fatalf("setting %s = %#v, want %#v", key, got, want)
 		}
 	}
 	request(t, h, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{"audit_action": "ban"}, http.StatusBadRequest)

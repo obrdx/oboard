@@ -112,17 +112,17 @@ func (s *Store) AddConnectionAuditReportsResult(ctx context.Context, reports []m
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return result, err
+			return ConnectionAuditAddResult{}, err
 		}
 		if budget == nil {
 			budget, err = newAuditDetailBudgetFromRaw(collectionRaw, budgetAt)
 			if err != nil {
-				return result, err
+				return ConnectionAuditAddResult{}, err
 			}
 		}
 		allowed, err := budget.allowed(ctx, tx, report.ServerID, report.UserID)
 		if err != nil {
-			return result, err
+			return ConnectionAuditAddResult{}, err
 		}
 		if !allowed {
 			result.AcceptedReportIDs = append(result.AcceptedReportIDs, report.ReportID)
@@ -151,11 +151,11 @@ func (s *Store) AddConnectionAuditReportsResult(ctx context.Context, reports []m
 			report.ProbeState, boolInt(report.InternalProbe), report.PresenceSequence, report.ActivePeak, report.ActiveAtEnd, report.CollectionGeneration, report.BucketCapacity, report.DroppedBucketCount,
 			report.CollectionStartedAt.UTC().Format(time.RFC3339Nano), report.CollectionEndedAt.UTC().Format(time.RFC3339Nano), report.StartedAt.UTC().Format(time.RFC3339Nano), report.EndedAt.UTC().Format(time.RFC3339Nano), ts)
 		if err != nil {
-			return result, err
+			return ConnectionAuditAddResult{}, err
 		}
 		inserted, err := res.RowsAffected()
 		if err != nil {
-			return result, err
+			return ConnectionAuditAddResult{}, err
 		}
 		result.AcceptedReportIDs = append(result.AcceptedReportIDs, report.ReportID)
 		if inserted == 1 {
@@ -171,10 +171,10 @@ func (s *Store) AddConnectionAuditReportsResult(ctx context.Context, reports []m
 		}
 	}
 	if err := markConnectionAuditHoursDirtyTx(tx, ctx, dirtyHours); err != nil {
-		return result, err
+		return ConnectionAuditAddResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return result, err
+		return ConnectionAuditAddResult{}, err
 	}
 	for userID := range affectedUsers {
 		result.InsertedUserIDs = append(result.InsertedUserIDs, userID)
@@ -266,7 +266,11 @@ func (s *Store) ConnectionAuditOverview(ctx context.Context, windowHours int, co
 	usersByIP := map[string]map[int64]struct{}{}
 	sharedIPsByUser := map[int64]map[string]struct{}{}
 	subnetsByUser := map[int64]map[string]struct{}{}
-	ipRows, err := s.history.QueryContext(ctx, `select distinct user_id,source_ip from connection_audit_reports where ended_at>=?`, since)
+	history, err := s.historyDB()
+	if err != nil {
+		return overview, err
+	}
+	ipRows, err := history.QueryContext(ctx, `select distinct user_id,source_ip from connection_audit_reports where ended_at>=?`, since)
 	if err != nil {
 		return overview, err
 	}
@@ -438,10 +442,11 @@ func (s *Store) ConnectionAuditOverviewForUsers(ctx context.Context, windowHours
 			overview.Users = append(overview.Users, model.ConnectionAuditUserSummary{UserID: event.UserID, Username: username, Nickname: nickname, DeviceLimit: deviceLimit, RegisteredDeviceCount: registeredDevices, LastSeenAt: event.At})
 		}
 	}
-	if err := presenceRows.Close(); err != nil {
+	if err := errors.Join(presenceRows.Err(), presenceRows.Close()); err != nil {
 		return overview, err
 	}
-	if err := presenceRows.Err(); err != nil {
+	history, err := s.historyDB()
+	if err != nil {
 		return overview, err
 	}
 	// The addresses are deduplicated before the correlated EXISTS, not after.
@@ -452,7 +457,7 @@ func (s *Store) ConnectionAuditOverviewForUsers(ctx context.Context, windowHours
 	// production Controller the busiest user had 135,451 rows in the window and
 	// 19 distinct addresses in them, so the original shape ran the probe more
 	// than seven thousand times per address.
-	sharedIPRows, err := s.history.QueryContext(ctx, `select r.user_id,count(*) from (
+	sharedIPRows, err := history.QueryContext(ctx, `select r.user_id,count(*) from (
 			select distinct user_id,source_ip from connection_audit_reports
 			where user_id in (`+inClause(len(seen))+`) and ended_at>=?
 		) r
@@ -558,7 +563,11 @@ func (s *Store) connectionAuditUserAggregates(ctx context.Context, userIDs []int
 		args = append(args, seenAny(userIDs)...)
 	}
 	query += ` group by user_id`
-	rows, err := s.history.QueryContext(ctx, query, args...)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +769,11 @@ func (s *Store) ConnectionAuditUserRisk(ctx context.Context, userID int64, windo
 	if err != nil {
 		return nil, err
 	}
-	err = s.history.QueryRowContext(ctx, `select
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	err = history.QueryRowContext(ctx, `select
 			coalesce(count(distinct case when source_ip<>'' then source_ip end),0),
 			coalesce(count(distinct server_id),0),
 			coalesce(sum(connection_count),0),
@@ -793,7 +806,7 @@ func (s *Store) ConnectionAuditUserRisk(ctx context.Context, userID int64, windo
 		}
 	}
 	item.SourceSubnetCount = len(subnets)
-	if err := s.history.QueryRowContext(ctx, `select count(*) from (
+	if err := history.QueryRowContext(ctx, `select count(*) from (
 		select distinct source_ip from connection_audit_reports
 		where user_id=? and ended_at>=?
 	) r
@@ -853,7 +866,11 @@ func (s *Store) ConnectionAuditUserRisk(ctx context.Context, userID int64, windo
 }
 
 func (s *Store) connectionAuditDimensions(ctx context.Context, query string, args ...any) ([]model.ConnectionAuditDimension, error) {
-	rows, err := s.history.QueryContext(ctx, query, args...)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -911,7 +928,11 @@ func (s *Store) fillAuditServerNames(ctx context.Context, items []model.Connecti
 // indexed on; a started_at window is derived from this one by the caller that
 // needs it.
 func (s *Store) listRecentConnectionAudits(ctx context.Context, userID int64, since string, limit int) ([]model.ConnectionAuditReport, error) {
-	rows, err := s.history.QueryContext(ctx, `select
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select
 		report_id,server_id,user_id,inbound_id,path_id,device_id_hash,credential_epoch,client_instance_id_hash,
 		source_ip,route_id,source_geo_code,source_country_code,source_country,source_province,source_city,source_isp,geo_database_revision,
 		network,connection_count,closed_count,duration_total_ms,duration_max_ms,
@@ -974,7 +995,11 @@ func scanConnectionAuditReportRow(rows *sql.Rows) (model.ConnectionAuditReport, 
 }
 
 func (s *Store) ConnectionAuditSourceIPsForGeoRevision(ctx context.Context, revision string) ([]string, error) {
-	rows, err := s.history.QueryContext(ctx, `select distinct source_ip from connection_audit_reports where geo_database_revision<>? order by source_ip`, revision)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select distinct source_ip from connection_audit_reports where geo_database_revision<>? order by source_ip`, revision)
 	if err != nil {
 		return nil, err
 	}
@@ -991,7 +1016,11 @@ func (s *Store) ConnectionAuditSourceIPsForGeoRevision(ctx context.Context, revi
 }
 
 func (s *Store) UpdateConnectionAuditSourceGeography(ctx context.Context, sourceIP string, geo model.IPGeography) error {
-	_, err := s.history.ExecContext(ctx, `update connection_audit_reports set source_country_code=?,source_country=?,source_province=?,source_city=?,source_isp=?,geo_database_revision=? where source_ip=?`, geo.CountryCode, geo.Country, geo.Province, geo.City, geo.ISP, geo.Revision, sourceIP)
+	history, err := s.historyDB()
+	if err != nil {
+		return err
+	}
+	_, err = history.ExecContext(ctx, `update connection_audit_reports set source_country_code=?,source_country=?,source_province=?,source_city=?,source_isp=?,geo_database_revision=? where source_ip=?`, geo.CountryCode, geo.Country, geo.Province, geo.City, geo.ISP, geo.Revision, sourceIP)
 	return err
 }
 
@@ -1456,7 +1485,11 @@ func (s *Store) listConnectionAuditReportsStartedSince(ctx context.Context, user
 }
 
 func (s *Store) connectionAuditSharedRouteUsers(ctx context.Context, since time.Time) (map[string]int, error) {
-	rows, err := s.history.QueryContext(ctx, `select route_id,count(distinct user_id) from connection_audit_reports where route_id!='' and ended_at>=? group by route_id`, since.UTC().Format(time.RFC3339Nano))
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select route_id,count(distinct user_id) from connection_audit_reports where route_id!='' and ended_at>=? group by route_id`, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -1854,7 +1887,11 @@ func scanConnectionAuditEvaluationRow(rows *sql.Rows) (model.ConnectionAuditRepo
 // connectionAuditEvaluationReports loads one user's reports for risk
 // evaluation, newest first.
 func (s *Store) connectionAuditEvaluationReports(ctx context.Context, userID int64, since string, limit int) ([]model.ConnectionAuditReport, error) {
-	rows, err := s.history.QueryContext(ctx, `select `+connectionAuditEvaluationColumns+`
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select `+connectionAuditEvaluationColumns+`
 		from connection_audit_reports
 		where user_id=? and ended_at>=?
 		order by ended_at desc
@@ -1920,7 +1957,11 @@ func (s *Store) batchConnectionAuditReportsForRisk(ctx context.Context, userIDs 
 			from connection_audit_reports r
 			where r.ended_at>=? and r.user_id in (` + inClause(len(userIDs)) + `)
 		) where _rn<=?` // #nosec G201 -- placeholders are generated as ?,? only.
-	rows, err := s.history.QueryContext(ctx, query, args...)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2052,7 +2093,11 @@ func (s *Store) batchConnectionAuditRobustZBucketsRaw(ctx context.Context, userI
 		from connection_audit_reports
 		where started_at>=? and started_at<? and internal_probe=0 and probe_state not in ('confirmed','candidate') and dropped_bucket_count=0 and user_id in (` + inClause(len(userIDs)) + `)
 		group by user_id,hour_bucket` // #nosec G201 -- placeholders are generated as ?,? only.
-	rows, err := s.history.QueryContext(ctx, query, args...)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2259,7 +2304,11 @@ func (s *Store) RefreshConnectionProbeEpisodes(ctx context.Context, userID int64
 }
 
 func (s *Store) connectionAuditAssignedNodes(ctx context.Context, userID int64, since time.Time) (map[string]map[string]struct{}, error) {
-	rows, err := s.history.QueryContext(ctx, `select distinct device_id_hash,source_ip,server_id,coalesce(inbound_id,0)
+	history, err := s.historyDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := history.QueryContext(ctx, `select distinct device_id_hash,source_ip,server_id,coalesce(inbound_id,0)
 		from connection_audit_reports where user_id=? and ended_at>=? and internal_probe=0`, userID, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err

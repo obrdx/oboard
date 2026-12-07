@@ -145,7 +145,7 @@ choose_install_dir() {
 }
 
 resolve_controller_install_dir() {
-  local persisted existing_dir normalized raw_persisted
+  local persisted existing_dir normalized raw_persisted rebind_target_has_install old_dir_has_install
   persisted=$(configured_controller_install_dir)
   if [ -n "$persisted" ]; then
     raw_persisted=$persisted
@@ -163,8 +163,25 @@ resolve_controller_install_dir() {
     fi
     INSTALL_DIR_INPUT=$normalized
     if [ -n "$existing_dir" ] && [ "$INSTALL_DIR_INPUT" != "$existing_dir" ]; then
-      echo "已安装主控使用 $existing_dir；更新或卸载时不能改为 $INSTALL_DIR_INPUT。" >&2
-      exit 1
+      rebind_target_has_install=0
+      if [ -f "$INSTALL_DIR_INPUT/config/controller.env" ] ||
+        [ -s "$INSTALL_DIR_INPUT/data/oboard.sqlite" ] ||
+        [ -x "$INSTALL_DIR_INPUT/oboard-controller" ]; then
+        rebind_target_has_install=1
+      fi
+      old_dir_has_install=0
+      if [ -x "$existing_dir/oboard-controller" ] ||
+        [ -f "$existing_dir/config/controller.env" ] ||
+        [ -s "$existing_dir/data/oboard.sqlite" ]; then
+        old_dir_has_install=1
+      fi
+      if [ "${ACTION_INPUT:-}" = uninstall ] ||
+        [ "${ACTION_INPUT:-}" = enable-plugins ] ||
+        [ "$rebind_target_has_install" != 1 ] ||
+        [ "$old_dir_has_install" = 1 ]; then
+        echo "已安装主控使用 ${existing_dir}；更新或卸载时不能改为 ${INSTALL_DIR_INPUT}。" >&2
+        exit 1
+      fi
     fi
     INSTALL_DIR=$INSTALL_DIR_INPUT
   elif [ -n "$existing_dir" ]; then
@@ -391,6 +408,14 @@ detect_virt_hint() {
     echo container
     return
   fi
+  if [ -d /proc/vz ] && [ ! -d /proc/bc ]; then
+    echo openvz
+    return
+  fi
+  if [ -r /proc/version ] && grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+    echo wsl
+    return
+  fi
   echo bare
 }
 
@@ -501,11 +526,15 @@ install_plugin_runtime() {
     render_service_file "$work/deploy/systemd/oboard-plugin-worker.service" /etc/systemd/system/oboard-plugin-worker.service || return 1
     systemctl daemon-reload >> "$INSTALL_LOG" 2>&1 || return 1
     systemctl enable oboard-plugin-worker >> "$INSTALL_LOG" 2>&1 || return 1
-    systemctl restart oboard-plugin-worker >> "$INSTALL_LOG" 2>&1 || return 1
+    if [ "${OBOARD_START_SERVICE:-1}" != "0" ] || [ "${ACTION:-}" = enable-plugins ]; then
+      systemctl restart oboard-plugin-worker >> "$INSTALL_LOG" 2>&1 || return 1
+    fi
   elif [ "$os" = linux ] && [ "$service_manager" = openrc ] && [ -f "$work/deploy/openrc/oboard-plugin-worker" ]; then
     render_service_file "$work/deploy/openrc/oboard-plugin-worker" /etc/init.d/oboard-plugin-worker 0755 || return 1
     rc-update add oboard-plugin-worker default >> "$INSTALL_LOG" 2>&1 || return 1
-    rc-service oboard-plugin-worker restart >> "$INSTALL_LOG" 2>&1 || return 1
+    if [ "${OBOARD_START_SERVICE:-1}" != "0" ] || [ "${ACTION:-}" = enable-plugins ]; then
+      rc-service oboard-plugin-worker restart >> "$INSTALL_LOG" 2>&1 || return 1
+    fi
   else
     echo "未识别可用的服务管理器，插件运行环境未启用。" >&2
     return 1
@@ -551,23 +580,30 @@ controller_env_value() {
 }
 
 set_controller_env_value() {
-  local key=$1 value=$2 env_file=$CONTROLLER_ENV tmp escaped
+  local key=$1 value=$2 env_file=$CONTROLLER_ENV env_dir tmp escaped
+  env_dir=${CONTROLLER_CONFIG_DIR:-${env_file%/*}}
   # systemd EnvironmentFile understands unquoted or double-quoted values; avoid single quotes.
   escaped=$(printf '%s' "$value" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
-  tmp=$(mktemp "$CONTROLLER_CONFIG_DIR/controller.env.XXXXXX")
-  sed "/^${key}=/d" "$env_file" > "$tmp"
-  printf '%s="%s"\n' "$key" "$escaped" >> "$tmp"
+  tmp=$(umask 077 && mktemp "$env_dir/controller.env.XXXXXX")
   chmod 0600 "$tmp"
-  mv "$tmp" "$env_file"
+  if ! { sed "/^${key}=/d" "$env_file" > "$tmp" && printf '%s="%s"\n' "$key" "$escaped" >> "$tmp"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$env_file"
 }
 
 unset_controller_env_value() {
-  local key=$1 env_file=$CONTROLLER_ENV tmp
+  local key=$1 env_file=$CONTROLLER_ENV env_dir tmp
   [ -f "$env_file" ] || return 0
-  tmp=$(mktemp "$CONTROLLER_CONFIG_DIR/controller.env.XXXXXX")
-  sed "/^${key}=/d" "$env_file" > "$tmp"
+  env_dir=${CONTROLLER_CONFIG_DIR:-${env_file%/*}}
+  tmp=$(umask 077 && mktemp "$env_dir/controller.env.XXXXXX")
   chmod 0600 "$tmp"
-  mv "$tmp" "$env_file"
+  if ! sed "/^${key}=/d" "$env_file" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$env_file"
 }
 
 generate_admin_password() {
@@ -665,22 +701,33 @@ clear_bootstrap_admin_password() {
 }
 
 initialize_controller_env() {
-  local template=$1
+  local template=$1 env_dir tmp
   [ ! -f "$CONTROLLER_ENV" ] || return 0
-  cp "$template" "$CONTROLLER_ENV"
-  chmod 0600 "$CONTROLLER_ENV"
+  env_dir=${CONTROLLER_CONFIG_DIR:-${CONTROLLER_ENV%/*}}
+  tmp=$(umask 077 && mktemp "$env_dir/controller.env.XXXXXX")
+  chmod 0600 "$tmp"
+  if ! cat "$template" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$CONTROLLER_ENV"
 }
 
 prepare_controller_env() {
-  local env_file=$CONTROLLER_ENV
+  local env_file=$CONTROLLER_ENV env_dir tmp secret base_path
   if [ ! -f "$env_file" ]; then
     return 0
   fi
+  env_dir=${CONTROLLER_CONFIG_DIR:-${env_file%/*}}
   if grep -q '^OBOARD_SESSION_SECRET=replace-with-at-least-32-random-bytes$' "$env_file"; then
-    local secret
     secret=$(generate_secret)
-    sed -i "s#^OBOARD_SESSION_SECRET=.*#OBOARD_SESSION_SECRET=$secret#" "$env_file"
-    chmod 0600 "$env_file"
+    tmp=$(umask 077 && mktemp "$env_dir/controller.env.XXXXXX")
+    chmod 0600 "$tmp"
+    if ! sed "s#^OBOARD_SESSION_SECRET=.*#OBOARD_SESSION_SECRET=$secret#" "$env_file" > "$tmp"; then
+      rm -f "$tmp"
+      return 1
+    fi
+    mv -f "$tmp" "$env_file"
   fi
   if [ -n "${OBOARD_BASE_PATH:-}" ]; then
     case "$OBOARD_BASE_PATH" in
@@ -694,13 +741,23 @@ prepare_controller_env() {
         exit 1
         ;;
     esac
+    base_path=${OBOARD_BASE_PATH%/}
+    tmp=$(umask 077 && mktemp "$env_dir/controller.env.XXXXXX")
+    chmod 0600 "$tmp"
     if grep -q '^OBOARD_BASE_PATH=' "$env_file"; then
-      sed -i "s#^OBOARD_BASE_PATH=.*#OBOARD_BASE_PATH=${OBOARD_BASE_PATH%/}#" "$env_file"
+      if ! sed "s#^OBOARD_BASE_PATH=.*#OBOARD_BASE_PATH=$base_path#" "$env_file" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+      fi
     else
-      printf 'OBOARD_BASE_PATH=%s\n' "${OBOARD_BASE_PATH%/}" >> "$env_file"
+      if ! { cat "$env_file" > "$tmp" && printf 'OBOARD_BASE_PATH=%s\n' "$base_path" >> "$tmp"; }; then
+        rm -f "$tmp"
+        return 1
+      fi
     fi
-    chmod 0600 "$env_file"
+    mv -f "$tmp" "$env_file"
   fi
+  chmod 0600 "$env_file"
 }
 
 configure_controller_paths() {
@@ -804,8 +861,12 @@ detect_public_ip() {
 
 controller_base_path() {
   local base_path=${OBOARD_BASE_PATH:-}
-  if [ -z "$base_path" ]; then
+  if [ -z "$base_path" ] && [ -n "${CONTROLLER_ENV:-}" ]; then
     base_path=$( (sed -n 's/^OBOARD_BASE_PATH=//p' "$CONTROLLER_ENV" 2>/dev/null || true) | tail -n1)
+    base_path=${base_path#\"}
+    base_path=${base_path%\"}
+    base_path=${base_path#\'}
+    base_path=${base_path%\'}
   fi
   base_path=${base_path%/}
   [ "$base_path" = / ] && base_path=
@@ -814,8 +875,12 @@ controller_base_path() {
 
 controller_port() {
   local addr=${OBOARD_ADDR:-} port
-  if [ -z "$addr" ]; then
+  if [ -z "$addr" ] && [ -n "${CONTROLLER_ENV:-}" ]; then
     addr=$( (sed -n 's/^OBOARD_ADDR=//p' "$CONTROLLER_ENV" 2>/dev/null || true) | tail -n1)
+    addr=${addr#\"}
+    addr=${addr%\"}
+    addr=${addr#\'}
+    addr=${addr%\'}
   fi
   port=${addr##*:}
   case "$port" in *[!0-9]*|"") port=2787 ;; esac
@@ -996,7 +1061,7 @@ resolve_download_url() {
 
 download_component() {
   label=$1
-  url=$2
+  source_url=$2
   destination=$3
   echo "  $label"
   if [ -t 2 ]; then
@@ -1004,10 +1069,11 @@ download_component() {
   else
     meter=--silent
   fi
-  url=$(resolve_download_url "$url")
+  rm -f "$destination"
 
   attempt=1
   while :; do
+    url=$(resolve_download_url "$source_url")
     if stats=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --fail --location --show-error --connect-timeout 15 --continue-at - "$meter" \
       --write-out '%{size_download} %{speed_download}' "$url" -o "$destination"); then
@@ -1017,6 +1083,12 @@ download_component() {
     fi
     case "$curl_status" in
       5|6|7|16|18|28|35|52|55|56|92) ;;
+      22)
+        if [ "$url" = "$source_url" ]; then
+          echo "下载失败：$label" >&2
+          return 1
+        fi
+        ;;
       *) echo "下载失败：$label" >&2; return 1 ;;
     esac
     if [ "$attempt" -ge 3 ]; then
@@ -1039,6 +1111,7 @@ download_component() {
 download_quiet() {
   quiet_url=$1
   quiet_destination=$2
+  rm -f "$quiet_destination"
   quiet_attempt=1
   while :; do
     if curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -1216,30 +1289,31 @@ resolve_purge_data() {
 }
 
 uninstall_controller() {
-  local service_manager=$1 purge
+  local service_manager=$1 purge config_dir
   if [ "$INSTALLATION_EXISTS" != 1 ]; then
     echo "未检测到已安装的 OBoard 主控，无需卸载。"
     return 0
   fi
   purge=$(resolve_purge_data) || return 1
+  config_dir=${CONTROLLER_CONFIG_DIR:-$INSTALL_DIR/config}
 
   echo "正在卸载 OBoard 主控..."
   case "$service_manager" in
     systemd)
+      systemctl disable --now oboard-plugin-worker.service >/dev/null 2>&1 || true
+      systemctl disable --now oboard-ai-worker.service >/dev/null 2>&1 || true
       systemctl disable --now oboard-controller.service >/dev/null 2>&1 || true
       systemctl disable --now oboard-controller-updater.service >/dev/null 2>&1 || true
-      systemctl disable --now oboard-ai-worker.service >/dev/null 2>&1 || true
-      systemctl disable --now oboard-plugin-worker.service >/dev/null 2>&1 || true
       ;;
     openrc)
+      rc-service oboard-plugin-worker stop >/dev/null 2>&1 || true
+      rc-service oboard-ai-worker stop >/dev/null 2>&1 || true
       rc-service oboard-controller stop >/dev/null 2>&1 || true
       rc-service oboard-controller-updater stop >/dev/null 2>&1 || true
-      rc-service oboard-ai-worker stop >/dev/null 2>&1 || true
-      rc-service oboard-plugin-worker stop >/dev/null 2>&1 || true
+      rc-update del oboard-plugin-worker default >/dev/null 2>&1 || true
+      rc-update del oboard-ai-worker default >/dev/null 2>&1 || true
       rc-update del oboard-controller default >/dev/null 2>&1 || true
       rc-update del oboard-controller-updater default >/dev/null 2>&1 || true
-      rc-update del oboard-ai-worker default >/dev/null 2>&1 || true
-      rc-update del oboard-plugin-worker default >/dev/null 2>&1 || true
       ;;
   esac
 
@@ -1252,31 +1326,48 @@ uninstall_controller() {
     /etc/init.d/oboard-ai-worker \
     /etc/init.d/oboard-plugin-worker
   if [ "$service_manager" = systemd ]; then
-    systemctl daemon-reload >/dev/null 2>&1
+    systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed oboard-controller.service oboard-controller-updater.service oboard-ai-worker.service oboard-plugin-worker.service >/dev/null 2>&1 || true
   fi
-  rm -f "$CONTROLLER_CONFIG_DIR/plugin-runtime.wanted" \
+  rmdir /sys/fs/cgroup/oboard-plugin-worker/supervisor /sys/fs/cgroup/oboard-plugin-worker >/dev/null 2>&1 || true
+  rm -f "$config_dir/plugin-runtime.wanted" \
+    "$config_dir/script-runtime.wanted" \
     "$INSTALL_DIR/oboard-controller" \
     "$INSTALL_DIR/oboard-controller-updater" \
     "$INSTALL_DIR/oboard-ai-worker" \
     "$INSTALL_DIR/oboard-plugin-worker" \
+    "$INSTALL_DIR/oboard-script-worker" \
+    "$INSTALL_DIR/oboard-controller.new" \
+    "$INSTALL_DIR/oboard-controller-updater.new" \
+    "$INSTALL_DIR/oboard-ai-worker.new" \
+    "$INSTALL_DIR/oboard-plugin-worker.new" \
     "$INSTALL_DIR/oboard-controller.update-backup" \
     "$INSTALL_DIR/oboard-controller.update-new" \
     "$INSTALL_DIR/oboard-controller-updater.update-backup" \
-    "$INSTALL_DIR/oboard-controller-updater.update-new"
-  rm -rf "$INSTALL_DIR/web" "$INSTALL_DIR/downloads" "$INSTALL_DIR/tools" \
-    "$INSTALL_DIR/data/controller-update" /run/oboard
+    "$INSTALL_DIR/oboard-controller-updater.update-new" \
+    "$INSTALL_DIR/oboard-ai-worker.update-backup" \
+    "$INSTALL_DIR/oboard-ai-worker.update-new" \
+    "$INSTALL_DIR/oboard-plugin-worker.update-backup" \
+    "$INSTALL_DIR/oboard-plugin-worker.update-new"
+  rm -rf "$INSTALL_DIR/web" "$INSTALL_DIR/web.new" "$INSTALL_DIR/web.old" \
+    "$INSTALL_DIR/downloads" "$INSTALL_DIR/downloads.new" "$INSTALL_DIR/downloads.old" \
+    "$INSTALL_DIR/downloads.update-backup" "$INSTALL_DIR/downloads.update-new" \
+    "$INSTALL_DIR/tools" "$INSTALL_DIR/data/controller-update" /run/oboard
 
   if [ "$purge" = 1 ]; then
     rm -rf "$INSTALL_DIR"
     if command -v userdel >/dev/null 2>&1; then
+      userdel oboard-plugins >/dev/null 2>&1 || true
       userdel oboard >/dev/null 2>&1 || true
     elif command -v deluser >/dev/null 2>&1; then
+      deluser oboard-plugins >/dev/null 2>&1 || true
       deluser oboard >/dev/null 2>&1 || true
     fi
     if command -v groupdel >/dev/null 2>&1; then
+      groupdel oboard-plugins >/dev/null 2>&1 || true
       groupdel oboard >/dev/null 2>&1 || true
     elif command -v delgroup >/dev/null 2>&1; then
+      delgroup oboard-plugins >/dev/null 2>&1 || true
       delgroup oboard >/dev/null 2>&1 || true
     fi
     echo "OBoard 主控已卸载，配置和数据已删除。"
@@ -1385,7 +1476,9 @@ install_component() {
         systemctl enable oboard-controller >> "$INSTALL_LOG" 2>&1
         start_controller_systemd
         systemctl enable oboard-ai-worker >> "$INSTALL_LOG" 2>&1
-        systemctl restart oboard-ai-worker >> "$INSTALL_LOG" 2>&1
+        if [ "${OBOARD_START_SERVICE:-1}" != "0" ]; then
+          systemctl restart oboard-ai-worker >> "$INSTALL_LOG" 2>&1
+        fi
         if want_plugin_runtime; then
           install_plugin_runtime "$work" "$os" "$service_manager"
         else
@@ -1431,7 +1524,9 @@ install_component() {
         rc-update add oboard-controller default >> "$INSTALL_LOG" 2>&1
         start_controller_openrc
         rc-update add oboard-ai-worker default >> "$INSTALL_LOG" 2>&1
-        rc-service oboard-ai-worker restart >> "$INSTALL_LOG" 2>&1
+        if [ "${OBOARD_START_SERVICE:-1}" != "0" ]; then
+          rc-service oboard-ai-worker restart >> "$INSTALL_LOG" 2>&1
+        fi
         if want_plugin_runtime; then
           install_plugin_runtime "$work" "$os" "$service_manager"
         else

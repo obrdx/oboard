@@ -1,4 +1,4 @@
-import { isIndeterminateMutationFailure } from './mutation-outcome'
+import { isIndeterminateMutationFailure, unwrapIndeterminateReason } from './mutation-outcome'
 
 export type MutationOutcome = 'applied' | 'rejected' | 'unknown' | 'superseded'
 export type MutationResource = string
@@ -91,7 +91,11 @@ export function createMutationCoordinator(options: MutationCoordinatorOptions = 
         refresh(resources)
         return { outcome: 'applied', id, value }
       }
-      undo?.()
+      try {
+        undo?.()
+      } catch {
+        // An optimistic rollback error must never leave the lane permanently locked.
+      }
       const outcome = isDefiniteFailure(failure) ? 'rejected' : 'unknown'
       if (outcome === 'unknown') unknownOperations.set(id, { key: submission.key, resources, error: failure })
       notify()
@@ -121,6 +125,11 @@ export function createMutationCoordinator(options: MutationCoordinatorOptions = 
       if (removed) notify()
       return removed
     },
+    clearUnknown(id: string) {
+      const removed = unknownOperations.delete(id)
+      if (removed) notify()
+      return removed
+    },
     unknownResources(): MutationResource[] {
       return [...new Set(Array.from(unknownOperations.values()).flatMap(entry => entry.resources))]
     },
@@ -137,7 +146,9 @@ export function createMutationCoordinator(options: MutationCoordinatorOptions = 
 export type MutationCoordinator = ReturnType<typeof createMutationCoordinator>
 
 export function describeMutationOutcome(outcome: MutationResult<unknown>, action: string): string {
-  const reason = (outcome.error as { message?: string } | undefined)?.message || String(outcome.error ?? '')
+  const reason = outcome.outcome === 'unknown'
+    ? unwrapIndeterminateReason(outcome.error)
+    : ((outcome.error as { message?: string } | undefined)?.message || String(outcome.error ?? ''))
   if (outcome.outcome === 'unknown') {
     return `${action}的结果未知${reason ? `（${reason}）` : ''}。请核对当前状态与操作记录，确认前不要重复提交`
   }

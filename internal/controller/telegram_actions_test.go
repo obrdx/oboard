@@ -44,7 +44,7 @@ func TestTelegramNotificationActionSpecs(t *testing.T) {
 			}
 		})
 	}
-	issued := model.Certificate{ID: 1, Status: "issued", ChallengeType: "dns-01", NotAfter: telegramTimePtr(now.Add(30 * 24 * time.Hour))}
+	issued := model.Certificate{ID: 1, Status: model.CertificateStatusReady, ChallengeType: "dns-01", NotAfter: telegramTimePtr(now.Add(30 * 24 * time.Hour))}
 	if certificateTelegramReissueAllowed(issued, now) {
 		t.Fatal("issued certificate with 30 days left should not offer reissue")
 	}

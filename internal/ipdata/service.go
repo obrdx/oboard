@@ -181,8 +181,16 @@ func New(offline func() Offline) *Service {
 	}
 }
 
+func canonicalIP(raw string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
 func PublicIP(raw string) bool {
-	ip, err := netip.ParseAddr(raw)
+	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
 	return err == nil && pluginhttp.PublicIP(ip)
 }
 
@@ -243,18 +251,28 @@ func (s *Service) Health() []ProviderHealth {
 // verify a key; it still counts against the local daily budget. A non-empty
 // keyOverride is used for this call only and is not stored or cached.
 func (s *Service) Test(ctx context.Context, provider, ip, keyOverride string) Source {
+	if canon, ok := canonicalIP(ip); ok {
+		ip = canon
+	}
+	keyOverride = strings.TrimSpace(keyOverride)
 	s.mu.Lock()
-	delete(s.cooling, provider)
-	for k := range s.cache {
-		if strings.HasPrefix(k, provider+"|") && strings.HasSuffix(k, "|"+ip) {
-			delete(s.cache, k)
+	ephemeral := keyOverride != "" && keyOverride != s.keys[provider]
+	if !ephemeral {
+		delete(s.cooling, provider)
+		for k := range s.cache {
+			if strings.HasPrefix(k, provider+"|") && strings.HasSuffix(k, "|"+ip) {
+				delete(s.cache, k)
+			}
 		}
 	}
 	s.mu.Unlock()
-	return s.fetch(ctx, provider, ip, strings.TrimSpace(keyOverride))
+	return s.fetch(ctx, provider, ip, keyOverride)
 }
 
 func (s *Service) Lookup(ctx context.Context, ip string, scope Scope) Report {
+	if canon, ok := canonicalIP(ip); ok {
+		ip = canon
+	}
 	report := Report{IP: ip, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
 	if !PublicIP(ip) {
 		if scope.Attribution {
@@ -362,19 +380,21 @@ func (s *Service) fetch(ctx context.Context, provider, ip, keyOverride string) S
 		r.Status, r.Error = StatusNotConfigured, "未配置 API Key"
 		return r
 	}
-	if c, ok := s.cooling[provider]; ok && at.Before(c.until) {
-		s.mu.Unlock()
-		r.Status, r.Error = c.status, c.err+"（暂停至 "+c.until.Local().Format("15:04")+"）"
-		return r
-	}
-	if pending, ok := s.inflight[cacheKey]; ok {
-		s.mu.Unlock()
-		select {
-		case <-pending.done:
-			return pending.source
-		case <-ctx.Done():
-			r.Error = "查询已取消"
+	if !ephemeral {
+		if c, ok := s.cooling[provider]; ok && at.Before(c.until) {
+			s.mu.Unlock()
+			r.Status, r.Error = c.status, c.err+"（暂停至 "+c.until.Local().Format("15:04")+"）"
 			return r
+		}
+		if pending, ok := s.inflight[cacheKey]; ok {
+			s.mu.Unlock()
+			select {
+			case <-pending.done:
+				return pending.source
+			case <-ctx.Done():
+				r.Error = "查询已取消"
+				return r
+			}
 		}
 	}
 	s.rollDay(at)
@@ -384,39 +404,41 @@ func (s *Service) fetch(ctx context.Context, provider, ip, keyOverride string) S
 		return r
 	}
 	s.used[provider]++
-	pending := &call{done: make(chan struct{})}
-	s.inflight[cacheKey] = pending
+	var pending *call
+	if !ephemeral {
+		pending = &call{done: make(chan struct{})}
+		s.inflight[cacheKey] = pending
+	}
 	s.mu.Unlock()
 
 	r = s.request(ctx, sp, provider, ip, key, r)
+
+	if ephemeral {
+		return r
+	}
 
 	s.mu.Lock()
 	delete(s.inflight, cacheKey)
 	s.last[provider] = r
 	switch r.Status {
 	case StatusOK:
-		if !ephemeral {
-			ttl := 6 * time.Hour
-			if sp.attribution && !sp.quality {
-				ttl = 24 * time.Hour
-			}
-			if len(s.cache) >= 8192 {
-				s.cache = map[string]cacheEntry{}
-			}
-			s.cache[cacheKey] = cacheEntry{r, at.Add(ttl)}
+		ttl := 6 * time.Hour
+		if sp.attribution && !sp.quality {
+			ttl = 24 * time.Hour
 		}
+		if len(s.cache) >= 8192 {
+			s.cache = map[string]cacheEntry{}
+		}
+		s.cache[cacheKey] = cacheEntry{r, at.Add(ttl)}
 		delete(s.cooling, provider)
 	case StatusQuotaExhausted, StatusInvalidKey:
-		if ephemeral {
-			break
-		}
 		pause := 15 * time.Minute
 		if r.Status == StatusInvalidKey {
 			pause = 30 * time.Minute
 		}
 		s.cooling[provider] = cooldown{until: at.Add(pause), status: r.Status, err: r.Error}
 	default:
-		if !ephemeral && ctx.Err() == nil {
+		if ctx.Err() == nil {
 			s.cooling[provider] = cooldown{until: at.Add(time.Minute), status: r.Status, err: r.Error}
 		}
 	}

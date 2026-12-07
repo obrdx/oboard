@@ -1,3 +1,4 @@
+import { readSessionValue, writeSessionValue } from './browser-storage'
 import { markIndeterminateMutation } from './mutation-outcome'
 
 export class SupersededAuthRequestError extends Error {
@@ -21,7 +22,7 @@ function renewCSRFToken(sessionURL: string): Promise<boolean> {
       if (!res.ok) return false
       const data = await res.json().catch(() => ({})) as { csrf_token?: string }
       if (!data.csrf_token) return false
-      sessionStorage.setItem('oboard.csrf', data.csrf_token)
+      writeSessionValue('oboard.csrf', data.csrf_token)
       return true
     } catch {
       return false
@@ -54,7 +55,7 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
     }
     const authHeaders: Record<string, string> = token && token !== 'cookie' ? { authorization: `Bearer ${token}` } : {}
     const csrfHeaders = (): Record<string, string> => {
-      const csrf = token === 'cookie' ? sessionStorage.getItem('oboard.csrf') || '' : ''
+      const csrf = token === 'cookie' ? readSessionValue('oboard.csrf') || '' : ''
       return csrf ? { 'x-oboard-csrf': csrf } : {}
     }
     // A write rejected for its CSRF token never reached its handler, so it is
@@ -65,21 +66,23 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
       if (!(await renewCSRFToken(appPath('/api/v1/ui/auth/session')))) return res
       return fetch(url, init())
     }
-    async function request<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+    async function request<T = any>(path: string, init: RequestInit & { readOnly?: boolean } = {}): Promise<T> {
       assertCurrentSession()
-      const method = String(init.method || 'GET').toUpperCase()
-      const mutation = method !== 'GET' && method !== 'HEAD'
+      const { readOnly, ...fetchInit } = init
+      const method = String(fetchInit.method || 'GET').toUpperCase()
+      const csrfProtected = method !== 'GET' && method !== 'HEAD'
+      const mutation = !readOnly && csrfProtected
       if (mutation) observe(path, { mutation_pending: true }, method)
       let res: Response
       try {
-        res = await send(appPath('/api/v1/ui' + path), mutation, () => ({
-          ...init,
+        res = await send(appPath('/api/v1/ui' + path), csrfProtected, () => ({
+          ...fetchInit,
           credentials: 'same-origin',
           headers: {
             'content-type': 'application/json',
             ...authHeaders,
             ...csrfHeaders(),
-            ...(init.headers || {})
+            ...(fetchInit.headers || {})
           }
         }))
       } catch (error) {
@@ -108,11 +111,12 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
       assertCurrentSession()
       const { readOnly, ...fetchInit } = init
       const method = String(fetchInit.method || 'GET').toUpperCase()
-      const mutation = !readOnly && method !== 'GET' && method !== 'HEAD'
+      const csrfProtected = method !== 'GET' && method !== 'HEAD'
+      const mutation = !readOnly && csrfProtected
       if (mutation) observe(path, { mutation_pending: true }, method)
       let res: Response
       try {
-        res = await send(appPath('/api/v1' + path), mutation, () => ({
+        res = await send(appPath('/api/v1' + path), csrfProtected, () => ({
           ...fetchInit,
           credentials: 'same-origin',
           headers: {
@@ -133,7 +137,7 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
         if (mutation) observe(path, { mutation_pending: false }, method)
         if (res.status === 401 && token && onUnauthorized) {
           if (!onUnauthorized(token)) throw new SupersededAuthRequestError()
-          throw new Error('登录已过期，请重新登录')
+          throw apiRequestError({ error: '登录已过期，请重新登录' }, res)
         }
         const v2Error = payload?.error && typeof payload.error === 'object' ? payload.error : null
         const failure = apiRequestError({ error: v2Error?.message || payload?.error, message: payload?.message }, res)
@@ -144,16 +148,20 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
       if (mutation) observe(path, { ...(payload.data || {}), mutation_pending: false }, method)
       return payload.data as T
     }
-    async function download(path: string): Promise<{ blob: Blob; filename: string }> {
+    async function download(path: string, fallbackFilename = 'oboard-logs.zip'): Promise<{ blob: Blob; filename: string }> {
       assertCurrentSession()
       const res = await sessionResult(fetch(appPath('/api/v1/ui' + path), { credentials: 'same-origin', headers: authHeaders }))
       assertCurrentSession()
       if (!res.ok) {
         const data = await sessionResult(res.json().catch(() => ({})))
+        if (res.status === 401 && token && onUnauthorized) {
+          if (!onUnauthorized(token)) throw new SupersededAuthRequestError()
+          throw apiRequestError({ error: '登录已过期，请重新登录' }, res)
+        }
         throw apiRequestError(data, res)
       }
       const disposition = res.headers.get('content-disposition') || ''
-      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || 'oboard-logs.zip'
+      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || fallbackFilename
       const blob = await sessionResult(res.blob())
       assertCurrentSession()
       return { blob, filename }
@@ -163,7 +171,13 @@ export function createAPIClientFactory(appPath: (path: string) => string, apiReq
       const res = await sessionResult(send(appPath('/api/v1/ui' + path), true, () => ({ method: 'POST', body, credentials: 'same-origin', headers: { ...authHeaders, ...csrfHeaders() } })))
       const data = await res.json().catch(() => ({}))
       assertCurrentSession()
-      if (!res.ok) throw apiRequestError(data, res)
+      if (!res.ok) {
+        if (res.status === 401 && token && onUnauthorized) {
+          if (!onUnauthorized(token)) throw new SupersededAuthRequestError()
+          throw apiRequestError({ error: '登录已过期，请重新登录' }, res)
+        }
+        throw apiRequestError(data, res)
+      }
       return data
     }
     return { request, requestV2, download, upload }

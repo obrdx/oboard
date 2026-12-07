@@ -3,7 +3,7 @@ package aiprovider
 import (
 	"context"
 	"errors"
-	"math/rand"
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -23,7 +23,6 @@ type Router struct {
 	breakers map[string]*breakerState
 	now      func() time.Time
 	sleep    func(context.Context, time.Duration) error
-	random   *rand.Rand
 }
 
 func NewRouter(registry Registry) *Router {
@@ -41,7 +40,6 @@ func NewRouter(registry Registry) *Router {
 				return nil
 			}
 		},
-		random: rand.New(rand.NewSource(time.Now().UnixNano())), // #nosec G404 -- retry jitter is not used for a security-sensitive decision.
 	}
 }
 
@@ -115,7 +113,7 @@ func (r *Router) Complete(ctx context.Context, provider RuntimeProvider, request
 			}
 			delay := retryDelay(attempt, providerErr.RetryAfter)
 			if delay > 0 {
-				delay += time.Duration(r.random.Int63n(int64(delay/5 + 1)))
+				delay += time.Duration(rand.Int64N(int64(delay/5 + 1))) // #nosec G404 -- retry jitter is not security-sensitive.
 				if err := r.sleep(ctx, delay); err != nil {
 					return nil, err
 				}

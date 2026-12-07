@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -514,15 +515,16 @@ func (a trafficReportAccess) validateIdentityAccess(userID int64, inboundID *int
 		resolvedPath = *pathID
 	}
 	// Reaching this point means the report is for this server's own live
-	// inbound and a live active user: cross-tenant ownership was refused above
-	// by errTrafficForbidden, and a deleted or disabled subject was answered
-	// per report. The only thing left is a binding this Controller removed
-	// while the Agent still held traffic for it, so it is terminal for this one
-	// report rather than a reason to fail the batch - failing it would stall
-	// every other report and the policy response that renews traffic leases,
-	// until every lease on the server ran out.
-	if _, ok := a.allowed[accessPair{inboundID: *inboundID, userID: userID, pathID: resolvedPath}]; !ok {
-		return trafficReject("binding_removed", "traffic report user is not bound to this inbound")
+	// inbound and a live active user (or a verified post-disable legal tail
+	// checkpoint when allowInactive is true): cross-tenant ownership was
+	// refused above by errTrafficForbidden, and a deleted or disabled subject
+	// was answered per report. The active-only binding check only applies to
+	// normal active-user reports, because BuildEffectiveAccessSnapshot excludes
+	// inactive users and legal tail checkpoints must still be accounted.
+	if !allowInactive {
+		if _, ok := a.allowed[accessPair{inboundID: *inboundID, userID: userID, pathID: resolvedPath}]; !ok {
+			return trafficReject("binding_removed", "traffic report user is not bound to this inbound")
+		}
 	}
 	return nil
 }
@@ -711,6 +713,20 @@ func (s *Server) trafficLedgerReconcile(w http.ResponseWriter, r *http.Request) 
 	write(w, 200, map[string]any{"ok": true, "issues": issues})
 }
 
+func filterTrafficReconciliationEvents(principal application.Principal, issues []model.TrafficReconciliationEvent) []model.TrafficReconciliationEvent {
+	out := make([]model.TrafficReconciliationEvent, 0, len(issues))
+	for _, issue := range issues {
+		if issue.UserID > 0 && !principal.AllowsInt64("user_ids", issue.UserID) {
+			continue
+		}
+		if issue.ServerID > 0 && !principal.AllowsInt64("server_ids", issue.ServerID) {
+			continue
+		}
+		out = append(out, issue)
+	}
+	return out
+}
+
 func (s *Server) queryTrafficLedgerCapability(ctx context.Context, principal application.Principal, capabilityName string, input json.RawMessage) (any, error) {
 	switch capabilityName {
 	case "traffic.get_user_ledger":
@@ -725,7 +741,21 @@ func (s *Server) queryTrafficLedgerCapability(ctx context.Context, principal app
 		if !principal.AllowsInt64("user_ids", request.UserID) {
 			return nil, errors.New("authorized user not found")
 		}
-		return s.store.GetTrafficLedger(ctx, request.UserID, request.ServerID, strings.TrimSpace(request.PeriodKey))
+		if request.ServerID > 0 && !principal.AllowsInt64("server_ids", request.ServerID) {
+			return nil, errors.New("authorized server not found")
+		}
+		view, err := s.store.GetTrafficLedger(ctx, request.UserID, request.ServerID, strings.TrimSpace(request.PeriodKey))
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]model.TrafficLedgerServer, 0, len(view.Servers))
+		for _, srv := range view.Servers {
+			if principal.AllowsInt64("server_ids", srv.ServerID) {
+				filtered = append(filtered, srv)
+			}
+		}
+		view.Servers = filtered
+		return view, nil
 	case "traffic.get_server_sync_state":
 		var request struct {
 			ServerID  int64  `json:"server_id"`
@@ -738,17 +768,45 @@ func (s *Server) queryTrafficLedgerCapability(ctx context.Context, principal app
 		if !principal.AllowsInt64("server_ids", request.ServerID) {
 			return nil, errors.New("authorized server not found")
 		}
+		periodKey := strings.TrimSpace(request.PeriodKey)
 		if request.UserID > 0 {
 			if !principal.AllowsInt64("user_ids", request.UserID) {
 				return nil, errors.New("authorized user not found")
 			}
-			return s.store.GetTrafficLedger(ctx, request.UserID, request.ServerID, strings.TrimSpace(request.PeriodKey))
+			return s.store.GetTrafficLedger(ctx, request.UserID, request.ServerID, periodKey)
 		}
-		issues, err := s.store.ListTrafficReconciliationEvents(ctx, 0, request.ServerID, strings.TrimSpace(request.PeriodKey), "", 200)
+		issues, err := s.store.ListTrafficReconciliationEvents(ctx, 0, request.ServerID, periodKey, "", 200)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"server_id": request.ServerID, "issues": issues}, nil
+		issues = filterTrafficReconciliationEvents(principal, issues)
+		users := make([]map[string]any, 0)
+		if routing, snapErr := s.routingSnapshot(ctx); snapErr == nil {
+			shared := routing.runtimeProjectionInputs()
+			accounting := core.TrafficAccountingUsersForServer(request.ServerID, routing.data.ProxyPaths, routing.data.ProxyPathSteps, routing.data.Inbounds, shared.inboundBindings, shared.pathBindings)
+			userIDs := make([]int64, 0, len(accounting))
+			for uid := range accounting {
+				if principal.AllowsInt64("user_ids", uid) {
+					userIDs = append(userIDs, uid)
+				}
+			}
+			sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
+			for _, uid := range userIDs {
+				ledger, ledgerErr := s.store.GetTrafficLedger(ctx, uid, request.ServerID, periodKey)
+				if ledgerErr != nil || len(ledger.Servers) == 0 {
+					continue
+				}
+				srv := ledger.Servers[0]
+				users = append(users, map[string]any{
+					"user_id": uid,
+					"period":  ledger.Period,
+					"lease":   srv.Lease,
+					"sync":    srv.Sync,
+					"streams": srv.Streams,
+				})
+			}
+		}
+		return map[string]any{"server_id": request.ServerID, "users": users, "issues": issues}, nil
 	case "traffic.list_reconciliation_issues":
 		var request struct {
 			UserID    int64  `json:"user_id"`
@@ -769,7 +827,7 @@ func (s *Server) queryTrafficLedgerCapability(ctx context.Context, principal app
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"issues": issues}, nil
+		return map[string]any{"issues": filterTrafficReconciliationEvents(principal, issues)}, nil
 	default:
 		return nil, errors.New("unsupported query capability")
 	}

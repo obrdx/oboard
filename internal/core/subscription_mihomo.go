@@ -39,6 +39,9 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 			out["udp"] = false
 		}
 		setNonEmpty(out, "flow", proxy.Flow)
+		if proxy.Encryption != "" && proxy.Encryption != "none" {
+			out["encryption"] = proxy.Encryption
+		}
 		setNonEmpty(out, "packet-encoding", proxy.PacketEncoding)
 		applyYAMLTransportMap(out, proxy.Transport)
 		applyYAMLTLSMap(out, proxy.TLS, "servername")
@@ -85,10 +88,10 @@ func mihomoStyleProxyMap(proxy subscriptionProxy, format model.SubscriptionForma
 			}
 		} else {
 			if proxy.UpMbps > 0 {
-				out["up"] = proxy.UpMbps
+				out["up"] = fmt.Sprintf("%d Mbps", proxy.UpMbps)
 			}
 			if proxy.DownMbps > 0 {
-				out["down"] = proxy.DownMbps
+				out["down"] = fmt.Sprintf("%d Mbps", proxy.DownMbps)
 			}
 		}
 	case "anytls":
@@ -196,6 +199,20 @@ func applyYAMLTransportMap(out map[string]any, transport subscriptionTransport) 
 			opts["headers"] = map[string]any{"Host": transport.Host}
 		}
 		out["ws-opts"] = opts
+	case "httpupgrade":
+		out["network"] = "ws"
+		opts := map[string]any{"v2ray-http-upgrade": true}
+		setNonEmpty(opts, "path", defaultString(transport.Path, "/"))
+		if transport.Host != "" {
+			opts["headers"] = map[string]any{"Host": transport.Host}
+		}
+		out["ws-opts"] = opts
+	case "xhttp":
+		opts := map[string]any{}
+		setNonEmpty(opts, "path", defaultString(transport.Path, "/"))
+		setNonEmpty(opts, "host", transport.Host)
+		setNonEmpty(opts, "mode", transport.Mode)
+		out["xhttp-opts"] = opts
 	case "grpc":
 		opts := map[string]any{}
 		setNonEmpty(opts, "grpc-service-name", transport.ServiceName)

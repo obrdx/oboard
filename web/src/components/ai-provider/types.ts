@@ -93,7 +93,7 @@ export type ProviderDraft = {
   endpoints: EndpointDraft[]
 }
 
-export type RequestV2 = <T = any>(path: string, init?: RequestInit) => Promise<T>
+export type RequestV2 = <T = any>(path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<T>
 export type Notify = (message: string, tone?: 'success' | 'error' | 'info') => void
 export type Confirm = (options: { title: string; message: string; confirmText?: string; tone?: 'danger' | 'default' }) => Promise<boolean>
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -120,7 +121,13 @@ func (s *Server) aiRPCModelDiscoveryResult(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "invalid model discovery failure", http.StatusBadRequest)
 			return
 		}
-		if _, err := s.aiModelDiscoveries.finish(parts[0], request.WorkerID, aiModelDiscoveryResult{err: errors.New("AI Provider model discovery failed"), detail: request.Error}); err != nil {
+		active, err := s.aiModelDiscoveries.activeRequest(parts[0], request.WorkerID)
+		if err != nil {
+			http.Error(w, "model discovery request is no longer active", http.StatusConflict)
+			return
+		}
+		redactedErr := redactAICredentials(request.Error, active.Endpoint.Credential, active.APIKey)
+		if _, err := s.aiModelDiscoveries.finish(parts[0], request.WorkerID, aiModelDiscoveryResult{err: errors.New("AI Provider model discovery failed"), detail: redactedErr}); err != nil {
 			http.Error(w, "model discovery request is no longer active", http.StatusConflict)
 			return
 		}
@@ -141,8 +148,13 @@ func (s *Server) aiRPCLease(w http.ResponseWriter, r *http.Request) {
 	}
 	job, provider, err := s.store.LeaseAuditReviewJob(r.Context(), request.WorkerID, time.Now().UTC(), 2*time.Minute)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusOK, airpc.LeaseResponse{})
-		return
+		if s.sweepPendingAuditReviews(r.Context()) {
+			job, provider, err = s.store.LeaseAuditReviewJob(r.Context(), request.WorkerID, time.Now().UTC(), 2*time.Minute)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusOK, airpc.LeaseResponse{})
+			return
+		}
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -238,7 +250,11 @@ func (s *Server) aiRPCJob(w http.ResponseWriter, r *http.Request) {
 		}
 		provider, err := s.store.GetAIProvider(r.Context(), job.ProviderID)
 		if err != nil {
-			http.Error(w, "AI route provider cannot be loaded", http.StatusBadRequest)
+			status := http.StatusInternalServerError
+			if errors.Is(err, sql.ErrNoRows) {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, "AI route provider cannot be loaded", status)
 			return
 		}
 		capability, err := validateAuditRouteEvidence(provider, request.Route)
@@ -256,6 +272,8 @@ func (s *Server) aiRPCJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.auditReviews.Advance(r.Context(), job.ReviewID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("ai review %s advance failed after job %s completion: %v", job.ReviewID, parts[0], err)
+			s.publishRealtime("audit", "ai-reviews")
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -272,10 +290,12 @@ func (s *Server) aiRPCJob(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid failure", http.StatusBadRequest)
 			return
 		}
+		request.Error, request.ErrorDetail = s.redactAuditJobError(r.Context(), parts[0], request.Error, request.ErrorDetail)
 		if err := s.store.FailAuditReviewJob(r.Context(), request.WorkerID, parts[0], request.Error, request.ErrorDetail); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
+		s.publishRealtime("audit", "ai-reviews")
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
@@ -361,19 +381,30 @@ func (s *Server) aiRPCAITestResult(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		result := aiTestResult{ok: request.OK, requestJSON: request.RequestJSON, responseJSON: request.ResponseJSON, statusCode: request.StatusCode, durationMS: request.DurationMS, content: request.Content, detail: request.Error, capability: request.Capability}
 		requested, err := s.aiTests.activeRequest(parts[0], request.WorkerID)
 		if err != nil {
 			http.Error(w, "AI provider test request is no longer active", http.StatusConflict)
 			return
 		}
-		if request.Capability != nil {
-			if err := validateAITestTarget(requested, request.Capability); err != nil {
+		secrets := []string{requested.Endpoint.Credential, requested.APIKey}
+		redactedCapability := redactAICapability(request.Capability, secrets...)
+		result := aiTestResult{
+			ok:           request.OK,
+			requestJSON:  redactAICredentials(request.RequestJSON, secrets...),
+			responseJSON: redactAICredentials(request.ResponseJSON, secrets...),
+			statusCode:   request.StatusCode,
+			durationMS:   request.DurationMS,
+			content:      redactAICredentials(request.Content, secrets...),
+			detail:       redactAICredentials(request.Error, secrets...),
+			capability:   redactedCapability,
+		}
+		if redactedCapability != nil {
+			if err := validateAITestTarget(requested, redactedCapability); err != nil {
 				http.Error(w, "AI provider capability target mismatch", http.StatusBadRequest)
 				return
 			}
-			if requested.ProviderID != "" {
-				if err := s.store.UpsertAIProviderEndpointCapability(r.Context(), request.Capability); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if requested.ProviderID != "" && s.aiTestMatchesPersistedEndpoint(r.Context(), requested, redactedCapability) {
+				if err := s.store.UpsertAIProviderEndpointCapability(r.Context(), redactedCapability); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					http.Error(w, "AI provider capability cannot be stored", http.StatusInternalServerError)
 					return
 				}
@@ -397,16 +428,143 @@ func (s *Server) aiRPCAITestResult(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid AI provider test failure", http.StatusBadRequest)
 			return
 		}
-		requested, err := s.aiTests.finish(parts[0], request.WorkerID, aiTestResult{ok: false, requestJSON: request.RequestJSON, responseJSON: request.ResponseJSON, statusCode: request.StatusCode, durationMS: request.DurationMS, detail: request.Error})
+		active, err := s.aiTests.activeRequest(parts[0], request.WorkerID)
 		if err != nil {
 			http.Error(w, "AI provider test request is no longer active", http.StatusConflict)
 			return
 		}
-		recordAITestLog(requested, aiTestResult{ok: false, requestJSON: request.RequestJSON, responseJSON: request.ResponseJSON, statusCode: request.StatusCode, durationMS: request.DurationMS, detail: request.Error})
+		secrets := []string{active.Endpoint.Credential, active.APIKey}
+		failResult := aiTestResult{
+			ok:           false,
+			requestJSON:  redactAICredentials(request.RequestJSON, secrets...),
+			responseJSON: redactAICredentials(request.ResponseJSON, secrets...),
+			statusCode:   request.StatusCode,
+			durationMS:   request.DurationMS,
+			detail:       redactAICredentials(request.Error, secrets...),
+		}
+		requested, err := s.aiTests.finish(parts[0], request.WorkerID, failResult)
+		if err != nil {
+			http.Error(w, "AI provider test request is no longer active", http.StatusConflict)
+			return
+		}
+		recordAITestLog(requested, failResult)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) aiTestMatchesPersistedEndpoint(ctx context.Context, requested airpc.AITestRequest, capability *model.AIProviderCapability) bool {
+	if requested.ProviderID == "" || capability == nil {
+		return false
+	}
+	provider, err := s.store.GetAIProvider(ctx, requested.ProviderID)
+	if err != nil || provider == nil {
+		return false
+	}
+	runtimeEndpoints, err := s.runtimeAIEndpoints(provider)
+	if err != nil {
+		return false
+	}
+	for _, endpoint := range runtimeEndpoints {
+		if endpoint.ID != capability.EndpointID || endpoint.ID != requested.Endpoint.ID {
+			continue
+		}
+		if endpoint.Credential != requested.Endpoint.Credential {
+			return false
+		}
+		expectedModel := provider.DefaultModel
+		if endpoint.ModelOverride != "" {
+			expectedModel = endpoint.ModelOverride
+		}
+		if capability.Model != expectedModel || capability.APIStyle != endpoint.APIStyle {
+			return false
+		}
+		persisted := aiprovider.RuntimeEndpoint{
+			ID:                  endpoint.ID,
+			ProviderID:          provider.ID,
+			BaseURL:             endpoint.BaseURL,
+			APIStyle:            aiprovider.APIStyle(endpoint.APIStyle),
+			AuthMode:            endpoint.AuthMode,
+			AnthropicVersion:    endpoint.AnthropicVersion,
+			Headers:             endpoint.Headers,
+			ModelsPath:          endpoint.ModelsPath,
+			GeneratePath:        endpoint.GeneratePath,
+			ModelOverride:       endpoint.ModelOverride,
+			AllowPrivateNetwork: endpoint.AllowPrivateNetwork,
+		}
+		return capability.ConfigDigest == aiprovider.ConfigDigest(persisted, expectedModel)
+	}
+	return false
+}
+
+func (s *Server) redactAuditJobError(ctx context.Context, jobID, message string, detail json.RawMessage) (string, json.RawMessage) {
+	job, err := s.store.GetAuditReviewJobByID(ctx, jobID)
+	if err != nil || job == nil {
+		return message, detail
+	}
+	provider, err := s.store.GetAIProvider(ctx, job.ProviderID)
+	if err != nil || provider == nil {
+		return message, detail
+	}
+	var secrets []string
+	if endpoints, err := s.runtimeAIEndpoints(provider); err == nil {
+		for _, endpoint := range endpoints {
+			if endpoint.Credential != "" {
+				secrets = append(secrets, endpoint.Credential)
+			}
+		}
+	}
+	if provider.CredentialEncrypted != "" {
+		if plain, err := security.DecryptSecret(s.sessionSecret, "ai-provider-credential:"+provider.ID, provider.CredentialEncrypted); err == nil && plain != "" {
+			secrets = append(secrets, plain)
+		}
+	}
+	if len(secrets) == 0 {
+		return message, detail
+	}
+	redactedMessage := redactAICredentials(message, secrets...)
+	if len(detail) > 0 {
+		redactedDetail := normalizeErrorDetail(json.RawMessage(redactAICredentials(string(detail), secrets...)))
+		detail = redactedDetail
+	}
+	return redactedMessage, detail
+}
+
+func (s *Server) sweepPendingAuditReviews(ctx context.Context) bool {
+	if s.auditReviews == nil {
+		return false
+	}
+	reviews, err := s.store.ListAuditReviews(ctx, 20)
+	if err != nil {
+		return false
+	}
+	advanced := false
+	for _, review := range reviews {
+		if review.Status != "running" && review.Status != "queued" {
+			continue
+		}
+		if err := s.auditReviews.Advance(ctx, review.ID); err != nil {
+			continue
+		}
+		if updated, err := s.store.GetAuditReview(ctx, review.ID); err == nil && updated != nil && (updated.Status != review.Status || updated.CompletedAt != review.CompletedAt) {
+			advanced = true
+		} else {
+			jobs, err := s.store.ListAuditReviewJobs(ctx, review.ID, false)
+			if err == nil {
+				for _, job := range jobs {
+					if job.Status == "pending" {
+						advanced = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if advanced {
+		s.publishRealtime("audit", "ai-reviews")
+	}
+	return advanced
 }
 
 func validateAITestTarget(request airpc.AITestRequest, capability *model.AIProviderCapability) error {

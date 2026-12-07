@@ -131,14 +131,18 @@ func configurationSyncScopeSeeds(table, alias string) configurationScopeSeeds {
 	switch table {
 	case "servers":
 		return configurationScopeSeeds{servers: []string{server("id")}}
-	case "server_dns_policies", "warp_profiles", "snell_listener_runtime", "proxy_path_port_allocations":
+	case "server_dns_policies", "warp_profiles", "snell_listener_runtime", "proxy_path_port_allocations", "server_mesh_members":
 		return configurationScopeSeeds{servers: []string{server("server_id")}}
+	case "interconnect_networks":
+		return configurationScopeSeeds{servers: []string{fmt.Sprintf(`select server_id as server_id from server_mesh_members where network_id=%s.id`, alias)}}
 	case "outbounds":
 		return configurationScopeSeeds{servers: []string{server("server_id"), server("next_server_id")}}
 	case "port_forwards", "tunnels":
 		return configurationScopeSeeds{servers: []string{server("source_server_id"), server("target_server_id")}}
 	case "inbounds":
 		return configurationScopeSeeds{inbounds: []string{inbound("id")}}
+	case "inbound_certificate_bindings":
+		return configurationScopeSeeds{inbounds: []string{inbound("inbound_id")}}
 	case "proxy_paths":
 		return configurationScopeSeeds{paths: []string{path("id")}}
 	case "proxy_path_steps":

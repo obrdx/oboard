@@ -19,10 +19,18 @@ export function NetworkMTUTab({ server, client, onSaved, disabled, disabledReaso
   const [saving, setSaving]=useState(false)
   const [saveError, setSaveError]=useState('')
   const submitting = useRef(false)
+  const pollGenRef = useRef(0)
   const [detecting, setDetecting]=useState(false)
   const [detectResult, setDetectResult]=useState<any>(null)
   const [history, setHistory]=useState<any[]>([])
   const update=(patch:any)=> setValue((o:any)=>({...o,...patch}))
+
+  useEffect(() => {
+    pollGenRef.current += 1
+    setDetecting(false)
+    setDetectResult(null)
+    return () => { pollGenRef.current += 1 }
+  }, [server.id])
 
   useEffect(()=>{
     // fetch mtu detections lazy
@@ -57,10 +65,13 @@ export function NetworkMTUTab({ server, client, onSaved, disabled, disabledReaso
 
   const detectNow=async()=>{
     if(detecting|| disabled) return
+    const gen = ++pollGenRef.current
+    const targetServerID = server.id
     setDetecting(true)
     setDetectResult(null)
     try{
-      const created = await client.request(`/servers/${server.id}/mtu-detect`, { method:'POST', body: JSON.stringify({}) })
+      const created = await client.request(`/servers/${targetServerID}/mtu-detect`, { method:'POST', body: JSON.stringify({}) })
+      if(gen !== pollGenRef.current) return
       const taskID = created.task?.id
       if(!taskID){
         // direct result?
@@ -69,13 +80,16 @@ export function NetworkMTUTab({ server, client, onSaved, disabled, disabledReaso
       }
       for(let i=0;i<30;i++){
         await new Promise(r=> setTimeout(r,1000))
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
+        const res = await client.request(`/servers/${targetServerID}/tasks?limit=30`)
+        if(gen !== pollGenRef.current) return
         const next = (res.tasks||[]).find((x:any)=> Number(x.id)===Number(taskID))
         if(next && ['succeeded','failed','rollback_failed'].includes(String(next.status))){
           const parsed = (()=>{ try{ return JSON.parse(next.result_json||'{}')}catch{return {}}})()
           setDetectResult({ status: next.status, ...parsed })
           if(next.status==='succeeded'){
-            const list = await client.request(`/mtu-detections?server_id=${server.id}&limit=20`).catch(()=>null)
+            const list = await client.request(`/mtu-detections?server_id=${targetServerID}&limit=20`).catch(()=>null)
+            if(gen !== pollGenRef.current) return
             if(list){
               const l = Array.isArray(list.mtu_detections) ? list.mtu_detections : []
               setHistory(l)
@@ -85,8 +99,10 @@ export function NetworkMTUTab({ server, client, onSaved, disabled, disabledReaso
         }
       }
     } catch(e:any){
-      setDetectResult({ error: e?.message||String(e) })
-    } finally{ setDetecting(false) }
+      if(gen === pollGenRef.current) setDetectResult({ error: e?.message||String(e) })
+    } finally{
+      if(gen === pollGenRef.current) setDetecting(false)
+    }
   }
 
   const mtuModes = ['disabled','detect','apply']

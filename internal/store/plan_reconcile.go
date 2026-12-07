@@ -159,19 +159,36 @@ func (s *Store) FailStalePreparingPlanChange(ctx context.Context, planID int64, 
 	if reason == "" {
 		reason = "应用超过 15 分钟没有进展"
 	}
-	now := now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	ts := now()
 	var revisionID int64
-	err := s.db.WriteQueryRowContext(ctx, `update access_changes set status='failed', error=?, failed_at=?, updated_at=?
-		where id=(select id from access_changes where source_plan_id=? and status='preparing' and activated_at is null and updated_at < ? order by id desc limit 1)
-		returning candidate_revision_id`, reason, now, now, planID, olderThan.UTC().Format(time.RFC3339Nano)).Scan(&revisionID)
+	err = tx.QueryRowContext(ctx, `update access_changes set status='failed', error=?, failed_at=?, updated_at=?
+		where id=(select id from access_changes where source_plan_id=? and status='preparing' and activated_at is null and julianday(updated_at) < julianday(?) order by id desc limit 1)
+		returning candidate_revision_id`, reason, ts, ts, planID, olderThan.UTC().Format(time.RFC3339Nano)).Scan(&revisionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	if err := s.SetPlanReconcileBlocked(ctx, planID, revisionID, reason); err != nil {
-		return revisionID, true, err
+	if _, err := tx.ExecContext(ctx, `update subscription_plans set pending_revision_id=null where id=? and coalesce(pending_revision_id,0)=?`, planID, revisionID); err != nil {
+		return 0, false, err
+	}
+	var revision any
+	if revisionID > 0 {
+		revision = revisionID
+	}
+	if _, err := tx.ExecContext(ctx, `insert into subscription_plan_reconcile_states(plan_id,applying_revision_id,status,last_access_change_id,blocked_reason,blocked_json,attempt_count,created_at,updated_at) values(?,?,'blocked',null,?,'{}',1,?,?)
+		on conflict(plan_id) do update set applying_revision_id=excluded.applying_revision_id, status='blocked', blocked_reason=excluded.blocked_reason, updated_at=excluded.updated_at`,
+		planID, revision, reason, ts, ts); err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
 	}
 	return revisionID, true, nil
 }
@@ -219,7 +236,7 @@ func (s *Store) HasOpenPlanAccessChange(ctx context.Context, planID int64) (bool
 }
 
 func (s *Store) GetOpenPlanAccessChange(ctx context.Context, planID int64) (*model.AccessChange, error) {
-	row := s.db.QueryRowContext(ctx, `select id,change_type,source_plan_id,candidate_revision_id,expected_active_revision_id,status,preview_hash,affected_user_count,activate_at,payload_json,prepare_projection_json,finalize_projection_json,error,created_by,created_at,activated_at,finalized_at,failed_at,updated_at from access_changes where source_plan_id=? and status in ('preparing','activating','finalizing') order by id desc limit 1`, planID)
+	row := s.db.QueryRowContext(ctx, `select id,change_type,source_plan_id,candidate_revision_id,expected_active_revision_id,status,preview_hash,affected_user_count,activate_at,payload_json,prepare_projection_json,finalize_projection_json,error,created_by,created_at,activated_at,finalized_at,failed_at,updated_at,coalesce(kind,''),coalesce(old_scope_json,'{}') from access_changes where source_plan_id=? and status in ('preparing','activating','finalizing') order by id desc limit 1`, planID)
 	return scanAccessChange(row)
 }
 
@@ -229,7 +246,7 @@ func scanAccessChange(row *sql.Row) (*model.AccessChange, error) {
 	var activateAt, activatedAt, finalizedAt, failedAt, createdAt, updatedAt sql.NullString
 	var createdBy sql.NullInt64
 	var sourcePlanID sql.NullInt64
-	if err := row.Scan(&c.ID, &c.ChangeType, &sourcePlanID, &c.CandidateRevisionID, &c.ExpectedActiveRevisionID, &c.Status, &previewHash, &c.AffectedUserCount, &activateAt, &payloadJSON, &prepareJSON, &finalizeJSON, &errMsg, &createdBy, &createdAt, &activatedAt, &finalizedAt, &failedAt, &updatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.ChangeType, &sourcePlanID, &c.CandidateRevisionID, &c.ExpectedActiveRevisionID, &c.Status, &previewHash, &c.AffectedUserCount, &activateAt, &payloadJSON, &prepareJSON, &finalizeJSON, &errMsg, &createdBy, &createdAt, &activatedAt, &finalizedAt, &failedAt, &updatedAt, &c.Kind, &c.OldScopeJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
 		}

@@ -1284,6 +1284,7 @@ func (s *Server) planRevisions(w http.ResponseWriter, r *http.Request, id int64,
 			},
 			ChangeKind:    model.PlanChangeKindRestore,
 			ChangeSummary: strings.TrimSpace(req.ChangeSummary),
+			CreatedBy:     requestActorID(r),
 		})
 		if err != nil {
 			s.planVersionConflict(w, err, id)
@@ -1292,17 +1293,7 @@ func (s *Server) planRevisions(w http.ResponseWriter, r *http.Request, id int64,
 		out := map[string]any{"restored": !result.NoChange, "no_change": result.NoChange, "revision": result.Revision, "version_no": result.Revision.VersionNo, "latest_revision_id": result.LatestRevisionID, "pending_revision_id": result.PendingRevisionID, "runtime_authorization_mode": s.authorizationMode(r.Context())}
 		if !result.NoChange && result.RequiresDeployment {
 			s.signalPlanReconcile(id)
-			if hasOpen, _ := s.store.HasOpenPlanAccessChange(r.Context(), id); !hasOpen {
-				if c, err := s.createPlanPublishChange(r.Context(), r, plan, result.Revision.ID); err == nil {
-					out["access_change_id"] = c.ID
-					out["access_change_status"] = c.Status
-					out["queued_tasks"] = len(c.Targets)
-				} else {
-					out["reconcile_queued"] = true
-				}
-			} else {
-				out["reconcile_queued"] = true
-			}
+			out["reconcile_queued"] = true
 		}
 		auditReq(s, r, "restore", "subscription-plan", fmt.Sprintf("plan=%d revision=%d", id, revisionID))
 		write(w, 200, out)
@@ -1983,14 +1974,19 @@ func (s *Server) planAssignmentApply(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, 400)
 		return
 	}
-	expiresAt, err := s.parseAssignmentExpiry(req.ExpiresAt)
+	rawExpiresAt, err := s.parseAssignmentTime(req.ExpiresAt)
 	if err != nil {
 		fail(w, err, 400)
 		return
 	}
-	if expiresAt != nil && startsAt != nil && !expiresAt.After(*startsAt) {
+	if rawExpiresAt != nil && startsAt != nil && !rawExpiresAt.After(*startsAt) {
 		fail(w, errors.New("expires_at must be after starts_at"), 400)
 		return
+	}
+	var expiresAt *time.Time
+	if rawExpiresAt != nil {
+		rounded := nextLocalHour(*rawExpiresAt, rawExpiresAt.Location())
+		expiresAt = &rounded
 	}
 	data, err := s.loadPlanAssignmentData(r.Context())
 	if err != nil {

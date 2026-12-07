@@ -280,37 +280,69 @@ func (s *Store) CountOnlineEnrolledAgents(ctx context.Context) (int, error) {
 // EnqueueUniqueAgentTask inserts one pending task unless an active task of the
 // same type already exists for the server. All update_agent sources must use it.
 func (s *Store) EnqueueUniqueAgentTask(ctx context.Context, v *model.AgentTask, staleBefore time.Time) (*model.AgentTask, bool, error) {
+	task, created, _, err := s.EnqueueUniqueAgentTaskWithTimeouts(ctx, v, staleBefore)
+	return task, created, err
+}
+
+// EnqueueUniqueAgentTaskWithTimeouts inserts one pending task unless an active
+// task of the same type already exists, and also returns any stale active tasks
+// that were timed out so callers can account for those failures.
+func (s *Store) EnqueueUniqueAgentTaskWithTimeouts(ctx context.Context, v *model.AgentTask, staleBefore time.Time) (*model.AgentTask, bool, []model.AgentTask, error) {
 	if v == nil {
-		return nil, false, errors.New("task is required")
+		return nil, false, nil, errors.New("task is required")
 	}
 	if strings.TrimSpace(v.Type) == "" {
-		return nil, false, errors.New("task type is required")
+		return nil, false, nil, errors.New("task type is required")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	defer tx.Rollback()
 	ts := now()
+	var timedOut []model.AgentTask
 	if !staleBefore.IsZero() {
-		if _, err := tx.ExecContext(ctx, `update agent_tasks set status='failed', result_json=?, updated_at=?, completed_at=? where server_id=? and type=? and status in ('pending','running') and updated_at < ?`, `{"message":"更新任务超时，已允许重新创建"}`, ts, ts, v.ServerID, v.Type, staleBefore.UTC().Format(time.RFC3339Nano)); err != nil {
-			return nil, false, err
+		cutoff := staleBefore.UTC().Format(time.RFC3339Nano)
+		staleRows, err := tx.QueryContext(ctx, agentTaskSelectSQL+` where server_id=? and type=? and status in ('pending','running') and updated_at < ? order by id`, v.ServerID, v.Type, cutoff)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		timedOut, err = scanTasks(staleRows)
+		closeErr := staleRows.Close()
+		if err != nil {
+			return nil, false, nil, err
+		}
+		if closeErr != nil {
+			return nil, false, nil, closeErr
+		}
+		if len(timedOut) > 0 {
+			const timeoutResult = `{"message":"更新任务超时，已允许重新创建"}`
+			if _, err := tx.ExecContext(ctx, `update agent_tasks set status='failed', result_json=?, updated_at=?, completed_at=? where server_id=? and type=? and status in ('pending','running') and updated_at < ?`, timeoutResult, ts, ts, v.ServerID, v.Type, cutoff); err != nil {
+				return nil, false, nil, err
+			}
+			completed := parseTime(ts)
+			for i := range timedOut {
+				timedOut[i].Status = "failed"
+				timedOut[i].ResultJSON = timeoutResult
+				timedOut[i].UpdatedAt = completed
+				timedOut[i].CompletedAt = &completed
+			}
 		}
 	}
 	rows, err := tx.QueryContext(ctx, agentTaskSelectSQL+` where server_id=? and type=? and status in ('pending','running') order by id desc limit 1`, v.ServerID, v.Type)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	existing, err := scanTasks(rows)
 	rows.Close()
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if len(existing) > 0 {
 		if err := tx.Commit(); err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
-		return &existing[0], false, nil
+		return &existing[0], false, timedOut, nil
 	}
 	if v.ResultJSON == "" {
 		v.ResultJSON = "{}"
@@ -331,27 +363,27 @@ func (s *Store) EnqueueUniqueAgentTask(ctx context.Context, v *model.AgentTask, 
 		if IsSQLiteConstraint(err) {
 			rows, lookupErr := tx.QueryContext(ctx, agentTaskSelectSQL+` where server_id=? and type=? and status in ('pending','running') order by id desc limit 1`, v.ServerID, v.Type)
 			if lookupErr != nil {
-				return nil, false, lookupErr
+				return nil, false, nil, lookupErr
 			}
 			items, scanErr := scanTasks(rows)
 			rows.Close()
 			if scanErr != nil {
-				return nil, false, scanErr
+				return nil, false, nil, scanErr
 			}
 			if err := tx.Commit(); err != nil {
-				return nil, false, err
+				return nil, false, nil, err
 			}
 			if len(items) > 0 {
-				return &items[0], false, nil
+				return &items[0], false, timedOut, nil
 			}
 		}
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	v.ID, _ = res.LastInsertId()
 	if err := tx.Commit(); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	return v, true, nil
+	return v, true, timedOut, nil
 }
 
 func (s *Store) GetAgentFleetState(ctx context.Context) (AgentFleetState, error) {
@@ -383,6 +415,60 @@ func (s *Store) SaveAgentFleetState(ctx context.Context, state AgentFleetState) 
 	return err
 }
 
+// UpdateAgentFleetState performs an atomic read-modify-write on
+// agent_fleet_update_state under a serialized write transaction. Returning
+// false from fn leaves the row unchanged.
+func (s *Store) UpdateAgentFleetState(ctx context.Context, fn func(*AgentFleetState) bool) (AgentFleetState, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return AgentFleetState{}, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `begin immediate`); err != nil {
+		return AgentFleetState{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `rollback`)
+		}
+	}()
+	var state AgentFleetState
+	var paused, rolling int
+	var manualFloor sql.NullInt64
+	var updated string
+	err = conn.QueryRowContext(ctx, `select paused,rolling,manual_roll_task_floor,target_build,attempted,succeeded,failed,last_pause_reason,updated_at from agent_fleet_update_state where id=1`).Scan(&paused, &rolling, &manualFloor, &state.TargetBuild, &state.Attempted, &state.Succeeded, &state.Failed, &state.LastPauseReason, &updated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AgentFleetState{}, err
+	}
+	if err == nil {
+		state.Paused = paused == 1
+		state.Rolling = rolling == 1
+		if manualFloor.Valid {
+			floor := manualFloor.Int64
+			state.ManualRollTaskFloor = &floor
+		}
+		state.UpdatedAt = parseTime(updated)
+	}
+	if fn == nil || !fn(&state) {
+		if _, err := conn.ExecContext(ctx, `commit`); err != nil {
+			return AgentFleetState{}, err
+		}
+		committed = true
+		return state, nil
+	}
+	ts := now()
+	if _, err := conn.ExecContext(ctx, `insert into agent_fleet_update_state(id,paused,rolling,manual_roll_task_floor,target_build,attempted,succeeded,failed,last_pause_reason,updated_at) values(1,?,?,?,?,?,?,?,?,?) on conflict(id) do update set paused=excluded.paused,rolling=excluded.rolling,manual_roll_task_floor=excluded.manual_roll_task_floor,target_build=excluded.target_build,attempted=excluded.attempted,succeeded=excluded.succeeded,failed=excluded.failed,last_pause_reason=excluded.last_pause_reason,updated_at=excluded.updated_at`, boolInt(state.Paused), boolInt(state.Rolling), state.ManualRollTaskFloor, strings.TrimSpace(state.TargetBuild), state.Attempted, state.Succeeded, state.Failed, state.LastPauseReason, ts); err != nil {
+		return AgentFleetState{}, err
+	}
+	if _, err := conn.ExecContext(ctx, `commit`); err != nil {
+		return AgentFleetState{}, err
+	}
+	committed = true
+	state.UpdatedAt = parseTime(ts)
+	return state, nil
+}
+
 func (s *Store) GetAgentUpdateRetry(ctx context.Context, serverID int64, targetBuild string) (AgentUpdateRetry, error) {
 	var item AgentUpdateRetry
 	var next sql.NullString
@@ -410,7 +496,7 @@ func (s *Store) GetAgentUpdateRetry(ctx context.Context, serverID int64, targetB
 }
 
 func (s *Store) RecordManualAgentUpdateFailure(ctx context.Context, serverID int64, targetBuild, errorText string) error {
-	_, err := s.db.ExecContext(ctx, `insert into agent_update_retries(server_id,target_build,attempts,failure_round,next_retry_at,last_error,updated_at) values(?,?,0,0,null,?,?) on conflict(server_id) do update set last_error=excluded.last_error,updated_at=excluded.updated_at`, serverID, strings.TrimSpace(targetBuild), strings.TrimSpace(errorText), now())
+	_, err := s.db.ExecContext(ctx, `insert into agent_update_retries(server_id,target_build,attempts,failure_round,next_retry_at,last_error,updated_at) values(?,?,0,0,null,?,?) on conflict(server_id) do update set target_build=case when agent_update_retries.attempts=0 and agent_update_retries.failure_round=0 and excluded.target_build<>'' then excluded.target_build else agent_update_retries.target_build end,last_error=excluded.last_error,updated_at=excluded.updated_at`, serverID, strings.TrimSpace(targetBuild), strings.TrimSpace(errorText), now())
 	return err
 }
 
@@ -424,7 +510,9 @@ func (s *Store) ListAgentUpdateFailures(ctx context.Context, targetBuild string,
 	if limit < 1 {
 		limit = 1
 	}
-	rows, err := s.db.QueryContext(ctx, `select r.server_id, servers.name, r.target_build, r.attempts, r.failure_round, r.next_retry_at, r.last_error from agent_update_retries r join servers on servers.id=r.server_id where (r.attempts>0 or r.last_error<>'') and servers.agent_id is not null and servers.agent_id<>'' and coalesce(servers.agent_build,'')<>? order by r.updated_at desc limit ?`, strings.TrimSpace(targetBuild), limit)
+	targetBuild = strings.TrimSpace(targetBuild)
+	const whereCurrentOrAutoStopped = `where (r.attempts>0 or r.last_error<>'') and servers.agent_id is not null and servers.agent_id<>'' and coalesce(servers.agent_build,'')<>? and (?='' or r.target_build=? or (r.attempts=0 and r.failure_round>=6) or (r.attempts>0 and r.failure_round>=5))`
+	rows, err := s.db.QueryContext(ctx, `select r.server_id, servers.name, r.target_build, r.attempts, r.failure_round, r.next_retry_at, r.last_error from agent_update_retries r join servers on servers.id=r.server_id `+whereCurrentOrAutoStopped+` order by r.updated_at desc limit ?`, targetBuild, targetBuild, targetBuild, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -438,7 +526,7 @@ func (s *Store) ListAgentUpdateFailures(ctx context.Context, targetBuild string,
 		if err := rows.Scan(&item.ServerID, &item.ServerName, &retryTarget, &item.Attempts, &failureRound, &next, &item.LastError); err != nil {
 			return nil, 0, err
 		}
-		if strings.TrimSpace(retryTarget) != strings.TrimSpace(targetBuild) {
+		if strings.TrimSpace(retryTarget) != targetBuild {
 			failureRound = projectedAgentUpdateRound(targetBuild, retryTarget, item.Attempts, failureRound)
 			item.Attempts = 0
 		} else if next.Valid && next.String != "" {
@@ -456,7 +544,7 @@ func (s *Store) ListAgentUpdateFailures(ctx context.Context, targetBuild string,
 		return nil, 0, err
 	}
 	var total int
-	err = s.db.QueryRowContext(ctx, `select count(*) from agent_update_retries r join servers on servers.id=r.server_id where (r.attempts>0 or r.last_error<>'') and servers.agent_id is not null and servers.agent_id<>'' and coalesce(servers.agent_build,'')<>?`, strings.TrimSpace(targetBuild)).Scan(&total)
+	err = s.db.QueryRowContext(ctx, `select count(*) from agent_update_retries r join servers on servers.id=r.server_id `+whereCurrentOrAutoStopped, targetBuild, targetBuild, targetBuild).Scan(&total)
 	return items, total, err
 }
 

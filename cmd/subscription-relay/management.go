@@ -14,10 +14,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/OboardProject/oboard/internal/subrelay"
@@ -99,8 +101,8 @@ func runUpdater(args []string) error {
 	if _, err := strconv.ParseInt(relayID, 10, 64); err != nil || relayToken == "" || subrelay.ValidateSecret(relaySecret) != nil {
 		return errors.New("managed relay credentials are invalid")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	client := &http.Client{Timeout: 30 * time.Second}
 	var updateError *string
 	for {
@@ -120,7 +122,7 @@ func runUpdater(args []string) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return nil
 		case <-timer.C:
 		}
 	}
@@ -161,8 +163,12 @@ func sendHeartbeat(ctx context.Context, client *http.Client, controllerURL *url.
 	return result, nil
 }
 
+const relayUpdateTimeout = 10 * time.Minute
+
 func installRelayUpdate(ctx context.Context, client *http.Client, controllerURL *url.URL, targetVersion string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, controllerEndpoint(controllerURL, "/install/subscription-relay.sh"), nil)
+	updateCtx, cancel := context.WithTimeout(ctx, relayUpdateTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(updateCtx, http.MethodGet, controllerEndpoint(controllerURL, "/install/subscription-relay.sh"), nil)
 	if err != nil {
 		return err
 	}
@@ -181,7 +187,7 @@ func installRelayUpdate(ctx context.Context, client *http.Client, controllerURL 
 	if len(script) == 0 || len(script) > 512<<10 {
 		return errors.New("relay installer payload is invalid")
 	}
-	command := exec.CommandContext(ctx, "/bin/sh")
+	command := exec.CommandContext(updateCtx, "/bin/sh")
 	command.Stdin = bytes.NewReader(script)
 	command.Env = append(os.Environ(), "OBOARD_ACTION=update", "OBOARD_MANAGED_UPDATE=1", "OBOARD_CONTROLLER_URL="+strings.TrimRight(controllerURL.String(), "/"), "VERSION="+targetVersion)
 	output, err := command.CombinedOutput()
@@ -227,8 +233,8 @@ func relayUpdateOutputSuffix(output []byte) string {
 		useful[left], useful[right] = useful[right], useful[left]
 	}
 	detail := strings.Join(useful, " · ")
-	if len(detail) > 360 {
-		detail = "…" + detail[len(detail)-359:]
+	if runes := []rune(detail); len(runes) > 360 {
+		detail = "…" + string(runes[len(runes)-359:])
 	}
 	return ": " + detail
 }

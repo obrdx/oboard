@@ -249,10 +249,14 @@ func ShrinkBackupSnapshot(ctx context.Context, path string) error {
 	if path == "" {
 		return errors.New("backup snapshot path is required")
 	}
-	dsn := "file:" + path + "?" + url.Values{
-		"mode":    {"rw"},
-		"_pragma": {"busy_timeout(5000)", "journal_mode(DELETE)"},
-	}.Encode()
+	dsn := (&url.URL{
+		Scheme: "file",
+		Path:   path,
+		RawQuery: url.Values{
+			"mode":    {"rw"},
+			"_pragma": {"busy_timeout(5000)", "journal_mode(DELETE)"},
+		}.Encode(),
+	}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err

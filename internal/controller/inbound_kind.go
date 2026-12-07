@@ -58,7 +58,7 @@ func applyInboundKindDefaults(v *model.Inbound, current *model.Inbound) error {
 		if v.RotateRealityKey {
 			return &core.ConfigFieldError{Path: "rotate_reality_key", Problem: "is only valid for kind vless-reality"}
 		}
-		if err := applyNonRealityInboundKindDefaults(v); err != nil {
+		if err := applyNonRealityInboundKindDefaults(v, current); err != nil {
 			return err
 		}
 		return applySnellListenerDefault(v)
@@ -87,7 +87,7 @@ func applySnellListenerDefault(v *model.Inbound) error {
 	return nil
 }
 
-func applyNonRealityInboundKindDefaults(v *model.Inbound) error {
+func applyNonRealityInboundKindDefaults(v *model.Inbound, current *model.Inbound) error {
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(strings.TrimSpace(v.ConfigJSON)), &cfg); err != nil || cfg == nil {
 		if err == nil {
@@ -132,6 +132,19 @@ func applyNonRealityInboundKindDefaults(v *model.Inbound) error {
 	case "anytls-large-padding":
 		ensureObject(cfg, "tls")["enabled"] = true
 		v.TLS = true
+		if current == nil && v.AnyTLSPadding == nil {
+			if _, hasScheme := cfg["padding_scheme"]; !hasScheme {
+				tune := true
+				v.AnyTLSPadding = &model.AnyTLSPaddingInput{PresetID: core.AnyTLSPaddingLightV1, AutoTune: &tune}
+			} else if _, hasMeta := cfg["_oboard_padding"]; !hasMeta {
+				actual, _ := json.Marshal(cfg["padding_scheme"])
+				light, _ := json.Marshal(core.AnyTLSLightPaddingScheme())
+				if string(actual) == string(light) {
+					tune := true
+					v.AnyTLSPadding = &model.AnyTLSPaddingInput{PresetID: core.AnyTLSPaddingLightV1, AutoTune: &tune}
+				}
+			}
+		}
 	case "ss-aes-128-gcm":
 		cfg["method"] = "aes-128-gcm"
 	case "ss-aes-256-gcm":
@@ -394,6 +407,9 @@ func inferredInboundKind(v model.Inbound) string {
 		}
 		return "hy2-tls"
 	case model.ProtocolAnyTLS:
+		if metadata, _, err := core.AnyTLSPaddingMetadataFromJSON(v.ConfigJSON); err == nil && metadata != nil && metadata.PresetID == core.AnyTLSPaddingLightV1 {
+			return "anytls-large-padding"
+		}
 		actual, _ := json.Marshal(cfg["padding_scheme"])
 		large, _ := json.Marshal(core.AnyTLSLargePaddingScheme())
 		if string(actual) == string(large) {

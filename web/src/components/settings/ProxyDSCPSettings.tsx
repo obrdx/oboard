@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { Settings2, X } from 'lucide-react'
 import { SettingsGroup, SettingsSwitchRow } from './SettingsLayout'
@@ -45,6 +45,7 @@ function ServerDialog({ client, global, notify, onClose }: { client: Client; glo
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const busyRef = useRef(false)
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const listed = await client.request('/servers', { signal })
@@ -63,29 +64,36 @@ function ServerDialog({ client, global, notify, onClose }: { client: Client; glo
     finally { if (!signal?.aborted) setLoading(false) }
   }, [client])
   useEffect(() => {
-    if (busy) return
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout>
-    const poll = async () => { await refresh(abort.signal); if (!abort.signal.aborted) timer = setTimeout(poll, 10000) }
+    const poll = async () => {
+      if (!busyRef.current) await refresh(abort.signal)
+      if (!abort.signal.aborted) timer = setTimeout(poll, 10000)
+    }
     void poll()
     return () => { abort.abort(); clearTimeout(timer) }
-  }, [refresh, busy])
+  }, [refresh])
   const patch = async (targets: Row[], enabled?: boolean) => {
-    if (busy || targets.length === 0) return
+    if (busyRef.current || busy || targets.length === 0) return
+    busyRef.current = true
     setBusy(true)
-    let cursor = 0, failures = 0
-    const errors = new Map<number, string>()
-    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
-      while (cursor < targets.length) {
-        const row = targets[cursor++]
-        try { await client.requestV2('/servers/' + row.id + '/proxy-dscp', { method: 'POST', body: JSON.stringify({ ...(enabled === undefined ? { retry: true } : { enabled }), request_id: makeUUID() }) }) }
-        catch (e: any) { failures++; errors.set(row.id, e?.message || '保存失败，请重试') }
-      }
-    }))
-    await refresh()
-    setMutationErrors(current => { const next = { ...current }; for (const row of targets) { if (errors.has(row.id)) next[row.id] = errors.get(row.id)!; else delete next[row.id] } return next })
-    notify(failures ? failures + ' 台服务器保存失败' : 'DSCP 设置已保存，等待节点同步', failures ? 'error' : 'success')
-    setBusy(false)
+    try {
+      let cursor = 0, failures = 0
+      const errors = new Map<number, string>()
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
+        while (cursor < targets.length) {
+          const row = targets[cursor++]
+          try { await client.requestV2('/servers/' + row.id + '/proxy-dscp', { method: 'POST', body: JSON.stringify({ ...(enabled === undefined ? { retry: true } : { enabled }), request_id: makeUUID() }) }) }
+          catch (e: any) { failures++; errors.set(row.id, e?.message || '保存失败，请重试') }
+        }
+      }))
+      await refresh()
+      setMutationErrors(current => { const next = { ...current }; for (const row of targets) { if (errors.has(row.id)) next[row.id] = errors.get(row.id)!; else delete next[row.id] } return next })
+      notify(failures ? failures + ' 台服务器保存失败' : 'DSCP 设置已保存，等待节点同步', failures ? 'error' : 'success')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
   const selectable = rows.filter(row => !row.error)
   const toggle = (id: number) => setSelected(current => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next })

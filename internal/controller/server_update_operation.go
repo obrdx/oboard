@@ -212,6 +212,10 @@ func (s *Server) planServerPortPolicyMigration(ctx context.Context, current, nex
 	if err != nil {
 		return nil, err
 	}
+	tunnels, err := s.store.ListTunnels(ctx)
+	if err != nil {
+		return nil, err
+	}
 	servers := make([]model.Server, len(data.Servers))
 	for i, server := range data.Servers {
 		if server.ID == next.ID {
@@ -220,13 +224,15 @@ func (s *Server) planServerPortPolicyMigration(ctx context.Context, current, nex
 		servers[i] = server
 	}
 	plan, err := core.PlanServerPortPolicyMigration(preview, core.PortPolicyMigrationInput{
-		Server:      next,
-		Servers:     servers,
-		Inbounds:    data.Inbounds,
-		Paths:       data.ProxyPaths,
-		Steps:       data.ProxyPathSteps,
-		Forwards:    forwards,
-		Allocations: data.ProxyPathPortAllocations,
+		Server:            next,
+		Servers:           servers,
+		Inbounds:          data.Inbounds,
+		Paths:             data.ProxyPaths,
+		Steps:             data.ProxyPathSteps,
+		Forwards:          forwards,
+		Tunnels:           tunnels,
+		ServerMeshMembers: data.ServerMeshMembers,
+		Allocations:       data.ProxyPathPortAllocations,
 	})
 	if err != nil {
 		return nil, &serverPortMigrationRequiredError{Preview: preview, Reason: err.Error()}
@@ -360,12 +366,18 @@ func (s *Server) registerServerUpdateOperation() {
 			}
 		}
 		stealthQueued := false
-		if _, queued, err := s.maybeQueueStealthSwitch(ctx, *current, *next); err == nil && queued {
+		stealthErrMsg := ""
+		if _, queued, stealthErr := s.maybeQueueStealthSwitch(ctx, *current, *next); stealthErr != nil {
+			stealthErrMsg = stealthErr.Error()
+		} else if queued {
 			stealthQueued = true
 		}
 		result := map[string]any{"operation_id": intent.OperationID, "server_id": next.ID, "revision": next.UpdatedAt.UTC().Format(time.RFC3339Nano), "changed_fields": changed}
 		if stealthQueued {
 			result["stealth_task_queued"] = true
+		}
+		if stealthErrMsg != "" {
+			result["stealth_task_error"] = stealthErrMsg
 		}
 		if migration != nil && !migration.Empty() {
 			result["port_migration"] = migration

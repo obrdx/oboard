@@ -144,7 +144,7 @@ func (s *Server) readLatencyChart(ctx context.Context, p application.Principal, 
 			base = time.Hour
 		}
 		interval = time.Duration(math.Ceil(float64(interval)/float64(base))) * base
-		for int64(math.Ceil(float64(effective.To.UnixNano())/float64(interval)))-effective.From.UnixNano()/int64(interval) > int64(points) {
+		for (effective.To.UnixNano()-1)/int64(interval)+1-effective.From.UnixNano()/int64(interval) > int64(points) {
 			interval += base
 		}
 	}
@@ -210,6 +210,9 @@ func (s *Server) readLatencyChart(ctx context.Context, p application.Principal, 
 		observed := result.ObservedThrough
 		if legacy.ObservedThrough.After(observed) {
 			observed = legacy.ObservedThrough
+		}
+		if !observed.IsZero() {
+			observed = observed.UTC()
 		}
 		generated := time.Now().UTC()
 		built.Metadata = latencyChartMetadata{EffectiveFrom: effective.From, EffectiveTo: effective.To, ResolutionSeconds: effective.BucketSeconds, GeneratedAt: generated, AggregationState: "ready", Coverage: latencyChartCoverage{TargetIDs: input.TargetIDs, Source: coverage.Source, LegacyMeasurementRevision: coverage.LegacyRevision, MeasurementRevisionCount: coverage.RevisionCount, RetentionClipped: effective.Duration < requested.Duration, HasSamples: !observed.IsZero(), LegacyCurveReports: len(legacy.PublicPoints)+len(legacy.Failures) > 0}, StatisticsBasis: "report means weighted by report count; loss uses attempts/successes, falling back to report availability; target statistics use latency reports; legacy connectivity events supplement public curves only; P95 is a percentile of displayed bucket means"}

@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time.Time) error {
-	if !s.auditSettingsState(ctx).Enabled {
+	if !s.connectionAuditEnabled(ctx) {
 		return nil
 	}
 	routing, err := s.routingSnapshot(ctx)
@@ -16,9 +16,14 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 		return err
 	}
 	accounting := routing.accountingLookup()
+	serverAuditEnabled := make(map[int64]bool, len(routing.data.Servers))
 	serverSupported := make(map[int64]bool, len(routing.data.Servers))
 	for i := range routing.data.Servers {
 		server := &routing.data.Servers[i]
+		if !s.effectiveConnectionAuditEnabled(ctx, server) {
+			continue
+		}
+		serverAuditEnabled[server.ID] = true
 		hasCap := false
 		for _, capability := range server.KernelCapabilities {
 			if capability == "account_activity_v1" {
@@ -26,7 +31,7 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 				break
 			}
 		}
-		serverSupported[server.ID] = hasCap && s.effectiveConnectionAuditEnabled(ctx, server)
+		serverSupported[server.ID] = hasCap
 	}
 	type key struct {
 		user, node int64
@@ -47,7 +52,14 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 			stream = "ssh"
 		}
 		if pair.pathID > 0 {
+			path, exists := routing.pathsByID[pair.pathID]
+			if !exists || !path.Enabled {
+				continue
+			}
 			for serverID := range accounting.pathServers[pair.pathID] {
+				if !serverAuditEnabled[serverID] {
+					continue
+				}
 				k := key{pair.userID, serverID, stream}
 				if _, exists := expected[k]; !exists && len(expected) >= 131072 {
 					return store.ErrAccountActivityCapacity
@@ -57,6 +69,9 @@ func (s *Server) recordAccountActivityExpectations(ctx context.Context, now time
 			continue
 		}
 		if accounting.requiresPathID[inbound.ID] {
+			continue
+		}
+		if !serverAuditEnabled[inbound.ServerID] {
 			continue
 		}
 		k := key{pair.userID, inbound.ServerID, stream}

@@ -283,7 +283,7 @@ func (s *Store) MigrateAIProvidersV2(ctx context.Context, masterSecret string) e
 		}
 		legacy = append(legacy, item)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, item := range legacy {

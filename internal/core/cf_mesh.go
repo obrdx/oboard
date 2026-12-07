@@ -92,14 +92,11 @@ func InboundAcceptsMeshIP(inbound model.Inbound, targetServer model.Server, mesh
 		return false
 	}
 	meshAddr = meshAddr.Unmap()
-	listen := strings.TrimSpace(inbound.ListenIP)
-	if listen == "" {
-		listen = strings.TrimSpace(targetServer.ListenIP)
-	}
+	listen := strings.TrimSpace(EffectiveListenIP(targetServer, inbound.ListenIP))
 	if listen == "" || listen == "0.0.0.0" {
 		return meshAddr.Is4()
 	}
-	if listen == "::" {
+	if listen == "::" || listen == "*" {
 		// On Linux dual-stack wildcard :: accepts both IPv4 and IPv6.
 		return true
 	}
@@ -150,17 +147,27 @@ func BuildMeshProbeOutbound(path model.ProxyPath, step model.ProxyPathStep, sour
 	if err != nil {
 		return nil, err
 	}
+	if inbound.Protocol == model.ProtocolOProto {
+		if err := applyOProtoStepOutboundOptions(item, step, targetServer); err != nil {
+			return nil, err
+		}
+	}
 	item["tag"] = "mesh-probe"
 	// Fail-closed source binding inside Mesh CIDR.
-	if srcAddr, err := netip.ParseAddr(strings.TrimSpace(sourceMember.MeshIP)); err == nil && srcAddr.Unmap().Is4() {
-		item["inet4_bind_address"] = srcAddr.Unmap().String()
+	if srcAddr, err := netip.ParseAddr(strings.TrimSpace(sourceMember.MeshIP)); err == nil {
+		srcAddr = srcAddr.Unmap()
+		if srcAddr.Is4() {
+			item["inet4_bind_address"] = srcAddr.String()
+		} else if srcAddr.Is6() {
+			item["inet6_bind_address"] = srcAddr.String()
+		}
 	}
 	if iface := strings.TrimSpace(sourceMember.MeshInterface); iface != "" {
 		item["bind_interface"] = iface
 	}
 	delete(item, "detour")
-	delete(item, "domain_resolver")
 	applyServerNetworkPolicy(item, sourceServer, inbound.Protocol, false)
+	delete(item, "domain_resolver")
 	omitUnsupportedDialTCPFastOpen(item)
 	return item, nil
 }

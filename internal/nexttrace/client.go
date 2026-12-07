@@ -28,6 +28,16 @@ const Provider = "NextTrace-API"
 const SourceController = "nexttrace_controller"
 const userAgent = "OBoard-Controller (NextTrace API client)"
 
+var errRateLimited = errors.New("NextTrace API 已限流")
+
+func canonicalIP(raw string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
 type entry struct {
 	geo     model.NetworkTraceGeography
 	expires time.Time
@@ -75,19 +85,20 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 	for _, hop := range trace.Hops {
 		have := map[string]bool{}
 		for _, geo := range hop.Geography {
-			if geo.ASN != "" {
-				have[geo.Address] = true
+			if addr, ok := canonicalIP(geo.Address); ok && geo.ASN != "" {
+				have[addr] = true
 			}
 		}
 		for _, raw := range hop.Addresses {
-			if _, err := netip.ParseAddr(raw); err != nil || !ipdata.PublicIP(raw) || seen[raw] || have[raw] {
+			ip, ok := canonicalIP(raw)
+			if !ok || !ipdata.PublicIP(ip) || seen[ip] || have[ip] {
 				continue
 			}
-			seen[raw] = true
-			if cached, ok := c.cache[raw]; ok && now.Before(cached.expires) {
-				found[raw] = cached.geo
+			seen[ip] = true
+			if cached, ok := c.cache[ip]; ok && now.Before(cached.expires) {
+				found[ip] = cached.geo
 			} else {
-				pending = append(pending, raw)
+				pending = append(pending, ip)
 			}
 		}
 	}
@@ -115,11 +126,19 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 		}
 	}
 	for i := range trace.Hops {
-		for _, address := range trace.Hops[i].Addresses {
-			if geo, ok := found[address]; ok {
-				geo.Source = SourceController
-				trace.Hops[i].Geography = append(trace.Hops[i].Geography, geo)
+		applied := map[string]bool{}
+		for _, raw := range trace.Hops[i].Addresses {
+			ip, ok := canonicalIP(raw)
+			if !ok || applied[ip] {
+				continue
 			}
+			geo, ok := found[ip]
+			if !ok {
+				continue
+			}
+			applied[ip] = true
+			geo.Source = SourceController
+			upsertHopGeography(&trace.Hops[i], ip, geo)
 		}
 	}
 	if len(pending) > 0 {
@@ -131,7 +150,11 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 			c.tokenExpires = newExpires
 		}
 		if err != nil && !inCooldown {
-			if until := time.Now().Add(time.Minute); c.cooldown.Before(until) {
+			pause := time.Minute
+			if errors.Is(err, errRateLimited) {
+				pause = 15 * time.Minute
+			}
+			if until := time.Now().Add(pause); c.cooldown.Before(until) {
 				c.cooldown = until
 			}
 		}
@@ -146,6 +169,48 @@ func (c *Client) Fill(ctx context.Context, trace *model.NetworkTraceResult) erro
 		c.mu.Unlock()
 	}
 	return err
+}
+
+// Test probes NextTrace for one public IP bypassing cache and cooldown without
+// mutating stored tokens, cache, or cooldown state. When tokenOverride is
+// non-empty it is used for this probe only; otherwise the configured v4 token
+// (or free v3 flow when empty) is exercised.
+func (c *Client) Test(ctx context.Context, ip, tokenOverride string) (model.NetworkTraceGeography, error) {
+	canon, ok := canonicalIP(ip)
+	if !ok || !ipdata.PublicIP(canon) {
+		return model.NetworkTraceGeography{}, errors.New("仅支持公网 IP 地址")
+	}
+	v4Token := strings.TrimSpace(tokenOverride)
+	if v4Token == "" {
+		c.mu.Lock()
+		v4Token = c.v4Token
+		c.mu.Unlock()
+	}
+	found := map[string]model.NetworkTraceGeography{}
+	lookupCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if _, _, _, err := c.lookupOffLock(lookupCtx, []string{canon}, found, v4Token, "", time.Time{}); err != nil {
+		return model.NetworkTraceGeography{}, err
+	}
+	geo, ok := found[canon]
+	if !ok {
+		return model.NetworkTraceGeography{}, errors.New("NextTrace API 未返回归属结果")
+	}
+	geo.Source = SourceController
+	return geo, nil
+}
+
+func upsertHopGeography(hop *model.NetworkTraceHop, canonicalAddr string, geo model.NetworkTraceGeography) {
+	for j := range hop.Geography {
+		if existing, ok := canonicalIP(hop.Geography[j].Address); ok && existing == canonicalAddr {
+			if hop.Geography[j].ASN != "" {
+				return
+			}
+			hop.Geography[j] = geo
+			return
+		}
+	}
+	hop.Geography = append(hop.Geography, geo)
 }
 
 func (c *Client) lookupOffLock(ctx context.Context, addresses []string, found map[string]model.NetworkTraceGeography, v4Token, token string, tokenExpires time.Time) (string, time.Time, bool, error) {
@@ -251,8 +316,7 @@ func (c *Client) requestWithToken(ctx context.Context, method, path string, body
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == 429 {
-			c.cooldown = time.Now().Add(15 * time.Minute)
-			return errors.New("NextTrace API 已限流")
+			return errRateLimited
 		}
 		return errors.New("NextTrace API 返回 HTTP " + strconv.Itoa(resp.StatusCode))
 	}
@@ -365,7 +429,12 @@ func decodeGeography(raw []byte, address string) (model.NetworkTraceGeography, e
 		Router   json.RawMessage `json:"router"`
 	}
 	empty := model.NetworkTraceGeography{}
-	if json.Unmarshal(raw, &wire) != nil || wire.IP != address {
+	if json.Unmarshal(raw, &wire) != nil {
+		return empty, errors.New("NextTrace API 返回地址不匹配")
+	}
+	wantIP, wantOK := canonicalIP(address)
+	gotIP, gotOK := canonicalIP(wire.IP)
+	if !wantOK || !gotOK || gotIP != wantIP {
 		return empty, errors.New("NextTrace API 返回地址不匹配")
 	}
 	var asn string

@@ -64,6 +64,9 @@ func (s *Server) snellProfileAutomationValidate(ctx context.Context, principal a
 			return nil, err
 		}
 		profile.ID, profile.Builtin, profile.UsageCount, profile.CreatedAt, profile.UpdatedAt = 0, false, 0, time.Time{}, time.Time{}
+		if _, ok := fields["enabled"]; !ok {
+			profile.Enabled = true
+		}
 		if err := validateSnellProfile(profile); err != nil {
 			return nil, err
 		}
@@ -179,11 +182,18 @@ func (s *Server) applySnellProfileOperation(ctx context.Context, principal appli
 	}
 	switch name {
 	case "snell_profiles.create":
+		fields, err := decodeClosedAutomationFields(request.SnellProfile, snellProfileAutomationFields, "snell_profile")
+		if err != nil {
+			return nil, err
+		}
 		var profile model.SnellProfile
 		if err := json.Unmarshal(request.SnellProfile, &profile); err != nil {
 			return nil, err
 		}
 		profile.ID, profile.Builtin, profile.UsageCount, profile.CreatedAt, profile.UpdatedAt = 0, false, 0, time.Time{}, time.Time{}
+		if _, ok := fields["enabled"]; !ok {
+			profile.Enabled = true
+		}
 		if err := validateSnellProfile(profile); err != nil {
 			return nil, err
 		}

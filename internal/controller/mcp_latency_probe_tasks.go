@@ -157,6 +157,7 @@ func (s *Server) registerLatencyProbeTaskOperations() {
 		if err := s.store.SaveLatencyProbeTask(ctx, &task); err != nil {
 			return nil, err
 		}
+		s.invalidateLatencyProbePlans(task.ServerIDs...)
 		s.publishRealtime("server_metrics", "latency_probes")
 		return map[string]any{"latency_probe_task": task}, nil
 	})
@@ -212,6 +213,10 @@ func (s *Server) registerLatencyProbeTaskOperations() {
 		if err := s.store.SaveLatencyProbeTask(ctx, &next); err != nil {
 			return nil, err
 		}
+		affected := make([]int64, 0, len(current.ServerIDs)+len(next.ServerIDs))
+		affected = append(affected, current.ServerIDs...)
+		affected = append(affected, next.ServerIDs...)
+		s.invalidateLatencyProbePlans(affected...)
 		s.publishRealtime("server_metrics", "latency_probes")
 		return map[string]any{"latency_probe_task": next}, nil
 	})
@@ -250,6 +255,7 @@ func (s *Server) registerLatencyProbeTaskOperations() {
 		if err := s.store.DeleteLatencyProbeTask(ctx, task.ID); err != nil {
 			return nil, err
 		}
+		s.invalidateLatencyProbePlans(task.ServerIDs...)
 		s.publishRealtime("server_metrics", "latency_probes")
 		return map[string]any{"deleted": true}, nil
 	})

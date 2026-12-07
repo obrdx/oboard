@@ -111,6 +111,9 @@ func (s *Server) registerProbeMonitorOperations() {
 			if action != "save" && current == nil {
 				return nil, errors.New("任务不存在")
 			}
+			if action == "run" && !current.Enabled {
+				return nil, errors.New("监控任务已停用，请先启用")
+			}
 			if action == "save" {
 				task := input.model()
 				if err = store.ValidateProbeMonitor(&task); err != nil {

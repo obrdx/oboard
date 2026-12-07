@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -361,5 +362,128 @@ func assertSchemaEnumsValid(t *testing.T, path string, node any) {
 		for i, child := range typed {
 			assertSchemaEnumsValid(t, path+"["+strconv.Itoa(i)+"]", child)
 		}
+	}
+}
+
+func TestAdminOnlyCapabilitiesCannotBeClobberedOrGrantedToOperators(t *testing.T) {
+	catalog := NewCatalog()
+	operator := application.Principal{AccessLevel: mcpauth.AccessOperate, Role: model.RoleOperator, Scopes: []string{"*"}}
+	admin := application.Principal{AccessLevel: mcpauth.AccessOperate, Role: model.RoleAdmin, Scopes: []string{"*"}}
+	viewer := application.Principal{AccessLevel: mcpauth.AccessRead, Role: model.RoleViewer, Scopes: []string{"*"}}
+
+	adminOnlyCaps := []string{
+		"settings.get", "settings.update",
+		"api_principals.list", "api_principals.create", "api_tokens.issue",
+		"approval_policies.list", "approval_policies.set",
+		"backups.list", "backups.create",
+		"telegram_bot.get", "telegram_bot.update",
+		"controller_update.status", "controller_update.install",
+		"agent_updates.status", "agent_updates.pause",
+		"agents.update_all", "config_health.cleanup",
+		"audit.logs.list", "audit.ai_reviews.list", "audit.ai_reviews.create",
+		"audit.evidence.read", "audit.policy.get", "audit.collection.get",
+		"servers.agent_policy.read", "servers.agent_policy.set",
+		"device_retirement.read", "notification_broadcasts.create",
+		"dns_credentials.list", "dns_lists.list", "dns_lists.create",
+	}
+	for _, name := range adminOnlyCaps {
+		desc, ok := catalog.Get(name)
+		if !ok {
+			t.Fatalf("missing capability %s", name)
+		}
+		if !desc.AdminOnly {
+			t.Errorf("%s must have AdminOnly=true", name)
+		}
+		if !desc.ManagementOnly() {
+			t.Errorf("%s must be ManagementOnly", name)
+		}
+		if catalog.RBAC().Allows(model.RoleOperator, desc.RBACPermission) {
+			t.Errorf("RBAC must deny operator for %s (permission=%q)", name, desc.RBACPermission)
+		}
+		if !catalog.RBAC().Allows(model.RoleAdmin, desc.RBACPermission) {
+			t.Errorf("RBAC must allow admin for %s (permission=%q)", name, desc.RBACPermission)
+		}
+		if _, allowed := catalog.Authorize(operator, name); allowed {
+			t.Errorf("operator must be denied %s", name)
+		}
+		if _, allowed := catalog.Authorize(viewer, name); allowed {
+			t.Errorf("viewer must be denied %s", name)
+		}
+		if _, allowed := catalog.Authorize(admin, name); !allowed {
+			t.Errorf("admin must be allowed %s", name)
+		}
+	}
+}
+
+func TestCatalogResolverAndMetadataAuditFixes(t *testing.T) {
+	catalog := NewCatalog()
+	ctx := context.Background()
+
+	// 1. servers.dns_policy.get uses server_id.
+	dnsPolicy, ok := catalog.Get("servers.dns_policy.get")
+	if !ok {
+		t.Fatal("servers.dns_policy.get missing")
+	}
+	refs, err := dnsPolicy.ResolveResourceRefs(ctx, map[string]any{"server_id": 57})
+	if err != nil || len(refs) != 1 || refs[0].Type != "server" || refs[0].ID != "57" {
+		t.Fatalf("servers.dns_policy.get refs = %#v err=%v", refs, err)
+	}
+
+	// 2. subscriptions.custom_paths.set_policy resolves target_type/target_id.
+	setPolicy, ok := catalog.Get("subscriptions.custom_paths.set_policy")
+	if !ok {
+		t.Fatal("subscriptions.custom_paths.set_policy missing")
+	}
+	if refs, err := setPolicy.ResolveResourceRefs(ctx, map[string]any{"target_type": "global", "mode": "selective"}); err != nil || len(refs) != 0 {
+		t.Fatalf("global policy refs = %#v err=%v", refs, err)
+	}
+	if refs, err := setPolicy.ResolveResourceRefs(ctx, map[string]any{"target_type": "user", "target_id": 9, "mode": "allow"}); err != nil || len(refs) != 1 || refs[0].Type != "user" || refs[0].ID != "9" {
+		t.Fatalf("user policy refs = %#v err=%v", refs, err)
+	}
+	if _, err := setPolicy.ResolveResourceRefs(ctx, map[string]any{"target_type": "user", "target_id": 0, "mode": "allow"}); err == nil {
+		t.Fatal("user policy with target_id=0 must fail")
+	}
+
+	// 3. proxy_paths.steps.interconnect.* declares proxy_path_step resource type.
+	for _, name := range []string{"proxy_paths.steps.interconnect.preflight", "proxy_paths.steps.interconnect.update"} {
+		desc, ok := catalog.Get(name)
+		if !ok || !slices.Contains(desc.ResourceTypes, "proxy_path_step") {
+			t.Fatalf("%s missing proxy_path_step resource type: %#v", name, desc.ResourceTypes)
+		}
+	}
+
+	// 4. Retired legacy audit capabilities are removed from the catalog.
+	for _, retired := range []string{"audit.risk_overview", "audit.connection.overview", "audit.connection.user", "audit.subscription.overview", "audit.subscription.user"} {
+		if _, exists := catalog.Get(retired); exists {
+			t.Errorf("retired capability %s must not be exposed", retired)
+		}
+	}
+
+	// 5. telegram_bot.update seals bot_token.
+	tgUpdate, ok := catalog.Get("telegram_bot.update")
+	if !ok || !slices.Contains(tgUpdate.SealedInput, "bot_token") {
+		t.Fatalf("telegram_bot.update must seal bot_token: %#v", tgUpdate.SealedInput)
+	}
+
+	// 6. plugin_runs.{get,logs,cancel} accept both numeric and prun_... IDs.
+	for _, name := range []string{"plugin_runs.get", "plugin_runs.logs", "plugin_runs.cancel"} {
+		desc, ok := catalog.Get(name)
+		if !ok {
+			t.Fatalf("%s missing", name)
+		}
+		if refs, err := desc.ResolveResourceRefs(ctx, map[string]any{"run_id": "42"}); err != nil || len(refs) != 1 || refs[0].ID != "42" {
+			t.Fatalf("%s numeric run_id refs=%#v err=%v", name, refs, err)
+		}
+		if refs, err := desc.ResolveResourceRefs(ctx, map[string]any{"run_id": "prun_0123456789abcdef01234567"}); err != nil || len(refs) != 1 || refs[0].ID != "prun_0123456789abcdef01234567" {
+			t.Fatalf("%s prun_ run_id refs=%#v err=%v", name, refs, err)
+		}
+		if _, err := desc.ResolveResourceRefs(ctx, map[string]any{"run_id": "prun_bad/id"}); err == nil {
+			t.Fatalf("%s must reject invalid prun_ run_id", name)
+		}
+	}
+
+	// 7. servers.uninstall_agent is marked destructive.
+	if uninstall, ok := catalog.Get("servers.uninstall_agent"); !ok || !uninstall.Destructive {
+		t.Fatalf("servers.uninstall_agent must be Destructive: %#v", uninstall)
 	}
 }

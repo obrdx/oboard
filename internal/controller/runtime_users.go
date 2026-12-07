@@ -685,6 +685,16 @@ func (s *Server) agentUsersSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !s.allowAgentRate(w, "agent-users:"+server.AgentID, 30, time.Minute) {
 		return
 	}
+	if !s.runtimeUsersLaneEnabled(r.Context(), *server) {
+		reason := store.RuntimeUsersPendingAgentUpgrade
+		if serverSupportsRuntimeUsersLane(*server) {
+			reason = store.RuntimeUsersPendingCoreConfigFallback
+		}
+		_ = s.store.MarkRuntimeUsersPending(r.Context(), server.ID, reason, "", true)
+		w.Header().Set("Cache-Control", "no-store")
+		write(w, http.StatusOK, model.UsersEnvelope{ServerID: server.ID})
+		return
+	}
 	applied := parseAppliedUsersHeaders(r)
 	if applied != nil {
 		s.recordUsersApplied(r.Context(), server, applied)

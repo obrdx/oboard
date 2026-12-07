@@ -13,30 +13,76 @@ type PolicyConfig = {
 }
 type PolicyRead = PolicyConfig & { source: { version: string; epoch: number; ipv4_prefix_bits: number; ipv6_prefix_bits: number }; resource_measurement: string }
 
+type ResourceKey = 'request_rate' | 'connections' | 'traffic_rate'
+type ResourceDraft = Record<ResourceKey, { start: string; full: string }>
+
+const resourceKeys: readonly ResourceKey[] = ['request_rate', 'connections', 'traffic_rate']
+
+function toResourceDraft(resources: PolicyConfig['resources']): ResourceDraft {
+  return {
+    request_rate: {
+      start: resources.request_rate ? String(resources.request_rate.start) : '',
+      full: resources.request_rate ? String(resources.request_rate.full) : '',
+    },
+    connections: {
+      start: resources.connections ? String(resources.connections.start) : '',
+      full: resources.connections ? String(resources.connections.full) : '',
+    },
+    traffic_rate: {
+      start: resources.traffic_rate ? String(resources.traffic_rate.start) : '',
+      full: resources.traffic_rate ? String(resources.traffic_rate.full) : '',
+    },
+  }
+}
+
 // Mounted inside the audit settings dialog, independently of collection settings.
 export function AuditPolicySettings({ client }: { client: AuditClient }) {
   const [config, setConfig] = useState<PolicyRead | null>(null)
+  const [resourceDrafts, setResourceDrafts] = useState<ResourceDraft>(() => toResourceDraft({ request_rate: null, connections: null, traffic_rate: null }))
   const [revision, refresh] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [prepared, setPrepared] = useState<{ id: string; reason: string } | null>(null)
   useCoalescedReadRequest(`audit-policy:${revision}`, signal => client.request('/audit/policy', { signal }), {
-    onSuccess: (value: PolicyRead) => { setConfig(value); setPrepared(null) },
+    onSuccess: (value: PolicyRead) => { setConfig(value); setResourceDrafts(toResourceDraft(value.resources)); setPrepared(null) },
     onError: () => setError('无法读取判定规则，请检查管理员权限或稍后重试'),
   })
   const mutate = (next: PolicyRead) => { setConfig(next); setPrepared(null); setError('') }
+  const mutateResource = (key: ResourceKey, bound: 'start' | 'full', raw: string) => {
+    setResourceDrafts(current => ({ ...current, [key]: { ...current[key], [bound]: raw } }))
+    setPrepared(null)
+    setError('')
+  }
   const prepare = async () => {
     if (!config || busy) return
     setBusy(true); setError('')
     try {
       const scales = [config.policy.activity_sources, config.policy.activity_minutes, config.policy.exposure_sources]
       if (scales.some((v, i) => !Number.isInteger(v.start) || !Number.isInteger(v.full) || v.start < 0 || v.full <= v.start || v.full > (i === 1 ? 30 : 32)) || !Number.isSafeInteger(config.policy.minimum_bytes) || config.policy.minimum_bytes < 1 || config.policy.minimum_bytes > 2 ** 40 || !Number.isInteger(config.policy.minimum_slices) || config.policy.minimum_slices < 1 || config.policy.minimum_slices > 12) throw new Error('请填写有效阈值，贡献上限必须大于起点')
-      if (Object.values(config.resources).some(v => v !== null && (!Number.isSafeInteger(v.start) || !Number.isSafeInteger(v.full) || v.start < 0 || v.full <= v.start))) throw new Error('资源起点与贡献上限须为非负安全整数，贡献上限须大于起点；清空表示未配置')
+      const resolvedResources: PolicyConfig['resources'] = { request_rate: null, connections: null, traffic_rate: null }
+      for (let i = 0; i < resourceKeys.length; i++) {
+        const key = resourceKeys[i]
+        const startRaw = resourceDrafts[key].start.trim()
+        const fullRaw = resourceDrafts[key].full.trim()
+        if (!startRaw && !fullRaw) {
+          resolvedResources[key] = null
+          continue
+        }
+        if (!startRaw || !fullRaw) {
+          throw new Error('资源起点与贡献上限须同时填写，或全部留空表示未配置')
+        }
+        const start = Number(startRaw)
+        const full = Number(fullRaw)
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(full) || start < 0 || full <= start) {
+          throw new Error('资源起点与贡献上限须为非负安全整数，贡献上限须大于起点；清空表示未配置')
+        }
+        resolvedResources[key] = { start, full, unit: resourceUnits[i] }
+      }
       const grouping = config.source_grouping
       if (!Number.isInteger(grouping.ipv4_prefix_bits) || grouping.ipv4_prefix_bits < 0 || grouping.ipv4_prefix_bits > 24 || !Number.isInteger(grouping.ipv6_prefix_bits) || grouping.ipv6_prefix_bits < 0 || grouping.ipv6_prefix_bits > 56 || !Number.isSafeInteger(grouping.epoch) || grouping.epoch < config.source.epoch) throw new Error('来源分组须为 IPv4 /0–24、IPv6 /0–56，代次不可降低')
       if ((grouping.ipv4_prefix_bits !== config.source.ipv4_prefix_bits || grouping.ipv6_prefix_bits !== config.source.ipv6_prefix_bits) && grouping.epoch <= config.source.epoch) throw new Error('修改前缀长度时请同时递增来源代次')
       const reason = '调整账号判定及来源规则；来源分组变更后历史比较为未知，重新积累至少七天，不拼接旧代次；不改变采集、授权或配额'
-      const input: PolicyConfig = { revision: config.revision, policy: config.policy, resources: config.resources, source_grouping: config.source_grouping }
+      const input: PolicyConfig = { revision: config.revision, policy: config.policy, resources: resolvedResources, source_grouping: config.source_grouping }
       const result = await prepareAuditChange(client, 'audit.policy.update', input, reason, makeUUID())
       setPrepared({ id: result.id, reason })
     } catch (e) { setError(e instanceof Error ? e.message : '校验失败') } finally { setBusy(false) }
@@ -64,7 +110,7 @@ export function AuditPolicySettings({ client }: { client: AuditClient }) {
         <p className="audit-config-muted">留空表示未配置。速率取最近完整一分钟的平均值；覆盖不足或连接数尚无观测时显示不可用，不按零计算。</p>
         <div className="audit-threshold-grid" role="group" aria-label="资源观察阈值">
           <span className="audit-threshold-head">指标</span><span className="audit-threshold-head">开始计分</span><span className="audit-threshold-head">贡献上限</span>
-          {(['request_rate', 'connections', 'traffic_rate'] as const).map((key, i) => <div key={key} className="audit-threshold-row"><strong>{resourceLabels[i]}</strong>{(['start', 'full'] as const).map(bound => <input key={bound} aria-label={`${resourceShortLabels[i]}${boundLabel(bound)}`} placeholder="未配置" type="number" min={bound === 'start' ? 0 : 1} max={Number.MAX_SAFE_INTEGER} step="1" value={config.resources[key]?.[bound] ?? ''} onChange={e => mutate({ ...config, resources: { ...config.resources, [key]: e.target.value === '' ? null : { start: config.resources[key]?.start ?? 0, full: config.resources[key]?.full ?? 0, unit: resourceUnits[i], [bound]: Number(e.target.value) } } })} />)}</div>)}
+          {resourceKeys.map((key, i) => <div key={key} className="audit-threshold-row"><strong>{resourceLabels[i]}</strong>{(['start', 'full'] as const).map(bound => <input key={bound} aria-label={`${resourceShortLabels[i]}${boundLabel(bound)}`} placeholder="未配置" type="number" min={bound === 'start' ? 0 : 1} max={Number.MAX_SAFE_INTEGER} step="1" value={resourceDrafts[key][bound]} onChange={e => mutateResource(key, bound, e.target.value)} />)}</div>)}
         </div>
       </fieldset>
       <fieldset className="audit-config-group" disabled={busy}><legend>来源分组</legend>

@@ -36,18 +36,32 @@ func (s *Store) AccountAuditStatus(ctx context.Context, ids []int64, global bool
 		return out, err
 	}
 	defer tx.Rollback()
-	scope := func(column string) (string, []any) {
+	scopeCond := func(column string) (string, []any) {
 		if ids == nil {
 			return "", nil
 		}
 		if len(ids) == 0 {
-			return " WHERE 0", nil
+			return "0", nil
 		}
 		args := make([]any, len(ids))
 		for i, id := range ids {
 			args[i] = id
 		}
-		return " WHERE " + column + " IN (" + strings.TrimRight(strings.Repeat("?,", len(ids)), ",") + ")", args
+		return column + " IN (" + strings.TrimRight(strings.Repeat("?,", len(ids)), ",") + ")", args
+	}
+	scopeWhere := func(column string) (string, []any) {
+		cond, args := scopeCond(column)
+		if cond == "" {
+			return "", nil
+		}
+		return " WHERE " + cond, args
+	}
+	scopeAnd := func(column string) (string, []any) {
+		cond, args := scopeCond(column)
+		if cond == "" {
+			return "", nil
+		}
+		return " AND " + cond, args
 	}
 	var oldest int64
 	ageKnown := true
@@ -68,31 +82,22 @@ func (s *Store) AccountAuditStatus(ctx context.Context, ids []int64, global bool
 		}
 		return nil
 	}
-	where, args := scope("e.user_id")
-	err = count("pending_event_count", `SELECT COUNT(*),COALESCE(SUM(review_status='pending' AND status<>'recovered'),0),COALESCE(MIN(CASE WHEN review_status='pending' AND status<>'recovered' THEN unixepoch(first_seen_at) END),0) FROM (SELECT e.status,e.first_seen_at,COALESCE(w.status,'pending') review_status FROM account_audit_events e LEFT JOIN account_audit_workflow w ON w.event_id=e.id`+where+` LIMIT 4097)`, args, &out.PendingEventCount)
+	andClause, args := scopeAnd("e.user_id")
+	err = count("pending_event_count", `SELECT COUNT(*),COUNT(*),COALESCE(MIN(unixepoch(first_seen_at)),0) FROM (SELECT e.first_seen_at FROM account_audit_events e LEFT JOIN account_audit_workflow w ON w.event_id=e.id WHERE e.status<>'recovered' AND COALESCE(w.status,'pending')='pending'`+andClause+` LIMIT 4097)`, args, &out.PendingEventCount)
 	if err != nil {
 		return out, err
 	}
-	where, args = scope("user_id")
-	activityWhere, activityArgs := scope("account")
-	err = count("pending_evaluations", `SELECT COUNT(*),COUNT(*),0 FROM (SELECT user_id FROM (SELECT user_id FROM account_audit_dirty`+where+` LIMIT 4097) UNION SELECT account FROM (SELECT account,revision,evaluated FROM account_activity_v1_dirty`+activityWhere+` LIMIT 4097) WHERE revision>evaluated)`, append(args, activityArgs...), &out.PendingEvaluations)
+	where, args := scopeWhere("user_id")
+	activityAnd, activityArgs := scopeAnd("account")
+	err = count("pending_evaluations", `SELECT COUNT(*),COUNT(*),0 FROM (SELECT user_id FROM (SELECT user_id FROM account_audit_dirty`+where+` LIMIT 4097) UNION SELECT account FROM (SELECT account FROM account_activity_v1_dirty WHERE revision>evaluated`+activityAnd+` LIMIT 4097) LIMIT 4097)`, append(args, activityArgs...), &out.PendingEvaluations)
 	if err != nil {
 		return out, err
-	}
-	var activityScanned int64
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT account FROM account_activity_v1_dirty`+activityWhere+` LIMIT 4097)`, activityArgs...).Scan(&activityScanned); err != nil {
-		return out, err
-	}
-	if activityScanned > 4096 {
-		out.PendingEvaluations = nil
-		out.Unavailable = append(out.Unavailable, "pending_evaluations")
-		out.Degradation = append(out.Degradation, "evaluation_read_budget_exceeded")
 	}
 	if out.PendingEvaluations == nil || *out.PendingEvaluations > 0 {
 		ageKnown = false
 	}
-	where, args = scope("e.user_id")
-	err = count("pending_notifications", `SELECT COUNT(*),COALESCE(SUM(status IN ('pending','leased')),0),COALESCE(MIN(CASE WHEN status IN ('pending','leased') THEN created_at END),0) FROM (SELECT n.status,n.created_at FROM account_audit_events e LEFT JOIN account_audit_notifications n ON n.event_id=e.id`+where+` LIMIT 4097)`, args, &out.PendingNotifications)
+	andClause, args = scopeAnd("e.user_id")
+	err = count("pending_notifications", `SELECT COUNT(*),COUNT(*),COALESCE(MIN(created_at),0) FROM (SELECT n.created_at FROM account_audit_notifications n JOIN account_audit_events e ON e.id=n.event_id WHERE n.status IN ('pending','leased')`+andClause+` LIMIT 4097)`, args, &out.PendingNotifications)
 	if err != nil {
 		return out, err
 	}
@@ -120,10 +125,14 @@ func (s *Store) AccountAuditStatus(ctx context.Context, ids []int64, global bool
 		out.Unavailable = append(out.Unavailable, "pending_inbox_reports", "pending_inbox_bytes")
 		ageKnown = false
 	}
-	where, args = scope("u.id")
+	andClause, args = scopeAnd("u.id")
+	nowText := now.UTC().Format(time.RFC3339Nano)
+	snapshotArgs := make([]any, 0, 5+len(args))
+	snapshotArgs = append(snapshotArgs, now.Add(-180*time.Second).Unix(), nowText, nowText, nowText, nowText)
+	snapshotArgs = append(snapshotArgs, args...)
 	var scanned, missing, stale int64
 	var last sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(as_of IS NULL),0),COALESCE(SUM(as_of IS NOT NULL AND (unixepoch(as_of) IS NULL OR unixepoch(as_of)<? OR snapshot_status<>'evaluated')),0),MAX(as_of) FROM (SELECT a.as_of,COALESCE(json_extract(a.snapshot,'$.status'),'pending') snapshot_status FROM users u LEFT JOIN account_audit_snapshots a ON a.user_id=u.id`+where+` LIMIT 4097)`, append([]any{now.Add(-180 * time.Second).Unix()}, args...)...).Scan(&scanned, &missing, &stale, &last)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(as_of IS NULL),0),COALESCE(SUM(as_of IS NOT NULL AND (unixepoch(as_of) IS NULL OR unixepoch(as_of)<? OR snapshot_status<>'evaluated')),0),MAX(as_of) FROM (SELECT a.as_of,COALESCE(json_extract(a.snapshot,'$.status'),'pending') snapshot_status FROM users u LEFT JOIN account_audit_snapshots a ON a.user_id=u.id WHERE (a.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM account_audit_dirty d WHERE d.user_id=u.id) OR EXISTS (SELECT 1 FROM account_activity_v1_dirty ad WHERE ad.account=u.id AND ad.revision>ad.evaluated) OR (u.status='active' AND (EXISTS (SELECT 1 FROM user_plan_bindings b JOIN subscription_plans p ON p.id=b.plan_id JOIN subscription_plan_revision_nodes rn ON rn.revision_id=COALESCE(p.current_revision_id,p.active_revision_id) WHERE b.user_id=u.id AND b.enabled=1 AND b.status='active' AND p.enabled=1 AND (b.starts_at IS NULL OR b.starts_at='' OR julianday(b.starts_at)<=julianday(?)) AND (b.expires_at IS NULL OR b.expires_at='' OR julianday(b.expires_at)>julianday(?)) AND ((rn.node_type='inbound' AND EXISTS (SELECT 1 FROM inbounds i WHERE i.id=rn.node_id AND i.enabled=1)) OR (rn.node_type='proxy_path' AND EXISTS (SELECT 1 FROM proxy_paths pp JOIN inbounds i ON i.id=pp.inbound_id WHERE pp.id=rn.node_id AND pp.enabled=1 AND i.enabled=1)))) OR EXISTS (SELECT 1 FROM user_node_exceptions e WHERE e.user_id=u.id AND e.status='active' AND e.effect='allow' AND (e.starts_at IS NULL OR e.starts_at='' OR julianday(e.starts_at)<=julianday(?)) AND (e.expires_at IS NULL OR e.expires_at='' OR julianday(e.expires_at)>julianday(?)) AND ((e.node_type='inbound' AND EXISTS (SELECT 1 FROM inbounds i WHERE i.id=e.node_id AND i.enabled=1)) OR (e.node_type='proxy_path' AND EXISTS (SELECT 1 FROM proxy_paths pp JOIN inbounds i ON i.id=pp.inbound_id WHERE pp.id=e.node_id AND pp.enabled=1 AND i.enabled=1)))) OR EXISTS (SELECT 1 FROM account_subscription_activity sa WHERE sa.user_id=u.id))))`+andClause+` LIMIT 4097)`, snapshotArgs...).Scan(&scanned, &missing, &stale, &last)
 	if err != nil {
 		return out, err
 	}

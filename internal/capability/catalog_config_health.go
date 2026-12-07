@@ -87,7 +87,7 @@ func configHealthDescriptors(positiveID, stringValue, boolValue map[string]any) 
 			// Re-running the same selection is safe: an action whose finding is
 			// already resolved is skipped rather than re-applied.
 			Idempotent: true, DataClassification: DataInternal, Destructive: true,
-			MCPEnabled: true, Executable: true, MinimumAccess: mcpauth.AccessOperate,
+			MCPEnabled: true, Executable: true, AdminOnly: true, MinimumAccess: mcpauth.AccessOperate,
 			RBACPermission: "admin.settings", ResolveResourceRefs: configHealthCleanupRefs,
 		},
 	}

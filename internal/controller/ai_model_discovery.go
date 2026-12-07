@@ -252,8 +252,8 @@ func (s *Server) apiV1AIProviderModels(w http.ResponseWriter, r *http.Request) {
 	case result := <-entry.result:
 		if result.err != nil {
 			message := "无法从 Provider 拉取模型，请检查 Base URL、API Key 和服务兼容性"
-			if result.detail != "" {
-				message += "；" + result.detail
+			if detail := redactAICredential(result.detail, endpoint.Credential); detail != "" {
+				message += "；" + detail
 			}
 			v2Error(w, r, http.StatusBadGateway, "provider_models_failed", message)
 			return

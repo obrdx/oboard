@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/automation"
 	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 const cfMeshInstallerStealthReason = "安全进程模式未自动部署 CF Mesh 安装服务；重复升级不会补装该服务"
@@ -98,7 +100,7 @@ func (s *Server) queryInterconnect(ctx context.Context, p application.Principal,
 		if in.ServerID <= 0 || !p.AllowsInt64("server_ids", in.ServerID) {
 			return nil, errors.New("无权访问该服务器的 CF Mesh 状态")
 		}
-		return s.interconnectServerDetail(ctx, in.ServerID)
+		return s.interconnectServerDetailForPrincipal(ctx, &p, in.ServerID)
 	case "interconnect.operations.list":
 		var in meshOperationsListInput
 		if err := strictAutomationInput(raw, &in); err != nil {
@@ -169,22 +171,52 @@ func computeServerPeerVerificationState(serverID int64, activationState string, 
 	if activationState != model.MeshActivationActive {
 		return ""
 	}
-	hasFailed := false
+	hasVerified := false
 	for _, p := range probes {
 		if p.SourceServerID != serverID && p.TargetServerID != serverID {
 			continue
 		}
-		if p.Status == "ok" {
-			return "verified"
-		}
 		if p.Status == "failed" {
-			hasFailed = true
+			return "failed"
+		}
+		if p.Status == "ok" {
+			hasVerified = true
 		}
 	}
-	if hasFailed {
-		return "failed"
+	if hasVerified {
+		return "verified"
 	}
 	return "unverified"
+}
+
+func relevantMeshProbesForServer(member model.ServerMeshMember, probes []model.MeshLinkProbe, membersByServer map[int64]model.ServerMeshMember, activeStepIDs map[int64]bool) []model.MeshLinkProbe {
+	if member.ActivationState != model.MeshActivationActive {
+		return nil
+	}
+	out := make([]model.MeshLinkProbe, 0, len(probes))
+	for _, pr := range probes {
+		if pr.SourceServerID != member.ServerID && pr.TargetServerID != member.ServerID {
+			continue
+		}
+		if pr.NetworkID > 0 && member.NetworkID > 0 && pr.NetworkID != member.NetworkID {
+			continue
+		}
+		if pr.StepID > 0 && !activeStepIDs[pr.StepID] {
+			continue
+		}
+		if len(membersByServer) > 0 {
+			src, srcOK := membersByServer[pr.SourceServerID]
+			dst, dstOK := membersByServer[pr.TargetServerID]
+			if !srcOK || !dstOK || src.ActivationState != model.MeshActivationActive || dst.ActivationState != model.MeshActivationActive {
+				continue
+			}
+			if pr.TargetMeshIP != "" && dst.MeshIP != "" && pr.TargetMeshIP != dst.MeshIP {
+				continue
+			}
+		}
+		out = append(out, pr)
+	}
+	return out
 }
 
 func (s *Server) interconnectServersOverview(ctx context.Context, p application.Principal) (map[string]any, error) {
@@ -201,10 +233,11 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 		return nil, err
 	}
 	var (
-		servers      []model.Server
-		refCounts    = map[int64]int{}
+		servers          []model.Server
+		refCounts        = map[int64]int{}
+		activeStepIDs    = map[int64]bool{}
 		activeOpByServer = map[int64]model.MeshOperation{}
-		probes       []model.MeshLinkProbe
+		probes           []model.MeshLinkProbe
 	)
 	if len(rawMembers) == 0 {
 		if hasPreloaded {
@@ -221,8 +254,6 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 			return nil, snapErr
 		}
 		servers = snap.data.Servers
-		rawNetworks = snap.data.InterconnectNetworks
-		rawMembers = snap.data.ServerMeshMembers
 		ops, _ := s.store.ListActiveMeshOperations(ctx)
 		for _, op := range ops {
 			if _, exists := activeOpByServer[op.ServerID]; !exists {
@@ -232,6 +263,9 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 		probes, _ = s.store.ListLatestMeshLinkProbes(ctx)
 		allRefs := collectServerMeshReferences(snap.data, 0)
 		for _, ref := range allRefs {
+			if ref.StepID > 0 {
+				activeStepIDs[ref.StepID] = true
+			}
 			if ref.SourceServerID > 0 {
 				refCounts[ref.SourceServerID]++
 			}
@@ -259,6 +293,12 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 			filteredProbes = append(filteredProbes, pr)
 		}
 	}
+	nowTime := time.Now().UTC()
+	membersByServer := make(map[int64]model.ServerMeshMember, len(rawMembers))
+	for i := range rawMembers {
+		store.EvaluateServerMeshOnline(&rawMembers[i], nowTime)
+		membersByServer[rawMembers[i].ServerID] = rawMembers[i]
+	}
 	members := make([]model.ServerMeshMember, 0, len(rawMembers))
 	for _, m := range rawMembers {
 		if !p.AllowsInt64("server_ids", m.ServerID) {
@@ -266,7 +306,8 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 		}
 		m.ReferenceCount = refCounts[m.ServerID]
 		m.InstallerReady = installerReadyByServer[m.ServerID]
-		m.PeerVerificationState = computeServerPeerVerificationState(m.ServerID, m.ActivationState, filteredProbes)
+		relevantProbes := relevantMeshProbesForServer(m, filteredProbes, membersByServer, activeStepIDs)
+		m.PeerVerificationState = computeServerPeerVerificationState(m.ServerID, m.ActivationState, relevantProbes)
 		if op, ok := activeOpByServer[m.ServerID]; ok {
 			m.ActiveOperationID = op.ID
 			m.ActiveOperationStage = op.Stage
@@ -290,6 +331,10 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 }
 
 func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (map[string]any, error) {
+	return s.interconnectServerDetailForPrincipal(ctx, nil, serverID)
+}
+
+func (s *Server) interconnectServerDetailForPrincipal(ctx context.Context, p *application.Principal, serverID int64) (map[string]any, error) {
 	srv, _ := s.store.GetServer(ctx, serverID)
 	cfMeshReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMesh)
 	installerReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller)
@@ -305,11 +350,43 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 	if err != nil {
 		return nil, err
 	}
+	if p != nil {
+		filteredOps := make([]model.MeshOperation, 0, len(ops))
+		for _, op := range ops {
+			if (op.ServerID > 0 && !p.AllowsInt64("server_ids", op.ServerID)) || (op.TargetServerID > 0 && !p.AllowsInt64("server_ids", op.TargetServerID)) {
+				continue
+			}
+			filteredOps = append(filteredOps, op)
+		}
+		ops = filteredOps
+	}
 	probes, _ := s.store.ListLatestMeshLinkProbes(ctx)
+	if p != nil {
+		filteredProbes := make([]model.MeshLinkProbe, 0, len(probes))
+		for _, pr := range probes {
+			if p.AllowsInt64("server_ids", pr.SourceServerID) && p.AllowsInt64("server_ids", pr.TargetServerID) {
+				filteredProbes = append(filteredProbes, pr)
+			}
+		}
+		probes = filteredProbes
+	}
 	if member != nil {
+		store.EvaluateServerMeshOnline(member, time.Now().UTC())
+		allMembers, _ := s.store.ListServerMeshMembers(ctx)
+		membersByServer := make(map[int64]model.ServerMeshMember, len(allMembers))
+		for _, m := range allMembers {
+			membersByServer[m.ServerID] = m
+		}
+		activeStepIDs := make(map[int64]bool, len(refs))
+		for _, ref := range refs {
+			if ref.StepID > 0 {
+				activeStepIDs[ref.StepID] = true
+			}
+		}
 		member.ReferenceCount = len(refs)
 		member.InstallerReady = installerReady
-		member.PeerVerificationState = computeServerPeerVerificationState(serverID, member.ActivationState, probes)
+		relevantProbes := relevantMeshProbesForServer(*member, probes, membersByServer, activeStepIDs)
+		member.PeerVerificationState = computeServerPeerVerificationState(serverID, member.ActivationState, relevantProbes)
 		for _, op := range ops {
 			if op.Status == model.MeshOperationStatusRunning || op.Status == model.MeshOperationStatusWaiting || op.Status == model.MeshOperationStatusPending {
 				member.ActiveOperationID = op.ID
@@ -1051,7 +1128,7 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 					v2Error(w, r, 403, "forbidden", "无权查看该服务器")
 					return
 				}
-				val, err := s.interconnectServerDetail(r.Context(), serverID)
+				val, err := s.interconnectServerDetailForPrincipal(r.Context(), &p, serverID)
 				if err != nil {
 					v2HandleError(w, r, err)
 					return
