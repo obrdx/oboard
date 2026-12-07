@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/OboardProject/oboard/internal/model"
 )
@@ -39,7 +38,7 @@ func (s *Store) CreateAccessChangeWithPendingBindings(ctx context.Context, v *mo
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `insert into access_changes(change_type,source_plan_id,candidate_revision_id,expected_active_revision_id,status,preview_hash,affected_user_count,activate_at,payload_json,prepare_projection_json,finalize_projection_json,error,created_by,created_at,updated_at,kind,old_scope_json) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		string(v.ChangeType), nullInt64(v.SourcePlanID), nonNullInt64(v.CandidateRevisionID), nonNullInt64(v.ExpectedActiveRevisionID), string(v.Status), v.PreviewHash, v.AffectedUserCount, nullTime(v.ActivateAt), v.PayloadJSON, v.PrepareProjectionJSON, v.FinalizeProjectionJSON, v.Error, v.CreatedBy, ts, ts, string(v.Kind), oldScopeJSONOrEmpty(v.OldScopeJSON))
+		string(v.ChangeType), nullInt64(v.SourcePlanID), nonNullInt64(v.CandidateRevisionID), nonNullInt64(v.ExpectedActiveRevisionID), string(v.Status), v.PreviewHash, v.AffectedUserCount, nilTime(v.ActivateAt), v.PayloadJSON, v.PrepareProjectionJSON, v.FinalizeProjectionJSON, v.Error, v.CreatedBy, ts, ts, string(v.Kind), oldScopeJSONOrEmpty(v.OldScopeJSON))
 	if err != nil {
 		return 0, err
 	}
@@ -82,11 +81,11 @@ func (s *Store) getAccessChange(ctx context.Context, id int64) (*model.AccessCha
 	if err := s.db.QueryRowContext(ctx, accessChangeSelectSQL+` where id=?`, id).Scan(&v.ID, &v.ChangeType, &v.SourcePlanID, &v.CandidateRevisionID, &v.ExpectedActiveRevisionID, &v.Status, &v.PreviewHash, &v.AffectedUserCount, &activateAt, &v.PayloadJSON, &v.PrepareProjectionJSON, &v.FinalizeProjectionJSON, &v.Error, &createdBy, &ca, &activatedAt, &finalizedAt, &failedAt, &v.Kind, &v.OldScopeJSON); err != nil {
 		return nil, err
 	}
-	v.ActivateAt = parseNullTimePtr(activateAt)
+	v.ActivateAt = parseNullTime(activateAt)
 	v.CreatedAt = parseTime(ca)
-	v.ActivatedAt = parseNullTimePtr(activatedAt)
-	v.FinalizedAt = parseNullTimePtr(finalizedAt)
-	v.FailedAt = parseNullTimePtr(failedAt)
+	v.ActivatedAt = parseNullTime(activatedAt)
+	v.FinalizedAt = parseNullTime(finalizedAt)
+	v.FailedAt = parseNullTime(failedAt)
 	if createdBy.Valid {
 		v.CreatedBy = &createdBy.Int64
 	}
@@ -153,11 +152,11 @@ func scanAccessChanges(rows *sql.Rows) ([]model.AccessChange, error) {
 		if err := rows.Scan(&v.ID, &v.ChangeType, &v.SourcePlanID, &v.CandidateRevisionID, &v.ExpectedActiveRevisionID, &v.Status, &v.PreviewHash, &v.AffectedUserCount, &activateAt, &v.PayloadJSON, &v.PrepareProjectionJSON, &v.FinalizeProjectionJSON, &v.Error, &createdBy, &ca, &activatedAt, &finalizedAt, &failedAt, &v.Kind, &v.OldScopeJSON); err != nil {
 			return nil, err
 		}
-		v.ActivateAt = parseNullTimePtr(activateAt)
+		v.ActivateAt = parseNullTime(activateAt)
 		v.CreatedAt = parseTime(ca)
-		v.ActivatedAt = parseNullTimePtr(activatedAt)
-		v.FinalizedAt = parseNullTimePtr(finalizedAt)
-		v.FailedAt = parseNullTimePtr(failedAt)
+		v.ActivatedAt = parseNullTime(activatedAt)
+		v.FinalizedAt = parseNullTime(finalizedAt)
+		v.FailedAt = parseNullTime(failedAt)
 		if createdBy.Valid {
 			v.CreatedBy = &createdBy.Int64
 		}
@@ -335,21 +334,6 @@ func nonNullInt64(v int64) any {
 		return 0
 	}
 	return v
-}
-
-func nullTime(v *time.Time) any {
-	if v == nil {
-		return nil
-	}
-	return v.UTC().Format(time.RFC3339Nano)
-}
-
-func parseNullTimePtr(v sql.NullString) *time.Time {
-	if !v.Valid || strings.TrimSpace(v.String) == "" {
-		return nil
-	}
-	t := parseTime(v.String)
-	return &t
 }
 
 func oldScopeJSONOrEmpty(v string) string {

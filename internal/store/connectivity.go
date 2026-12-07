@@ -84,15 +84,6 @@ func recordConnectivitySettingEvent(ctx context.Context, exec connectivityExecer
 	})
 }
 
-func (s *Store) RecordConnectivityProbeSettingEvent(ctx context.Context, serverID int64, enabled bool, effectiveAt time.Time) error {
-	value := 0
-	if enabled {
-		value = 1
-	}
-	_, err := recordConnectivitySettingEvent(ctx, s.db, serverID, enabled, effectiveAt, fmt.Sprintf("setting:%s:%d", effectiveAt.UTC().Format(time.RFC3339Nano), value), "setting_change")
-	return err
-}
-
 func (s *Store) RecordControllerConnectionEvent(ctx context.Context, serverID int64, connected bool, effectiveAt time.Time) error {
 	return s.RecordControllerConnectionEventWithSource(ctx, serverID, connected, effectiveAt, model.ConnectivityEventSourceAgentSocket)
 }

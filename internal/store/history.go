@@ -17,9 +17,8 @@ import (
 const (
 	historySchemaVersion        = 1
 	historyMigrationBatchSize   = 1000
-	historyCacheKB              = 4096
-	historyMigrationStatusID    = 1
-	historyMigrationTablePrefix = "oboard_history_migration"
+	historyCacheKB            = 4096
+	historyMigrationStatusID  = 1
 )
 
 var ErrHistoryUnavailable = errors.New("history database unavailable")
@@ -1131,10 +1130,6 @@ func (s *Store) disableHistory(err error) {
 		s.db.history = s.history
 	}
 	s.historyReady = false
-}
-
-func sqliteFileExists(path string) bool {
-	return historyFileExists(path)
 }
 
 func historyFileExists(path string) bool {

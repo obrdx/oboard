@@ -80,12 +80,6 @@ func (c TransportCapability) SupportsGenericMux() bool {
 	return c.GenericMux == GenericMuxSingBox
 }
 
-// MayUseTCPFastOpen reports whether tcp_fast_open can ever apply, ignoring the
-// concrete transport of a single inbound or outbound.
-func (c TransportCapability) MayUseTCPFastOpen() bool {
-	return c.TFO != TFOUnsupported
-}
-
 var protocolTransportCapabilities = map[model.Protocol]TransportCapability{
 	model.ProtocolVLESS:  {GenericMux: GenericMuxSingBox, NativeMux: NativeMuxNone, TFO: TFOTransportTCP},
 	model.ProtocolSS:     {GenericMux: GenericMuxSingBox, NativeMux: NativeMuxNone, TFO: TFOTCP},

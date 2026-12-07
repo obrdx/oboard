@@ -619,8 +619,8 @@ func TestHistoricalConnectionAuditDoesNotNotifyUserOrAdmin(t *testing.T) {
 		sent = append(sent, title+"\n"+body)
 		return nil
 	}
-	srv.notifyConnectionAuditRisks(context.Background(), []int64{viewerID}, nil)
-	srv.notifyConnectionAuditRisks(context.Background(), []int64{viewerID}, nil)
+	_, _ = db.MarkAccountAuditDirty(context.Background(), viewerID)
+	_, _ = db.MarkAccountAuditDirty(context.Background(), viewerID)
 	srv.deliverPendingNotifications(context.Background())
 	sentMu.Lock()
 	defer sentMu.Unlock()

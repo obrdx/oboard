@@ -41,14 +41,6 @@ const (
 	controllerBackupPreRestoreMaxAge        = 7 * 24 * time.Hour
 )
 
-type BackupRetentionClass string
-
-const (
-	BackupRetentionRegular    BackupRetentionClass = "regular"
-	BackupRetentionPreUpdate  BackupRetentionClass = "pre_update"
-	BackupRetentionPreRestore BackupRetentionClass = "pre_restore"
-)
-
 var errBackupRecoveryPasswordRequired = errors.New("请先设置备份恢复密码")
 
 type controllerBackupSecrets struct {

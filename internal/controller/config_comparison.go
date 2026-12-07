@@ -257,11 +257,3 @@ func canonicalSHA(value any) string {
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
-
-func projectionTrafficOnly(previous, next string) bool {
-	cmp, err := core.CompareConfigSemantics(previous, next)
-	if err != nil {
-		return false
-	}
-	return cmp.DataPlaneEqual && !cmp.ExactEqual
-}

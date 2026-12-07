@@ -61,21 +61,6 @@ func renderSubscriptionDocument(nodes []SubscriptionNode, format model.Subscript
 	return rendered, nil
 }
 
-func EffectiveSubscriptionTemplate(format model.SubscriptionFormat, override string) (string, string, error) {
-	format = normalizeSubscriptionFormat(format)
-	if strings.TrimSpace(override) != "" {
-		if err := ValidateSubscriptionTemplate(format, override); err != nil {
-			return "", "", err
-		}
-		return override, subscriptionTemplateDigest(override), nil
-	}
-	builtin, err := BuiltinSubscriptionTemplate(format)
-	if err != nil {
-		return "", "", err
-	}
-	return builtin, subscriptionTemplateDigest(builtin), nil
-}
-
 func isURISubscriptionFormat(format model.SubscriptionFormat) bool {
 	switch normalizeSubscriptionFormat(format) {
 	case model.SubscriptionFormatShadowrocket, model.SubscriptionFormatV2Ray, model.SubscriptionFormatV2RayURI:

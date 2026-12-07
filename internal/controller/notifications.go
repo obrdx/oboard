@@ -1656,28 +1656,6 @@ func notificationCertificateIssuer(value string) string {
 	}
 }
 
-func (s *Server) notifyConnectionAuditRisks(ctx context.Context, userIDs []int64, _ *store.ConnectionAuditSharedEvidence) {
-	if !s.connectionAuditEnabled(ctx) {
-		return
-	}
-	for _, userID := range userIDs {
-		if userID > 0 {
-			_, _ = s.store.MarkAccountAuditDirty(ctx, userID)
-		}
-	}
-}
-
-func (s *Server) notifySubscriptionAuditRisk(ctx context.Context, user model.User, _ store.SubscriptionPullDecision) {
-	if s.subscriptionAuditEnabled(ctx) && user.ID > 0 {
-		_, _ = s.store.MarkAccountAuditDirty(ctx, user.ID)
-	}
-}
-
-const (
-	subscriptionAbnormalWindow    = time.Hour
-	subscriptionAbnormalThreshold = 3
-)
-
 func (s *Server) maybeNotifySubscriptionAbnormal(ctx context.Context, userID int64) {
 	if !s.subscriptionAuditEnabled(ctx) {
 		return
@@ -1686,31 +1664,6 @@ func (s *Server) maybeNotifySubscriptionAbnormal(ctx context.Context, userID int
 		return
 	}
 	_, _ = s.store.MarkAccountAuditDirty(ctx, userID)
-}
-
-type connectionAuditNotificationState struct {
-	ActiveStartedAt time.Time `json:"active_started_at"`
-	ActiveEndedAt   time.Time `json:"active_ended_at"`
-	LastNotifiedAt  time.Time `json:"last_notified_at"`
-	NotifiedLevel   string    `json:"notified_level"`
-	Pending         bool      `json:"pending"`
-}
-
-func auditRiskRank(level string) int {
-	switch level {
-	case "confirmed":
-		return 5
-	case "critical":
-		return 4
-	case "high":
-		return 3
-	case "alert":
-		return 2
-	case "watch":
-		return 1
-	default:
-		return 0
-	}
 }
 
 func (s *Server) notifyBackupFailure(ctx context.Context, eventKey, stage, errorText string) {

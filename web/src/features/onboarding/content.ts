@@ -416,11 +416,3 @@ export function itemLiveHint(item: OnboardingItem, view: OnboardingView): string
       return ''
   }
 }
-
-export function nodeDefaultsSummary(detail?: Record<string, any>) {
-  const bbr = bbrQdiscLabel(detail?.bbr_qdisc, detail?.cake_bandwidth_mbit)
-  const tcp = detail?.tcp_tuning_enabled === false ? 'TCP 调优关' : 'TCP 调优开'
-  const time = timeLabels[String(detail?.time_correction_mode || 'auto')] || '自动校时'
-  const mtu = mtuLabels[String(detail?.mtu_mode || 'detect')] || 'MTU 仅检测'
-  return `${bbr} · ${tcp} · ${mtu} · ${time}`
-}

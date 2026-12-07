@@ -1,41 +1,15 @@
 import React, { useState } from 'react'
 import { Copy, Check, Info, Globe, HardDrive, Cpu } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
+import { RegionFlag, normalizeRegionCode } from '../ui/RegionFlag'
+import { copyText } from '../../shared/browser-utils'
+import { formatBytes, formatTableTime } from '../../shared/presentation'
+import { compactBuildLabel } from './fleet/fleet-format'
 import type { Server } from '../proxy-path/types'
 
-function RegionFlag({ code, size = 22 }: { code?: string; size?: number }) {
-  const v = String(code || '').trim().toUpperCase()
-  if (!/^[A-Z]{2}$/.test(v)) return <span style={{ fontSize: size * 0.7 }}>🌐</span>
-  const flag = String.fromCodePoint(...Array.from(v).map(c => 127397 + c.charCodeAt(0)))
-  return <span style={{ fontSize: size * 0.85 }}>{flag}</span>
-}
 function serverRegionCode(s?: Pick<Server, 'region_mode' | 'region_code' | 'detected_region_code'>) {
   if (!s) return ''
-  const raw = s.region_mode === 'manual' ? s.region_code : s.detected_region_code
-  const v = String(raw || '').trim().toUpperCase()
-  return /^[A-Z]{2}$/.test(v) ? v : ''
-}
-function formatTableTime(v: string) {
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime())) return v
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-function formatBytes(v: number) {
-  if (!v) return '0 B'
-  const units = ['B','KB','MB','GB','TB']
-  let n = Number(v); let i=0
-  while (n>=1024 && i<units.length-1){n/=1024;i++}
-  return `${n>=10||i===0 ? n.toFixed(0): n.toFixed(1)} ${units[i]}`
-}
-async function copyText(value: string) {
-  const text = String(value||'')
-  if (!text) return false
-  try { if (navigator.clipboard?.writeText && window.isSecureContext){ await navigator.clipboard.writeText(text); return true } } catch {}
-  const ta = document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.left='-9999px'; document.body.appendChild(ta); ta.select(); try{return document.execCommand('copy')}catch{return false}finally{document.body.removeChild(ta)}
-}
-function compactBuildLabel(value?: string) {
-  const b = String(value||'').trim(); if(/^\d{14}$/.test(b)) return `${b.slice(4,8)}.${b.slice(8,12)}`; if(b.length>10) return b.slice(-10); return b||'—'
+  return normalizeRegionCode(s.region_mode === 'manual' ? s.region_code : s.detected_region_code)
 }
 function serverOSLabel(s: Server) { return [s.distro_name || s.os, s.distro_version].filter(Boolean).join(' ') || '未知系统' }
 function serverDefaultEntryAddress(server?: Server) {

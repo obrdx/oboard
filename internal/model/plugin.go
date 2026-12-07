@@ -49,16 +49,6 @@ const (
 	PluginPublisherLocal = "local"
 )
 
-// PluginRunTerminal reports whether a run status is final.
-func PluginRunTerminal(status string) bool {
-	switch status {
-	case PluginRunSucceeded, PluginRunFailed, PluginRunTimeout, PluginRunCancelled, PluginRunPermissionDenied, PluginRunResourceLimit:
-		return true
-	default:
-		return false
-	}
-}
-
 // PluginInstallation is one installed plugin identity (manifest id). The
 // publisher identity is fixed at first install; a different publisher can
 // never update it.

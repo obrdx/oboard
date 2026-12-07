@@ -547,7 +547,7 @@ func (s *Store) PendingAuthorizationDenials(ctx context.Context, serverID int64)
 			return nil, err
 		}
 		item.LeaseBoundUntil = parseTime(bound.String)
-		item.ConfirmedAt = parseNullTimePtr(confirmed)
+		item.ConfirmedAt = parseNullTime(confirmed)
 		item.CreatedAt = parseTime(created.String)
 		out = append(out, item)
 	}
@@ -569,7 +569,7 @@ func (s *Store) ListAuthorizationDenials(ctx context.Context, serverID int64) ([
 			return nil, err
 		}
 		item.LeaseBoundUntil = parseTime(bound.String)
-		item.ConfirmedAt = parseNullTimePtr(confirmed)
+		item.ConfirmedAt = parseNullTime(confirmed)
 		item.CreatedAt = parseTime(created.String)
 		out = append(out, item)
 	}
@@ -599,9 +599,9 @@ func scanAuthorizationStateSummary(scanner authorizationStateScanner) (Authoriza
 	if err := scanner.Scan(&item.ServerID, &item.DesiredRevision, &item.DesiredDigest, &item.EvaluatedRoutingRevision, &item.IssuedSequence, &lastIssued, &item.DeliveredRevision, &item.DeliveredSequence, &item.DeliveredMessageID, &deliveredAt, &item.ConfirmedRevision, &item.ConfirmedSequence, &item.ConfirmedDigest, &item.ConfirmedBootID, &confirmedAt, &item.PendingReason, &item.LastError, &retryable, &updatedAt); err != nil {
 		return AuthorizationState{}, err
 	}
-	item.LastIssuedExpiresAt = parseNullTimePtr(lastIssued)
-	item.DeliveredAt = parseNullTimePtr(deliveredAt)
-	item.ConfirmedAt = parseNullTimePtr(confirmedAt)
+	item.LastIssuedExpiresAt = parseNullTime(lastIssued)
+	item.DeliveredAt = parseNullTime(deliveredAt)
+	item.ConfirmedAt = parseNullTime(confirmedAt)
 	item.Retryable = retryable != 0
 	item.UpdatedAt = parseTime(updatedAt)
 	return item, nil
@@ -621,9 +621,9 @@ func scanAuthorizationState(scanner authorizationStateScanner) (AuthorizationSta
 			return AuthorizationState{}, fmt.Errorf("decode desired authorization keys: %w", err)
 		}
 	}
-	item.LastIssuedExpiresAt = parseNullTimePtr(lastIssued)
-	item.DeliveredAt = parseNullTimePtr(deliveredAt)
-	item.ConfirmedAt = parseNullTimePtr(confirmedAt)
+	item.LastIssuedExpiresAt = parseNullTime(lastIssued)
+	item.DeliveredAt = parseNullTime(deliveredAt)
+	item.ConfirmedAt = parseNullTime(confirmedAt)
 	item.Retryable = retryable != 0
 	item.UpdatedAt = parseTime(updatedAt)
 	return item, nil

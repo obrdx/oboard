@@ -4,14 +4,13 @@ import { Switch } from '../../ui/switch'
 import { FormField } from '../../ui/form-field'
 import { dnsPolicyErrorText, dnsPolicyStatus, dnsPolicyStatusLabel } from '../../../dns-status'
 import { DNSResolverFields, dnsResolverDraft, dnsResolverPayload } from './DNSResolverFields'
+import { formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
 
 type DNSList = { id:number; name:string; kind:string; revision:number; candidates:any[]; enabled:boolean; protected?:boolean; owner_server_id?:number }
 type ServerDNSPolicy = { server_id:number; encrypted_list_id:number; bootstrap_list_id:number; encrypted_source?:string; bootstrap_source?:string; encrypted_candidates?:any[]|null; bootstrap_candidates?:any[]|null; revision:number; strategy:string; auto_test:string; test_interval_seconds:number; encrypted_selected:any[]|null; bootstrap_selected:any[]|null; last_success_at?:string; last_error:string }
 type DNSBenchmarkResult = { encrypted:any; bootstrap:any; status:string; error:string; created_at:string }
 
-function labelValue(v:any){ const m:Record<string,string>={ auto:'跟随服务器', prefer_ipv4:'优先 IPv4', prefer_ipv6:'优先 IPv6', ipv4_only:'仅 IPv4', ipv6_only:'仅 IPv6'}; return m[String(v)]||String(v) }
-function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
 function dnsTransportLabel(t:string){ const m:Record<string,string>={ udp:'UDP', tcp:'TCP', dot:'DoT', doh:'DoH', doq:'DoQ'}; return m[t]||t }
 
 function dnsPolicyDraft(policy?: ServerDNSPolicy, lists: DNSList[]=[]){

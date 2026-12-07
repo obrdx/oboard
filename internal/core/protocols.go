@@ -158,10 +158,6 @@ func InboundAdvertisePort(inbound model.Inbound) int {
 	return inbound.Port
 }
 
-func InboundHasAdvertisePort(inbound model.Inbound) bool {
-	return inbound.AdvertisePort > 0 && inbound.AdvertisePort != inbound.Port
-}
-
 func InboundSubscriptionPort(inbound model.Inbound) int {
 	return InboundAdvertisePort(inbound)
 }
@@ -925,13 +921,6 @@ func runtimePathIDFromUsername(username string) int64 {
 		return 0
 	}
 	return pathID
-}
-
-func defaultDNS(final string) map[string]any {
-	if final == "" {
-		final = primaryRemoteDNSTag
-	}
-	return map[string]any{"servers": []map[string]any{{"type": "https", "tag": primaryRemoteDNSTag, "server": "cloudflare-dns.com", "server_port": 443, "path": "/dns-query", "tls": map[string]any{"server_name": "cloudflare-dns.com"}, "domain_resolver": primaryBootstrapDNSTag}, {"type": "udp", "tag": primaryBootstrapDNSTag, "server": "1.1.1.1", "server_port": 53}, {"type": "local", "tag": "local"}}, "final": final, "strategy": "prefer_ipv4"}
 }
 
 func validateServerUDPForInbound(server model.Server, inbound model.Inbound) error {
@@ -2719,60 +2708,6 @@ func normalizedFamilyDNSStrategy(strategy model.FamilyDNSStrategy, server model.
 	default:
 		return "", fmt.Errorf("unsupported family_dns_strategy %q", strategy)
 	}
-}
-
-func routingRuleFamilyTargetEntry(rule model.RoutingRule, targetPathID int64, family string, inboundByID map[int64]model.Inbound, serverByID map[int64]model.Server, steps []model.ProxyPathStep) (model.Inbound, model.Server, error) {
-	stagePosition := 0
-	if rule.StageStepID != nil {
-		for _, step := range steps {
-			if rule.ProxyPathID != nil && step.PathID == *rule.ProxyPathID && step.ID == *rule.StageStepID {
-				stagePosition = step.Position
-				break
-			}
-		}
-		if stagePosition == 0 {
-			return model.Inbound{}, model.Server{}, errors.New("routing stage is unavailable")
-		}
-	}
-	var candidates []model.ProxyPathStep
-	for _, step := range steps {
-		if step.PathID == targetPathID && step.Position > stagePosition {
-			candidates = append(candidates, step)
-		}
-	}
-	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Position < candidates[j].Position })
-	if len(candidates) == 0 {
-		return model.Inbound{}, model.Server{}, errors.New("target path does not continue after the family split stage")
-	}
-	next := candidates[0]
-	mode := next.TransportMode
-	if mode == "" {
-		mode = model.ProxyPathTransportSingBox
-	}
-	if mode != model.ProxyPathTransportSingBox || next.NodeType != model.ProxyPathStepServerInbound {
-		return model.Inbound{}, model.Server{}, errors.New("family branch must enter a controlled server through a sing-box hop")
-	}
-	var inbound model.Inbound
-	if next.InboundID != nil && *next.InboundID > 0 {
-		var ok bool
-		inbound, ok = inboundByID[*next.InboundID]
-		if !ok || !inbound.Enabled {
-			return model.Inbound{}, model.Server{}, fmt.Errorf("target inbound %d is unavailable", *next.InboundID)
-		}
-	} else {
-		if next.ServerID == nil || *next.ServerID <= 0 {
-			return model.Inbound{}, model.Server{}, errors.New("generated target server is unavailable")
-		}
-		inbound = model.Inbound{ServerID: *next.ServerID, EntryIPMode: model.EntryIPModeAuto, Enabled: true}
-	}
-	targetServer, ok := serverByID[inbound.ServerID]
-	if !ok {
-		return model.Inbound{}, model.Server{}, fmt.Errorf("target server %d is unavailable", inbound.ServerID)
-	}
-	if targetServer.Status != model.ServerOnline {
-		return model.Inbound{}, model.Server{}, fmt.Errorf("target server %s is offline", targetServer.Name)
-	}
-	return inbound, targetServer, nil
 }
 
 func cloneRoutingRuleFamilyBranch(ruleID int64, family, baseTag, entryAddress string, outbounds []map[string]any, defaultResolver any) ([]map[string]any, string, error) {
@@ -4784,11 +4719,6 @@ func (a snellAdapter) Outbound(v model.Outbound, user *model.User) (map[string]a
 	userkey := ""
 	if user != nil {
 		userkey = snellUserKey(*user)
-	} else {
-		userkey = strings.TrimSpace(stringValue(extra, "userkey", ""))
-		if userkey == "" {
-			userkey = strings.TrimSpace(stringValue(extra, "user_key", ""))
-		}
 	}
 	item := map[string]any{"type": "snell", "tag": tag("out", v.ID), "server": v.TargetAddress, "server_port": v.TargetPort, "version": clientVersion, "psk": psk}
 	if userkey != "" {

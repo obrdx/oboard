@@ -46,20 +46,6 @@ func New(store *store.Store, anonymizationKey string) *Service {
 	return &Service{store: store, anonymizationKey: []byte(anonymizationKey), now: time.Now}
 }
 
-func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) error {
-	seen := map[int64]bool{}
-	for _, userID := range userIDs {
-		if userID <= 0 || seen[userID] {
-			continue
-		}
-		seen[userID] = true
-		if _, err := s.EvaluateUser(ctx, userID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Service) EvaluateUser(ctx context.Context, userID int64) (*model.AuditIncident, error) {
 	return s.EvaluateUserWithEvidence(ctx, userID, nil)
 }

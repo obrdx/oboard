@@ -23,13 +23,25 @@ export function normalizeRegionCode(code?: string) {
   return /^[A-Z]{2}$/.test(value) ? value : ''
 }
 
-export function regionLabel(code?: string) {
+export function regionLabel(code?: string, emptyLabel = '未知地区') {
   const value = normalizeRegionCode(code)
-  if (!value) return '未知地区'
+  if (!value) return emptyLabel
   if (regionLabelOverrides[value]) return regionLabelOverrides[value]
   const localized = regionDisplayNames?.of(value)
   return localized && localized !== value ? localized : value
 }
+
+export const regionOptions = (() => {
+  const values: { code: string; label: string }[] = []
+  for (let first = 65; first <= 90; first++) {
+    for (let second = 65; second <= 90; second++) {
+      const code = String.fromCharCode(first, second)
+      const localized = regionDisplayNames?.of(code)
+      if (isoRegionCodes.has(code) && ((localized && localized !== code) || regionLabelOverrides[code])) values.push({ code, label: regionLabel(code) })
+    }
+  }
+  return values.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+})()
 
 export function regionFlagEmoji(code: string) {
   const normalized = normalizeRegionCode(code)
@@ -60,18 +72,20 @@ export function RegionFlag({
   size = 18,
   className,
   fallback,
+  emptyLabel = '未知地区',
 }: {
   code?: string
   size?: number
   className?: string
   fallback?: React.ReactNode
+  emptyLabel?: string
 }) {
   const value = normalizeRegionCode(code)
   if (!value && fallback !== undefined) {
     return <>{fallback}</>
   }
 
-  const label = regionLabel(value)
+  const label = regionLabel(value, emptyLabel)
   const qureFilename = value ? qureRegionFlags[value] : 'World_Map.png'
   const classes = className ? `region-flag ${className}` : 'region-flag'
 

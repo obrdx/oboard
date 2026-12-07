@@ -59,22 +59,6 @@ func mcpDeprecatedTools() []mcpDeprecatedTool {
 	return []mcpDeprecatedTool{}
 }
 
-func (s *Server) mcpToolsetHash() string {
-	mcpRegistryMu.RLock()
-	if mcpRegistryHash != "" && mcpRegistryManifest != nil {
-		h := mcpRegistryHash
-		mcpRegistryMu.RUnlock()
-		return h
-	}
-	mcpRegistryMu.RUnlock()
-	mcpRegistryMu.Lock()
-	defer mcpRegistryMu.Unlock()
-	if mcpRegistryHash != "" && mcpRegistryManifest != nil {
-		return mcpRegistryHash
-	}
-	return s.computeMCPToolsetHashLocked()
-}
-
 func mcpRevisionFromHash(hash string) int64 {
 	trimmed := strings.TrimPrefix(hash, "sha256:")
 	if len(trimmed) < 16 {

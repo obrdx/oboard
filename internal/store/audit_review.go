@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -611,8 +610,4 @@ func SortAuditReviewIDs(values []int64) []int64 {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
-}
-
-func AuditReviewJobID(reviewID string, stage, position int) string {
-	return fmt.Sprintf("%s-%d-%d", reviewID, stage, position)
 }

@@ -64,8 +64,10 @@ func TestScheduledManagedUpdatesQueueOutdatedTargetsOnce(t *testing.T) {
 	if err := db.SetSetting(context.Background(), "controller_url", "https://controller.example"); err != nil {
 		t.Fatal(err)
 	}
-	s.runScheduledManagedUpdates(context.Background())
-	s.runScheduledManagedUpdates(context.Background())
+	s.agentUpdates.Fill(context.Background(), false)
+	s.agentUpdates.fillRelayUpdates(context.Background())
+	s.agentUpdates.Fill(context.Background(), false)
+	s.agentUpdates.fillRelayUpdates(context.Background())
 	tasks, err := db.ListTasksByServer(context.Background(), server.ID, 10)
 	if err != nil || len(tasks) != 1 || tasks[0].Type != model.AgentTaskTypeUpdateAgent {
 		t.Fatalf("Agent update tasks = %#v, err = %v", tasks, err)

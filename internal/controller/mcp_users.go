@@ -810,61 +810,6 @@ func (s *Server) userGroupMemberSetCandidate(ctx context.Context, principal appl
 	return member, nil
 }
 
-type userDeviceInput struct {
-	UserID   int64  `json:"user_id"`
-	DeviceID string `json:"device_id"`
-	Name     string `json:"name"`
-	Revoked  bool   `json:"revoked"`
-}
-
-func (s *Server) userDeviceBaseCandidate(ctx context.Context, principal application.Principal, input json.RawMessage) (userDeviceInput, model.UserDevice, error) {
-	var request userDeviceInput
-	if err := strictAutomationInput(input, &request); err != nil {
-		return request, model.UserDevice{}, err
-	}
-	if request.UserID <= 0 || strings.TrimSpace(request.DeviceID) == "" {
-		return request, model.UserDevice{}, errors.New("user_id and device_id are required")
-	}
-	if !principal.AllowsInt64("user_ids", request.UserID) {
-		return request, model.UserDevice{}, errors.New("user is outside the authorized user boundary")
-	}
-	if err := s.requireUserMutationAccess(ctx, principal.Role, request.UserID); err != nil {
-		return request, model.UserDevice{}, err
-	}
-	device, err := s.store.GetUserDevice(ctx, request.UserID, request.DeviceID)
-	if err != nil {
-		return request, model.UserDevice{}, err
-	}
-	return request, *device, nil
-}
-
-func (s *Server) userDeviceRenameCandidate(ctx context.Context, principal application.Principal, input json.RawMessage) (model.UserDevice, error) {
-	_, device, err := s.userDeviceBaseCandidate(ctx, principal, input)
-	return device, err
-}
-
-func (s *Server) userDeviceRenameInput(ctx context.Context, principal application.Principal, input json.RawMessage) (userDeviceInput, model.UserDevice, error) {
-	request, device, err := s.userDeviceBaseCandidate(ctx, principal, input)
-	if err != nil {
-		return request, device, err
-	}
-	if strings.TrimSpace(request.Name) == "" || len([]rune(request.Name)) > 80 {
-		return request, device, errors.New("device name must be between 1 and 80 characters")
-	}
-	return request, device, nil
-}
-
-func (s *Server) userDeviceRevokeInput(ctx context.Context, principal application.Principal, input json.RawMessage) (userDeviceInput, model.UserDevice, error) {
-	request, device, err := s.userDeviceBaseCandidate(ctx, principal, input)
-	if err != nil {
-		return request, device, err
-	}
-	if !request.Revoked {
-		return request, device, errors.New("revoked=true is required to revoke a device")
-	}
-	return request, device, nil
-}
-
 func fieldsFromChanged(changed []string) map[string]json.RawMessage {
 	fields := map[string]json.RawMessage{}
 	for _, name := range changed {
@@ -901,16 +846,5 @@ func automationUserGroupMemberView(member model.UserGroupMember) map[string]any 
 	return map[string]any{
 		"id": member.ID, "group_id": member.GroupID, "user_id": member.UserID, "enabled": member.Enabled,
 		"created_at": member.CreatedAt, "updated_at": member.UpdatedAt,
-	}
-}
-
-func automationUserDeviceView(device model.UserDevice) map[string]any {
-	return map[string]any{
-		"id": device.ID, "device_id_hash": device.DeviceIDHash, "user_id": device.UserID, "name": device.Name,
-		"token_prefix": device.TokenPrefix, "credential_epoch": device.CredentialEpoch, "status": device.Status,
-		"subscription_suspended": device.SubscriptionSuspended, "proxy_access_state": device.ProxyAccessState,
-		"created_at": device.CreatedAt, "updated_at": device.UpdatedAt,
-		"last_subscription_at": device.LastSubscriptionAt, "last_proxy_activity_at": device.LastProxyActivityAt,
-		"revoked_at": device.RevokedAt,
 	}
 }

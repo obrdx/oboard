@@ -481,10 +481,9 @@ func (s *Server) handleStealthRequest(server *model.Server, req *agentlink.Reque
 
 // stealthRecorder is a minimal ResponseWriter capturing status and body.
 type stealthRecorder struct {
-	status  int
-	body    bytes.Buffer
-	errText string
-	header  http.Header
+	status int
+	body   bytes.Buffer
+	header http.Header
 }
 
 func newStealthRecorder() *stealthRecorder {
@@ -494,14 +493,6 @@ func newStealthRecorder() *stealthRecorder {
 func (r *stealthRecorder) Header() http.Header         { return r.header }
 func (r *stealthRecorder) WriteHeader(status int)      { r.status = status }
 func (r *stealthRecorder) Write(b []byte) (int, error) { return r.body.Write(b) }
-
-func stealthJSONResponse(id int64, status int, body any) *agentlink.ResponseFrame {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return &agentlink.ResponseFrame{ID: id, Status: 500, Error: err.Error()}
-	}
-	return &agentlink.ResponseFrame{ID: id, Status: status, Body: encoded}
-}
 
 func stealthRemoteIP(session *agentlink.Session) string {
 	if addr := session.RemoteAddr(); addr != "" {

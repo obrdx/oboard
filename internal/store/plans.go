@@ -223,24 +223,6 @@ func insertPlanRevisionNodesTx(ctx context.Context, tx *sql.Tx, revisionID int64
 	return nil
 }
 
-// UpdateSubscriptionPlanMeta updates name/description/enabled on the plan row.
-// Enabled is a plan-level state; limits and nodes live in revisions. Any change
-// bumps the plan revision so stale previews conflict.
-func (s *Store) UpdateSubscriptionPlanMeta(ctx context.Context, id, expectedRevision int64, name, description string, enabled *bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := checkPlanRevisionTx(ctx, tx, id, expectedRevision); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plans set name=?,description=?,enabled=?,revision=revision+1,updated_at=? where id=?`, name, description, boolInt(enabled == nil || *enabled), now(), id); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // UpdatePlanDraftLimits changes the plan limits through the draft revision. It
 // returns the draft revision id.
 func (s *Store) UpdatePlanDraftLimits(ctx context.Context, id, expectedRevision int64, speed int, traffic int64, mode string, day int) (int64, error) {
@@ -401,41 +383,6 @@ func (s *Store) CloneSubscriptionPlan(ctx context.Context, id int64, newName str
 		return nil, err
 	}
 	return s.GetSubscriptionPlan(ctx, planID)
-}
-
-// PublishPlanRevision activates the draft revision atomically: the previous
-// active revision is archived and the draft becomes active. Returns the new
-// active revision id.
-func (s *Store) PublishPlanRevision(ctx context.Context, id, expectedRevision int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err := checkPlanRevisionTx(ctx, tx, id, expectedRevision); err != nil {
-		return 0, err
-	}
-	ts := now()
-	var draftID, activeID int64
-	if err := tx.QueryRowContext(ctx, `select draft_revision_id,coalesce(active_revision_id,0) from subscription_plans where id=?`, id).Scan(&draftID, &activeID); err != nil {
-		return 0, err
-	}
-	if draftID == 0 {
-		return 0, errors.New("subscription plan has no draft revision to publish")
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set status=?,activated_at=NULL where id=?`, string(model.PlanRevisionArchived), activeID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set status=?,activated_at=? where id=?`, string(model.PlanRevisionActive), ts, draftID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plans set active_revision_id=?,draft_revision_id=NULL,revision=revision+1,updated_at=? where id=?`, draftID, ts, id); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return draftID, nil
 }
 
 // PublishPlanRevisionGuarded publishes the draft only when both the active
@@ -681,67 +628,6 @@ func scanPlanRevisionNodes(rows *sql.Rows) ([]model.SubscriptionPlanNode, error)
 	return out, rows.Err()
 }
 
-// RestorePlanRevision creates a draft revision from a historical revision
-// (limits and nodes) so the operator can publish it after review. Returns the
-// new draft revision id.
-func (s *Store) RestorePlanRevision(ctx context.Context, planID, revisionID, expectedRevision int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err := checkPlanRevisionTx(ctx, tx, planID, expectedRevision); err != nil {
-		return 0, err
-	}
-	ts := now()
-	var speed int
-	var traffic int64
-	var mode string
-	var day int
-	var policyJSON string
-	var orderTemplateID, orderSourcePlanID, orderSourceRevisionID sql.NullInt64
-	var orderTemplateRevision int64
-	var orderSourceMode string
-	if err := tx.QueryRowContext(ctx, `select speed_limit_mbps,traffic_limit_bytes,traffic_reset_mode,traffic_reset_day,node_order_policy_json,order_template_id,order_template_revision,order_source_plan_id,order_source_revision_id,order_source_mode from subscription_plan_revisions where id=? and plan_id=?`, revisionID, planID).Scan(&speed, &traffic, &mode, &day, &policyJSON, &orderTemplateID, &orderTemplateRevision, &orderSourcePlanID, &orderSourceRevisionID, &orderSourceMode); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, sql.ErrNoRows
-		}
-		return 0, err
-	}
-	draftID, err := replacePlanDraftTx(ctx, tx, planID, ts)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set speed_limit_mbps=?,traffic_limit_bytes=?,traffic_reset_mode=?,traffic_reset_day=?,node_order_policy_json=?,order_template_id=?,order_template_revision=?,order_source_plan_id=?,order_source_revision_id=?,order_source_mode=? where id=?`, speed, traffic, mode, day, policyJSON, nullableInt64(orderTemplateID), orderTemplateRevision, nullableInt64(orderSourcePlanID), nullableInt64(orderSourceRevisionID), orderSourceMode, draftID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `delete from subscription_plan_revision_nodes where revision_id=?`, draftID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `insert into subscription_plan_revision_nodes(revision_id,node_type,node_id,display_group,source_type,source_rule_id,sort_position,display_name_override,created_at) select ?,node_type,node_id,display_group,source_type,source_rule_id,sort_position,display_name_override,? from subscription_plan_revision_nodes where revision_id=?`, draftID, ts, revisionID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `delete from subscription_plan_revision_rules where revision_id=?`, draftID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `delete from subscription_plan_revision_node_exclusions where revision_id=?`, draftID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `insert into subscription_plan_revision_rules(revision_id,rule_id,kind,scope_key,created_at) select ?,rule_id,kind,scope_key,? from subscription_plan_revision_rules where revision_id=?`, draftID, ts, revisionID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `insert into subscription_plan_revision_node_exclusions(revision_id,node_type,node_id,created_at) select ?,node_type,node_id,? from subscription_plan_revision_node_exclusions where revision_id=?`, draftID, ts, revisionID); err != nil {
-		return 0, err
-	}
-	if err := bumpPlanRevisionTx(ctx, tx, planID, ts); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return draftID, nil
-}
-
 // SyncPlanDraftNodes applies add/remove/replace to the plan's draft revision
 // with optimistic concurrency. The draft is created from the active revision on
 // first edit, so the active snapshot stays immutable.
@@ -811,21 +697,6 @@ func (s *Store) SyncPlanDraftNodes(ctx context.Context, planID, expectedRevision
 		return err
 	}
 	return tx.Commit()
-}
-
-// EnsurePlanDraft creates the draft revision from the active revision when none
-// exists and returns the draft revision id.
-func (s *Store) EnsurePlanDraft(ctx context.Context, planID int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	draftID, err := ensurePlanDraftTx(ctx, tx, planID, now())
-	if err != nil {
-		return 0, err
-	}
-	return draftID, tx.Commit()
 }
 
 func ensurePlanDraftTx(ctx context.Context, tx *sql.Tx, planID int64, ts string) (int64, error) {
@@ -1792,78 +1663,6 @@ func nullableInt64(value sql.NullInt64) any {
 // errors (duplicate keys, keys outside the draft node set).
 var ErrPlanOrderingInvalid = errors.New("invalid plan ordering")
 
-// UpdatePlanDraftOrdering writes the ordering policy and renumbers manual
-// positions on the draft revision with optimistic concurrency. manualOrder is
-// the complete ordered node key list for manual mode; every node not listed
-// keeps a NULL position and sorts after the placed nodes using the manual seed.
-// Returns the draft revision id.
-func (s *Store) UpdatePlanDraftOrdering(ctx context.Context, planID, expectedRevision int64, policy model.SubscriptionNodeOrderPolicy, manualOrder []string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err := checkPlanRevisionTx(ctx, tx, planID, expectedRevision); err != nil {
-		return 0, err
-	}
-	ts := now()
-	draftID, err := ensurePlanDraftTx(ctx, tx, planID, ts)
-	if err != nil {
-		return 0, err
-	}
-	existing, err := listDraftRevisionNodesTx(ctx, tx, draftID)
-	if err != nil {
-		return 0, err
-	}
-	nodesByKey := map[string]model.SubscriptionPlanNode{}
-	for _, row := range existing {
-		nodesByKey[planRevisionNodeKey(row.NodeType, row.NodeID)] = row
-	}
-	// Manual positions only exist in manual mode. Auto modes keep the last
-	// manual positions so switching back can offer "continue with the last
-	// manual order"; they are ignored by the auto comparators.
-	if policy.Mode == model.SubscriptionNodeOrderManual {
-		seen := map[string]bool{}
-		for _, key := range manualOrder {
-			if seen[key] {
-				return 0, fmt.Errorf("%w: manual node order contains duplicate keys", ErrPlanOrderingInvalid)
-			}
-			seen[key] = true
-			if _, ok := nodesByKey[key]; !ok {
-				return 0, fmt.Errorf("%w: manual node order contains %s which is not in the draft node set", ErrPlanOrderingInvalid, key)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `update subscription_plan_revision_nodes set sort_position=NULL where revision_id=?`, draftID); err != nil {
-			return 0, err
-		}
-		for position, key := range manualOrder {
-			row := nodesByKey[key]
-			if _, err := tx.ExecContext(ctx, `update subscription_plan_revision_nodes set sort_position=? where revision_id=? and node_type=? and node_id=?`, position, draftID, row.NodeType, row.NodeID); err != nil {
-				return 0, err
-			}
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set node_order_policy_json=? where id=?`, marshalOrderPolicy(policy), draftID); err != nil {
-		return 0, err
-	}
-	if err := bumpPlanRevisionTx(ctx, tx, planID, ts); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return draftID, nil
-}
-
-// GetEffectiveSubscriptionNodeOrdering loads the ordering policy and manual
-// positions of the plan revision the user's effective binding grants at time
-// at. A user without an enabled in-window binding gets nil values and the
-// subscription generator falls back to the legacy system ordering.
-func (s *Store) GetEffectiveSubscriptionNodeOrdering(ctx context.Context, userID int64, at time.Time) (*model.SubscriptionNodeOrderPolicy, map[string]int, error) {
-	policy, positions, _, err := s.GetEffectiveSubscriptionNodePresentation(ctx, userID, at)
-	return policy, positions, err
-}
-
 func (s *Store) GetEffectiveSubscriptionNodePresentation(ctx context.Context, userID int64, at time.Time) (*model.SubscriptionNodeOrderPolicy, map[string]int, map[string]*string, error) {
 	binding, err := s.GetActiveUserPlanBinding(ctx, userID)
 	if err != nil {
@@ -1906,24 +1705,6 @@ func (s *Store) GetEffectiveSubscriptionNodePresentation(ctx context.Context, us
 	}
 	policy := revision.NodeOrderPolicy
 	return &policy, positions, names, nil
-}
-
-// replacePlanDraftTx discards the current draft (if any) and creates a fresh
-// empty draft revision. Used by restore.
-func replacePlanDraftTx(ctx context.Context, tx *sql.Tx, planID int64, ts string) (int64, error) {
-	var draftID int64
-	if err := tx.QueryRowContext(ctx, `select coalesce(draft_revision_id,0) from subscription_plans where id=?`, planID).Scan(&draftID); err != nil {
-		return 0, err
-	}
-	if draftID != 0 {
-		if _, err := tx.ExecContext(ctx, `delete from subscription_plan_revisions where id=?`, draftID); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `update subscription_plans set draft_revision_id=NULL where id=?`, planID); err != nil {
-			return 0, err
-		}
-	}
-	return ensurePlanDraftTx(ctx, tx, planID, ts)
 }
 
 func checkPlanRevisionTx(ctx context.Context, tx *sql.Tx, planID, expectedRevision int64) error {
@@ -2059,7 +1840,6 @@ func (s *Store) SetUserPlanBindingsPending(ctx context.Context, bindings []model
 
 // User plan binding lifecycle states.
 const (
-	userPlanBindingActive  = "active"
 	userPlanBindingPending = "pending"
 )
 
@@ -2176,24 +1956,6 @@ func placeholderList(ids []int64) (string, []any) {
 		args = append(args, id)
 	}
 	return strings.Join(marks, ","), args
-}
-
-// SetUserPlanBindingsActive flips pending bindings to active. The lifecycle
-// worker and change activation call this at the binding's effective time.
-func (s *Store) SetUserPlanBindingsActive(ctx context.Context, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	placeholders := make([]string, 0, len(ids))
-	args := make([]any, 0, len(ids)+1)
-	ts := now()
-	args = append(args, ts, ts)
-	for _, id := range ids {
-		placeholders = append(placeholders, "?")
-		args = append(args, id)
-	}
-	_, err := s.db.ExecContext(ctx, `update user_plan_bindings set status='active',traffic_reset_anchor_at=coalesce(traffic_reset_anchor_at,?),updated_at=? where id in (`+strings.Join(placeholders, ",")+`) and status='pending'`, args...) // #nosec G202 -- placeholders contains only generated question marks.
-	return err
 }
 
 // SetUserPlanBindingsActiveForUsers flips pending bindings of the given users
@@ -3137,45 +2899,4 @@ func int64Args(values []int64) []any {
 		out[i] = value
 	}
 	return out
-}
-
-// RemovePlanNodeFromDraftRevisions drops one node from every draft revision
-// that references it and bumps each affected plan revision so stale previews
-// conflict. Active revisions are never modified.
-func (s *Store) RemovePlanNodeFromDraftRevisions(ctx context.Context, nodeType model.AssignableNodeType, nodeID int64) error {
-	rows, err := s.db.QueryContext(ctx, `select r.plan_id from subscription_plan_revision_nodes pn join subscription_plan_revisions r on r.id=pn.revision_id where pn.node_type=? and pn.node_id=? and r.status=?`, string(nodeType), nodeID, string(model.PlanRevisionDraft))
-	if err != nil {
-		return err
-	}
-	var planIDs []int64
-	for rows.Next() {
-		var planID int64
-		if err := rows.Scan(&planID); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		planIDs = append(planIDs, planID)
-	}
-	if err := rows.Err(); err != nil {
-		return errors.Join(err, rows.Close())
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(planIDs) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, planID := range planIDs {
-		if _, err := tx.ExecContext(ctx, `delete from subscription_plan_revision_nodes where node_type=? and node_id=? and revision_id in (select draft_revision_id from subscription_plans where id=?)`, string(nodeType), nodeID, planID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `update subscription_plans set revision=revision+1,updated_at=? where id=?`, now(), planID); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }

@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"log"
 	"time"
@@ -119,15 +118,6 @@ func (s *Server) reconcileOnePlan(ctx context.Context, plan model.SubscriptionPl
 		return nil
 	}
 	targetRevisionID := fresh.LatestRevisionID
-	// Dependency check: for MVP we treat all nodes as ready; allow saving
-	// any node even if its ingress not yet deployed. The prepare phase will
-	// still succeed; runtime authorization changes only after activation.
-	// We optionally check configuration sync readiness here and set waiting.
-	if blocked, reason, details := s.planReconcileBlockedReason(ctx, fresh, targetRevisionID); blocked {
-		blockedJSON, _ := json.Marshal(details)
-		_ = s.store.SetPlanReconcileWaiting(ctx, fresh.ID, reason, string(blockedJSON))
-		return nil
-	}
 	// Create access change for target
 	revision, err := s.store.GetPlanRevision(ctx, fresh.ID, targetRevisionID)
 	if err != nil {
@@ -139,17 +129,8 @@ func (s *Server) reconcileOnePlan(ctx context.Context, plan model.SubscriptionPl
 		return err
 	}
 	// Mark pending pointer for compatibility and reconcile state
-	if _, err := s.store.GetPlanReconcileState(ctx, fresh.ID); err != nil {
-		// ensure state exists
-	}
 	_ = s.store.SetPlanReconcileApplying(ctx, fresh.ID, targetRevisionID, change.ID, string(change.Status))
 	// Also ensure pending_revision_id reflects the applying revision for legacy clients
 	_, _ = s.store.SetPendingIfEmpty(ctx, fresh.ID, targetRevisionID)
 	return nil
-}
-
-func (s *Server) planReconcileBlockedReason(ctx context.Context, plan *model.SubscriptionPlan, targetRevisionID int64) (bool, string, map[string]any) {
-	// MVP: always ready. Future: check required servers' configuration sync.
-	// We keep hook to demonstrate waiting_dependency status without blocking saves.
-	return false, "", nil
 }

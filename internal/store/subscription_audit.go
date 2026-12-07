@@ -103,10 +103,6 @@ func (s *Store) AuthorizeCustomSubscriptionPull(ctx context.Context, userID int6
 	return s.authorizeSubscriptionPull(ctx, userID, alias, true, "", "", event, policy, options)
 }
 
-func (s *Store) AuthorizeDeviceSubscriptionPull(ctx context.Context, userID int64, deviceID, tokenHash string, event model.SubscriptionPullAudit, policy model.AuditPolicy, options SubscriptionAuditOptions) (SubscriptionPullDecision, error) {
-	return s.authorizeSubscriptionPull(ctx, userID, "", false, deviceID, tokenHash, event, policy, options)
-}
-
 func (s *Store) authorizeSubscriptionPull(ctx context.Context, userID int64, credential string, custom bool, deviceID, deviceTokenHash string, event model.SubscriptionPullAudit, policy model.AuditPolicy, options SubscriptionAuditOptions) (SubscriptionPullDecision, error) {
 	decision := SubscriptionPullDecision{Risk: model.SubscriptionAuditRisk{Level: "pending", Reason: "account_snapshot_required"}}
 	if err := ValidateAuditPolicy(policy); err != nil {
@@ -234,10 +230,6 @@ func subscriptionCredentialKindQuery(ctx context.Context, q queryRower, userID i
 		return "custom_path", nil
 	}
 	return subscriptionTokenKindQuery(ctx, q, userID, credential)
-}
-
-func subscriptionTokenKind(ctx context.Context, tx *sql.Tx, userID int64, token string) (string, error) {
-	return subscriptionTokenKindQuery(ctx, tx, userID, token)
 }
 
 func subscriptionTokenKindQuery(ctx context.Context, q queryRower, userID int64, token string) (string, error) {
@@ -514,116 +506,6 @@ func insertSubscriptionPullAudit(ctx context.Context, tx *sql.Tx, event model.Su
 	return res.LastInsertId()
 }
 
-type subscriptionAuditWindow struct {
-	pulls        int
-	raw          float64
-	logical      float64
-	routeNovelty float64
-	ips          map[string]struct{}
-	routes       map[string]struct{}
-	regions      map[string]string
-	clients      map[string]struct{}
-	formats      map[string]struct{}
-	devices      map[string]struct{}
-	geoKnown     int
-	conditional  int
-	deduped      int
-	latestDevice string
-	latestAt     time.Time
-}
-
-func newSubscriptionAuditWindow() subscriptionAuditWindow {
-	return subscriptionAuditWindow{ips: map[string]struct{}{}, routes: map[string]struct{}{}, regions: map[string]string{}, clients: map[string]struct{}{}, formats: map[string]struct{}{}, devices: map[string]struct{}{}}
-}
-
-func (w *subscriptionAuditWindow) add(sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID string, rawWeight, logicalWeight, routeNovelty float64, conditional bool, requestedAt time.Time) {
-	w.pulls++
-	w.raw += rawWeight
-	w.logical += logicalWeight
-	w.routeNovelty += routeNovelty
-	if connectionAuditPublicSourceIP(sourceIP) {
-		w.ips[sourceIP] = struct{}{}
-		if key, label := connectionAuditRegion(countryCode, country, province); key != "" {
-			w.regions[key] = label
-		}
-	}
-	if routeID != "" {
-		w.routes[routeID] = struct{}{}
-	}
-	w.clients[normalizeAuditClientFamily(clientName)] = struct{}{}
-	w.formats[normalizeAuditFormatFamily(format)] = struct{}{}
-	if deviceID != "" {
-		w.devices[deviceID] = struct{}{}
-	}
-	if geoRevision != "" {
-		w.geoKnown++
-	}
-	if conditional {
-		w.conditional++
-	}
-	if logicalWeight < 1 {
-		w.deduped++
-	}
-	if requestedAt.After(w.latestAt) || w.latestAt.IsZero() {
-		w.latestAt = requestedAt
-		w.latestDevice = deviceID
-	}
-}
-
-func evaluateSubscriptionAuditRisk(ctx context.Context, q subscriptionAuditQueryer, userID int64, at time.Time, policy model.AuditPolicy, evaluationStartedAt time.Time) (model.SubscriptionAuditRisk, error) {
-	shortSince := at.Add(-10 * time.Minute)
-	longSince := at.Add(-24 * time.Hour)
-	if !evaluationStartedAt.IsZero() {
-		if evaluationStartedAt.After(shortSince) {
-			shortSince = evaluationStartedAt
-		}
-		if evaluationStartedAt.After(longSince) {
-			longSince = evaluationStartedAt
-		}
-	}
-	rows, err := q.QueryContext(ctx, `select source_ip,route_id,source_country_code,source_country,source_province,geo_database_revision,client_name,format,device_id_hash,raw_request_weight,logical_pull_weight,route_novelty_weight,conditional_request,requested_at from subscription_pull_audits
-		where user_id=? and risk_eligible=1 and requested_at>=? and requested_at<=? order by requested_at`, userID, longSince.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return model.SubscriptionAuditRisk{}, err
-	}
-	defer rows.Close()
-	shortWindow, longWindow := newSubscriptionAuditWindow(), newSubscriptionAuditWindow()
-	rawWindow, routeWindow := newSubscriptionAuditWindow(), newSubscriptionAuditWindow()
-	for rows.Next() {
-		var sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID, requestedAt string
-		var rawWeight, logicalWeight, routeNovelty float64
-		var conditional int
-		if err := rows.Scan(&sourceIP, &routeID, &countryCode, &country, &province, &geoRevision, &clientName, &format, &deviceID, &rawWeight, &logicalWeight, &routeNovelty, &conditional, &requestedAt); err != nil {
-			return model.SubscriptionAuditRisk{}, err
-		}
-		when := parseTime(requestedAt)
-		longWindow.add(sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID, rawWeight, logicalWeight, routeNovelty, conditional != 0, when)
-		if !when.Before(shortSince) {
-			shortWindow.add(sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID, rawWeight, logicalWeight, routeNovelty, conditional != 0, when)
-		}
-		if !when.Before(at.Add(-time.Minute)) {
-			rawWindow.add(sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID, rawWeight, logicalWeight, routeNovelty, conditional != 0, when)
-		}
-		if !when.Before(at.Add(-15 * time.Minute)) {
-			routeWindow.add(sourceIP, routeID, countryCode, country, province, geoRevision, clientName, format, deviceID, rawWeight, logicalWeight, routeNovelty, conditional != 0, when)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return model.SubscriptionAuditRisk{}, err
-	}
-	risk := model.SubscriptionAuditRisk{
-		Short: subscriptionWindowSnapshot(shortWindow, 10),
-		Long:  subscriptionWindowSnapshot(longWindow, 24*60),
-	}
-	activeDevices, deviceLimit, err := subscriptionAuditDeviceCounts(ctx, q, userID)
-	if err != nil {
-		return model.SubscriptionAuditRisk{}, err
-	}
-	risk = subscriptionAuditScore(risk, rawWindow, routeWindow, longWindow, activeDevices, deviceLimit, policy)
-	risk.Level = auditRiskLevel(risk.Score)
-	return risk, nil
-}
-
 func subscriptionAuditDeviceCounts(ctx context.Context, q subscriptionAuditQueryer, userID int64) (int, int, error) {
 	rows, err := q.QueryContext(ctx, `select coalesce(u.device_limit,0),(select count(*) from user_devices d where d.user_id=u.id and d.status='active') from users u where u.id=?`, userID)
 	if err != nil {
@@ -638,90 +520,6 @@ func subscriptionAuditDeviceCounts(ctx context.Context, q subscriptionAuditQuery
 		return 0, 0, err
 	}
 	return active, limit, rows.Err()
-}
-
-func subscriptionWindowSnapshot(window subscriptionAuditWindow, minutes int) model.SubscriptionAuditWindowSnapshot {
-	regions := make([]string, 0, len(window.regions))
-	for _, label := range window.regions {
-		regions = append(regions, label)
-	}
-	sort.Strings(regions)
-	return model.SubscriptionAuditWindowSnapshot{WindowMinutes: minutes, PullCount: window.pulls, RawRequestCount: int(math.Round(window.raw)), LogicalPullWeight: window.logical, RouteCount: len(window.routes), RouteNovelty: window.routeNovelty, ClientFamilyCount: len(window.clients), FormatFamilyCount: len(window.formats), SourceIPCount: len(window.ips), RegionCount: len(window.regions), ClientFormatCount: len(window.clients) + len(window.formats), Regions: regions}
-}
-
-func subscriptionAuditScore(risk model.SubscriptionAuditRisk, rawWindow, routeWindow, longWindow subscriptionAuditWindow, activeDevices, deviceLimit int, policy model.AuditPolicy) model.SubscriptionAuditRisk {
-	normalized := func(value float64, threshold model.AuditThreshold) float64 {
-		return math.Max(0, math.Min(1, (value-float64(threshold.Soft))/float64(threshold.Hard-threshold.Soft)))
-	}
-	raw := normalized(rawWindow.raw, policy.RawRequestsPer60Seconds)
-	pull := math.Max(normalized(risk.Short.LogicalPullWeight, policy.LogicalPullsPer10Minutes), normalized(risk.Long.LogicalPullWeight, policy.LogicalPullsPer24Hours))
-	route := normalized(routeWindow.routeNovelty, policy.RoutesPer15Minutes)
-	client := normalized(float64(len(longWindow.clients)), policy.ClientFamiliesPer24Hours)
-	device := 0.0
-	if deviceLimit > 0 && activeDevices > deviceLimit {
-		device = math.Min(1, float64(activeDevices-deviceLimit)/float64(max(1, deviceLimit)))
-	}
-	risk.Score = int(math.Round(math.Min(100, 25*device+15*pull+10*route+5*client+25*raw)))
-	risk.Signals = []string{}
-	risk.EvidenceCategories = []string{}
-	if device > 0 {
-		risk.Signals = append(risk.Signals, fmt.Sprintf("已绑定 %d 台设备，超过设备上限 %d", activeDevices, deviceLimit))
-		risk.EvidenceCategories = append(risk.EvidenceCategories, "device_identity")
-	}
-	if pull > 0 {
-		risk.Signals = append(risk.Signals, fmt.Sprintf("10 分钟有效逻辑拉取 %.2f 次，24 小时 %.2f 次", risk.Short.LogicalPullWeight, risk.Long.LogicalPullWeight))
-		risk.EvidenceCategories = append(risk.EvidenceCategories, "logical_pull")
-	}
-	if route > 0 {
-		risk.Signals = append(risk.Signals, fmt.Sprintf("15 分钟路由新颖度 %.2f（%d 条归一化路径）", routeWindow.routeNovelty, len(routeWindow.routes)))
-		risk.EvidenceCategories = append(risk.EvidenceCategories, "network_route")
-	}
-	if client > 0 {
-		risk.Signals = append(risk.Signals, fmt.Sprintf("24 小时内出现 %d 个客户端族", len(longWindow.clients)))
-		risk.EvidenceCategories = append(risk.EvidenceCategories, "client_family")
-	}
-	if raw > 0 {
-		risk.Signals = append(risk.Signals, fmt.Sprintf("60 秒内原始请求 %.0f 次", rawWindow.raw))
-		risk.EvidenceCategories = append(risk.EvidenceCategories, "raw_request")
-	}
-	risk.CounterEvidence = []string{}
-	if longWindow.deduped > 0 {
-		risk.CounterEvidence = append(risk.CounterEvidence, fmt.Sprintf("已合并 %d 次代理/直连重试或条件请求", longWindow.deduped))
-	}
-	if risk.Long.RegionCount > 1 {
-		risk.CounterEvidence = append(risk.CounterEvidence, "地域变化仅作取证，不参与自动封禁")
-	}
-	identityQuality := 0.40
-	risk.IdentityMode = "legacy_unbound"
-	if longWindow.latestDevice != "" {
-		identityQuality = 0.85
-		risk.IdentityMode = "device_bound"
-	}
-	geoQuality := 0.40
-	if longWindow.pulls > 0 {
-		geoQuality = math.Max(0.40, math.Min(1, float64(longWindow.geoKnown)/float64(longWindow.pulls)))
-	}
-	independence := math.Min(1, float64(len(uniqueStrings(risk.EvidenceCategories)))/2)
-	risk.Confidence = math.Round((0.45*identityQuality+0.25+0.20*independence+0.10*geoQuality)*100) / 100
-	risk.EvidenceCategories = uniqueStrings(risk.EvidenceCategories)
-	risk.Signals = uniqueStrings(risk.Signals)
-	risk.HardBlock = risk.IdentityMode == "device_bound" && risk.Score >= 85 && risk.Confidence >= policy.AutoActionConfidence && len(risk.EvidenceCategories) >= 2
-	if len(risk.Signals) > 0 {
-		risk.Reason = risk.Signals[0]
-	}
-	switch {
-	case risk.Score >= 95:
-		risk.RecommendedAction = "reject_device_authentication"
-	case risk.Score >= 85:
-		risk.RecommendedAction = "suspend_device_subscription"
-	case risk.Score >= 70:
-		risk.RecommendedAction = "rebind_device_and_limit_raw_requests"
-	case risk.Score >= 55:
-		risk.RecommendedAction = "notify_operator"
-	default:
-		risk.RecommendedAction = "observe"
-	}
-	return risk
 }
 
 func uniqueStrings(items []string) []string {
@@ -832,30 +630,6 @@ func (s *Store) SubscriptionAuditCurrentRisk(ctx context.Context, userID int64, 
 		return model.SubscriptionAuditRisk{}, state, err
 	}
 	return model.SubscriptionAuditRisk{Level: "pending", Reason: "account_snapshot_required"}, state, nil
-}
-
-// SubscriptionAuditCurrentRiskForUsers never runs the retired history scorer.
-// Current behavior evidence is available only from persisted account snapshots.
-func (s *Store) SubscriptionAuditCurrentRiskForUsers(ctx context.Context, userIDs []int64, at time.Time, policy model.AuditPolicy) (map[int64]*model.SubscriptionAuditRisk, error) {
-	out := map[int64]*model.SubscriptionAuditRisk{}
-	seen := make([]int64, 0, len(userIDs))
-	seenSet := map[int64]bool{}
-	for _, userID := range userIDs {
-		if userID > 0 && !seenSet[userID] {
-			seenSet[userID] = true
-			seen = append(seen, userID)
-		}
-	}
-	if len(seen) == 0 {
-		return out, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	for _, userID := range seen {
-		out[userID] = &model.SubscriptionAuditRisk{Level: "pending", Reason: "account_snapshot_required"}
-	}
-	return out, nil
 }
 
 type subscriptionAuditSummaryBuilder struct {

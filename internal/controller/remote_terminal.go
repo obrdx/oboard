@@ -21,13 +21,12 @@ import (
 )
 
 const (
-	terminalCookieName       = "oboard_terminal_ticket"
-	terminalAbsoluteLifetime = time.Hour
-	terminalMaxMessage       = 64 << 10
-	terminalMaxPerServer     = 2
-	terminalMaxPerUser       = 16
-	terminalMaxCols          = 400
-	terminalMaxRows          = 150
+	terminalCookieName   = "oboard_terminal_ticket"
+	terminalMaxMessage   = 64 << 10
+	terminalMaxPerServer = 2
+	terminalMaxPerUser   = 16
+	terminalMaxCols      = 400
+	terminalMaxRows      = 150
 
 	terminalMCPBufferMax    = 256 << 10
 	terminalMCPReadMax      = 64 << 10
@@ -156,12 +155,6 @@ func (b *TerminalOutputBuffer) TotalBytes() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.total
-}
-
-func (b *TerminalOutputBuffer) OldestSeq() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.oldestSeq
 }
 
 func (b *TerminalOutputBuffer) NextSeq() int64 {

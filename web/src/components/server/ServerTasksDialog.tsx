@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { MotionDialogPanel } from '../ui/motion'
+import { formatTableTime } from '../../shared/presentation'
 import type { Server } from '../proxy-path/types'
 
-function formatTableTime(v:string){ const d=new Date(v); if(Number.isNaN(d.getTime())) return String(v); const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
 function labelValue(v:any){ const m:Record<string,string>={ pending:'等待中', running:'执行中', succeeded:'成功', failed:'失败', rollback_failed:'回滚失败'}; return m[String(v)]||String(v) }
 
 type ServerTasksDialogProps = { server: Server; client:any; onClose:()=>void }

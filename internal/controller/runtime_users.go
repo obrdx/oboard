@@ -380,11 +380,6 @@ const (
 	runtimeUsersChunkBytesLimit = 256 << 10
 )
 
-func chunkRuntimeUserPackages(pkg core.RuntimeUserPackage) []core.RuntimeUserPackage {
-	parts, _ := chunkRuntimeUserPackagesWithJSON(pkg)
-	return parts
-}
-
 func chunkRuntimeUserPackagesWithJSON(pkg core.RuntimeUserPackage) ([]core.RuntimeUserPackage, string) {
 	// The encoded size does not depend on the chunk size, so it is measured once
 	// and reused both for the sizing check and for signing the single-chunk fast path.

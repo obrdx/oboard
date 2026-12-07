@@ -162,30 +162,3 @@ export function MotionCard({
     </Component>
   )
 }
-
-export function MotionFade({
-  children,
-  className = "",
-  show = true,
-  ...props
-}: {
-  children: React.ReactNode
-  className?: string
-  show?: boolean
-  [key: string]: any
-}) {
-  const shouldReduceMotion = useReducedMotion()
-  if (!show) return null
-  return (
-    <m.div
-      className={className}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: shouldReduceMotion ? 0.01 : 0.18, ease: easeOut as any }}
-      {...props}
-    >
-      {children}
-    </m.div>
-  )
-}

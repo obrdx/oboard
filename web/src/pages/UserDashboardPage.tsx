@@ -3,6 +3,7 @@ import { ArrowUpRight, CircleAlert, ShieldCheck } from 'lucide-react'
 import './UserDashboardPage.css'
 
 import { DashboardSkeleton } from '../components/ui/skeleton'
+import { formatBytes } from '../shared/presentation'
 
 export type UserDashboardOverview = {
   assigned_node_count: number
@@ -35,17 +36,6 @@ const statusReasonLabels: Record<string, string> = {
   subscription_suspended: '订阅已暂停',
   quota_exceeded: '流量已用尽',
   audit_risk: '账号使用情况需要核实',
-}
-
-function formatBytes(value: number) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  let amount = Math.max(0, Number(value) || 0)
-  let unit = 0
-  while (amount >= 1024 && unit < units.length - 1) {
-    amount /= 1024
-    unit += 1
-  }
-  return `${amount >= 10 || unit === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unit]}`
 }
 
 function auditLabel(overview: UserDashboardOverview) {

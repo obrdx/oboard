@@ -121,10 +121,6 @@ export function nodeHeight(node: Pick<DemoNode, 'kind' | 'rows' | 'rules'>) {
   return HEADER + (rules ? rules * RULE + 6 : 0) + ROW + 4
 }
 
-export function ruleOffset(index: number) {
-  return HEADER + 3 + index * RULE + RULE / 2
-}
-
 // column places a card so its centre sits on the canvas column.
 export function column(kind: DemoNodeKind) {
   return COLUMN_X - nodeWidth({ kind }) / 2
@@ -136,10 +132,6 @@ export function inputHandle(node: DemoNode): Point {
 
 export function outputHandle(node: DemoNode): Point {
   return { x: node.x + nodeWidth(node) / 2, y: node.y + nodeHeight(node) }
-}
-
-export function ruleHandle(node: DemoNode, index = 0): Point {
-  return { x: node.x + nodeWidth(node), y: node.y + ruleOffset(index) }
 }
 
 // edgePath draws the real canvas's orthogonal route: down, across, down, with
@@ -166,19 +158,8 @@ export function dragPath(from: Point, to: Point) {
   return `M ${from.x} ${from.y} C ${from.x} ${from.y + bend}, ${to.x} ${to.y - bend}, ${to.x} ${to.y}`
 }
 
-export function sceneEdgePath(nodes: DemoNode[], edge: DemoEdge) {
-  const from = nodes.find(node => node.id === edge.from)
-  const to = nodes.find(node => node.id === edge.to)
-  if (!from || !to) return ''
-  return edgePath(outputHandle(from), inputHandle(to))
-}
-
 export function toStage(camera: Camera, point: Point): Point {
   return { x: point.x * camera.scale + camera.x, y: point.y * camera.scale + camera.y }
-}
-
-export function toWorld(camera: Camera, point: Point): Point {
-  return { x: (point.x - camera.x) / camera.scale, y: (point.y - camera.y) / camera.scale }
 }
 
 // fitCamera centres a world rectangle in the canvas area below the chrome,

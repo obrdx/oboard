@@ -98,10 +98,6 @@ func (c *cloudflareClient) findZone(ctx context.Context, domain string) (cloudfl
 	return cloudflareZone{}, fmt.Errorf("no Cloudflare zone found for %s", domain)
 }
 
-func (c *cloudflareClient) listDNSRecords(ctx context.Context, zone cloudflareZone) ([]cloudflareDNSRecord, error) {
-	return c.listDNSRecordsForName(ctx, zone, "")
-}
-
 type cloudflareDNSRecordPage struct {
 	Records    []cloudflareDNSRecord
 	TotalPages int

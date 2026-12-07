@@ -568,22 +568,6 @@ func (a trafficReportAccess) validateStreamAccess(stream model.TrafficStreamObse
 	return nil
 }
 
-func (s *Server) validateAgentTrafficRangeItem(r *http.Request, server *model.Server, item agentTrafficRangeItem, requestPeriod string, access trafficReportAccess, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficReport, model.TrafficPeriod, error) {
-	return s.validateAgentTrafficRangeItemCached(r, server, item, requestPeriod, access, planPolicies, loc, newTrafficLedgerBatch(1))
-}
-
-func (s *Server) validateAgentTrafficRangeItemAllowInactive(r *http.Request, server *model.Server, item agentTrafficRangeItem, requestPeriod string, access trafficReportAccess, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficReport, model.TrafficPeriod, error) {
-	return s.validateAgentTrafficRangeItemAllowInactiveCached(r, server, item, requestPeriod, access, planPolicies, loc, newTrafficLedgerBatch(1))
-}
-
-func (s *Server) finishAgentTrafficRangeItem(r *http.Request, server *model.Server, item agentTrafficRangeItem, requestPeriod string, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficReport, model.TrafficPeriod, error) {
-	return s.finishAgentTrafficRangeItemCached(r, server, item, requestPeriod, planPolicies, loc, newTrafficLedgerBatch(1))
-}
-
-func (s *Server) trafficPeriodForUser(r *http.Request, userID int64, reportedPeriodKey string, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficPeriod, error) {
-	return s.trafficPeriodForUserCached(r, userID, nil, reportedPeriodKey, planPolicies, loc)
-}
-
 func (s *Server) trafficPeriodForUserCached(r *http.Request, userID int64, cachedUser *model.User, reportedPeriodKey string, planPolicies map[int64]core.UserLimitPolicy, loc *time.Location) (model.TrafficPeriod, error) {
 	limit, okLimit := planPolicies[userID]
 	if !okLimit {

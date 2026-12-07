@@ -8992,38 +8992,6 @@ func normalizeRoutingRuleProxyPathBinding(v *model.RoutingRule, server model.Ser
 	return true, nil
 }
 
-func (s *Server) validateRoutingRuleFamilySplit(ctx context.Context, sourcePathID int64, sourceStageStepID *int64, ipv4TargetPathID, ipv6TargetPathID, ruleID int64) error {
-	sourceServer, err := s.routingRuleStageServer(ctx, sourcePathID, sourceStageStepID)
-	if err != nil {
-		return err
-	}
-	if sourceServer.Status != model.ServerOnline {
-		return fmt.Errorf("family split decision server %s is offline", sourceServer.Name)
-	}
-	if strings.TrimSpace(sourceServer.AgentID) != "" && !serverHasKernelCapability(*sourceServer, "family_selector_v1") {
-		return fmt.Errorf("family split decision server %s 的内核缺少 family_selector_v1 能力；请先更新 Agent/内核", sourceServer.Name)
-	}
-	for _, target := range []struct {
-		family string
-		pathID int64
-	}{
-		{family: "IPv4", pathID: ipv4TargetPathID},
-		{family: "IPv6", pathID: ipv6TargetPathID},
-	} {
-		if target.pathID == sourcePathID {
-			if err := s.validateRoutingRuleSourceContinuation(ctx, sourcePathID, sourceStageStepID); err != nil {
-				return fmt.Errorf("%s family branch: %w", target.family, err)
-			}
-		} else if err := s.validateRoutingRuleTargetPath(ctx, sourcePathID, sourceStageStepID, target.pathID, ruleID); err != nil {
-			return fmt.Errorf("%s family branch: %w", target.family, err)
-		}
-		if err := s.validateRoutingRuleFamilyBranchAvailability(ctx, sourcePathID, sourceStageStepID, target.pathID, strings.ToLower(target.family), *sourceServer); err != nil {
-			return fmt.Errorf("%s family branch: %w", target.family, err)
-		}
-	}
-	return nil
-}
-
 func serverHasKernelCapability(server model.Server, capability string) bool {
 	for _, current := range server.KernelCapabilities {
 		if current == capability {
@@ -9053,105 +9021,6 @@ func (s *Server) routingRuleStageServer(ctx context.Context, sourcePathID int64,
 		return nil, errors.New("family split stage must identify a controlled server")
 	}
 	return s.store.GetServer(ctx, *step.ServerID)
-}
-
-func (s *Server) validateRoutingRuleFamilyBranchAvailability(ctx context.Context, sourcePathID int64, sourceStageStepID *int64, targetPathID int64, family string, sourceServer model.Server) error {
-	sourceSteps, err := s.store.ListProxyPathStepsForPath(ctx, sourcePathID)
-	if err != nil {
-		return err
-	}
-	stagePosition := 0
-	if sourceStageStepID != nil {
-		for _, step := range sourceSteps {
-			if step.ID == *sourceStageStepID {
-				stagePosition = step.Position
-				break
-			}
-		}
-	}
-	targetSteps, err := s.store.ListProxyPathStepsForPath(ctx, targetPathID)
-	if err != nil {
-		return err
-	}
-	sort.SliceStable(targetSteps, func(i, j int) bool { return targetSteps[i].Position < targetSteps[j].Position })
-	if len(targetSteps) <= stagePosition {
-		return errors.New("target proxy path does not continue after the family split stage")
-	}
-	next := targetSteps[stagePosition]
-	mode := next.TransportMode
-	if mode == "" {
-		mode = model.ProxyPathTransportSingBox
-	}
-	if mode != model.ProxyPathTransportSingBox || next.NodeType != model.ProxyPathStepServerInbound {
-		return errors.New("family branch must enter a controlled server through a sing-box hop immediately after the split stage")
-	}
-	var inbound model.Inbound
-	var targetServerID int64
-	if next.InboundID != nil && *next.InboundID > 0 {
-		item, err := s.store.GetInbound(ctx, *next.InboundID)
-		if err != nil {
-			return fmt.Errorf("target inbound %d: %w", *next.InboundID, err)
-		}
-		if !item.Enabled {
-			return errors.New("target inbound is disabled")
-		}
-		inbound = *item
-		targetServerID = item.ServerID
-	} else if next.ServerID != nil && *next.ServerID > 0 {
-		targetServerID = *next.ServerID
-	} else {
-		return errors.New("target controlled server is missing")
-	}
-	targetServer, err := s.store.GetServer(ctx, targetServerID)
-	if err != nil {
-		return err
-	}
-	if targetServer.Status != model.ServerOnline {
-		return fmt.Errorf("target server %s is offline", targetServer.Name)
-	}
-	if inbound.ID == 0 {
-		inbound = model.Inbound{ServerID: targetServer.ID, ListenIP: targetServer.ListenIP, EntryIPMode: model.EntryIPModeAuto, Enabled: true}
-	}
-	_, err = core.ResolveReachableEntryAddressForFamily(sourceServer, inbound, *targetServer, family)
-	return err
-}
-
-func (s *Server) validateRoutingRuleSourceContinuation(ctx context.Context, sourcePathID int64, sourceStageStepID *int64) error {
-	sourcePath, err := s.store.GetProxyPath(ctx, sourcePathID)
-	if err != nil {
-		return err
-	}
-	if !sourcePath.Enabled || sourcePath.Kind != model.ProxyPathKindChain {
-		return errors.New("source proxy path must be an enabled chain")
-	}
-	steps, err := s.store.ListProxyPathStepsForPath(ctx, sourcePathID)
-	if err != nil {
-		return err
-	}
-	sort.SliceStable(steps, func(i, j int) bool { return steps[i].Position < steps[j].Position })
-	stagePosition := 0
-	if sourceStageStepID != nil {
-		for _, step := range steps {
-			if step.ID == *sourceStageStepID {
-				stagePosition = step.Position
-				break
-			}
-		}
-		if stagePosition == 0 {
-			return errors.New("routing rule stage no longer belongs to its source path")
-		}
-	}
-	if len(steps) <= stagePosition {
-		return errors.New("source proxy path does not continue after the routing stage")
-	}
-	mode := steps[stagePosition].TransportMode
-	if mode == "" {
-		mode = model.ProxyPathTransportSingBox
-	}
-	if mode == model.ProxyPathTransportPortForward {
-		return errors.New("family branches cannot start with transparent port forwarding after the routing stage")
-	}
-	return nil
 }
 
 func (s *Server) validateRoutingRuleTargetPath(ctx context.Context, sourcePathID int64, sourceStageStepID *int64, targetPathID, ruleID int64) error {
@@ -12092,34 +11961,6 @@ func publicWARPProfile(item model.WARPProfile) model.WARPProfile {
 	return item
 }
 
-// restoreWARPPrivateKey carries the stored WireGuard private key into an
-// incoming configuration whose key is still the redaction placeholder.
-func restoreWARPPrivateKey(incoming, stored string) string {
-	var next map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(incoming)), &next); err != nil {
-		return incoming
-	}
-	key, _ := next["private_key"].(string)
-	if strings.TrimSpace(key) != "" && strings.Trim(key, "*") != "" {
-		return incoming
-	}
-	var previous map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stored)), &previous); err != nil {
-		return incoming
-	}
-	storedKey, _ := previous["private_key"].(string)
-	if strings.TrimSpace(storedKey) == "" {
-		return incoming
-	}
-	next["private_key"] = storedKey
-	delete(next, "private_key_configured")
-	out, err := json.Marshal(next)
-	if err != nil {
-		return incoming
-	}
-	return string(out)
-}
-
 func redactWARPConfigJSON(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
@@ -12916,9 +12757,6 @@ func (s *Server) snellProfiles(w http.ResponseWriter, r *http.Request) {
 		v.CreatedAt = current.CreatedAt
 		if strings.TrimSpace(v.Name) == "" {
 			v.Name = current.Name
-		}
-		if v.Enabled == current.Enabled && v.Enabled == false && v.Builtin {
-			v.Enabled = true
 		}
 		if err := validateSnellProfile(v); err != nil {
 			fail(w, err, 400)
@@ -13906,11 +13744,6 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 	if _, err := s.syncDNSInbounds(ctx, dnsServers, dnsInbounds); err != nil {
 		return nil, 0, deploymentFail(400, err)
 	}
-	data, err = s.loadProxyCredentialData(ctx, data)
-	if err != nil {
-		return nil, 0, deploymentFail(500, err)
-	}
-	resolveRoutingProxyPathNames(&data)
 	inboundBindings, pathBindings, userPolicies, err := s.runtimeAccessBindings(ctx, data)
 	if err != nil {
 		return nil, 0, deploymentFail(500, err)
@@ -14007,7 +13840,7 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 			return nil, 0, serverDeploymentFail(server.ID, 400, err)
 		}
 
-		inboundProbePlan, externalInboundProbePlan := buildInboundProbePlans(version, server, in, ledger, true)
+		inboundProbePlan, externalInboundProbePlan := buildInboundProbePlans(version, server, in, true)
 		var inboundProbe *model.InboundProbePlan
 		var externalInboundProbe *model.InboundProbePlan
 		if len(inboundProbePlan.EntryTargets) > 0 {
@@ -14644,10 +14477,6 @@ type sshPasswordDeploymentCredential struct {
 	Password  string
 }
 
-func sshPasswordDeploymentIdentityForUser(user model.User) sshPasswordDeploymentIdentity {
-	return sshPasswordDeploymentIdentity{UserID: user.ID, DeviceIDHash: strings.TrimSpace(user.DeviceIDHash), CredentialEpoch: user.CredentialEpoch}
-}
-
 func sshPasswordDeploymentIdentityForPlanUser(user model.SSHInboundUser) sshPasswordDeploymentIdentity {
 	return sshPasswordDeploymentIdentity{UserID: user.UserID, DeviceIDHash: strings.TrimSpace(user.DeviceIDHash), CredentialEpoch: user.CredentialEpoch}
 }
@@ -14731,26 +14560,6 @@ func matchingSSHPasswordDeployment(persisted, expected model.SSHPasswordDeployme
 		strings.TrimSpace(persisted.CredentialStatus) == strings.TrimSpace(expected.CredentialStatus) &&
 		strings.TrimSpace(persisted.PasswordDigest) != "" &&
 		persisted.PasswordDigest == expected.PasswordDigest
-}
-
-func effectiveConfigSHA256FromDeploymentResult(raw string) string {
-	var result struct {
-		Steps []struct {
-			Key    string `json:"key"`
-			Result struct {
-				EffectiveConfigSHA256 string `json:"effective_config_sha256"`
-			} `json:"result"`
-		} `json:"steps"`
-	}
-	if json.Unmarshal([]byte(raw), &result) != nil {
-		return ""
-	}
-	for _, step := range result.Steps {
-		if step.Key == "config" {
-			return strings.TrimSpace(step.Result.EffectiveConfigSHA256)
-		}
-	}
-	return ""
 }
 
 func (s *Server) shouldRunDeploymentMTU(ctx context.Context, plan model.MTUDetectionPlan) (bool, error) {
@@ -15177,10 +14986,6 @@ func requireReadyWARPForFocusedApply(data store.FullRoutingConfig, serverID int6
 	return nil
 }
 
-func (s *Server) queueCoreConfigRefreshForUserRemoval(ctx context.Context, userID int64, reason string) error {
-	return s.queueCoreConfigRefresh(ctx, userID, reason, nil)
-}
-
 func (s *Server) queueCoreConfigRefreshForUser(ctx context.Context, userID int64, reason string) error {
 	serverIDs, err := s.userAccountingServerIDs(ctx, userID)
 	if err != nil {
@@ -15226,10 +15031,6 @@ func (s *Server) queueCoreConfigRefresh(ctx context.Context, userID int64, reaso
 		return err
 	}
 	s.wakeRuntimeUsersSync()
-	data, err = s.loadProxyCredentialData(ctx, data)
-	if err != nil {
-		return err
-	}
 	resolveRoutingProxyPathNames(&data)
 	bindings, pathBindings, userPolicies, err := s.runtimeAccessBindings(ctx, data)
 	if err != nil {

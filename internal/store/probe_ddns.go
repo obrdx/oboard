@@ -350,15 +350,8 @@ func (s *Store) ClaimProbeDDNS(ctx context.Context, v model.ProbeDDNSRecord, at 
 }
 
 func (s *Store) FinishProbeDDNS(ctx context.Context, v model.ProbeDDNSRecord, status, message, address string, synced *time.Time) error {
-	result, err := s.db.ExecContext(ctx, `update probe_ddns_records set status=?,error=?,current_address=?,last_synced_at=? where id=? and revision=?`, status, message, address, timePtrString(synced), v.ID, v.Revision)
-	if err != nil {
-		return err
-	}
-	n, _ := result.RowsAffected()
-	if n != 1 {
-		return nil
-	}
-	return nil
+	_, err := s.db.ExecContext(ctx, `update probe_ddns_records set status=?,error=?,current_address=?,last_synced_at=? where id=? and revision=?`, status, message, address, timePtrString(synced), v.ID, v.Revision)
+	return err
 }
 
 func (s *Store) ProbeDDNSByDomain(ctx context.Context, serverID int64, domain string) (model.ProbeDDNSRecord, error) {

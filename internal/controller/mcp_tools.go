@@ -259,7 +259,7 @@ func (s *Server) buildDesiredStatePlan(ctx context.Context, principal applicatio
 			refs = resolved
 		}
 	}
-	grantPrincipal, grantErr := mcpGrantPrincipal(ctx)
+	_, grantErr := mcpGrantPrincipal(ctx)
 	approvalMode := "automatic"
 	if grantErr == nil {
 		decision := s.authorizePlanOperation(ctx, capabilityName, input.DesiredState)
@@ -267,7 +267,6 @@ func (s *Server) buildDesiredStatePlan(ctx context.Context, principal applicatio
 		if approvalMode == "" {
 			approvalMode = "required"
 		}
-		_ = grantPrincipal
 	}
 	id, _ := security.RandomToken(18)
 	plan := &mcpDesiredStatePlan{

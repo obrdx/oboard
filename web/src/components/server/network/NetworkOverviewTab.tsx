@@ -1,9 +1,7 @@
 import React from 'react'
+import { formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
 
-function formatTableTime(v: string) {
-  const d=new Date(v); if(Number.isNaN(d.getTime())) return v; const pad=(n:number)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 function labelValue(v:any){ const map:Record<string,string>={ auto:'自动', ipv4_only:'仅 IPv4', ipv6_only:'仅 IPv6', dual_stack:'双栈', prefer_ipv4:'优先 IPv4', prefer_ipv6:'优先 IPv6', allow:'允许', block:'阻断', uot:'UoT', ipv4:'IPv4', ipv6:'IPv6', custom:'自定义', dual:'双栈'}; return map[String(v)] || String(v) }
 
 export function NetworkOverviewTab({ server, connectivity }: { server: Server; connectivity?: any }) {

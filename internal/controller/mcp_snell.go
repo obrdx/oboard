@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/application"
-	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -233,5 +232,3 @@ func automationSnellProfileView(profile model.SnellProfile) map[string]any {
 		"created_at": profile.CreatedAt, "updated_at": profile.UpdatedAt,
 	}
 }
-
-var _ = core.SnellVersionV4

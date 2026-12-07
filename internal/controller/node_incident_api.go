@@ -490,9 +490,6 @@ func (s *Server) apiV1NotificationBroadcasts(w http.ResponseWriter, r *http.Requ
 	if actionPath == r.URL.Path {
 		actionPath = strings.TrimPrefix(r.URL.Path, "/api/v1/ui/notification-broadcasts/")
 	}
-	if actionPath == r.URL.Path {
-		actionPath = strings.TrimPrefix(r.URL.Path, "/api/v1/notification-broadcasts/")
-	}
 	switch actionPath {
 	case "preview":
 		var request notificationBroadcastOperation
@@ -615,9 +612,6 @@ func (s *Server) apiV1TelegramBindings(w http.ResponseWriter, r *http.Request) {
 		rawID := strings.TrimPrefix(r.URL.Path, "/api/v1/telegram/bindings/")
 		if rawID == r.URL.Path {
 			rawID = strings.TrimPrefix(r.URL.Path, "/api/v1/ui/telegram/bindings/")
-		}
-		if rawID == r.URL.Path {
-			rawID = strings.TrimPrefix(r.URL.Path, "/api/v1/telegram/bindings/")
 		}
 		id, err := strconv.ParseInt(rawID, 10, 64)
 		if err != nil || id <= 0 {

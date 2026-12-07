@@ -169,12 +169,6 @@ func (s *Store) RevokeMCPPrivilegedGrant(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (s *Store) RevokeMCPPrivilegedGrantsForOAuthGrant(ctx context.Context, oauthGrantID string) error {
-	ts := now()
-	_, err := s.db.ExecContext(ctx, `update mcp_privileged_grants set revoked_at=coalesce(revoked_at,?),updated_at=? where oauth_grant_id=? and revoked_at is null`, ts, ts, oauthGrantID)
-	return err
-}
-
 func (s *Store) InsertRemoteAccessAudit(ctx context.Context, event model.RemoteAccessAuditEvent) error {
 	if event.StartedAt.IsZero() {
 		event.StartedAt = time.Now().UTC()

@@ -380,15 +380,6 @@ func sortedNodeKeySet(in, exclude map[string]bool) []string {
 	return out
 }
 
-func sortedNodeKeys(keys map[string]bool) []string {
-	out := make([]string, 0, len(keys))
-	for key := range keys {
-		out = append(out, key)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // Change creation and phase deployment
 // ---------------------------------------------------------------------------
@@ -1059,8 +1050,6 @@ func (s *Server) accessChangeCancel(w http.ResponseWriter, r *http.Request, id i
 	if change.SourcePlanID != 0 && change.CandidateRevisionID != 0 {
 		plan, err := s.store.GetSubscriptionPlan(r.Context(), change.SourcePlanID)
 		if err == nil && plan.PendingRevisionID == change.CandidateRevisionID {
-			_, _ = s.store.SetPendingIfEmpty(r.Context(), plan.ID, 0) // clear by direct update
-			// Use raw exec to clear pending (SetPendingIfEmpty only sets when empty, so we need direct)
 			_, _ = s.store.ClearPendingRevision(r.Context(), plan.ID, change.CandidateRevisionID)
 		}
 		_ = s.store.SetPlanReconcileIdle(r.Context(), change.SourcePlanID)
@@ -1461,55 +1450,6 @@ func filterEffectiveBindings(bindings []model.UserPlanBinding, at time.Time) []m
 		out = append(out, binding)
 	}
 	return out
-}
-
-// planNodeKeyDiff returns the node keys whose membership differs between two
-// snapshots.
-func planNodeKeyDiff(a, b *core.EffectiveAccessSnapshot) []string {
-	keys := map[string]bool{}
-	for userID := range a.UserNodes {
-		for key := range a.UserNodes[userID] {
-			keys[key] = true
-		}
-	}
-	for userID := range b.UserNodes {
-		for key := range b.UserNodes[userID] {
-			keys[key] = true
-		}
-	}
-	diff := map[string]bool{}
-	for key := range keys {
-		if nodeKeyUsersDiffer(a, b, key) {
-			diff[key] = true
-		}
-	}
-	return sortedNodeKeys(diff)
-}
-
-// nodeKeyUsersDiffer reports whether the granted user set for one node key
-// differs between two snapshots.
-func nodeKeyUsersDiffer(a, b *core.EffectiveAccessSnapshot, key string) bool {
-	usersA := map[int64]bool{}
-	for userID, grants := range a.UserNodes {
-		if _, ok := grants[key]; ok {
-			usersA[userID] = true
-		}
-	}
-	usersB := map[int64]bool{}
-	for userID, grants := range b.UserNodes {
-		if _, ok := grants[key]; ok {
-			usersB[userID] = true
-		}
-	}
-	if len(usersA) != len(usersB) {
-		return true
-	}
-	for userID := range usersA {
-		if !usersB[userID] {
-			return true
-		}
-	}
-	return false
 }
 
 // guardAssignableNodeDelete validates that deletion is not racing an

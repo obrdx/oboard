@@ -10,8 +10,6 @@ import (
 	"github.com/OboardProject/oboard/internal/store"
 )
 
-const userDashboardAuditWindowHours = 24
-
 const (
 	userDashboardStatusNormal    = "normal"
 	userDashboardStatusAttention = "attention"

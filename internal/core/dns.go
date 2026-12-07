@@ -432,19 +432,6 @@ func validateDNSCandidate(c model.DNSCandidate, allowPrivate bool) error {
 	return nil
 }
 
-func ValidateDNSCandidates(items []model.DNSCandidate) error {
-	if len(items) > 32 {
-		return errors.New("too many dns benchmark candidates")
-	}
-	for i, candidate := range items {
-		normalizeCandidate(&candidate)
-		if err := ValidateDNSCandidate(candidate); err != nil {
-			return fmt.Errorf("candidate[%d]: %w", i, err)
-		}
-	}
-	return nil
-}
-
 // rejectUnroutableDNSHost rejects only addresses no resolver can answer from.
 func rejectUnroutableDNSHost(host string) error {
 	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))

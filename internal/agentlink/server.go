@@ -109,12 +109,6 @@ func (s *Server) Close() {
 	}
 }
 
-// ServerSession is the server-side view of one agent connection. It mirrors
-// the client Session's framing but is driven by the server's read loop.
-type ServerSession struct {
-	Session
-}
-
 // ReadAuth waits for the client's first frame and decodes it as an auth
 // request. It is the only frame the server accepts before authentication.
 func (s *Session) ReadAuth() (*AuthRequest, error) {

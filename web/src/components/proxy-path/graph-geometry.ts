@@ -25,14 +25,6 @@ function routingPoint(point: GraphPoint): GraphPoint {
   return { x: routingCoordinate(point.x), y: routingCoordinate(point.y) }
 }
 
-export function rectWidth(rect: GraphRect): number {
-  return rect.right - rect.left
-}
-
-export function rectHeight(rect: GraphRect): number {
-  return rect.bottom - rect.top
-}
-
 export function expandRect(rect: GraphRect, padding: number): GraphRect {
   return {
     left: routingCoordinate(rect.left - padding),
@@ -295,8 +287,4 @@ export function routeEndArrowPoints(
     left: { x: routingCoordinate(baseX + px * half), y: routingCoordinate(baseY + py * half) },
     right: { x: routingCoordinate(baseX - px * half), y: routingCoordinate(baseY - py * half) },
   }
-}
-
-export function routeEndArrowPath(arrow: GraphEdgeArrow): string {
-  return `M ${pointText(arrow.tip)} L ${pointText(arrow.left)} L ${pointText(arrow.right)} Z`
 }

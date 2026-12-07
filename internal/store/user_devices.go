@@ -81,49 +81,6 @@ func (s *Store) GetUserDevice(ctx context.Context, userID int64, deviceID string
 	return scanUserDevice(s.db.QueryRowContext(ctx, userDeviceSelect+` where user_id=? and id=?`, userID, deviceID))
 }
 
-func (s *Store) GetUserDeviceByTokenHash(ctx context.Context, tokenHash string) (*model.UserDevice, error) {
-	return scanUserDevice(s.db.QueryRowContext(ctx, userDeviceSelect+` where token_hash=? and status='active'`, tokenHash))
-}
-
-func (s *Store) GetUserDeviceByHash(ctx context.Context, userID int64, deviceIDHash string) (*model.UserDevice, error) {
-	return scanUserDevice(s.db.QueryRowContext(ctx, userDeviceSelect+` where user_id=? and device_id_hash=?`, userID, strings.TrimSpace(deviceIDHash)))
-}
-
-func (s *Store) RenameUserDevice(ctx context.Context, userID int64, deviceID, name string) (*model.UserDevice, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || len([]rune(name)) > 80 {
-		return nil, errors.New("device name must be between 1 and 80 characters")
-	}
-	res, err := s.db.ExecContext(ctx, `update user_devices set name=?,updated_at=? where user_id=? and id=?`, name, now(), userID, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	if count, err := res.RowsAffected(); err != nil || count != 1 {
-		if err != nil {
-			return nil, err
-		}
-		return nil, sql.ErrNoRows
-	}
-	return s.GetUserDevice(ctx, userID, deviceID)
-}
-
-func (s *Store) RotateUserDevice(ctx context.Context, userID int64, deviceID, tokenHash, tokenPrefix string) (*model.UserDevice, error) {
-	if strings.TrimSpace(tokenHash) == "" {
-		return nil, errors.New("device token hash is required")
-	}
-	res, err := s.db.ExecContext(ctx, `update user_devices set token_hash=?,token_prefix=?,credential_epoch=credential_epoch+1,subscription_suspended=0,proxy_access_state='active',subscription_suspended_at=null,updated_at=? where user_id=? and id=? and status='active'`, tokenHash, tokenPrefix, now(), userID, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	if count, err := res.RowsAffected(); err != nil || count != 1 {
-		if err != nil {
-			return nil, err
-		}
-		return nil, sql.ErrNoRows
-	}
-	return s.GetUserDevice(ctx, userID, deviceID)
-}
-
 func (s *Store) RevokeUserDevice(ctx context.Context, userID int64, deviceID string) (*model.UserDevice, error) {
 	ts := now()
 	res, err := s.db.ExecContext(ctx, `update user_devices set status='revoked',subscription_suspended=1,proxy_access_state='reject_new',revoked_at=?,subscription_suspended_at=coalesce(subscription_suspended_at,?),updated_at=? where user_id=? and id=?`, ts, ts, ts, userID, deviceID)
@@ -173,14 +130,6 @@ func (s *Store) SetUserDeviceProxyAccessState(ctx context.Context, userID int64,
 		return nil, sql.ErrNoRows
 	}
 	return s.GetUserDevice(ctx, userID, deviceID)
-}
-
-func (s *Store) MarkUserDeviceSubscriptionActivity(ctx context.Context, userID int64, deviceID string, at time.Time) error {
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	_, err := s.db.ExecContext(ctx, `update user_devices set last_subscription_at=?,updated_at=? where user_id=? and id=?`, at.UTC().Format(time.RFC3339Nano), now(), userID, deviceID)
-	return err
 }
 
 func (s *Store) MarkUserDeviceProxyActivity(ctx context.Context, deviceIDHash string, at time.Time) error {

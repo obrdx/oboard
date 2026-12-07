@@ -264,10 +264,6 @@ function waitForMobileViewportToSettle(): Promise<void> {
   })
 }
 
-export function prewarmThemeTransition(): Promise<void> {
-  return Promise.resolve()
-}
-
 function applyThemeImmediate(theme: ThemeName, onApplied: (theme: ThemeName) => void) {
   applyThemeToDocument(theme)
   onApplied(theme)
@@ -308,10 +304,6 @@ export async function transitionThemeTo(
       void transitionThemeTo(logicalTheme, onApplied)
     }
   }
-}
-
-export function getLogicalTheme(): ThemeName {
-  return logicalTheme
 }
 
 // Initial theme setup on script load

@@ -65,30 +65,3 @@ export function deriveAccessChangeStatus(input: {
   }
   return 'authorized'
 }
-
-export function deriveServerDeliveryStatus(server: {
-  authorization_confirmed?: boolean
-  users_confirmed?: boolean
-  authorization_pending_reason?: string
-  users_pending_reason?: string
-  users_fallback?: string
-  status?: string
-}): AuthorizationDeliveryStatus {
-  const reason = server.authorization_pending_reason || server.users_pending_reason || ''
-  if (reason === 'agent_upgrade_required') return 'upgrade_required'
-  // Not a transient step: the listener has converged, but authorized accounts
-  // were left out of it and only an operator can resolve that.
-  if (reason === 'ssh_users_unprojected') return 'users_unprojected'
-  if (reason === 'agent_offline' || String(server.status || '').toLowerCase() === 'offline') {
-    if (server.authorization_confirmed === false || server.users_confirmed === false) return 'waiting_offline'
-  }
-  if (reason === 'delivery_failed' || reason === 'runtime_unavailable') return 'failed'
-  if (server.authorization_confirmed === false || server.users_confirmed === false) return 'preparing'
-  return 'authorized'
-}
-
-export function ServerDeliveryBadge({ server }: { server: Parameters<typeof deriveServerDeliveryStatus>[0] }) {
-  const status = deriveServerDeliveryStatus(server)
-  if (status === 'authorized') return null
-  return <AuthorizationStatusBadge status={status} />
-}

@@ -33,9 +33,11 @@ export async function copyText(value: string): Promise<boolean> {
   textarea.style.position = 'fixed'
   textarea.style.top = '-9999px'
   textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
   document.body.appendChild(textarea)
   textarea.focus()
   textarea.select()
+  textarea.setSelectionRange(0, textarea.value.length)
   try {
     return document.execCommand('copy')
   } catch {

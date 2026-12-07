@@ -5,7 +5,7 @@
 // reads it, so every access goes through these helpers and a blocked store
 // simply reads back as "nothing saved".
 
-export const TAB_VIEW_STATE_PREFIX = 'oboard.tab-view.'
+const TAB_VIEW_STATE_PREFIX = 'oboard.tab-view.'
 export const SETTINGS_LOCATION_KEY = 'oboard.settings.location'
 
 function storage(): Storage | null {
@@ -48,17 +48,6 @@ export function removeStoredValue(key: string) {
   }
 }
 
-export function readStoredJSON<T>(key: string, fallback: T): T {
-  const raw = readStoredValue(key)
-  if (raw === null) return fallback
-  try {
-    const value = JSON.parse(raw)
-    return value === null || value === undefined ? fallback : (value as T)
-  } catch {
-    return fallback
-  }
-}
-
 export function writeStoredJSON(key: string, value: unknown) {
   try {
     writeStoredValue(key, JSON.stringify(value))
@@ -88,25 +77,6 @@ export function removeSessionValue(key: string) {
     sessionStore()?.removeItem(key)
   } catch {
     // Nothing to clean up when the store is unreachable.
-  }
-}
-
-export function readSessionJSON<T>(key: string, fallback: T): T {
-  const raw = readSessionValue(key)
-  if (raw === null) return fallback
-  try {
-    const value = JSON.parse(raw)
-    return value === null || value === undefined ? fallback : (value as T)
-  } catch {
-    return fallback
-  }
-}
-
-export function writeSessionJSON(key: string, value: unknown) {
-  try {
-    writeSessionValue(key, JSON.stringify(value))
-  } catch {
-    // A value that cannot be serialised is not worth failing the caller over.
   }
 }
 

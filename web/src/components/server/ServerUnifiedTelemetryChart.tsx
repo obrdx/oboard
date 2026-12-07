@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { formatBytes } from '../../shared/presentation'
 import type { ConnectivityResponse } from '../../connectivity-sla'
 import {
   alignFailedProbePoints,
@@ -22,18 +23,6 @@ const EMPTY_RESOURCES: ServerResourcePoint[] = []
 const EMPTY_LATENCY: ServerLatencyPoint[] = []
 const EMPTY_PROBES: LatencyProbeResultSample[] = []
 const EMPTY_FAILURES: ConnectivityResponse['failed_probe_points'] = []
-
-function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let size = value
-  let unit = 0
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024
-    unit += 1
-  }
-  return `${size.toFixed(size >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`
-}
 
 export function ServerUnifiedTelemetryChart({
   resourcePoints = EMPTY_RESOURCES,

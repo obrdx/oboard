@@ -328,3 +328,36 @@ func TestVerifyRestoreIsolated(t *testing.T) {
 		t.Fatalf("source reconciliation changed: %q %v", value, err)
 	}
 }
+
+func writeEnvelope(destination string, manifest Manifest, payload string) error {
+	temp, err := os.CreateTemp(filepath.Dir(destination), ".backup-envelope-")
+	if err != nil {
+		return err
+	}
+	tempName := temp.Name()
+	defer os.Remove(tempName)
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	writer := tar.NewWriter(temp)
+	data, err := json.Marshal(manifest)
+	if err == nil {
+		err = addPayloadBytes(writer, manifestFileName, data)
+	}
+	if err == nil {
+		err = addPayloadFile(writer, payload, payloadFileName)
+	}
+	closeTar := writer.Close()
+	closeFile := temp.Close()
+	if err != nil {
+		return err
+	}
+	if closeTar != nil {
+		return closeTar
+	}
+	if closeFile != nil {
+		return closeFile
+	}
+	return os.Rename(tempName, destination)
+}

@@ -44,13 +44,3 @@ type TaskOperationSummary struct {
 	Failed    int    `json:"failed"`
 	Unknown   int    `json:"unknown"`
 }
-
-type TaskOperationLink struct {
-	OperationID     string `json:"operation_id"`
-	TargetType      string `json:"target_type"`
-	TargetID        string `json:"target_id"`
-	TaskID          int64  `json:"task_id"`
-	Attempt         int    `json:"attempt"`
-	AppliedRevision *int64 `json:"applied_revision,omitempty"`
-	State           string `json:"state"`
-}

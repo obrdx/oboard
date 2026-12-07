@@ -296,16 +296,3 @@ func (s *Store) PurgeMetricHistoryBefore(ctx context.Context, hourlyCutoff, dail
 	}
 	return hourly, daily, nil
 }
-
-func (s *Store) HistoryRowCount(ctx context.Context, table string) (int64, error) {
-	if !isHistoryTable(table) {
-		return 0, sql.ErrNoRows
-	}
-	history, err := s.historyDB()
-	if err != nil {
-		return 0, err
-	}
-	var count int64
-	err = history.QueryRowContext(ctx, `select count(*) from `+table).Scan(&count)
-	return count, err
-}

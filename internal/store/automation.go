@@ -501,9 +501,5 @@ func normalizedJSONObject(raw json.RawMessage) string {
 }
 
 func nullableTime(value sql.NullString) *time.Time {
-	if !value.Valid || value.String == "" {
-		return nil
-	}
-	t := parseTime(value.String)
-	return &t
+	return parseNullTime(value)
 }

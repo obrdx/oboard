@@ -22,28 +22,3 @@ func EnsureDirectoryWritable(dir string) error {
 	_ = os.Remove(probe)
 	return nil
 }
-
-func RemoveStaleTempFiles(dir string, ttlCheck func(os.FileInfo) bool) int {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-	removed := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".tmp") && !strings.HasPrefix(name, "stage-") && !strings.HasPrefix(name, ".oboard-") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if ttlCheck != nil && !ttlCheck(info) {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(dir, name)); err == nil {
-			removed++
-		}
-	}
-	return removed
-}

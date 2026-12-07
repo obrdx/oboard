@@ -16,7 +16,6 @@ import (
 	"github.com/OboardProject/oboard/internal/version"
 )
 
-const controllerUpdateBackupRetain = 2
 const controllerUpdateBackupRetainDefault = 2
 const controllerUpdateStartupStaleReason = "主控更新未完成，重启时已自动清理；请重新尝试更新"
 const controllerUpdateStaleTimeout = controllerUpdateInstallTimeout + 10*time.Minute
@@ -280,12 +279,6 @@ func (s *Server) checkControllerDiskBudget(ctx context.Context, backupDir string
 		}
 		if stats.AvailableBytes < required {
 			return fmt.Errorf("磁盘空间不足：需要至少 %d 字节，当前可用 %d 字节", required, stats.AvailableBytes)
-		}
-	}
-	// Also check download/work dir if different filesystem
-	if workDir := s.controllerBackupDir; workDir != "" && workDir != backupDir {
-		if _, err := storage.StatFilesystem(workDir); err == nil {
-			// best effort, already covered
 		}
 	}
 	return nil

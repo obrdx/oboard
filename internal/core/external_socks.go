@@ -78,16 +78,6 @@ func ParseSocksExternalConfig(raw string) (SocksExternalConfig, error) {
 	return out, nil
 }
 
-// SocksExternalRemoteDNS reports whether an imported SOCKS node resolves target
-// domains on the remote SOCKS proxy (SOCKS5h / SOCKS4a).
-func SocksExternalRemoteDNS(v model.ExternalOutbound) bool {
-	cfg, err := ParseSocksExternalConfig(v.ConfigJSON)
-	if err != nil {
-		return true
-	}
-	return cfg.RemoteDNS
-}
-
 // SocksExternalRequiresDNSModeCapability reports whether rendering this SOCKS
 // node requires the kernel socks5_dns_mode_v1 capability (local DNS on v5/v4a).
 func SocksExternalRequiresDNSModeCapability(v model.ExternalOutbound) bool {

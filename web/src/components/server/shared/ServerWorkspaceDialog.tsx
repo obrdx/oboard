@@ -1,6 +1,7 @@
 import React from 'react'
 import { X } from 'lucide-react'
 import { MotionDialogPanel } from '../../ui/motion'
+import { RegionFlag, normalizeRegionCode } from '../../ui/RegionFlag'
 import type { Server } from '../../proxy-path/types'
 
 export type WorkspaceTab = { id: string; label: string; disabled?: boolean; hint?: string }
@@ -25,19 +26,9 @@ function serverStatusLabel(server: Server) {
   return isOnline ? { label: '在线', tone: 'online' } : { label: '离线', tone: 'offline' }
 }
 
-function RegionFlagInline({ code, size = 20 }: { code?: string; size?: number }) {
-  const value = String(code || '').trim().toUpperCase()
-  // fallback to emoji
-  if (!value || value.length !== 2) return <span style={{ width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: size * 0.7 }}>🌐</span>
-  const flag = String.fromCodePoint(...Array.from(value).map(c => 127397 + c.charCodeAt(0)))
-  return <span style={{ fontSize: size * 0.85, lineHeight: 1 }} aria-hidden="true">{flag}</span>
-}
-
 function serverRegionCodeLocal(server?: Pick<Server, 'region_mode' | 'region_code' | 'detected_region_code'>) {
   if (!server) return ''
-  const raw = server.region_mode === 'manual' ? server.region_code : server.detected_region_code
-  const v = String(raw || '').trim().toUpperCase()
-  return /^[A-Z]{2}$/.test(v) ? v : ''
+  return normalizeRegionCode(server.region_mode === 'manual' ? server.region_code : server.detected_region_code)
 }
 
 export function ServerWorkspaceDialog({ server, className = '', title, tabs, activeTab, onTabChange, onClose, children, footer, headerExtra }: Props) {
@@ -47,7 +38,7 @@ export function ServerWorkspaceDialog({ server, className = '', title, tabs, act
     <MotionDialogPanel onCancel={onClose} className={`server-workspace-dialog ${className}`} placement="right" drawerSize="wide" surfaceMotion="workspace" ariaLabel={title}>
       <header className="server-workspace-header">
         <div className="server-workspace-title">
-          <RegionFlagInline code={region} size={22} />
+          <RegionFlag code={region} size={22} />
           <div className="server-workspace-title-text">
             <h2>{server.name || `服务器 #${server.id}`} <span className="server-workspace-title-id">#{server.id}</span></h2>
             <span className={`server-workspace-status ${status.tone}`}><i className="server-workspace-status-dot" />{status.label}</span>

@@ -15,9 +15,8 @@ const (
 var (
 	ErrSnellUnsupported        = errors.New("snell_multi_psk_unsupported")
 	ErrSnellDuplicatePSK       = errors.New("snell_duplicate_psk")
-	ErrSnellCredentialLimit    = errors.New("snell_credential_limit_exceeded")
-	ErrSnellUnsafeMode         = errors.New("snell_unsafe_mode_not_allowed")
-	ErrSnellRuntimeUnconfirmed = errors.New("snell_runtime_not_confirmed")
+	ErrSnellCredentialLimit = errors.New("snell_credential_limit_exceeded")
+	ErrSnellUnsafeMode      = errors.New("snell_unsafe_mode_not_allowed")
 )
 
 func SnellListenerMode(inbound model.Inbound) string {

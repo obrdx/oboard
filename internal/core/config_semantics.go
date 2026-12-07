@@ -125,18 +125,6 @@ func extractRateLimits(value any) any {
 	return limits
 }
 
-func cloneJSON(value any) any {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return value
-	}
-	var out any
-	if json.Unmarshal(encoded, &out) != nil {
-		return value
-	}
-	return out
-}
-
 func canonicalJSONSHA256(value any) (string, error) {
 	canonical, err := json.Marshal(value)
 	if err != nil {

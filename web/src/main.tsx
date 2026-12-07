@@ -5,14 +5,18 @@ import './styles/dashboard.css'
 import { UpdateVersionSummary, AgentUpdateSummary, agentUpdateCompletion, formatAgentUpdateError } from './features/backups/update-presentation'
 import { Panel } from './shared/Panel'
 import { cell, formatTableTime, labelValue, formatBytes, formatDate, timeCorrectionModeLabel } from './shared/presentation'
+import { copyText } from './shared/browser-utils'
 import { parseJSONLoose } from './shared/parse-json'
+import { createPasskeyCredential, getPasskeyCredential, passkeyAvailable } from './lib/webauthn'
+import { RegionFlag as BaseRegionFlag, normalizeRegionCode, regionFlagEmoji, regionLabel as baseRegionLabel, regionOptions } from './components/ui/RegionFlag'
+import { buildAreaPath, buildSmoothPath } from './server-unified-chart'
 import { SnellShapingFields, normalizeSnellShaping, snellShapingChecker, type SnellShapingChecker, type SnellShapingPolicy } from './components/SnellShapingFields'
 import { userAccountDisplay, userPlanDisplay, userUsageDisplay } from './components/users/user-display'
 import { useUserAction } from './components/users/useUserAction'
-import { connectivityLatencyLabel, serverMonitoring, type LatencyChartStyle } from './server-monitoring'
+import type { LatencyChartStyle } from './server-monitoring'
 import { ServerTile, ServerRow, ServerListHeader } from './components/server/fleet/ServerTile'
 import { FleetSummary, FleetSearch, RegionFilter, FilterPopover, ViewToggle, fleetStats, serverNeedsAttention, type FleetView } from './components/server/fleet/FleetToolbar'
-import { buildNeedsUpdate, compactBuildLabel, cpuCoresLabel, serverDeliveryStatus } from './components/server/fleet/fleet-format'
+import { buildNeedsUpdate } from './components/server/fleet/fleet-format'
 import { SignalEmptyState } from './components/ui/SignalEmptyState'
 import { lazyDialog, lazySurface } from './components/ui/lazy-surface'
 import { useMobileNavigation } from './hooks/use-mobile-navigation'
@@ -80,7 +84,6 @@ import {
   GRAPH_LAYOUT_EXIT_NODE_HEIGHT,
   GRAPH_LAYER_SECONDARY_OFFSET_Y,
   GRAPH_LAYER_SIBLING_GAP,
-  ROUTING_MIN_CHANNEL_HEIGHT,
   defaultEntryGraphPosition,
   defaultImportedGraphPosition,
   defaultServerGraphPosition,
@@ -109,7 +112,7 @@ import type { GraphSourceSelectionRequest } from './components/proxy-path/GraphS
 const GraphSourceSelectionDialog = lazySurface(() => import('./components/proxy-path/GraphSourceSelectionDialog').then(module => ({ default: module.GraphSourceSelectionDialog })))
 import { buildSharedProxyPathTopology, canonicalProxyPathStep, graphExpandedPathIDsByStep, graphFocusState, mergeGraphPathIDs } from './components/proxy-path/graph-topology'
 import type { GraphFocusScope, GraphPathFocusState } from './components/proxy-path/graph-topology'
-import { curvedGraphPath, pointToPolylineDistance, roundedOrthogonalPath, type GraphPoint, type GraphRect } from './components/proxy-path/graph-geometry'
+import { curvedGraphPath, pointToPolylineDistance, type GraphPoint, type GraphRect } from './components/proxy-path/graph-geometry'
 import { routeProxyGraph, type GraphRoutingEdgeData, type GraphRoutingClass } from './components/proxy-path/graph-routing'
 import {
   buildGraphRoutingStages,
@@ -142,7 +145,6 @@ import { findCanvasPlacement, graphConnectionIssue, useCanvasScope } from './com
 const LatencyDashboard = lazySurface(() => import('./components/server/LatencyDashboard').then(module => ({ default: module.LatencyDashboard })))
 const ConnectivityDetails = lazySurface(() => import('./components/server/ConnectivityDetails').then(module => ({ default: module.ConnectivityDetails })))
 import { Badge } from './components/ui/badge'
-import { AuthorizationStatusBadge } from './components/authorization/AuthorizationStatusBadge'
 import { Switch } from './components/ui/switch'
 import { NumericInput } from './components/ui/numeric-input'
 import { DateTimePicker } from './components/ui/datetime-picker'
@@ -152,15 +154,15 @@ import {
   LayoutDashboard, Server as ServerIcon, Workflow, Users as UsersIcon, Link as LinkIcon, 
   Bell, CheckSquare, ClipboardList, Settings as SettingsIcon, LogOut, Shield,
   Settings2, Activity, ArrowLeftRight, Cpu, ArrowDownUp, HardDrive, 
-  Zap, Sliders, Menu, X, RefreshCw, ChevronDown, ChevronRight, Check, Info,
+  Zap, Sliders, X, RefreshCw, ChevronDown, ChevronRight, Check, Info,
   User, Lock, Globe, Copy, Edit3, Trash2, Plus, UserPlus, Gauge, Database, CalendarDays,
   Eye, EyeOff, FileText, Download, Search, Eraser, ArrowDown, ArrowUp, ArrowLeft, ArrowRight, MoreHorizontal,
   KeyRound, ExternalLink, CalendarSync, BadgeCheck, Fingerprint, Smartphone, ShieldCheck, Send,
-  PanelLeftClose, PanelLeftOpen, RotateCcw, Bot, Cable, Key, Play, PauseCircle, AlertTriangle, Star, Loader2, Terminal,
-  GripVertical, ListFilter, Layers, LocateFixed, Network, Package,
+  PanelLeftClose, PanelLeftOpen, RotateCcw, Bot, Cable, Key, Play, AlertTriangle, Star, Loader2, Terminal,
+  GripVertical, Layers, LocateFixed, Network, Package,
   ArrowUpCircle, SlidersHorizontal, SquareTerminal, Unlink, GitBranch, Save,
-  Power, Code,
-  Sparkles, MonitorCog, ServerCog
+  Code,
+  MonitorCog, ServerCog
 } from 'lucide-react'
 
 // Import shadcn/ui style components
@@ -174,9 +176,7 @@ import { TableSkeleton, CardSkeleton, DashboardSkeleton } from './components/ui/
 const MCPAccessPage = lazySurface(() => import('./features/mcp/MCPAccessPage').then(module => ({ default: module.MCPAccessPage })))
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from 'motion/react'
 import { MotionPage, MotionDialogPanel, MotionList, MotionCard } from './components/ui/motion'
-import { CustomSelect } from './components/ui/CustomSelect'
 import { SearchableMultiSelect } from './components/ui/SearchableMultiSelect'
-import { SearchableCombobox } from './components/ui/SearchableCombobox'
 import { NetworkInterfacePicker } from './components/NetworkInterfacePicker'
 const AgentSettingsPanel = lazySurface(() => import('./components/AgentSettingsPanel').then(module => ({ default: module.AgentSettingsPanel })))
 const IPDataSettings = lazySurface(() => import('./components/settings/IPDataSettings').then(module => ({ default: module.IPDataSettings })))
@@ -206,7 +206,6 @@ const ServerBasicSettingsDialog = lazySurface(() => import('./components/server/
 const ServerNetworkDialog = lazySurface(() => import('./components/server/ServerNetworkDialog').then(module => ({ default: module.ServerNetworkDialog })))
 const ServerSystemDialog = lazySurface(() => import('./components/server/ServerSystemDialog').then(module => ({ default: module.ServerSystemDialog })))
 const ServerTasksDialog = lazySurface(() => import('./components/server/ServerTasksDialog').then(module => ({ default: module.ServerTasksDialog })))
-import { ServerActionMenu } from './components/server/ServerActionMenu'
 import { ServerListPage, SERVER_PAGE_SIZE } from './components/server/ServerListPage'
 import { OverflowMenu, type OverflowMenuGroup } from './components/ui/overflow-menu'
 import singBoxClientIcon from './assets/subscription-clients/sing-box.svg'
@@ -227,7 +226,7 @@ import { describeMutationOutcome } from './mutation-coordinator'
 import { createAPIClientFactory, SupersededAuthRequestError } from './api-client'
 import { useSessionBoundary } from './session-boundary'
 import { useMutationCoordinator } from './use-mutation-coordinator'
-import { PagePrefetchScheduler, type PrefetchPriority } from './page-prefetch'
+import { PagePrefetchScheduler } from './page-prefetch'
 const AuditCenter = lazySurface(() => import('./audit-center').then(module => ({ default: module.AuditCenter })))
 const AuditCollectionSettings = lazySurface(() => import('./audit-collection-settings').then(module => ({ default: module.AuditCollectionSettings })))
 const AuditRetirement = lazySurface(() => import('./audit-retirement').then(module => ({ default: module.AuditRetirement })))
@@ -235,7 +234,7 @@ const AuditPolicySettings = lazySurface(() => import('./audit-policy-settings').
 import { useServerMonitorQuery } from './use-server-monitor-query'
 import { clearLatencyWindowCache } from './latency-window-cache'
 import { usePollingEvents, useServerTelemetry, type RealtimeEvent, type RealtimeStatus, type ServerTelemetrySnapshot } from './realtime'
-import { useDocumentVisible, usePausedInterval } from './visibility'
+import { usePausedInterval } from './visibility'
 import { ConfigurationSyncStatus } from './configuration-sync-ui'
 import { ConfigHealthCard } from './components/config-health/ConfigHealthCard'
 import { ConfigHealthDialog } from './components/config-health/ConfigHealthDialog'
@@ -247,7 +246,7 @@ import { createServerRecord, deleteServerRecord, serverDeleteConfirmName, server
 import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-impact'
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
-import { applyServerExpiryExtension, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, type ServerExpiryExtension, type ServerExpiryTone } from './server-expiry'
+import { applyServerExpiryExtension, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, type ServerExpiryExtension } from './server-expiry'
 import { collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, sortByRegionOrder } from './region-order'
 import {
   CONTROLLER_UPDATE_FORCE_FINISH_PHRASE,
@@ -304,19 +303,6 @@ import { auditHealthScoreTone, normalizeAuditHealthScore } from './ai-audit-scor
 import { dashboardLiveTotals, dashboardServerProxyBytes, dashboardServerTrafficBytes } from './dashboard-traffic'
 import { DailyTrafficChart, LiveRateChart, UserTrafficRank, type DashboardTrafficData } from './components/dashboard/DashboardTraffic'
 import {
-  deploymentStatusFromSummary,
-  groupTasksForTimeline,
-  splitTaskAttempts,
-  taskCategories,
-  taskCategory,
-  latestDeploymentTasks,
-  type TaskCategory,
-  maxTaskTime,
-  serverTaskStatusSummary,
-  taskStatusSummary,
-  type TaskGroup,
-} from './task-groups'
-import {
   describeAuditLog,
   formatAuditTimeRange,
   groupConsecutiveAuditLogs,
@@ -331,7 +317,6 @@ import {
   type DNSBulkPatch,
   type DNSBulkResult,
 } from './dns-bulk'
-const NodeAssignmentsPage = lazySurface(() => import('./pages/NodeAssignmentsPage').then(module => ({ default: module.NodeAssignmentsPage })))
 const NodeWorkspacePage = lazySurface(() => import('./pages/NodeWorkspacePage').then(module => ({ default: module.NodeWorkspacePage })))
 const SubscriptionPlansPage = lazySurface(() => import('./pages/SubscriptionPlansPage').then(module => ({ default: module.SubscriptionPlansPage })))
 const UserPlanDialog = lazyDialog(() => import('./pages/UserPlanDialog').then(module => ({ default: module.UserPlanDialog })), '用户套餐')
@@ -466,7 +451,6 @@ type AgentFleetUpdateStatus = {
   failed_servers: { server_id: number; server_name: string; attempts: number; max_attempts: number; auto_stopped: boolean; last_error: string; next_retry_at?: string }[]
   message: string
 }
-type ServerMetricSample = { id: number; server_id: number; cpu_usage_percent: number; memory_used_bytes: number; memory_total_bytes: number; resource_recorded: boolean; network_upload_bps: number; network_download_bps: number; traffic_upload_bytes: number; traffic_download_bytes: number; connectivity_available?: boolean; connectivity_latency_ms: number; sampled_at: string }
 type ServerResourceMetricPoint = { sampled_at: string; cpu_usage_percent: number; memory_used_bytes: number; memory_total_bytes: number; swap_used_bytes?: number; swap_total_bytes?: number; disk_used_bytes: number; disk_total_bytes: number; tcp_connection_count: number; udp_connection_count: number; process_count: number; network_upload_bps: number; network_download_bps: number }
 type ServerResourceMetricsResponse = {
   history_enabled: boolean
@@ -477,26 +461,18 @@ type ServerResourceMetricsResponse = {
   current: { cpu_usage_percent: number; memory_used_bytes: number; memory_total_bytes: number; swap_used_bytes?: number; swap_total_bytes?: number; disk_used_bytes: number; disk_total_bytes: number; tcp_connection_count: number; udp_connection_count: number; process_count: number; network_upload_bps: number; network_download_bps: number; sampled_at?: string }
 }
 type LatencyProbeMode = 'tcp' | 'icmp'
-type LatencyProbeRegion = { province: string; carrier: string }
 type DNSProvider = 'cloudflare' | 'alidns' | 'tencent_dns' | 'tencent_esa' | 'huawei_cloud'
 type DNSCredentialZone = { id: number; credential_id: number; zone_name: string; provider_zone_id?: string; server_id?: number }
 type DNSCredential = { id: number; name: string; provider: DNSProvider; zones: DNSCredentialZone[]; configured: boolean; enabled: boolean; verified_at?: string; last_error?: string }
 type DNSRecord = { id: string; credential_id: number; dns_zone_id?: number; zone_id?: string; zone_name: string; type: string; name: string; content: string; comment?: string; server_id?: number; inbound_id?: number; proxied?: boolean; ttl: number; enabled: boolean }
 type GoogleEABCredential = { id: number; key_id: string; remark: string; usage_count: number; created_at: string }
 type Certificate = { id: number; name: string; primary_domain: string; domains: string[]; wildcard: boolean; challenge_type: 'http01' | 'dns01' | 'dns01_manual' | 'imported'; dns_credential_id?: number; issuance_server_id?: number; acme_ca: string; account_email: string; google_eab_credential_id?: number; eab_key_id?: string; eab_configured?: boolean; status: string; revision?: string; not_before?: string; not_after?: string; auto_renew: boolean; validation_records?: DNSRecord[]; last_error?: string; last_issued_at?: string; last_renewal_attempt_at?: string }
-type InboundUser = { id: number; inbound_id: number; user_id: number; enabled: boolean }
-type SSHAccess = { inbound_id: number; name: string; address: string; port: number; username: string }
-type AccessSubjectType = 'user' | 'group'
-type AccessScopeType = 'global' | 'server' | 'inbound' | 'proxy_path'
 type SubscriptionCustomPathPolicy = 'inherit' | 'allow' | 'deny'
 type SubscriptionCustomPathMode = 'disabled' | 'selective' | 'enabled'
 type UserGroup = { id: number; name: string; description: string; role: Role; system_key?: string; enabled: boolean; subscription_custom_path_policy?: SubscriptionCustomPathPolicy }
 type UserGroupMember = { id: number; group_id: number; user_id: number; enabled: boolean }
-type InboundAccessGrant = { id: number; subject_type: AccessSubjectType; subject_id: number; scope_type: AccessScopeType; server_id?: number; inbound_id?: number; proxy_path_id?: number; enabled: boolean }
 type Outbound = { id: number; server_id: number; next_server_id?: number; name: string; protocol: Protocol; target_address: string; target_port: number; config_json: string; enabled: boolean }
 type User = { id: number; username: string; nickname: string; role: Role; status: string; protected?: boolean; proxy_uuid: string; proxy_password: string; speed_limit_mbps: number; traffic_limit_bytes: number; traffic_used_bytes: number; traffic_reset_mode: string; traffic_reset_day: number; traffic_period_key?: string; traffic_period_end?: string; traffic_quota_state?: string; subscription_token: string; subscription_burn_after_read: boolean; subscription_burned_at?: string; subscription_age_enabled: boolean; subscription_age_public_key?: string; subscription_age_policy?: 'optional' | 'required'; subscription_suspended?: boolean; subscription_suspended_at?: string; subscription_suspend_reason?: string; subscription_custom_path?: string; subscription_custom_path_policy?: SubscriptionCustomPathPolicy; subscription_custom_path_enabled?: boolean; subscription_custom_path_source?: string; totp_enabled?: boolean; passkey_count?: number }
-type PasskeyCredential = { id: number; name: string; created_at: string; last_used_at?: string }
-type AuthenticationStatus = { totp_enabled: boolean; recovery_codes_remaining: number; passkeys: PasskeyCredential[]; passkey_supported: boolean }
 type DNSTransport = 'udp' | 'tcp' | 'dot' | 'doh' | 'doq'
 type DNSListKind = 'encrypted' | 'bootstrap'
 type DNSCandidate = { tag: string; transport: DNSTransport; server: string; port: number; path?: string; tls_name?: string }
@@ -581,114 +557,17 @@ const udpModes = ['allow', 'block', 'uot']
 const mtuModes = ['disabled', 'detect', 'apply']
 const defaultVLESSRealityServerName = 'gateway.icloud.com'
 const builtinRealityDomains = ['gateway.icloud.com', 'cdn.icloud-content.com', 'www.tesla.com', 'www.nvidia.com', 'www.sony.com', 'www.mozilla.org'] as const
-const timeCorrectionModes: TimeCorrectionMode[] = ['off', 'auto', 'ntp']
-const defaultTimeCheckNTPServers = ['time.cloudflare.com', 'time.google.com', 'ntp.aliyun.com']
-const trafficTimezones = [
-  'Asia/Shanghai', 'UTC', 'Asia/Hong_Kong', 'Asia/Taipei', 'Asia/Tokyo', 'Asia/Seoul', 'Asia/Singapore', 'Asia/Bangkok', 'Asia/Jakarta', 'Asia/Kolkata', 'Asia/Dubai',
-  'Australia/Sydney', 'Pacific/Auckland',
-  'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Europe/Moscow',
-  'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Toronto', 'America/Vancouver', 'America/Mexico_City', 'America/Sao_Paulo',
-  'Africa/Johannesburg',
-]
-const trafficTimezoneNames: Record<string, string> = {
-  UTC: '协调世界时',
-  'Asia/Shanghai': '北京时间',
-  'Asia/Hong_Kong': '香港时间',
-  'Asia/Taipei': '台北时间',
-  'Asia/Tokyo': '东京时间',
-  'Asia/Seoul': '首尔时间',
-  'Asia/Singapore': '新加坡时间',
-  'Asia/Bangkok': '曼谷时间',
-  'Asia/Jakarta': '雅加达时间',
-  'Asia/Kolkata': '印度时间',
-  'Asia/Dubai': '迪拜时间',
-  'Australia/Sydney': '悉尼时间',
-  'Pacific/Auckland': '奥克兰时间',
-  'Europe/London': '伦敦时间',
-  'Europe/Paris': '巴黎时间',
-  'Europe/Berlin': '柏林时间',
-  'Europe/Moscow': '莫斯科时间',
-  'America/New_York': '美国东部时间',
-  'America/Chicago': '美国中部时间',
-  'America/Denver': '美国山地时间',
-  'America/Los_Angeles': '美国西部时间',
-  'America/Toronto': '多伦多时间',
-  'America/Vancouver': '温哥华时间',
-  'America/Mexico_City': '墨西哥城时间',
-  'America/Sao_Paulo': '圣保罗时间',
-  'Africa/Johannesburg': '约翰内斯堡时间',
-}
-
-function trafficTimezoneLabel(timezone: string) {
-  try {
-    const offset = new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, timeZoneName: 'longOffset' as any })
-      .formatToParts(new Date())
-      .find(part => part.type === 'timeZoneName')?.value
-      ?.replace('GMT', 'UTC')
-    return [trafficTimezoneNames[timezone], timezone, offset].filter(Boolean).join(' · ')
-  } catch {
-    return timezone
-  }
-}
 function serverExpiryStatus(server: Server) {
   return serverExpiryStatusValue(server.expires_at, server.auto_renew_enabled)
-}
-
-function ServerExpiryBadge({ server }: { server: Server }) {
-  const status = serverExpiryStatus(server)
-  if (status.tone === 'muted') return null
-  return <span className={`server-expiry-badge ${status.tone}`} title={`到期 ${serverExpiryDateLabel(server.expires_at)}`}>{status.label}</span>
 }
 
 const routeActions: Exclude<RouteAction, 'source_prefix'>[] = ['direct', 'block', 'outbound', 'external', 'proxy_path', 'family_split', 'interface']
 const outboundScopes = ['global', 'server']
 
-const qureRegionFlags: Record<string, string> = {
-  AR: 'Argentina.png', AU: 'Australia.png', BR: 'Brazil.png', CA: 'Canada.png', CN: 'China.png',
-  DE: 'Germany.png', EG: 'Egypt.png', FI: 'Finland.png', FR: 'France.png', GB: 'United_Kingdom.png',
-  HK: 'Hong_Kong.png', IN: 'India.png', JP: 'Japan.png', KR: 'Korea.png', MO: 'Macao.png',
-  MY: 'Malaysia.png', PH: 'Philippines.png', RU: 'Russia.png', SG: 'Singapore.png', TH: 'Thailand.png',
-  TR: 'Turkey.png', TW: 'Taiwan.png', UA: 'Ukraine.png', US: 'United_States.png',
-}
-const isoRegionCodes = new Set('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CP CR CU CV CW CX CY CZ DE DG DJ DK DM DO DZ EC EE EG EH ER ES ET EU FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU IC ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PC PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM UN US UY UZ VA VC VE VG VI VN VU WF WS XK XX YE YT ZA ZM ZW'.split(' '))
-const regionLabelOverrides: Record<string, string> = {
-  CN: '中国',
-  HK: '香港',
-  MO: '澳门',
-  TW: '台湾',
-}
-const regionDisplayNames = typeof (Intl as any).DisplayNames === 'function'
-  ? new (Intl as any).DisplayNames(['zh-CN'], { type: 'region' })
-  : null
-
-function normalizeRegionCode(code?: string) {
-  const value = String(code || '').trim().toUpperCase()
-  return /^[A-Z]{2}$/.test(value) ? value : ''
-}
-
 function regionLabel(code?: string) {
-  const value = normalizeRegionCode(code)
-  if (!value) return '地区待检测'
-  if (regionLabelOverrides[value]) return regionLabelOverrides[value]
-  const localized = regionDisplayNames?.of(value)
-  return localized && localized !== value ? localized : value
+  return baseRegionLabel(code, '地区待检测')
 }
 
-function regionFlagEmoji(code: string) {
-  return Array.from(code).map(char => String.fromCodePoint(127397 + char.charCodeAt(0))).join('')
-}
-
-const regionOptions = (() => {
-  const values: { code: string; label: string }[] = []
-  for (let first = 65; first <= 90; first++) {
-    for (let second = 65; second <= 90; second++) {
-      const code = String.fromCharCode(first, second)
-      const localized = regionDisplayNames?.of(code)
-      if (isoRegionCodes.has(code) && ((localized && localized !== code) || regionLabelOverrides[code])) values.push({ code, label: regionLabel(code) })
-    }
-  }
-  return values.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
-})()
 function serverRegionCode(server?: Pick<Server, 'region_mode' | 'region_code' | 'detected_region_code'>) {
   if (!server) return ''
   return normalizeRegionCode(server.region_mode === 'manual' ? server.region_code : server.detected_region_code)
@@ -700,12 +579,7 @@ function nodeRegionCode(node?: Pick<ExternalOutbound, 'region_mode' | 'region_co
 }
 
 function RegionFlag({ code, size = 22 }: { code?: string; size?: number }) {
-  const value = normalizeRegionCode(code)
-  const label = regionLabel(value)
-  const qureFilename = value ? qureRegionFlags[value] : 'World_Map.png'
-  if (qureFilename) return <img className="region-flag" src={appPath(`/region-flags/${qureFilename}`)} width={size} height={size} alt={label} title={label} />
-  if (isoRegionCodes.has(value)) return <img className="region-flag" src={appPath(`/region-flags/iso/${value.toLowerCase()}.svg`)} width={size} height={size} alt={label} title={label} />
-  return <span className="region-flag region-flag-emoji" style={{ width: size, height: size, fontSize: Math.max(15, size * 0.72) }} role="img" aria-label={label} title={label}>{regionFlagEmoji(value)}</span>
+  return <BaseRegionFlag code={code} size={size} emptyLabel="地区待检测" />
 }
 
 function RegionPicker({ value, onChange, servers = [] }: { value: string; onChange: (code: string) => void; servers?: Server[] }) {
@@ -888,14 +762,6 @@ function ServerRegionField({ draft, update, servers }: { draft: any; update: (pa
   )
 }
 
-function connectivityProbeDomain(server: Pick<Server, 'latency_probe_public_target' | 'region_mode' | 'region_code' | 'detected_region_code'>) {
-  if (server.latency_probe_public_target === '12306') return 'www.12306.cn'
-  if (server.latency_probe_public_target === 'google') return 'www.gstatic.com'
-  if (server.latency_probe_public_target === 'cloudflare') return 'cp.cloudflare.com'
-  return serverRegionCode(server) === 'CN' ? 'www.12306.cn' : 'cp.cloudflare.com'
-}
-
-
 function connectivityStatusLabel(status: string) {
   if (status === 'available') return '可用'
   if (status === 'unavailable' || status === 'offline') return '不可用'
@@ -1051,11 +917,6 @@ function sessionRoleLabel(role?: Role) {
   if (role === 'operator') return '操作员'
   if (role === 'none') return '未分配权限'
   return '只读用户'
-}
-
-function sessionInitials(username?: string) {
-  const text = String(username || 'U').trim()
-  return Array.from(text).slice(0, 2).join('').toUpperCase()
 }
 
 function storedSessionUser(): SessionUser | null {
@@ -1482,128 +1343,6 @@ function CopyBlock({ value }: { value: string }) {
       <span>{copyState === 'copied' ? '已复制' : copyState === 'failed' ? '失败' : '复制'}</span>
     </button>
   </div>
-}
-
-async function copyText(value: string) {
-  const text = String(value || '')
-  if (!text) return false
-  try {
-    if (navigator.clipboard?.writeText && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // HTTP 测试站或浏览器权限拒绝时，继续使用 textarea fallback。
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.left = '-9999px'
-  textarea.style.top = '0'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.focus()
-  textarea.select()
-  textarea.setSelectionRange(0, textarea.value.length)
-  try {
-    return document.execCommand('copy')
-  } catch {
-    return false
-  } finally {
-    document.body.removeChild(textarea)
-  }
-}
-
-function downloadBrowserFile(file: { blob: Blob; filename: string }) {
-  const url = URL.createObjectURL(file.blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = file.filename
-  anchor.click()
-  URL.revokeObjectURL(url)
-}
-
-function passkeyAvailable() {
-  return window.isSecureContext && 'PublicKeyCredential' in window && Boolean(navigator.credentials)
-}
-
-function base64URLToBytes(value: string) {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
-  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4)
-  const binary = window.atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-function bytesToBase64URL(value: ArrayBuffer | ArrayBufferView | null) {
-  if (!value) return ''
-  const bytes = value instanceof ArrayBuffer
-    ? new Uint8Array(value)
-    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-  let binary = ''
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)))
-  }
-  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-function decodePasskeyCreationOptions(options: any): PublicKeyCredentialCreationOptions {
-  return {
-    ...options,
-    challenge: base64URLToBytes(options.challenge),
-    user: { ...options.user, id: base64URLToBytes(options.user.id) },
-    excludeCredentials: (options.excludeCredentials || []).map((credential: any) => ({ ...credential, id: base64URLToBytes(credential.id) })),
-  }
-}
-
-function decodePasskeyRequestOptions(options: any): PublicKeyCredentialRequestOptions {
-  return {
-    ...options,
-    challenge: base64URLToBytes(options.challenge),
-    allowCredentials: (options.allowCredentials || []).map((credential: any) => ({ ...credential, id: base64URLToBytes(credential.id) })),
-  }
-}
-
-function passkeyCredentialJSON(credential: PublicKeyCredential) {
-  const response: any = credential.response
-  const payload: any = {
-    id: credential.id,
-    rawId: bytesToBase64URL(credential.rawId),
-    type: credential.type,
-    authenticatorAttachment: credential.authenticatorAttachment || undefined,
-    clientExtensionResults: credential.getClientExtensionResults(),
-    response: {
-      clientDataJSON: bytesToBase64URL(response.clientDataJSON),
-    },
-  }
-  if (response.attestationObject) {
-    payload.response.attestationObject = bytesToBase64URL(response.attestationObject)
-    payload.response.authenticatorData = typeof response.getAuthenticatorData === 'function' ? bytesToBase64URL(response.getAuthenticatorData()) : undefined
-    payload.response.publicKey = typeof response.getPublicKey === 'function' ? bytesToBase64URL(response.getPublicKey()) : undefined
-    payload.response.publicKeyAlgorithm = typeof response.getPublicKeyAlgorithm === 'function' ? response.getPublicKeyAlgorithm() : 0
-    payload.response.transports = typeof response.getTransports === 'function' ? response.getTransports() : []
-  } else {
-    payload.response.authenticatorData = bytesToBase64URL(response.authenticatorData)
-    payload.response.signature = bytesToBase64URL(response.signature)
-    payload.response.userHandle = response.userHandle ? bytesToBase64URL(response.userHandle) : undefined
-  }
-  return payload
-}
-
-async function createPasskeyCredential(options: any) {
-  if (!passkeyAvailable()) throw new Error('当前浏览器或访问方式不支持通行密钥')
-  const credential = await navigator.credentials.create({ publicKey: decodePasskeyCreationOptions(options.publicKey) }) as PublicKeyCredential | null
-  if (!credential) throw new Error('没有创建通行密钥')
-  return passkeyCredentialJSON(credential)
-}
-
-async function getPasskeyCredential(options: any) {
-  if (!passkeyAvailable()) throw new Error('当前浏览器或访问方式不支持通行密钥')
-  const credential = await navigator.credentials.get({ publicKey: decodePasskeyRequestOptions(options.publicKey) }) as PublicKeyCredential | null
-  if (!credential) throw new Error('没有选择通行密钥')
-  return passkeyCredentialJSON(credential)
 }
 
 function sleep(ms: number) {
@@ -2814,7 +2553,6 @@ function renderTab(tab: string, data: any, client: ReturnType<typeof api>, load:
   if (tab === 'users') return <UserManagement data={data} client={client} load={load} notify={notify} />
   if (tab === 'plans') return <SubscriptionPlansPage data={data} client={client} load={load} notify={notify} />
   if (tab === 'nodes') return <NodeWorkspacePage data={data} client={client} load={load} notify={notify} sessionUser={sessionUser} legacySubscriptions={hasManagementAccess(data.session?.role || data.current_user?.role || sessionUser?.role) ? <Subscriptions data={data} client={client} load={load} notify={notify} /> : <MySubscriptions data={data} client={client} load={load} notify={notify} />} />
-  if (tab === 'node-order-templates') return <NodeAssignmentsPage data={data} client={client} load={load} notify={notify} />
   if (tab === 'dns') return <DNS data={data} client={client} load={load} notify={notify} patchPageData={patchPageData} />
   if (tab === 'dns-records') return <ManagedDNSSettings data={data} client={client} load={load} notify={notify} />
   if (tab === 'mtu') return <MTU data={data} client={client} load={load} notify={notify} />
@@ -2874,11 +2612,6 @@ function RecoveryCodesDialog({ codes, onClose }: { codes: string[]; onClose: () 
     </div>
     <footer className="dialog-actions"><button type="button" className="ghost" onClick={() => void copyAll()}><Copy size={15} />{copied ? '已复制' : '复制全部'}</button><button type="button" onClick={onClose}>我已保存</button></footer>
   </MotionDialogPanel>
-}
-
-function timeCheckNTPServerSettings(value: unknown) {
-  if (!Array.isArray(value) || value.length !== 3) return [...defaultTimeCheckNTPServers]
-  return value.map(item => String(item || ''))
 }
 
 function settingEnabled(value: any, fallback = true): boolean {
@@ -6471,12 +6204,9 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
   const [createOpen, setCreateOpen] = useState(false)
   const [editServer, setEditServer] = useState<Server | null>(null)
   const [extendServer, setExtendServer] = useState<Server | null>(null)
-  const [agentConfigServer, setAgentConfigServer] = useState<Server | null>(null)
   const [installTarget, setInstallTarget] = useState<{ server: Server; command?: string; updateCommand?: string; uninstallCommand?: string; windowsCommand?: string; loading?: boolean; error?: string } | null>(null)
   const enrollRequestRef = useRef(0)
-  const [logServer, setLogServer] = useState<Server | null>(null)
   const [networkServer, setNetworkServer] = useState<{ server: Server; tab: 'overview' | 'traffic' | 'settings' | 'dns' | 'mtu' | 'diagnostics' } | null>(null)
-  const [detailServer, setDetailServer] = useState<Server | null>(null)
   const [aboutServer, setAboutServer] = useState<Server | null>(null)
   const [basicServer, setBasicServer] = useState<Server | null>(null)
   const [systemServer, setSystemServer] = useState<{ server: Server; tab: 'overview' | 'agent' | 'settings' | 'logs' } | null>(null)
@@ -6774,26 +6504,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       await dialogs.alert({ title: '延长到期失败', message: localizeErrorMessage(error?.message || error) })
     }
   }
-  const resetServerTraffic = async (server: Server) => {
-    const used = (Number(server.traffic_upload_bytes) || 0) + (Number(server.traffic_download_bytes) || 0)
-    const ok = await dialogs.confirm({
-      title: '清零已用流量？',
-      message: `${server.name || `服务器 #${server.id}`} 当前周期已用 ${formatBytes(used)} 将归零。只影响这台服务器的面板统计，不影响限额、重置日和用户流量。清零后新上报的流量会重新累计。`,
-      confirmText: '清零',
-    })
-    if (!ok) return
-    try {
-      const result = await client.request(`/servers/${server.id}/reset-traffic`, { method: 'POST', body: '{}' }) as { server?: Server }
-      if (result.server?.id) {
-        setServers(current => upsertServerSnapshot(current, result.server as Server))
-        setDetailServer(current => current?.id === server.id ? result.server as Server : current)
-      }
-      revalidateServers()
-      notify?.(`${server.name || '服务器'} 已用流量已清零`, 'success')
-    } catch (error: any) {
-      await dialogs.alert({ title: '清零已用流量失败', message: localizeErrorMessage(error?.message || error) })
-    }
-  }
   const enableAutomaticTimeCorrection = async (server: Server) => {
     try {
       const result = await client.request(`/servers/${server.id}`, { method: 'PATCH', body: JSON.stringify({ ...server, time_correction_mode: 'auto' }) }) as { server?: Server; time_check_error?: string }
@@ -6803,12 +6513,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     } catch (error: any) {
       await dialogs.alert({ title: '开启自动校时失败', message: localizeErrorMessage(error?.message || error) })
     }
-  }
-  const syncAgentConfig = async (server: Server, cfg: any) => {
-    await client.request(`/servers/${server.id}/agent-config`, { method: 'POST', body: JSON.stringify(cfg) })
-    setAgentConfigServer(null)
-    await load()
-    notify?.(`已创建 ${server.name || '服务器'} 的 Agent 配置同步，请在任务中心查看`, 'success')
   }
   const updateAgent = async (s: Server) => {
     try {
@@ -7232,7 +6936,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     <AnimatePresence>{editServer && <ServerEditDialog server={editServer} initialTab={editServerInitialTab} client={client} notify={notify} role={role} onCancel={() => { setEditServer(null); setEditServerInitialTab(undefined) }} onSubmit={updateServer} servers={data.servers || []} credentials={data.dns_credentials || []} inbounds={data.inbounds || []} panelBBR={panelBBRFromDefaults(creationDefaults)} connectionAuditGated={!settingEnabled(data.settings?.audit_enabled) || !settingEnabled(data.settings?.connection_audit_enabled)} />}</AnimatePresence>
     <AnimatePresence>{batchMeshOpen && <BatchMeshActivateDialog servers={servers} client={client} notify={notify} canManage={role === 'admin'} onClose={() => setBatchMeshOpen(false)} onDone={() => void refreshServers()} />}</AnimatePresence>
     <AnimatePresence>{extendServer && <ServerExtendExpiryDialog server={extendServer} onCancel={() => setExtendServer(null)} onSubmit={extendServerExpiry} />}</AnimatePresence>
-    <AnimatePresence>{detailServer && <ServerDetailDialog server={liveServer(detailServer)!} role={role} onResetTraffic={() => void resetServerTraffic(liveServer(detailServer)!)} onClose={() => setDetailServer(null)} />}</AnimatePresence>
     <AnimatePresence>{aboutServer && <ServerAboutDialog server={liveServer(aboutServer)!} onClose={() => setAboutServer(null)} />}</AnimatePresence>
     <AnimatePresence>{basicServer && <ServerBasicSettingsDialog server={basicServer} onCancel={() => setBasicServer(null)} onSubmit={async (patch) => { if (await updateServer(patch)) setBasicServer(null) }} />}</AnimatePresence>
     <AnimatePresence>{networkServer && <ServerNetworkDialog server={liveServer(networkServer.server)!} initialTab={networkServer.tab} data={data} client={client} notify={notify} role={role} onClose={() => setNetworkServer(null)} onUpdated={() => void refreshServers()} />}</AnimatePresence>
@@ -7258,10 +6961,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     />}</AnimatePresence>
     {monitoringServer && <ServerMonitoringTargetDialog key={monitoringServer.id} server={liveServer(monitoringServer)!} client={client} onClose={() => setMonitoringServer(null)} onSaved={updated => { setServers(current => current.map(server => server.id === updated.id ? updated : server)); notify?.('默认监控目标已保存', 'success') }} />}
     <AnimatePresence>{connectivityServer && <ServerConnectivityDialog server={liveServer(connectivityServer.server)!} client={client} onClose={() => setConnectivityServer(null)} onUpdated={() => { void refreshServers() }} />}</AnimatePresence>
-    <AnimatePresence>{agentConfigServer && <AgentConfigDialog server={agentConfigServer} controllerURL={effectiveControllerURL(data)} onCancel={() => setAgentConfigServer(null)} onSubmit={cfg => syncAgentConfig(agentConfigServer, cfg)} />}</AnimatePresence>
     <AnimatePresence>{installTarget && <AgentInstallDialog server={installTarget.server} installCommand={installTarget.command} updateCommand={installTarget.updateCommand} uninstallCommand={installTarget.uninstallCommand} windowsInstallCommand={installTarget.windowsCommand} loading={Boolean(installTarget.loading)} error={installTarget.error} onRetry={() => void enroll(installTarget.server)} controllerURL={effectiveControllerURL(data)} onUpdate={updateAgent} onClose={() => { enrollRequestRef.current++; setInstallTarget(null) }} />}</AnimatePresence>
     <AnimatePresence>{deleteServerDraft && <DeleteServerDialog server={deleteServerDraft} client={client} busy={deleteServerBusy} error={deleteServerError} onCancel={() => { if (!deleteServerBusy) setDeleteServerDraft(null) }} onSubmit={uninstall => void deleteServer(deleteServerDraft, uninstall)} />}</AnimatePresence>
-    <AnimatePresence>{logServer && <AgentLogsDialog server={logServer} data={data} client={client} onClose={() => setLogServer(null)} />}</AnimatePresence>
     </div>
   </section>
 }
@@ -7430,133 +7131,6 @@ function AgentInstallDialog({ server, installCommand, updateCommand, uninstallCo
 function InstallCommandCard({ title, command, tone = 'default' }: { title?: string; desc?: string; command: string; tone?: 'default' | 'danger' }) {
   return <section className={tone === 'danger' ? 'install-command-card danger' : 'install-command-card'}>
     <CommandCopyBlock value={command} buttonText={title ? `复制${title}命令` : '复制命令'} />
-  </section>
-}
-
-function AgentLogsDialog({ server, data, client, onClose }: { server: Server; data: any; client: ReturnType<typeof api>; onClose: () => void }) {
-  const dialogs = useDialogs()
-  const [lines, setLines] = useState(120)
-  const [services, setServices] = useState('all')
-  const [loading, setLoading] = useState(false)
-  const [task, setTask] = useState<any>(null)
-  const [result, setResult] = useState<any>(null)
-  const [operation, setOperation] = useState('')
-  const mismatch = agentBuildMismatch(server, data)
-  const stealthActive = isStealthAgent(server)
-  const pull = async () => {
-    setLoading(true)
-    setTask(null)
-    setResult(null)
-    try {
-      const created = await client.request(`/servers/${server.id}/logs`, { method: 'POST', body: JSON.stringify({ lines, services }) })
-      const taskID = created.task?.id
-      setTask(created.task)
-      if (!taskID) return
-      for (let i = 0; i < 30; i++) {
-        await sleep(1000)
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
-        const next = (res.tasks || []).find((x: any) => Number(x.id) === Number(taskID))
-        if (next) {
-          setTask(next)
-          if (['succeeded', 'failed', 'rollback_failed'].includes(String(next.status))) {
-            setResult(parseJSONLoose(next.result_json))
-            return
-          }
-        }
-      }
-    } finally {
-      setLoading(false)
-    }
-  }
-  const control = async (action: 'rotate' | 'clear') => {
-    if (action === 'clear') {
-      const ok = await dialogs.confirm({ title: '清空服务器日志', message: `${services === 'all' ? 'Agent 和内核' : services === 'agent' ? 'Agent' : '内核'}日志及轮转备份将被清空。`, confirmText: '清空日志', tone: 'danger' })
-      if (!ok) return
-    }
-    setOperation(action)
-    try {
-      const created = await client.request(`/servers/${server.id}/logs/control`, { method: 'POST', body: JSON.stringify({ action, services }) })
-      const taskID = created.task?.id
-      if (!taskID) return
-      for (let i = 0; i < 30; i++) {
-        await sleep(1000)
-        const res = await client.request(`/servers/${server.id}/tasks?limit=30`)
-        const next = (res.tasks || []).find((item: any) => Number(item.id) === Number(taskID))
-        if (next && ['succeeded', 'failed', 'rollback_failed'].includes(String(next.status))) {
-          if (next.status !== 'succeeded') throw new Error(parseJSONLoose(next.result_json)?.error || '日志操作失败')
-          await pull()
-          return
-        }
-      }
-      throw new Error('Agent 日志操作超时')
-    } catch (error: any) {
-      await dialogs.alert({ title: '日志操作失败', message: localizeErrorMessage(error?.message || error) })
-    } finally {
-      setOperation('')
-    }
-  }
-  return <MotionDialogPanel onCancel={onClose} className="logs-dialog" placement="right" drawerSize="wide" surfaceMotion="workspace" ariaLabel={`${server.name || '服务器'} 日志`}>
-      <header className="dialog-head">
-        <div><h2 id="agent-logs-title">{server.name || '服务器'} 日志</h2><p className="muted">按需拉取 Agent 和内核最近日志。内容会自动脱敏。</p></div>
-        <button className="ghost dialog-close icon-button" onClick={onClose} aria-label="关闭" title="关闭"><XIcon /></button>
-      </header>
-      <div className="dialog-body">
-        {mismatch
-          ? <div className="install-command-card danger">
-            <div><h3>Agent 需要先更新</h3><p className="muted">当前构建 {server.agent_build || '未知'}，主控需要 {data.version?.agent_expected_build || data.version?.build || '最新构建'}。旧 Agent 不支持日志拉取任务。</p></div>
-            {stealthActive ? <p className="muted">请在服务器详情中通过面板更新 Agent。</p> : <CommandCopyBlock value={agentUpdateCommand(effectiveControllerURL(data))} buttonText="复制更新命令" />}
-          </div>
-          : <div className="logs-dialog-grid">
-            <div className="form logs-form">
-              <FormField label="服务">
-                <Select variant="segmented" value={services} onChange={e => setServices(e.target.value)}>
-                  <option value="all">Agent + 内核</option>
-                  <option value="agent">仅 Agent</option>
-                  <option value="core">仅内核</option>
-                </Select>
-              </FormField>
-              <FormField label="行数">
-                <input type="number" min={20} max={2000} value={lines} onChange={e => setLines(Math.max(20, Math.min(2000, Number(e.target.value) || 120)))} />
-              </FormField>
-              <button onClick={pull} disabled={loading}>{loading ? '拉取中…' : '拉取日志'}</button>
-            </div>
-            <div className="agent-log-actions">
-              <button className="ghost" onClick={() => control('rotate')} disabled={Boolean(operation) || loading}><RefreshCw size={15} />{operation === 'rotate' ? '轮转中...' : '立即轮转'}</button>
-              <button className="ghost danger-text" onClick={() => control('clear')} disabled={Boolean(operation) || loading}><Eraser size={15} />{operation === 'clear' ? '清空中...' : '清空日志'}</button>
-            </div>
-            {task && <p className="muted">状态：{labelValue(task.status)}{task.completed_at ? ` · 完成于 ${formatTableTime(String(task.completed_at))}` : ' · 执行中'}</p>}
-            {result ? <AgentLogResult result={result} /> : <p className="muted">点击“拉取日志”后，Agent 在线时会返回最近日志。</p>}
-          </div>}
-      </div>
-      <footer className="dialog-actions"><button onClick={onClose}>关闭</button></footer>
-  </MotionDialogPanel>
-}
-
-function AgentLogResult({ result }: { result: any }) {
-  const raw = JSON.stringify(result || {}, null, 2)
-  const logs = result?.logs || {}
-  const policy = result?.policy || {}
-  return <div className="agent-log-result">
-    <div className="log-summary">
-      <span>Agent：{result?.agent_version || '—'} #{result?.agent_build || '—'}</span>
-      <span>时间：{result?.time ? formatTableTime(String(result.time)) : '—'}</span>
-      <span>行数：{result?.lines || '—'}</span>
-      {policy.agent && <span>Agent 日志：{policy.agent.max_mb} MB · {policy.agent.backups} 个备份</span>}
-      {policy.core && <span>内核日志：{policy.core.max_mb} MB · {policy.core.backups} 个备份</span>}
-    </div>
-    {logs.agent && <ServiceLogBlock title="Agent 日志" value={logs.agent} />}
-    {logs.core && <ServiceLogBlock title="内核日志" value={logs.core} />}
-    <details className="task-details"><summary>原始日志 JSON</summary><CopyBlock value={raw} /></details>
-  </div>
-}
-
-function ServiceLogBlock({ title, value }: { title: string; value: any }) {
-  const status = value?.status?.output || value?.active?.output || ''
-  const journal = value?.log_file?.content || value?.journal?.output || value?.system_log?.content || value?.log_file?.error || value?.journal?.error || value?.system_log?.error || ''
-  return <section className="service-log-block">
-    <h3>{title}{value?.log_file?.files?.length ? <small> · {value.log_file.files.length} 个日志文件</small> : null}</h3>
-    {status && <pre>{status}</pre>}
-    <pre>{journal || '暂无日志'}</pre>
   </section>
 }
 
@@ -8103,159 +7677,6 @@ function ServerExtendExpiryDialog({ server, onCancel, onSubmit }: { server: Serv
   </MotionDialogPanel>
 }
 
-function AgentConfigDialog({ server, controllerURL, onCancel, onSubmit }: { server: Server; controllerURL: string; onCancel: () => void; onSubmit: (cfg: any) => Promise<void> }) {
-  const [cfg, setCfg] = useState({
-    controller_url: controllerURL,
-    core_binary: '/usr/local/bin/oboard-sb',
-    core_service: 'oboard-sb',
-		command_timeout_seconds: 20,
-    reload_command: 'auto',
-    restart_command: 'auto',
-    time_sync_command: 'auto',
-    log_max_mb: 16,
-    log_backups: 3,
-    core_log_max_mb: 64,
-    core_log_backups: 3,
-  })
-  const reloadCommands = ['auto', 'none', 'systemd-reload', 'openrc-reload']
-  const restartCommands = ['auto', 'none', 'systemd-restart', 'openrc-restart']
-  const timeSyncCommands = ['auto', 'none', 'chrony', 'systemd-timesyncd']
-  const update = (patch: any) => setCfg(old => ({ ...old, ...patch }))
-  return <MotionDialogPanel onCancel={onCancel} className="server-dialog server-dialog-wide">
-      <header className="dialog-head">
-        <div><h2 id="agent-config-title">系统设置</h2><p className="muted">设置 {server.name} 的本机运行参数。时间校准在「服务器设置 → 系统」。</p></div>
-        <button className="ghost dialog-close icon-button" onClick={onCancel} aria-label="关闭" title="关闭"><XIcon /></button>
-      </header>
-      <div className="dialog-body">
-        <div className="form server-dialog-form labeled-form">
-          <FormField label="面板连接地址"><input value={cfg.controller_url} onChange={e => update({ controller_url: e.target.value })} /></FormField>
-          <FormField label="内核路径"><input value={cfg.core_binary} onChange={e => update({ core_binary: e.target.value })} /></FormField>
-          <FormField label="内核服务名"><input value={cfg.core_service} onChange={e => update({ core_service: e.target.value })} /></FormField>
-		  <FormField label="命令超时" hint="范围 5–120 秒。">
-        <input
-          type="number"
-          min={5}
-          max={120}
-          placeholder="30"
-          value={(cfg.command_timeout_seconds as any) === '' ? '' : cfg.command_timeout_seconds}
-          onChange={e => update({ command_timeout_seconds: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-          onBlur={e => {
-            const n = Number(e.target.value)
-            if (!e.target.value || isNaN(n) || n < 5) update({ command_timeout_seconds: 5 })
-            else if (n > 120) update({ command_timeout_seconds: 120 })
-          }}
-        />
-      </FormField>
-          <FormField label="热重载方式"><Select value={cfg.reload_command} onChange={e => update({ reload_command: e.target.value })}>{reloadCommands.map(x => <option key={x} value={x}>{labelValue(x)}</option>)}</Select></FormField>
-          <FormField label="重启方式"><Select value={cfg.restart_command} onChange={e => update({ restart_command: e.target.value })}>{restartCommands.map(x => <option key={x} value={x}>{labelValue(x)}</option>)}</Select></FormField>
-          <FormField label="时间同步方式"><Select value={cfg.time_sync_command} onChange={e => update({ time_sync_command: e.target.value })}>{timeSyncCommands.map(x => <option key={x} value={x}>{labelValue(x)}</option>)}</Select></FormField>
-          <div className="form-section-title">日志保留</div>
-          <FormField label="Agent 单个日志上限" hint="1-1024 MB">
-            <input
-              type="number"
-              min={1}
-              max={1024}
-              placeholder="10"
-              value={(cfg.log_max_mb as any) === '' ? '' : cfg.log_max_mb}
-              onChange={e => update({ log_max_mb: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-              onBlur={e => {
-                const n = Number(e.target.value)
-                if (!e.target.value || isNaN(n) || n < 1) update({ log_max_mb: 1 })
-                else if (n > 1024) update({ log_max_mb: 1024 })
-              }}
-            />
-          </FormField>
-          <FormField label="Agent 备份数" hint="0-20 个">
-            <input
-              type="number"
-              min={0}
-              max={20}
-              placeholder="3"
-              value={(cfg.log_backups as any) === '' ? '' : cfg.log_backups}
-              onChange={e => update({ log_backups: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-              onBlur={e => {
-                const n = Number(e.target.value)
-                if (e.target.value !== '' && (isNaN(n) || n < 0)) update({ log_backups: 0 })
-                else if (n > 20) update({ log_backups: 20 })
-              }}
-            />
-          </FormField>
-          <FormField label="内核单个日志上限" hint="1-1024 MB">
-            <input
-              type="number"
-              min={1}
-              max={1024}
-              placeholder="10"
-              value={(cfg.core_log_max_mb as any) === '' ? '' : cfg.core_log_max_mb}
-              onChange={e => update({ core_log_max_mb: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-              onBlur={e => {
-                const n = Number(e.target.value)
-                if (!e.target.value || isNaN(n) || n < 1) update({ core_log_max_mb: 1 })
-                else if (n > 1024) update({ core_log_max_mb: 1024 })
-              }}
-            />
-          </FormField>
-          <FormField label="内核备份数" hint="0-20 个">
-            <input
-              type="number"
-              min={0}
-              max={20}
-              placeholder="3"
-              value={(cfg.core_log_backups as any) === '' ? '' : cfg.core_log_backups}
-              onChange={e => update({ core_log_backups: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-              onBlur={e => {
-                const n = Number(e.target.value)
-                if (e.target.value !== '' && (isNaN(n) || n < 0)) update({ core_log_backups: 0 })
-                else if (n > 20) update({ core_log_backups: 20 })
-              }}
-            />
-          </FormField>
-        </div>
-      </div>
-      <footer className="dialog-actions"><button className="ghost" onClick={onCancel}>取消</button><button onClick={() => onSubmit(cfg)}>同步到 Agent</button></footer>
-  </MotionDialogPanel>
-}
-
-function ServerNetworkSettingsDialog({
-  server,
-  initialTab = 'dns',
-  policy,
-  lists,
-  benchmarks,
-  client,
-  onClose,
-  onChanged,
-  notify,
-  onSaveMTU,
-}: {
-  server: Server
-  initialTab?: 'dns' | 'mtu'
-  policy?: ServerDNSPolicy
-  lists: DNSList[]
-  benchmarks: DNSBenchmarkResult[]
-  client: ReturnType<typeof api>
-  onClose: () => void
-  onChanged: () => Promise<void>
-  notify?: (message: string, tone?: ToastKind) => void
-  onSaveMTU: (patch: Partial<ReturnType<typeof defaultServerDraft>>) => void | Promise<void>
-}) {
-  const [tab, setTab] = useState<'dns' | 'mtu'>(initialTab)
-  useEffect(() => { setTab(initialTab) }, [initialTab])
-  return <MotionDialogPanel onCancel={onClose} className="server-dialog server-dialog-wide server-network-dialog">
-    <header className="dialog-head">
-      <div><h2 id="server-network-title">网络设置</h2><p className="muted">{server.name} · DNS 解析与 MTU 检测</p></div>
-      <button className="ghost dialog-close icon-button" onClick={onClose} aria-label="关闭" title="关闭"><XIcon /></button>
-    </header>
-    <div className="server-dialog-tabs" role="tablist" aria-label="网络设置分类">
-      <button type="button" role="tab" aria-selected={tab === 'dns'} className={tab === 'dns' ? 'active' : ''} onClick={() => setTab('dns')}>DNS</button>
-      <button type="button" role="tab" aria-selected={tab === 'mtu'} className={tab === 'mtu' ? 'active' : ''} onClick={() => setTab('mtu')}>MTU</button>
-    </div>
-    {tab === 'dns'
-      ? <DNSSettingsDialog embedded server={server} policy={policy} lists={lists} benchmarks={benchmarks} client={client} onClose={onClose} onChanged={onChanged} notify={notify} />
-      : <MTUSettingsDialog embedded draft={serverToDraft(server)} onCancel={onClose} onSave={onSaveMTU} />}
-  </MotionDialogPanel>
-}
-
 function MTUSettingsDialog({ draft, onCancel, onSave, embedded = false }: { draft: ReturnType<typeof defaultServerDraft>; onCancel: () => void; onSave: (patch: Partial<ReturnType<typeof defaultServerDraft>>) => void | Promise<void>; embedded?: boolean }) {
   const [value, setValue] = useState<{
     mtu_mode: string
@@ -8447,36 +7868,6 @@ function formatChartTime(value: string, showDate = false) {
   return timeStr
 }
 
-function buildSmoothPath(pts: { x: number; y: number }[]) {
-  if (!pts.length) return ''
-  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
-  if (pts.length === 2) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`
-
-  let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = i > 0 ? pts[i - 1] : pts[i]
-    const p1 = pts[i]
-    const p2 = pts[i + 1]
-    const p3 = i < pts.length - 2 ? pts[i + 2] : p2
-
-    const cp1x = p1.x + (p2.x - p0.x) / 6
-    const cp1y = p1.y + (p2.y - p0.y) / 6
-    const cp2x = p2.x - (p3.x - p1.x) / 6
-    const cp2y = p2.y - (p3.y - p1.y) / 6
-
-    d += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`
-  }
-  return d
-}
-
-function buildSmoothArea(pts: { x: number; y: number }[], baselineY: number) {
-  if (pts.length < 2) return ''
-  const linePath = buildSmoothPath(pts)
-  const first = pts[0]
-  const last = pts[pts.length - 1]
-  return `${linePath} L ${last.x.toFixed(1)},${baselineY.toFixed(1)} L ${first.x.toFixed(1)},${baselineY.toFixed(1)} Z`
-}
-
 // The plot stretches to its card with preserveAspectRatio="none"; zero-length
 // round-capped strokes stay circular where an SVG circle would turn oval.
 function HoverDot({ x, y, color }: { x: number; y: number; color: string }) {
@@ -8547,11 +7938,11 @@ function ServerMonitorMetricCard({
     const yOf = (val: number) => padB - (Math.max(0, Math.min(computedMax, val)) / computedMax) * plotH
     const pPts = primary.map((val, idx) => ({ x: xOf(idx), y: yOf(val) }))
     const pLine = buildSmoothPath(pPts)
-    const pArea = buildSmoothArea(pPts, padB)
+    const pArea = buildAreaPath(pPts, padB, true)
     const secOk = secondary.length === primary.length
     const sPts = secOk ? secondary.map((val, idx) => ({ x: xOf(idx), y: yOf(val) })) : []
     const sLine = secOk ? buildSmoothPath(sPts) : ''
-    const sArea = secOk ? buildSmoothArea(sPts, padB) : ''
+    const sArea = secOk ? buildAreaPath(sPts, padB, true) : ''
     return {
       max: computedMax,
       primaryLinePath: pLine,
@@ -8834,18 +8225,6 @@ function ServerLoadPanel({ server, response, loading, error, windowHours, onWind
   </div>
 }
 
-function serverTrafficPeriodLabel(server: Server) {
-  if ((server.traffic_reset_mode || 'monthly') === 'month_day') return `每月 ${server.traffic_reset_day || 1} 日重置`
-  return '自然月重置'
-}
-
-function serverTrafficPeriodRange(server: Server) {
-  const start = server.traffic_period_start ? formatTableTime(server.traffic_period_start) : '—'
-  const end = server.traffic_period_end ? formatTableTime(server.traffic_period_end) : '—'
-  if (start === '—' && end === '—') return '自然月（每月 1 日 00:00）'
-  return `${start} 至 ${end}`
-}
-
 function timeCheckStatusLabel(server: Server) {
   switch (server.time_check_status) {
     case 'ok': return '时间正常'
@@ -9117,149 +8496,7 @@ function ServerConnectivityDialog({ server, client, onClose, onUpdated, initialV
   </MotionDialogPanel>
 }
 
-function ServerDetailDialog({ server, role = 'viewer', onResetTraffic, onClose }: { server: Server; role?: Role; onResetTraffic?: () => void; onClose: () => void }) {
-  const isOnline = String(server.status || '').toLowerCase() === 'online'
-  const connectivityLabel = !server.latency_probe_enabled
-    ? '未启用检测'
-    : server.connectivity_status === 'available'
-      ? `可用${server.connectivity_latency_ms > 0 ? ` · ${server.connectivity_latency_ms} ms` : ''}`
-      : server.connectivity_status === 'unavailable' ? '不可用' : '等待检测'
-
-  return (
-    <MotionDialogPanel onCancel={onClose} className="server-detail-dialog" placement="right" drawerSize="wide" ariaLabel={`${server.name || '服务器'}详情`}>
-      <header className="dialog-head server-detail-head">
-        <div className="server-detail-title">
-          <RegionFlag code={serverRegionCode(server)} size={28} />
-          <div>
-            <h2>{server.name ? <>{server.name} <span style={{ fontWeight: 500, opacity: 0.55 }}>#{server.id}</span></> : `server-${server.id}`}</h2>
-          </div>
-        </div>
-        <div className="server-detail-head-actions">
-          <span className={`server-detail-status ${isOnline ? 'online' : 'offline'}`}><i />{isOnline ? '在线' : '离线'}</span>
-          <button className="ghost dialog-close icon-button" onClick={onClose} aria-label="关闭" title="关闭"><XIcon /></button>
-        </div>
-      </header>
-      <div className="dialog-body server-detail-body">
-        <section className="server-detail-section">
-          <div className="server-detail-section-head"><Database size={15} /><h3>系统与核心</h3></div>
-          <dl className="server-detail-grid">
-            <ServerDetailItem label="Agent 版本" value={server.agent_version || '—'} />
-            <ServerDetailItem label="Agent 构建" value={server.agent_build ? compactBuildLabel(server.agent_build) : '—'} />
-            <ServerDetailItem label="系统架构" value={server.arch || '未知架构'} />
-            <ServerDetailItem label="操作系统" value={serverOSLabel(server)} />
-            <ServerDetailItem label="发行版" value={[server.distro_id, server.distro_version].filter(Boolean).join(' ') || '—'} />
-            <ServerDetailItem label="核心版本" value={server.sing_box_version || '—'} />
-            <ServerDetailItem label="运行库" value={server.libc || '—'} />
-            <ServerDetailItem label="服务管理器" value={server.service_manager || '—'} />
-            <ServerDetailItem label="包管理器" value={server.package_manager || '—'} />
-            <ServerDetailItem label="授权下发" value={server.agent_id ? (serverDeliveryStatus(server)?.label || '已确认') : '未接入'} />
-            <ServerDetailItem label="用户下发" value={server.users_fallback === 'apply_core_config' ? '走配置下发' : (server.users_confirmed === false ? '待确认' : (server.agent_id ? '已确认' : '未接入'))} />
-            <ServerDetailItem label="CPU" value={server.cpu || '—'} />
-            <ServerDetailItem label="CPU 核心" value={cpuCoresLabel(server)} />
-          </dl>
-        </section>
-
-        <section className="server-detail-section">
-          <div className="server-detail-section-head"><Globe size={15} /><h3>网络配置</h3></div>
-          <dl className="server-detail-grid">
-            <ServerDetailItem label="入口地址" value={serverDefaultEntryAddress(server) || '待检测'} wide />
-            <ServerDetailItem label="公网 IPv4" value={server.public_ipv4 || '—'} />
-            <ServerDetailItem label="公网 IPv6" value={server.public_ipv6 || '—'} />
-            <ServerDetailItem label="网卡 IPv6" value={server.interface_ipv6 || '—'} />
-            <ServerDetailItem label="监听地址" value={server.listen_ip || '—'} />
-            <ServerDetailItem label="监听模式" value={listenModeLabels[server.listen_mode || 'auto'] || '自动'} />
-            <ServerDetailItem label="入口模式" value={labelValue(server.entry_ip_mode || 'auto')} />
-            <ServerDetailItem label="网络优先" value={labelValue(server.ip_stack || 'unknown')} />
-            <ServerDetailItem label="UDP 模式" value={labelValue(server.udp_inbound_mode || 'unknown')} />
-            <ServerDetailItem label="公网端口范围" value={portRangeLabel(server)} />
-            <ServerDetailItem label="内部回环端口范围" value={internalPortRangeLabel(server)} />
-            <ServerDetailItem label="延迟测试" value={connectivityLabel} />
-          </dl>
-        </section>
-
-        <section className="server-detail-section">
-          <div className="server-detail-section-head"><CalendarDays size={15} /><h3>到期信息</h3></div>
-          <dl className="server-detail-grid">
-            <ServerDetailItem label="到期日" value={serverExpiryDateLabel(server.expires_at)} />
-            <ServerDetailItem label="到期状态" value={serverExpiryStatus(server).label} />
-            <ServerDetailItem label="自动续期" value={server.auto_renew_enabled ? '开启' : '关闭'} />
-            <ServerDetailItem label="续期周期" value={server.auto_renew_enabled ? ({ monthly: '月付', quarterly: '季付', semiannual: '半年付', annual: '年付' }[server.renewal_cycle || 'monthly']) : '—'} />
-            <ServerDetailItem label="到期提醒" value={server.expiry_notify_enabled === false ? '关闭' : '开启'} />
-            <ServerDetailItem label="最近自动续期" value={server.last_auto_renewed_at ? formatTableTime(server.last_auto_renewed_at) : '—'} />
-          </dl>
-        </section>
-
-        <section className="server-detail-section">
-          <div className="server-detail-section-head"><Activity size={15} /><h3>流量统计</h3></div>
-          <dl className="server-detail-grid">
-            <ServerDetailItem label="统计周期" value={serverTrafficPeriodLabel(server)} />
-            <ServerDetailItem label="周期范围" value={serverTrafficPeriodRange(server)} />
-            <ServerDetailItem label="代理上传" value={formatBytes(server.proxy_traffic_upload_bytes || 0)} />
-            <ServerDetailItem label="代理下载" value={formatBytes(server.proxy_traffic_download_bytes || 0)} />
-            <ServerDetailItem label="代理总流量" value={formatBytes((Number(server.proxy_traffic_upload_bytes) || 0) + (Number(server.proxy_traffic_download_bytes) || 0))} />
-            <ServerDetailItem label="主机网卡上传" value={formatBytes(server.traffic_upload_bytes || 0)} />
-            <ServerDetailItem label="主机网卡下载" value={formatBytes(server.traffic_download_bytes || 0)} />
-            <ServerDetailItem label="主机总流量" value={(() => {
-              const total = (Number(server.traffic_upload_bytes) || 0) + (Number(server.traffic_download_bytes) || 0)
-              const limit = Number(server.traffic_limit_bytes || 0)
-              if (limit > 0) {
-                const pct = Math.min(100, (total / limit) * 100)
-                return `${formatBytes(total)} / ${formatBytes(limit)} · ${pct.toFixed(pct >= 10 ? 0 : 1)}%`
-              }
-              return formatBytes(total)
-            })()} />
-            <ServerDetailItem label="周期限额" value={server.traffic_limit_bytes ? formatBytes(Number(server.traffic_limit_bytes)) : '不限量'} />
-            <ServerDetailItem label="统计说明" value="代理流量只计用户代理连接；主机流量是整块网卡，含测速、主控同步等，限额按主机流量计算" wide />
-          </dl>
-          {Number(server.traffic_limit_bytes || 0) > 0 && (() => {
-            const total = (Number(server.traffic_upload_bytes) || 0) + (Number(server.traffic_download_bytes) || 0)
-            const limit = Number(server.traffic_limit_bytes || 0)
-            const pct = Math.min(100, (total / limit) * 100)
-            const tone = pct >= 90 ? 'danger' : pct >= 75 ? 'warning' : ''
-            return <div className="server-traffic-quota-track" style={{ marginTop: 10, height: 6 }} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><div className={`server-traffic-quota-fill ${tone}`} style={{ width: `${pct}%` }} /></div>
-          })()}
-          <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>未配置统计周期与日期时，默认按自然月统计，周期为每月 1 日 00:00 至下月 1 日 00:00。</p>
-          {onResetTraffic && hasManagementAccess(role) && (
-            <div className="form-extra-row" style={{ marginTop: 10 }}>
-              <button type="button" className="ghost" onClick={onResetTraffic}>
-                <RotateCcw size={14} /> 清零已用流量
-              </button>
-              <span>清零当前周期的主机与代理统计，不影响限额和用户流量。</span>
-            </div>
-          )}
-        </section>
-
-        <section className="server-detail-section">
-          <div className="server-detail-section-head"><Activity size={15} /><h3>运行状态</h3></div>
-          <dl className="server-detail-grid">
-            <ServerDetailItem label="CPU 使用率" value={Number.isFinite(server.cpu_usage_percent) ? `${Number(server.cpu_usage_percent).toFixed(1)}%` : '—'} />
-            <ServerDetailItem label="内存使用" value={serverMemoryLabel(server)} />
-            <ServerDetailItem label="Agent 内存" value={server.agent_memory_bytes ? formatBytes(server.agent_memory_bytes) : '—'} />
-            <ServerDetailItem label="监控模式" value={server.monitoring_mode === 'standard' ? '标准' : '轻量'} />
-            <ServerDetailItem label="代理下载速率" value={formatByteRate(server.proxy_download_bps || 0)} />
-            <ServerDetailItem label="代理上传速率" value={formatByteRate(server.proxy_upload_bps || 0)} />
-            <ServerDetailItem label="主机网卡速率" value={`↓ ${formatByteRate(server.network_download_bps || 0)} · ↑ ${formatByteRate(server.network_upload_bps || 0)}`} />
-            <ServerDetailItem label="时间校准" value={timeCorrectionModeLabel(server.time_correction_mode)} />
-            <ServerDetailItem label="时间状态" value={timeCheckStatusLabel(server)} />
-            <ServerDetailItem label="检测偏差" value={hasServerTimeMeasurement(server) ? formatTimeOffset(server.time_offset_ms) : '—'} />
-            <ServerDetailItem label="生效后偏差" value={hasServerTimeMeasurement(server) ? formatTimeOffset(server.time_effective_offset_ms) : '—'} />
-            <ServerDetailItem label="时间来源" value={server.time_check_source || '—'} />
-            <ServerDetailItem label="时间检测" value={server.time_checked_at ? formatTableTime(server.time_checked_at) : '尚未检测'} />
-            <ServerDetailItem label="数据更新时间" value={server.telemetry_updated_at ? formatTableTime(server.telemetry_updated_at) : '—'} wide />
-          </dl>
-          {server.time_check_error && <div className="server-time-alert limitation"><div><strong>{server.time_check_status === 'config_error' ? '配置保存失败' : '时间检测未完整生效'}</strong><span>{server.time_check_error}</span></div></div>}
-          {server.time_logical_active && (server.time_unsupported_paths || []).length > 0 && <div className="server-time-alert limitation"><div><strong>部分路径无法完整使用逻辑时间</strong><span>{(server.time_unsupported_paths || []).join('、')}</span></div></div>}
-        </section>
-      </div>
-      <footer className="dialog-actions"><button type="button" onClick={onClose}>关闭</button></footer>
-    </MotionDialogPanel>
-  )
-}
-
-function portRangeLabel(s: Server) { return s.port_range_start || s.port_range_end ? `${s.port_range_start || 0}-${s.port_range_end || 0}` : '—' }
-function internalPortRangeLabel(s: Server) { return s.internal_port_range_start || s.internal_port_range_end ? `${s.internal_port_range_start || 0}-${s.internal_port_range_end || 0}` : '—' }
 function serverOSLabel(s: Server) { return [s.distro_name || s.os, s.distro_version].filter(Boolean).join(' ') || '未知系统' }
-function serverMemoryLabel(s: Server) { return s.memory_total_bytes ? `${formatBytes(s.memory_used_bytes || 0)} / ${formatBytes(s.memory_total_bytes)}` : '—' }
 function serverDefaultEntryAddress(server?: Server) {
   if (!server) return ''
   const mode = server.entry_ip_mode || 'auto'
@@ -15182,19 +14419,8 @@ function latestForwardProbe(data: any, forwardID: number): PortForwardProbeResul
   return (data.port_forward_probes || []).find((x: PortForwardProbeResult) => x.port_forward_id === forwardID)
 }
 
-function inboundSupportsMultipleUsersUI(entry: Inbound) {
-	if (entry.protocol === 'vless' || entry.protocol === 'hy2' || entry.protocol === 'anytls' || entry.protocol === 'mieru' || entry.protocol === 'ssh') return true
-  if (entry.protocol !== 'shadowsocks') return false
-  const cfg = parseConfig(entry.config_json) || {}
-  return String(cfg.method || '2022-blake3-aes-128-gcm').toLowerCase().startsWith('2022-')
-}
-
 function userByID(data: any, id: number) {
   return ((data.users || []) as User[]).find(u => u.id === id)
-}
-
-function groupByID(data: any, id: number) {
-  return ((data.user_groups || []) as UserGroup[]).find(g => g.id === id)
 }
 
 function RelatedPathsInspector({ data, client, target, onLocate }: {
@@ -16471,13 +15697,6 @@ function reachableServerIds(data: any, rootServerId: number) {
 	  })
 	}
   return seen
-}
-
-function serverEntryOptionLabel(data: any, server: Server) {
-  const entries: Inbound[] = (data.inbounds || []).filter((x: Inbound) => x.server_id === server.id && x.enabled !== false)
-  const protocolsText = entries.length ? entries.map(x => `${labelProtocol(x.protocol)}:${x.port}`).join('、') : '暂无入口协议'
-  const address = serverDefaultEntryAddress(server)
-  return `${server.name || `服务器 ${server.id}`} / ${address || '入口地址待检测'} / ${protocolsText}`
 }
 
 function pathStepHandleID(stepID: number) {
@@ -20737,10 +19956,6 @@ function anyTLSPaddingLines(value: unknown): string[] {
   return []
 }
 
-function anyTLSPaddingText(value: unknown) {
-  return anyTLSPaddingLines(value).join('\n')
-}
-
 function parseConfig(raw: string): Record<string, any> | null {
   try {
     const parsed = JSON.parse(raw || '{}')
@@ -21268,11 +20483,6 @@ function humanLabel(k: string) {
   return k.split('_').map(x => tokens[x] || x).join('')
 }
 function formatByteRate(v: number) { return `${formatBytes(Math.max(0, Number(v) || 0))}/s` }
-function formatSpeedLimit(v: number) { return v > 0 ? `${v} Mbps` : '不限速' }
-function formatTrafficLimit(v: number) { return v > 0 ? formatBytes(v) : '不限量' }
-function trafficQuotaLabel(v?: string) {
-  return v === 'quota_exceeded' ? '已达量暂停' : '正常'
-}
 function effectiveUserLimits(data: any, user: User) {
   const binding = (data.user_plan_bindings || []).find((item: any) => item.user_id === user.id && item.enabled !== false)
   const plan = binding ? (data.subscription_plans || []).find((item: any) => item.id === binding.plan_id && item.enabled !== false) : null
@@ -21280,15 +20490,6 @@ function effectiveUserLimits(data: any, user: User) {
   const traffic = user.traffic_limit_bytes < 0 ? 0 : user.traffic_limit_bytes > 0 ? user.traffic_limit_bytes : Number(plan?.traffic_limit_bytes || 0)
   const source = user.speed_limit_mbps !== 0 || user.traffic_limit_bytes !== 0 ? '用户单独设置' : plan ? `跟随套餐 ${plan.name}` : '未设置套餐'
   return { speed, traffic, source }
-}
-function userLimitSummary(data: any, user: User) {
-  const limits = effectiveUserLimits(data, user)
-  return `${limits.source} · ${formatSpeedLimit(limits.speed)} · ${formatTrafficLimit(limits.traffic)}`
-}
-
-function findByID<T extends { id: number }>(rows: T[] | undefined, id?: number) {
-  if (!id || !Array.isArray(rows)) return undefined
-  return rows.find(x => Number(x.id) === Number(id))
 }
 
 function resourceLabel(row: any, fallback: string) {

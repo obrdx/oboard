@@ -19,7 +19,6 @@ import (
 
 const (
 	DefaultMaxBytes = int64(32 << 20)
-	DefaultBackups  = 5
 )
 
 type Config struct {
@@ -223,18 +222,6 @@ func (m *Manager) Snapshot(limit int, query string) (Snapshot, error) {
 		return m.snapshot(limit, nil)
 	}
 	return m.snapshot(limit, []string{needle})
-}
-
-// SnapshotMatching returns the most recent lines that contain any of the given
-// case-insensitive markers. Empty markers select every line.
-func (m *Manager) SnapshotMatching(limit int, markers []string) (Snapshot, error) {
-	needles := make([]string, 0, len(markers))
-	for _, marker := range markers {
-		if value := strings.ToLower(strings.TrimSpace(marker)); value != "" {
-			needles = append(needles, value)
-		}
-	}
-	return m.snapshot(limit, needles)
 }
 
 // SnapshotSelect returns the most recent lines that keep accepts. A caller that

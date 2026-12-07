@@ -159,19 +159,18 @@ func (s *Server) cancelGlobalProbe(id int64) bool {
 
 // globalProbePlan is the validated, server-resolved form of a request.
 type globalProbePlan struct {
-	request     model.GlobalProbeRequest
-	servers     []model.Server
-	source      *model.Server
-	destServer  *model.Server
-	family      string
-	destTarget  string
-	destName    string
-	penaltyMS   float64
-	progress    model.GlobalProbeProgress
-	progressMu  sync.Mutex
-	runID       int64
-	excluded    []globalProbeExcluded
-	measuredSet map[int64]model.Server
+	request    model.GlobalProbeRequest
+	servers    []model.Server
+	source     *model.Server
+	destServer *model.Server
+	family     string
+	destTarget string
+	destName   string
+	penaltyMS  float64
+	progress   model.GlobalProbeProgress
+	progressMu sync.Mutex
+	runID      int64
+	excluded   []globalProbeExcluded
 	// ports holds the TCP port measured on each server in a TCP best path;
 	// destPort is the destination's port. Both stay empty for ICMP.
 	ports    map[int64]int

@@ -40,14 +40,6 @@ func (r *RBAC) Register(name string, spec PermissionSpec) {
 	r.permissions[name] = spec
 }
 
-func (r *RBAC) RegisterAll(specs map[string]PermissionSpec) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for name, spec := range specs {
-		r.permissions[name] = spec
-	}
-}
-
 // Allows reports whether the role grants the permission. Unknown permissions
 // always deny, so a typo cannot silently escalate.
 func (r *RBAC) Allows(role model.Role, permission string) bool {

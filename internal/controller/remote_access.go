@@ -256,11 +256,6 @@ func (s *Server) assertRemotePrivilegeAllowed(ctx context.Context, server *model
 	return nil
 }
 
-// legacy wrapper for HTTP handlers that had separate global+server checks
-func (s *Server) assertRemoteExecAllowed(r *http.Request, server *model.Server, privilege string) error {
-	return s.assertRemotePrivilegeAllowed(r.Context(), server, privilege)
-}
-
 func (s *Server) assertRemoteExecAllowedHTTP(ctx context.Context, server *model.Server, privilege string) error {
 	return s.assertRemotePrivilegeAllowed(ctx, server, privilege)
 }
@@ -793,17 +788,3 @@ func stringBoolJSON(v bool) string {
 	}
 	return "false"
 }
-
-func assertRemotePrivilegeAllowedFromSettings(settings map[string]string, policy model.ServerRemoteAccessPolicy, status model.ServerRemoteAccessStatus, server *model.Server, privilege string) error {
-	global := globalRemoteAccessPolicyFromSettings(settings)
-	switch privilege {
-	case model.PrivilegeRemoteInteractive, model.PrivilegeRemoteExec, model.PrivilegeRemoteShell, model.PrivilegeRemoteOperations:
-		if !mcpRemoteEnabled(global, policy) {
-			return codedError("remote_access_server_disabled", "该服务器的 MCP 远程控制已关闭")
-		}
-	}
-	return nil
-}
-
-// wait helper not needed
-var _ = context.Background

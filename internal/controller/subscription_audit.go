@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"math"
 	"net/http"
 	"net/netip"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -152,10 +150,6 @@ func sanitizeSubscriptionUserAgent(raw string) string {
 	return raw
 }
 
-func subscriptionClientName(raw string) string {
-	return core.DetectSubscriptionClient(raw).ClientName
-}
-
 func (s *Server) recordRejectedSubscriptionPull(r *http.Request, userID int64, resolution core.SubscriptionFormatResolution, profileID *int64, ageEncrypted bool, reason string) {
 	if !s.subscriptionAuditEnabled(r.Context()) {
 		return
@@ -215,114 +209,6 @@ func (s *Server) combinedAuditOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retiredAuditRiskEndpoint(w)
-}
-
-func (s *Server) buildAuditOverviewData(ctx context.Context, windowHours int) (model.ConnectionAuditOverview, model.SubscriptionAuditOverview, model.CombinedAuditOverview, error) {
-	return model.ConnectionAuditOverview{}, model.SubscriptionAuditOverview{}, model.CombinedAuditOverview{}, errors.New("legacy audit scoring retired; use persisted account audit snapshots")
-}
-
-func combineAuditOverviews(connectionOverview model.ConnectionAuditOverview, subscriptionOverview model.SubscriptionAuditOverview) model.CombinedAuditOverview {
-	overview := model.CombinedAuditOverview{WindowHours: connectionOverview.WindowHours, GeneratedAt: time.Now().UTC(), Users: []model.CombinedAuditUserSummary{}, SuspendedCount: subscriptionOverview.SuspendedCount}
-	users := map[int64]*model.CombinedAuditUserSummary{}
-	for _, item := range connectionOverview.Users {
-		users[item.UserID] = &model.CombinedAuditUserSummary{
-			UserID: item.UserID, Username: item.Username, Nickname: item.Nickname,
-			ConnectionRiskLevel: item.RiskLevel, ConnectionRiskScore: item.RiskScore,
-			SubscriptionRiskLevel: "normal",
-			ConnectionObserved:    true,
-			LastSeenAt:            item.LastSeenAt,
-		}
-	}
-	for _, item := range subscriptionOverview.Users {
-		user := users[item.UserID]
-		if user == nil {
-			user = &model.CombinedAuditUserSummary{UserID: item.UserID, Username: item.Username, Nickname: item.Nickname, ConnectionRiskLevel: "normal"}
-			users[item.UserID] = user
-		}
-		user.SubscriptionRiskLevel = item.RiskLevel
-		user.SubscriptionRiskScore = item.RiskScore
-		user.SubscriptionObserved = true
-		user.SubscriptionSuspended = item.Suspended
-		if item.LastSeenAt.After(user.LastSeenAt) {
-			user.LastSeenAt = item.LastSeenAt
-		}
-	}
-	connectionByID := map[int64]model.ConnectionAuditUserSummary{}
-	for _, item := range connectionOverview.Users {
-		connectionByID[item.UserID] = item
-	}
-	subscriptionByID := map[int64]model.SubscriptionAuditUserSummary{}
-	for _, item := range subscriptionOverview.Users {
-		subscriptionByID[item.UserID] = item
-	}
-	for userID, user := range users {
-		connection := connectionByID[userID]
-		subscription := subscriptionByID[userID]
-		higher, lower := max(connection.RiskScore, subscription.RiskScore), min(connection.RiskScore, subscription.RiskScore)
-		user.RiskScore = min(100, higher+int(0.20*float64(lower)))
-		user.RiskLevel = combinedAuditRiskLevel(user.RiskScore)
-		user.Confidence = max(connection.Confidence, subscription.Confidence)
-		if connection.Confidence > 0 && subscription.Confidence > 0 {
-			user.Confidence = math.Round(((connection.Confidence+subscription.Confidence)/2)*100) / 100
-		}
-		user.EvidenceCategories = uniqueAuditStrings(append(append([]string{}, connection.EvidenceCategories...), subscription.EvidenceCategories...))
-		user.CounterEvidence = uniqueAuditStrings(append(append([]string{}, connection.CounterEvidence...), subscription.CounterEvidence...))
-		if connection.RiskScore >= subscription.RiskScore {
-			user.RecommendedAction = connection.RecommendedAction
-		} else {
-			user.RecommendedAction = subscription.RecommendedAction
-		}
-		for _, signal := range connection.RiskSignals {
-			user.RiskSignals = append(user.RiskSignals, "连接："+signal)
-		}
-		for _, signal := range subscription.RiskSignals {
-			user.RiskSignals = append(user.RiskSignals, "订阅："+signal)
-		}
-		if user.RiskScore >= 55 {
-			overview.ElevatedRiskCount++
-		}
-		overview.Users = append(overview.Users, *user)
-	}
-	sort.SliceStable(overview.Users, func(i, j int) bool {
-		if overview.Users[i].RiskScore != overview.Users[j].RiskScore {
-			return overview.Users[i].RiskScore > overview.Users[j].RiskScore
-		}
-		return overview.Users[i].LastSeenAt.After(overview.Users[j].LastSeenAt)
-	})
-	return overview
-}
-
-func combinedAuditRiskLevel(score int) string {
-	switch {
-	case score >= 95:
-		return "confirmed"
-	case score >= 85:
-		return "critical"
-	case score >= 70:
-		return "high"
-	case score >= 55:
-		return "alert"
-	case score >= 35:
-		return "watch"
-	default:
-		return "normal"
-	}
-}
-
-func uniqueAuditStrings(values []string) []string {
-	seen := map[string]struct{}{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	return out
 }
 
 func (s *Server) resumeUserSubscriptionAccess(w http.ResponseWriter, r *http.Request, userID int64) {

@@ -139,10 +139,6 @@ func ValidateFamilyBranchTransport(steps []model.ProxyPathStep) error {
 	return nil
 }
 
-func FamilySplitLocalExitTag(ruleID int64, family string) string {
-	return fmt.Sprintf("routing-rule-%d-%s-local", ruleID, family)
-}
-
 func FamilySplitBoundExitTag(ruleID int64, family string) string {
 	return fmt.Sprintf("routing-rule-%d-%s-bound", ruleID, family)
 }

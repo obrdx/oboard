@@ -134,25 +134,6 @@ func (p Principal) AllowsCreate(resource string) bool {
 	}
 }
 
-func (p Principal) AllowsSettingSection(section string) bool {
-	if p.emptyFilterUnrestricted() {
-		return true
-	}
-	var filter ResourceFilter
-	if json.Unmarshal(p.ResourceFilter, &filter) != nil || filter.Settings == nil {
-		return false
-	}
-	return slices.Contains(filter.Settings.AllowedSections, strings.TrimSpace(section))
-}
-
-func (p Principal) AllowsDestructiveOperations() bool {
-	if p.emptyFilterUnrestricted() {
-		return true
-	}
-	var filter ResourceFilter
-	return json.Unmarshal(p.ResourceFilter, &filter) == nil && filter.DestructiveOperations
-}
-
 func (p Principal) AllowsGlobal() bool {
 	if p.emptyFilterUnrestricted() {
 		return true

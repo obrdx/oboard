@@ -52,12 +52,6 @@ func RequestsOperate(scopes []string) bool {
 	return slices.Contains(scopes, ScopeOperate)
 }
 
-// RequestsOffline reports whether the requested scope list asks for
-// offline_access.
-func RequestsOffline(scopes []string) bool {
-	return slices.Contains(scopes, ScopeOffline)
-}
-
 // KnownScope reports whether a scope belongs to the coarse MCP scope set.
 func KnownScope(scope string) bool {
 	return scope == ScopeRead || scope == ScopeOperate || scope == ScopeOffline
