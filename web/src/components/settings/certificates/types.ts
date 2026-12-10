@@ -75,7 +75,7 @@ export type CertificateInbound = {
 }
 
 export type CertificateSettingsClient = {
-  request: (path: string, init?: RequestInit) => Promise<any>
+  request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>
 }
 
 export type CertificateSettingsProps = {

@@ -5,7 +5,7 @@ import { FormField } from '../ui/form-field'
 import { Select } from '../ui/select'
 import { Switch } from '../ui/switch'
 
-type RequestFn = (path: string, init?: RequestInit) => Promise<any>
+type RequestFn = (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>
 
 type ZoneOption = {
   zoneName: string
@@ -140,18 +140,32 @@ export function AutoSNISettings({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const previewSeq = useRef(0)
+  const zoneOptionsRef = useRef(zoneOptions)
+  zoneOptionsRef.current = zoneOptions
+  const savedSignature = JSON.stringify([
+    initialEnabled ?? null,
+    savedEnabled,
+    savedBaseDomain,
+    savedPrefix,
+    savedTemplate,
+    savedUnique,
+  ])
+  const lastSyncedSignatureRef = useRef(savedSignature)
 
   useEffect(() => {
+    if (lastSyncedSignatureRef.current === savedSignature) return
+    lastSyncedSignatureRef.current = savedSignature
+    const currentZones = zoneOptionsRef.current
     const nextEnabled = initialEnabled !== undefined ? initialEnabled : savedEnabled
-    const nextBase = savedBaseDomain || (nextEnabled && zoneOptions[0]?.zoneName ? zoneOptions[0].zoneName : '')
+    const nextBase = savedBaseDomain || (nextEnabled && currentZones[0]?.zoneName ? currentZones[0].zoneName : '')
     setEnabled(nextEnabled)
     setBaseDomain(nextBase)
-    setCustomDomainMode(Boolean(nextBase) && !zoneOptions.some(item => item.zoneName === nextBase))
+    setCustomDomainMode(Boolean(nextBase) && !currentZones.some(item => item.zoneName === nextBase))
     setSubdomainPrefix(savedPrefix)
     setTemplate(savedTemplate)
     setCustomTemplateMode(!AUTO_SNI_TEMPLATE_PRESETS.some(item => item.value === savedTemplate))
     setUniquePerInbound(savedUnique)
-  }, [initialEnabled, savedEnabled, savedBaseDomain, savedPrefix, savedTemplate, savedUnique, zoneOptions])
+  }, [savedSignature, initialEnabled, savedEnabled, savedBaseDomain, savedPrefix, savedTemplate, savedUnique])
 
   useEffect(() => {
     if (previewServerID === 0 && servers[0]?.id) {
@@ -180,6 +194,7 @@ export function AutoSNISettings({
     try {
       const result = await client.request('/inbounds/auto-sni/preview', {
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           server_id: previewServerID,
           port: 443,
@@ -428,7 +443,7 @@ export function AutoSNISettings({
                 {preview.covered_by_certificate ? (
                   <span className="auto-sni-status ok">
                     <CheckCircle2 size={14} aria-hidden="true" />
-                    覆盖证书：{preview.covered_by_certificate.name}（{preview.covered_by_certificate.domains.join(', ')}）
+                    <span>覆盖证书：{preview.covered_by_certificate.name}（{preview.covered_by_certificate.domains.join(', ')}）</span>
                   </span>
                 ) : (
                   <span>
@@ -440,13 +455,13 @@ export function AutoSNISettings({
               {preview.root_wildcard_not_covering && (
                 <p className="auto-sni-preview-warn">
                   <AlertTriangle size={14} aria-hidden="true" />
-                  已有 <code>*.{cleanBase}</code> 不覆盖三级域名 <code>{preview.domain}</code>，部署时将签发 <code>{preview.issuance_domain}</code>。
+                  <span>已有 <code>*.{cleanBase}</code> 不覆盖三级域名 <code>{preview.domain}</code>，部署时将签发 <code>{preview.issuance_domain}</code>。</span>
                 </p>
               )}
               {!preview.covered_by_certificate && !preview.dns_credential && (
                 <p className="auto-sni-preview-warn">
                   <AlertTriangle size={14} aria-hidden="true" />
-                  未找到管理 <code>{cleanBase}</code> 的 DNS 账号，请先在「域名解析」添加账号或手动导入证书。
+                  <span>未找到管理 <code>{cleanBase}</code> 的 DNS 账号，请先在「域名解析」添加账号或手动导入证书。</span>
                 </p>
               )}
               {preview.certificate_preference !== 'wildcard' && !preview.covered_by_certificate && (

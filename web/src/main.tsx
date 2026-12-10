@@ -13547,6 +13547,7 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
     try {
       const res = await client.request('/inbounds/auto-sni/preview', {
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           server_id: targetServerID,
           port: targetPort,

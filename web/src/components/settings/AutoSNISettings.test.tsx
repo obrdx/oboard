@@ -96,6 +96,7 @@ describe('AutoSNISettings', () => {
       '/inbounds/auto-sni/preview',
       expect.objectContaining({
         method: 'POST',
+        readOnly: true,
         body: JSON.stringify({
           server_id: 3,
           port: 443,
@@ -110,6 +111,24 @@ describe('AutoSNISettings', () => {
     expect(host.textContent).toContain('hk-s3.speedtest.aaa.com')
     expect(host.textContent).toContain('不创建 A / AAAA 记录')
     expect(host.textContent).toContain('已有 *.aaa.com 不覆盖三级域名')
+
+    // Warning text and inline code must live inside one span next to the icon so grid/flex never splits them into columns
+    const warnEl = host.querySelector('.auto-sni-preview-warn')!
+    expect(warnEl.children).toHaveLength(2)
+    expect(warnEl.children[1].tagName).toBe('SPAN')
+
+    // Simulate a realtime/background page-data refresh with fresh data/dns_credentials/servers references:
+    // unsaved form edits (enabled, baseDomain, subdomainPrefix) must NOT reset back to initial state
+    const refreshedData = {
+      settings: { ...data.settings },
+      servers: [{ ...data.servers[0] }],
+      dns_credentials: [{ ...data.dns_credentials[0], zones: [{ id: 10, zone_name: 'aaa.com' }] }],
+    }
+    await act(async () => {
+      root.render(<AutoSNISettings data={refreshedData} client={{ request }} load={load} notify={notify} />)
+    })
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="次级域名前缀"]')!.value).toBe('speedtest')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="启用自动 SNI"]')!.checked).toBe(true)
 
     // Click save button
     const saveButton = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.includes('保存自动 SNI 设置'))!
