@@ -545,6 +545,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/servers/", s.auth(s.serverSubroutes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/agents/update-all", s.auth(s.agentsUpdateAll, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/inbounds", s.auth(s.inbounds, model.RoleOperator))
+	mux.HandleFunc("/api/v1/inbounds/auto-sni/preview", s.auth(s.handleInboundAutoSNIPreview, model.RoleOperator))
 	mux.HandleFunc("/api/v1/inbounds/", s.auth(s.inbounds, model.RoleOperator))
 	mux.HandleFunc("/api/v1/anytls-padding-presets", s.auth(s.anyTLSPaddingPresets, model.RoleOperator))
 	mux.HandleFunc("/api/v1/user-groups", s.auth(s.userGroups, model.RoleAdmin))
@@ -1131,6 +1132,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			CertificatePreference                     *string            `json:"certificate_default_preference"`
 			CertificateAutoIssueCA                    *string            `json:"certificate_auto_issue_acme_ca"`
 			CertificateAutoIssueEAB                   *int64             `json:"certificate_auto_issue_google_eab_credential_id"`
+			AutoSNIEnabled                            *bool              `json:"auto_sni_enabled"`
+			AutoSNIBaseDomain                         *string            `json:"auto_sni_base_domain"`
+			AutoSNISubdomainPrefix                    *string            `json:"auto_sni_subdomain_prefix"`
+			AutoSNITemplate                           *string            `json:"auto_sni_template"`
+			AutoSNIUniquePerInbound                   *bool              `json:"auto_sni_unique_per_inbound"`
 			SubscriptionAgePolicy                     *string            `json:"subscription_age_policy"`
 			DNSAlwaysResolve                          *bool              `json:"dns_always_resolve"`
 			SubscriptionCustomPathMode                *string            `json:"subscription_custom_path_mode"`
@@ -1261,6 +1267,26 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 				autoIssueSettings[settingCertificateAutoIssueGoogleEABCredential] = strconv.FormatInt(eabCredentialID, 10)
 			}
 		}
+		autoSNISettings := map[string]string{}
+		autoSNIPatch := autoSNISettingsPatch{
+			Enabled:          req.AutoSNIEnabled,
+			BaseDomain:       req.AutoSNIBaseDomain,
+			SubdomainPrefix:  req.AutoSNISubdomainPrefix,
+			Template:         req.AutoSNITemplate,
+			UniquePerInbound: req.AutoSNIUniquePerInbound,
+		}
+		if autoSNIPatch.hasAny() {
+			currentSettings, err := s.store.ListSettings(r.Context())
+			if err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			autoSNISettings, _, err = validateAndNormalizeAutoSNISettings(currentSettings, autoSNIPatch)
+			if err != nil {
+				fail(w, err, http.StatusBadRequest)
+				return
+			}
+		}
 		redirectPath := ""
 		if req.BasePath != nil {
 			path, migrated, err := s.startBasePathMigration(r.Context(), r, *req.BasePath)
@@ -1344,6 +1370,17 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			changed = append(changed, settingCertificateAutoIssueACMECA, settingCertificateAutoIssueGoogleEABCredential)
+		}
+		if len(autoSNISettings) > 0 {
+			if err := s.store.SetSettings(r.Context(), autoSNISettings); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			for _, key := range []string{settingAutoSNIEnabled, settingAutoSNIBaseDomain, settingAutoSNISubdomainPrefix, settingAutoSNITemplate, settingAutoSNIUniquePerInbound} {
+				if _, ok := autoSNISettings[key]; ok {
+					changed = append(changed, key)
+				}
+			}
 		}
 		if req.SubscriptionAgePolicy != nil {
 			policy := strings.TrimSpace(strings.ToLower(*req.SubscriptionAgePolicy))
@@ -1920,6 +1957,11 @@ func (s *Server) publicSettingsValues(ctx context.Context, items map[string]stri
 		"certificate_default_preference":                 settingStringValue(items, "certificate_default_preference", "subdomain"),
 		settingCertificateAutoIssueACMECA:                settingStringValue(items, settingCertificateAutoIssueACMECA, "letsencrypt"),
 		settingCertificateAutoIssueGoogleEABCredential:   settingInt64Value(items, settingCertificateAutoIssueGoogleEABCredential, 0),
+		settingAutoSNIEnabled:                            settingBool(items, settingAutoSNIEnabled, false),
+		settingAutoSNIBaseDomain:                         core.NormalizeAutoSNIDomain(items[settingAutoSNIBaseDomain]),
+		settingAutoSNISubdomainPrefix:                    core.NormalizeAutoSNISubdomainPrefix(items[settingAutoSNISubdomainPrefix]),
+		settingAutoSNITemplate:                           settingStringValue(items, settingAutoSNITemplate, core.DefaultAutoSNITemplate),
+		settingAutoSNIUniquePerInbound:                   settingBool(items, settingAutoSNIUniquePerInbound, false),
 		settingSubscriptionAgePolicy:                     settingStringValue(items, settingSubscriptionAgePolicy, "optional"),
 		settingDNSAlwaysResolve:                          settingBool(items, settingDNSAlwaysResolve, false),
 		settingSubscriptionCustomPathMode:                settingStringValue(items, settingSubscriptionCustomPathMode, string(model.SubscriptionCustomPathDisabled)),
@@ -6827,8 +6869,17 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ConfigJSON = normalized
+		explicitSNI := normalizeDomainName(v.CertificateDomain) != ""
 		v = normalizeInbound(v)
 		if err := normalizeMieruInboundPorts(&v); err != nil {
+			fail(w, err, 400)
+			return
+		}
+		if err := s.resolveInboundAutoSNI(r.Context(), &v, nil, explicitSNI); err != nil {
+			fail(w, err, 400)
+			return
+		}
+		if err := s.inheritInboundDDNSSNI(r.Context(), &v); err != nil {
 			fail(w, err, 400)
 			return
 		}
@@ -6845,10 +6896,6 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if v.ConfigJSON, err = applyInboundConfigDefaults(v.Protocol, v.ConfigJSON); err != nil {
-			fail(w, err, 400)
-			return
-		}
-		if err := s.inheritInboundDDNSSNI(r.Context(), &v); err != nil {
 			fail(w, err, 400)
 			return
 		}
@@ -6937,6 +6984,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ConfigJSON = normalized
+		explicitSNIPatch := hasNonEmptyJSONString(fields, "certificate_domain")
 		v = normalizeInbound(v)
 		if current.Protocol == model.ProtocolAnyTLS && v.Protocol == model.ProtocolAnyTLS {
 			v.ConfigJSON, err = core.PreserveAnyTLSPaddingSnapshot(current.ConfigJSON, v.ConfigJSON)
@@ -6954,6 +7002,14 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 400)
 			return
 		}
+		if err := s.resolveInboundAutoSNI(r.Context(), &v, current, explicitSNIPatch); err != nil {
+			fail(w, err, 400)
+			return
+		}
+		if err := s.inheritInboundDDNSSNI(r.Context(), &v); err != nil {
+			fail(w, err, 400)
+			return
+		}
 		if err := s.resolveInboundDNSCredential(r.Context(), &v); err != nil {
 			fail(w, err, 400)
 			return
@@ -6963,10 +7019,6 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if v.ConfigJSON, err = applyInboundConfigDefaults(v.Protocol, v.ConfigJSON); err != nil {
-			fail(w, err, 400)
-			return
-		}
-		if err := s.inheritInboundDDNSSNI(r.Context(), &v); err != nil {
 			fail(w, err, 400)
 			return
 		}
@@ -7908,6 +7960,9 @@ func mergeInboundPatch(current model.Inbound, patch model.Inbound, fields map[st
 	}
 	if _, ok := fields["certificate_domain"]; ok {
 		merged.CertificateDomain = patch.CertificateDomain
+	}
+	if _, ok := fields["auto_sni"]; ok {
+		merged.AutoSNI = patch.AutoSNI
 	}
 	if _, ok := fields["config_json"]; ok {
 		merged.ConfigJSON = patch.ConfigJSON

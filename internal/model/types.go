@@ -1173,6 +1173,7 @@ type Inbound struct {
 	CertificateMode    string               `json:"certificate_mode,omitempty"`
 	CertificateID      *int64               `json:"certificate_id,omitempty"`
 	CertificateDomain  string               `json:"certificate_domain,omitempty"`
+	AutoSNI            bool                 `json:"auto_sni,omitempty"`
 	ConfigJSON         string               `json:"config_json"`
 	Kind               string               `json:"kind,omitempty"`
 	Reality            *InboundRealityInput `json:"reality,omitempty"`

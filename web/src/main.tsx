@@ -187,6 +187,7 @@ import { BatchMeshActivateDialog } from './components/server/BatchMeshActivateDi
 import { EdgeMeshMenuItem } from './components/proxy-path/EdgeMeshMenuItem'
 import { parseStepInterconnect, type InterconnectNetwork, type MeshLinkProbe, type ServerMeshMember } from './components/interconnect/types'
 const ProxyDSCPSettings = lazySurface(() => import('./components/settings/ProxyDSCPSettings').then(module => ({ default: module.ProxyDSCPSettings })))
+const AutoSNISettings = lazySurface(() => import('./components/settings/AutoSNISettings').then(module => ({ default: module.AutoSNISettings })))
 const RemoteAccessSettings = lazySurface(() => import('./components/remote-access/RemoteAccessSettings').then(module => ({ default: module.RemoteAccessSettings })))
 import { RemoteAccessStatus } from './components/remote-access/RemoteAccessStatus'
 const loadTerminalWorkspace = () => import('./components/remote-access/TerminalWorkspace')
@@ -5396,6 +5397,7 @@ function CertificateSettings({ data, client, load, notify }: any) {
       </div>
       <div className="settings-actions"><button onClick={saveMatching} disabled={working === 'matching' || (autoIssueCA === 'google' && !autoIssueEABCredentialID)}>{working === 'matching' ? '保存中...' : '保存策略'}</button></div>
       </SettingsGroup>
+      <AutoSNISettings data={data} client={client} load={load} notify={notify} localizeError={localizeErrorMessage} />
       <div className="dns-record-list certificate-record-list">{certificates.map(certificate => {
         const ready = certificate.status === 'ready'
         const issueAction = ready ? 'renew' : 'issue'
@@ -10552,6 +10554,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     __edit: true,
     __graphPosition: null,
     __custom_sni: Boolean(entry.certificate_domain && entry.certificate_domain !== entry.dns_domain),
+    __sni_mode: entry.certificate_domain && entry.certificate_domain !== entry.dns_domain ? 'manual' : (entry.dns_domain ? 'host' : 'manual'),
     dns_sync_enabled: Boolean(entry.dns_sync_enabled),
   })
   const openEditEntry = (entry: Inbound) => setEditEntry(inboundDraftFromEntry(entry))
@@ -10561,7 +10564,8 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     const preset = inboundPreset(defaultInboundPreset('vless'))
     const stored = matchingNodePreset(preset.id, data.node_presets || [])
     const port = nextAvailableInboundPort(data, server, preset.protocol, stored?.default_port || preset.defaultPort)
-    setEntryDraft({ __graphPosition: position || null, __port_manual: false, __custom_sni: false, server_id: server.id, name: autoInboundName(data, preset.protocol), protocol: preset.protocol, listen_ip: server.listen_ip || '0.0.0.0', port, entry_ip_mode: 'auto' as EntryIPMode, external_ip: '', ...newEntryDNSDefaults(data), dns_proxy_enabled: false, ddns_record_id: undefined, ddns_domain: '', tls: presetRequiresCertificate(preset.id), certificate_mode: presetRequiresCertificate(preset.id) ? 'auto' : 'external', certificate_domain: '', certificate_id: undefined, config_json: buildInboundPresetConfig(preset.id, data.node_presets), enabled: true })
+    const autoSNIActive = settingEnabled(data.settings?.auto_sni_enabled, false) && Boolean(String(data.settings?.auto_sni_base_domain || '').trim())
+    setEntryDraft({ __graphPosition: position || null, __port_manual: false, __custom_sni: false, __sni_mode: autoSNIActive ? 'auto' : 'host', server_id: server.id, name: autoInboundName(data, preset.protocol), protocol: preset.protocol, listen_ip: server.listen_ip || '0.0.0.0', port, entry_ip_mode: 'auto' as EntryIPMode, external_ip: '', ...newEntryDNSDefaults(data), dns_proxy_enabled: false, ddns_record_id: undefined, ddns_domain: '', tls: presetRequiresCertificate(preset.id), certificate_mode: presetRequiresCertificate(preset.id) ? 'auto' : 'external', certificate_domain: '', certificate_id: undefined, config_json: buildInboundPresetConfig(preset.id, data.node_presets), enabled: true })
   }
   const submitEntryDraft = async () => {
     if (!entryDraft) return
@@ -13664,6 +13668,15 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
     finally { setSaving(false) }
   }
   const alwaysResolve = settingEnabled(data.settings?.dns_always_resolve, false)
+  const autoSNIBaseDomain = String(data.settings?.auto_sni_base_domain || '').trim()
+  const autoSNIEnabled = settingEnabled(data.settings?.auto_sni_enabled, false) && Boolean(autoSNIBaseDomain)
+  const autoSNIConfigured = Boolean(autoSNIBaseDomain)
+  const autoSNITemplate = String(data.settings?.auto_sni_template || '{region}-{server}')
+  const autoSNITemplateUsesPort = autoSNITemplate.toLowerCase().includes('{port}')
+  const sniMode: 'auto' | 'host' | 'manual' = draft.__sni_mode || (mode === 'create' && autoSNIEnabled ? 'auto' : (draft.__custom_sni ? 'manual' : 'host'))
+  const [autoSNIState, setAutoSNIState] = useState<{ loading: boolean; domain?: string; coveredBy?: string; issuanceDomain?: string; templateHasRandom?: boolean; error?: string }>({ loading: false })
+  const autoSNISeq = useRef(0)
+  const lastAutoSNIKey = useRef('')
   const snellCapabilities = (server as any)?.kernel_capabilities || []
   const snellReady = ['authorization_lease_v1', 'runtime_users_control_v1', 'runtime_users_v1', 'runtime_users_snell_psk_control_v1', 'runtime_users_snell_psk_v1', Number(cfg.version || 4) === 6 ? 'snell_multi_psk_v6_v1' : 'snell_multi_psk_v4_v1'].every(cap => snellCapabilities.includes(cap))
   const tlsForReality = objectConfig(cfg.tls)
@@ -13703,7 +13716,7 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
   }
   const followedCertificateDomain = (dnsDomain = String(draft.dns_domain || ''), externalIP = String(draft.external_ip || '')) => {
     if (draft.certificate_mode === 'explicit') return suggestedSNI(selectedCertificate, dnsDomain, externalIP)
-    if (draft.__custom_sni) return draft.certificate_domain
+    if (sniMode !== 'host' || draft.__custom_sni) return draft.certificate_domain
     return dnsDomain || draft.certificate_domain
   }
   const certificateIDForDomain = (dnsDomain: string) => {
@@ -13712,11 +13725,11 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
     if (selectedCertificate && certificateCoversSNI(selectedCertificate, dnsDomain)) return draft.certificate_id
     return undefined
   }
-  // SNI follows the DNS name only while the operator has not typed their own;
-  // without a DNS record the SNI is simply whatever the certificate covers.
+  // SNI follows the DNS name only while in host-follow mode; when auto-SNI is
+  // active or the operator typed their own SNI, Host changes stay decoupled.
   const certificatePatchForDomain = (dnsDomain: string, externalIP = String(draft.external_ip || '')) => ({
-    certificate_domain: certificateRequired && draft.certificate_mode !== 'external' && !draft.__custom_sni ? followedCertificateDomain(dnsDomain, externalIP) : draft.certificate_domain,
-    certificate_id: certificateIDForDomain(dnsDomain),
+    certificate_domain: certificateRequired && draft.certificate_mode !== 'external' && sniMode === 'host' && !draft.__custom_sni ? followedCertificateDomain(dnsDomain, externalIP) : draft.certificate_domain,
+    certificate_id: sniMode === 'host' && !draft.__custom_sni ? certificateIDForDomain(dnsDomain) : draft.certificate_id,
   })
   const update = (patch: any) => setDraft((old: any) => old ? { ...old, ...patch } : old)
   const autoPortFor = (targetServer = server, targetProtocol = protocol, fallback = Number(draft.port) || inboundPreset(presetID).defaultPort) => nextAvailableInboundPort(data, targetServer, targetProtocol, fallback, draft.id)
@@ -13746,10 +13759,15 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
         if (previous._oboard_padding !== undefined) next._oboard_padding = previous._oboard_padding
         nextConfig = JSON.stringify(next, null, 2)
       }
+      const nextSNIMode: 'auto' | 'host' | 'manual' = presetRequiresCertificate(preset.id)
+        ? (old.__sni_mode || (mode === 'create' && autoSNIEnabled ? 'auto' : (old.__custom_sni ? 'manual' : 'host')))
+        : (old.__sni_mode || (mode === 'create' && autoSNIEnabled ? 'auto' : 'host'))
       const nextSNI = presetRequiresCertificate(preset.id)
-        ? (old.__custom_sni
-            ? old.certificate_domain
-            : (String(old.certificate_domain || '').trim() || String(old.dns_domain || '').trim() || suggestedSNI(old.certificate_id ? selectedCertificate : null, old.dns_domain, old.external_ip)))
+        ? (nextSNIMode === 'auto'
+            ? String(old.certificate_domain || '').trim()
+            : old.__custom_sni || nextSNIMode === 'manual'
+              ? old.certificate_domain
+              : (String(old.certificate_domain || '').trim() || String(old.dns_domain || '').trim() || suggestedSNI(old.certificate_id ? selectedCertificate : null, old.dns_domain, old.external_ip)))
         : ''
       return {
         ...old,
@@ -13760,6 +13778,7 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
         tls: presetRequiresCertificate(preset.id),
         certificate_mode: presetRequiresCertificate(preset.id) ? (previousRequiresCertificate ? (old.certificate_mode || 'auto') : 'auto') : 'external',
         certificate_domain: nextSNI,
+        __sni_mode: nextSNIMode,
         certificate_id: presetRequiresCertificate(preset.id) ? (old.certificate_mode !== 'explicit' && nextSNI && selectedCertificate && !certificateCoversSNI(selectedCertificate, String(nextSNI || '')) ? undefined : old.certificate_id) : undefined,
         anytls_padding: preset.protocol === 'anytls' && mode === 'create' ? (old.anytls_padding || { preset_id: 'balanced_v1', auto_tune: true }) : undefined,
       }
@@ -13848,17 +13867,75 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
   // A managed certificate needs an SNI hostname it covers, not a DNS record:
   // clients may connect to the server IP and still complete TLS from that SNI.
   const managedCertificateRequired = certificateRequired && draft.certificate_mode !== 'external'
-  // An empty managed SNI is filled by Controller from the DDNS name clients
-  // connect to: the entry's own DDNS record, else the server default DDNS.
-  const inheritedSNI = managedCertificateRequired && !draft.__custom_sni && draft.certificate_mode !== 'explicit'
-    ? (addressChoice === 'ddns' ? String(draft.ddns_domain || '').trim() : addressChoice === 'auto' ? inheritedServerDDNSDomain(draft, server) : '')
+  const portValue = Number(draft.port) || 0
+  const requestAutoSNI = async (targetServerID: number, targetPort: number, avoidDomain = '') => {
+    if (!autoSNIConfigured || !targetServerID) return
+    const seq = ++autoSNISeq.current
+    setAutoSNIState(prev => ({ ...prev, loading: true, error: '' }))
+    try {
+      const res = await client.request('/inbounds/auto-sni/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          server_id: targetServerID,
+          port: targetPort,
+          exclude_inbound_id: Number(draft.id || 0),
+          avoid_domain: avoidDomain,
+        }),
+      })
+      if (seq !== autoSNISeq.current) return
+      const generated = String(res?.domain || '').trim()
+      const covered = res?.covered_by_certificate
+      setAutoSNIState({
+        loading: false,
+        domain: generated,
+        coveredBy: covered?.domains?.[0] || covered?.name || '',
+        issuanceDomain: String(res?.issuance_domain || ''),
+        templateHasRandom: Boolean(res?.template_has_random),
+        error: '',
+      })
+      if (generated) {
+        setDraft((old: any) => old ? {
+          ...old,
+          certificate_domain: generated,
+          certificate_id: old.certificate_mode === 'explicit' ? old.certificate_id : (covered?.id || undefined),
+          __sni_mode: 'auto',
+          __custom_sni: false,
+        } : old)
+      }
+    } catch (error: any) {
+      if (seq !== autoSNISeq.current) return
+      const message = localizeErrorMessage(error?.message || error)
+      setAutoSNIState({ loading: false, error: message })
+      notify?.(message, 'error')
+    }
+  }
+  const autoSNIKey = managedCertificateRequired && draft.certificate_mode !== 'explicit' && sniMode === 'auto' && autoSNIConfigured && Number(server?.id || 0) > 0
+    ? `${server.id}:${autoSNITemplateUsesPort ? portValue : 0}:${draft.id || 0}`
+    : ''
+  useEffect(() => {
+    if (!autoSNIKey) {
+      lastAutoSNIKey.current = ''
+      return
+    }
+    if (lastAutoSNIKey.current === autoSNIKey && String(draft.certificate_domain || '').trim()) return
+    lastAutoSNIKey.current = autoSNIKey
+    void requestAutoSNI(server.id, portValue)
+  }, [autoSNIKey])
+  const ddnsHostDomain = addressChoice === 'ddns'
+    ? String(draft.ddns_domain || '').trim()
+    : addressChoice === 'auto'
+      ? inheritedServerDDNSDomain(draft, server)
+      : ''
+  // An empty managed SNI is filled by Controller from the DDNS name only when
+  // auto-SNI is not active (auto-SNI stays decoupled from Host).
+  const inheritedSNI = managedCertificateRequired && sniMode === 'host' && !autoSNIEnabled && !draft.__custom_sni && draft.certificate_mode !== 'explicit'
+    ? ddnsHostDomain
     : ''
   const effectiveSNI = String(draft.certificate_domain || '').trim() || inheritedSNI
-  const sniFollowsDNS = dnsActive && Boolean(String(draft.dns_domain || '').trim()) && !draft.__custom_sni && draft.certificate_mode !== 'explicit'
+  const sniFollowsDNS = dnsActive && Boolean(String(draft.dns_domain || '').trim()) && sniMode === 'host' && !draft.__custom_sni && draft.certificate_mode !== 'explicit'
   const serverIPv4 = String(server?.public_ipv4 || '')
   const serverIPv6 = String(server?.public_ipv6 || server?.interface_ipv6 || '')
   const familiesDetected = Boolean(serverIPv4 || serverIPv6)
-  const portValue = Number(draft.port) || 0
   const advertisePort = Number(draft.advertise_port) || 0
   const problems = [
     !String(draft.name || '').trim() && '请填写入口名称',
@@ -13870,7 +13947,7 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
     dnsActive && !hasDNSCredentials && '双栈入口需要先在「域名解析」添加 DNS 账号',
     dnsActive && hasDNSCredentials && !Number(draft.dns_credential_id || 0) && '请选择域名服务账号',
     dnsActive && hasDNSCredentials && !isDomainLike(String(draft.dns_domain || '')) && '请填写解析域名',
-    managedCertificateRequired && !isDomainLike(effectiveSNI) && '请填写证书覆盖的 SNI 域名',
+    managedCertificateRequired && !isDomainLike(effectiveSNI) && (autoSNIState.loading && sniMode === 'auto' ? '正在生成自动 SNI…' : '请填写证书覆盖的 SNI 域名'),
     managedCertificateRequired && draft.certificate_mode === 'explicit' && !Number(draft.certificate_id || 0) && '请选择证书',
   ].filter(Boolean) as string[]
   const submitBlocked = problems.length > 0
@@ -14005,10 +14082,22 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
                 </Select>
               </FormField>
               {draft.certificate_mode === 'explicit' && <FormField label="证书" required hint="只列出已就绪的证书。"><Select value={Number(draft.certificate_id || 0)} onChange={e => { const certificateID = Number(e.target.value) || undefined; const certificate = certificates.find(item => item.id === certificateID); update({ certificate_id: certificateID, certificate_domain: draft.__custom_sni ? draft.certificate_domain : suggestedSNI(certificate || null) }) }}><option value={0}>选择证书</option>{certificates.filter(item => item.status === 'ready').map(item => <option key={item.id} value={item.id}>{item.name} · {item.domains.join(', ')}</option>)}</Select></FormField>}
-              {draft.certificate_mode !== 'external' && <FormField label="SNI 域名" required full hint={sniFollowsDNS ? '当前跟随解析域名；直接修改即可改用其他证书覆盖的域名。' : inheritedSNI && !String(draft.certificate_domain || '').trim() ? `留空将使用 DDNS 域名 ${inheritedSNI}，保存后固定在此入口；也可填写其他证书覆盖的域名。` : '证书覆盖的域名，例如 hk1.example.com；不需要有 DNS 记录。'}>
+              {draft.certificate_mode !== 'external' && <FormField label="SNI 域名" required full hint={
+                sniMode === 'auto' && autoSNIState.domain && autoSNIState.domain === String(draft.certificate_domain || '').trim()
+                  ? `已按自动 SNI 规则生成，不创建 DNS 解析；与上方 Host 独立。${autoSNIState.coveredBy ? `匹配证书 ${autoSNIState.coveredBy}。` : autoSNIState.issuanceDomain ? `部署时将通过 DNS-01 自动签发 ${autoSNIState.issuanceDomain}。` : ''}`
+                  : sniFollowsDNS
+                    ? '当前跟随解析域名；直接修改即可改用其他证书覆盖的域名。'
+                    : inheritedSNI && !String(draft.certificate_domain || '').trim()
+                      ? `留空将使用 DDNS 域名 ${inheritedSNI}，保存后固定在此入口；也可填写其他证书覆盖的域名。`
+                      : autoSNIConfigured
+                        ? '证书覆盖的域名，不需要有 DNS 记录；可点击「自动生成」按全局规则填充。'
+                        : '证书覆盖的域名，例如 hk1.example.com；不需要有 DNS 记录。可在「设置 → 节点 → 证书」开启自动 SNI。'
+              }>
                 <div className="inline-field-action">
-                  <input value={draft.certificate_domain || ''} onChange={e => update({ certificate_domain: e.target.value.trim(), __custom_sni: Boolean(e.target.value.trim()) })} placeholder={inheritedSNI || '例如 hk1.example.com'} autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" />
-                  {dnsActive && String(draft.dns_domain || '').trim() && draft.__custom_sni && draft.certificate_mode !== 'explicit' && <button type="button" className="ghost" onClick={() => update({ __custom_sni: false, certificate_domain: String(draft.dns_domain).trim(), certificate_id: certificateIDForDomain(String(draft.dns_domain).trim()) })}>跟随解析域名</button>}
+                  <input value={draft.certificate_domain || ''} onChange={e => update({ certificate_domain: e.target.value.trim(), __custom_sni: Boolean(e.target.value.trim()), __sni_mode: 'manual' })} placeholder={autoSNIState.loading && sniMode === 'auto' ? '正在生成自动 SNI…' : (inheritedSNI || '例如 hk1.example.com')} autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" />
+                  {autoSNIConfigured && server?.id > 0 && <button type="button" className="ghost" disabled={autoSNIState.loading} onClick={() => void requestAutoSNI(server.id, portValue, sniMode === 'auto' ? String(draft.certificate_domain || '').trim() : '')}>{autoSNIState.loading ? '生成中…' : sniMode === 'auto' && autoSNIState.templateHasRandom ? '换一个' : '自动生成'}</button>}
+                  {dnsActive && String(draft.dns_domain || '').trim() && String(draft.certificate_domain || '').trim() !== String(draft.dns_domain).trim() && draft.certificate_mode !== 'explicit' && <button type="button" className="ghost" onClick={() => update({ __sni_mode: 'host', __custom_sni: false, certificate_domain: String(draft.dns_domain).trim(), certificate_id: certificateIDForDomain(String(draft.dns_domain).trim()) })}>跟随解析域名</button>}
+                  {!dnsActive && ddnsHostDomain && String(draft.certificate_domain || '').trim() !== ddnsHostDomain && draft.certificate_mode !== 'explicit' && <button type="button" className="ghost" onClick={() => update({ __sni_mode: 'manual', __custom_sni: true, certificate_domain: ddnsHostDomain, certificate_id: certificateIDForDomain(ddnsHostDomain) })}>跟随 DDNS</button>}
                 </div>
               </FormField>}
               {draft.certificate_mode === 'external' && <>
@@ -14384,7 +14473,7 @@ function controlledInboundPayload(draft: any) {
   const editing = Boolean(draft.__edit)
   const rotateRealityKey = Boolean(draft.__rotate_reality_key)
   const body: Record<string, any> = { ...draft }
-  for (const field of ['__edit', '__graphPosition', '__port_manual', '__custom_sni', '__nat_open', '__rotate_reality_key', 'kind', 'reality', 'rotate_reality_key', 'ddns_domain', 'ddns_enabled', 'ddns_interval_seconds']) delete body[field]
+  for (const field of ['__edit', '__graphPosition', '__port_manual', '__custom_sni', '__sni_mode', '__nat_open', '__rotate_reality_key', 'kind', 'reality', 'rotate_reality_key', 'ddns_domain', 'ddns_enabled', 'ddns_interval_seconds']) delete body[field]
   if (!body.ddns_record_id) body.ddns_record_id = null
   if (editing) delete body.anytls_padding
   const kind = inferInboundPreset(body.protocol as Protocol, body.config_json || '{}')

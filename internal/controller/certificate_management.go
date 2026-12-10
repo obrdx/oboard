@@ -927,7 +927,11 @@ func followInboundCertificateDomain(inbound *model.Inbound, current *model.Inbou
 	if current != nil {
 		oldDNS := normalizeDomainName(current.DNSDomain)
 		oldCert := normalizeDomainName(current.CertificateDomain)
-		if oldCert != "" && oldDNS != "" && oldCert != oldDNS {
+		newCert := normalizeDomainName(inbound.CertificateDomain)
+		if newCert != "" && newCert != oldCert && newCert != newDNS {
+			return
+		}
+		if oldCert != "" && oldCert != oldDNS {
 			if inbound.CertificateDomain == "" {
 				inbound.CertificateDomain = oldCert
 			}

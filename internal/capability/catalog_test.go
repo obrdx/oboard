@@ -486,4 +486,31 @@ func TestCatalogResolverAndMetadataAuditFixes(t *testing.T) {
 	if uninstall, ok := catalog.Get("servers.uninstall_agent"); !ok || !uninstall.Destructive {
 		t.Fatalf("servers.uninstall_agent must be Destructive: %#v", uninstall)
 	}
+
+	// 8. Auto-SNI preview, settings, and inbound create/update contracts are registered.
+	autoPreview, ok := catalog.Get("inbounds.auto_sni.preview")
+	if !ok || !autoPreview.ReadOnly || !autoPreview.MCPEnabled {
+		t.Fatalf("inbounds.auto_sni.preview contract = %#v ok=%v", autoPreview, ok)
+	}
+	if refs, err := autoPreview.ResolveResourceRefs(ctx, map[string]any{}); err != nil || len(refs) != 0 {
+		t.Fatalf("inbounds.auto_sni.preview empty refs=%#v err=%v", refs, err)
+	}
+	if refs, err := autoPreview.ResolveResourceRefs(ctx, map[string]any{"server_id": 7}); err != nil || len(refs) != 1 || refs[0].Type != "server" || refs[0].ID != "7" {
+		t.Fatalf("inbounds.auto_sni.preview server refs=%#v err=%v", refs, err)
+	}
+	settingsUpdate, ok := catalog.Get("settings.update")
+	if !ok {
+		t.Fatal("settings.update missing")
+	}
+	for _, field := range []string{"auto_sni_enabled", "auto_sni_base_domain", "auto_sni_subdomain_prefix", "auto_sni_template", "auto_sni_unique_per_inbound"} {
+		if !strings.Contains(string(settingsUpdate.InputSchema), `"`+field+`"`) {
+			t.Fatalf("settings.update missing %s", field)
+		}
+	}
+	for _, name := range []string{"inbounds.create", "inbounds.update"} {
+		desc, ok := catalog.Get(name)
+		if !ok || !strings.Contains(string(desc.InputSchema), `"auto_sni"`) {
+			t.Fatalf("%s missing auto_sni field", name)
+		}
+	}
 }

@@ -282,6 +282,8 @@ var settingsAutomationFields = map[string]bool{
 	"audit_enabled":                     true, "subscription_audit_enabled": true, "connection_audit_enabled": true,
 	"audit_action": true, "traffic_timezone": true,
 	"subscription_age_policy": true, "dns_always_resolve": true, "subscription_custom_path_mode": true,
+	settingAutoSNIEnabled: true, settingAutoSNIBaseDomain: true, settingAutoSNISubdomainPrefix: true,
+	settingAutoSNITemplate: true, settingAutoSNIUniquePerInbound: true,
 	"subscription_relay_url": true, "subscription_controller_direct_enabled": true,
 	"agent_continue_when_disconnected": true, "server_default_mtu_mode": true, "server_default_bbr_qdisc": true, "server_default_bbr_cake_bandwidth_mbit": true, "server_default_tcp_tuning_enabled": true,
 	"server_default_time_correction_mode": true, "time_check_ntp_servers": true,
@@ -538,6 +540,55 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 	if value, ok := fields["dns_always_resolve"]; ok {
 		if err := setBool(settingDNSAlwaysResolve, value); err != nil {
 			return nil, err
+		}
+	}
+	var autoSNIPatch autoSNISettingsPatch
+	if value, ok := fields[settingAutoSNIEnabled]; ok {
+		var enabled *bool
+		if err := json.Unmarshal(value, &enabled); err != nil || enabled == nil {
+			return nil, errors.New("auto_sni_enabled must be a boolean")
+		}
+		autoSNIPatch.Enabled = enabled
+	}
+	if value, ok := fields[settingAutoSNIBaseDomain]; ok {
+		var domain string
+		if err := json.Unmarshal(value, &domain); err != nil {
+			return nil, errors.New("auto_sni_base_domain must be a string")
+		}
+		autoSNIPatch.BaseDomain = &domain
+	}
+	if value, ok := fields[settingAutoSNISubdomainPrefix]; ok {
+		var prefix string
+		if err := json.Unmarshal(value, &prefix); err != nil {
+			return nil, errors.New("auto_sni_subdomain_prefix must be a string")
+		}
+		autoSNIPatch.SubdomainPrefix = &prefix
+	}
+	if value, ok := fields[settingAutoSNITemplate]; ok {
+		var tpl string
+		if err := json.Unmarshal(value, &tpl); err != nil {
+			return nil, errors.New("auto_sni_template must be a string")
+		}
+		autoSNIPatch.Template = &tpl
+	}
+	if value, ok := fields[settingAutoSNIUniquePerInbound]; ok {
+		var unique *bool
+		if err := json.Unmarshal(value, &unique); err != nil || unique == nil {
+			return nil, errors.New("auto_sni_unique_per_inbound must be a boolean")
+		}
+		autoSNIPatch.UniquePerInbound = unique
+	}
+	if autoSNIPatch.hasAny() {
+		currentSettings, err := s.store.ListSettings(ctx)
+		if err != nil {
+			return nil, err
+		}
+		autoSNIUpdates, _, err := validateAndNormalizeAutoSNISettings(currentSettings, autoSNIPatch)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range autoSNIUpdates {
+			updates[k] = v
 		}
 	}
 	if value, ok := fields["subscription_custom_path_mode"]; ok {

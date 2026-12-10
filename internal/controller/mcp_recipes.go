@@ -12,6 +12,7 @@ import (
 
 	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/automation"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 )
 
@@ -605,7 +606,7 @@ func (s *Server) prepareInboundCreateRecipe(ctx context.Context, principal appli
 		"dns_credential_id": "dns_credential_id", "dns_domain": "dns_domain", "dns_proxy_enabled": "dns_proxy_enabled",
 		"dns_record_types": "dns_record_types", "ddns_record_id": "ddns_record_id",
 		"tls": "tls", "certificate_mode": "certificate_mode", "certificate_id": "certificate_id",
-		"certificate_domain": "certificate_domain", "config_json": "config_json", "inbound.config_json": "config_json",
+		"certificate_domain": "certificate_domain", "auto_sni": "auto_sni", "config_json": "config_json", "inbound.config_json": "config_json",
 		"reality": "reality", "rotate_reality_key": "rotate_reality_key", "enabled": "enabled",
 	})
 	kind := strings.ToLower(strings.TrimSpace(fmt.Sprint(values["kind"])))
@@ -812,6 +813,7 @@ func (s *Server) applyInboundRecipeManagedCertificate(ctx context.Context, input
 	mode := inboundRecipeCertificateMode(values)
 	managed := mode == model.CertificateModeAuto || mode == model.CertificateModeExact || mode == model.CertificateModeWildcard || (mode == "" && inboundKindUsesManagedCertificate(kind))
 	certificateDomain := firstNonEmptyString(taskStringParam(values, "certificate_domain"), taskStringParam(input.Params, "certificate_domain"))
+	autoSNIRequested := taskBoolParam(values, false, "auto_sni") || taskBoolParam(input.Params, false, "auto_sni")
 	recordRequested := isDNSDomainName(taskStringParam(values, "dns_domain")) || isDNSDomainName(taskStringParam(input.Params, "dns_domain"))
 	dnsDomain := inboundRecipeDNSDomain(input, values)
 	if isDNSDomainName(certificateDomain) && !recordRequested {
@@ -819,6 +821,41 @@ func (s *Server) applyInboundRecipeManagedCertificate(ctx context.Context, input
 	}
 	if dnsDomain != "" {
 		values["dns_domain"] = dnsDomain
+	}
+	if managed && (autoSNIRequested || certificateDomain == "") {
+		settings, err := s.store.ListSettings(ctx)
+		if err != nil {
+			return nil, err
+		}
+		autoCfg := autoSNIConfigFromSettings(settings)
+		if autoSNIRequested || (autoCfg.Enabled && autoCfg.BaseDomain != "") {
+			if autoSNIRequested && isDNSDomainName(certificateDomain) {
+				return nil, errors.New("auto_sni 与 certificate_domain 不能同时指定")
+			}
+			if autoCfg.BaseDomain == "" {
+				return nil, errors.New("启用自动 SNI 需要先在「设置 → 节点 → 证书」配置基础域名")
+			}
+			srv, err := s.store.GetServer(ctx, serverID)
+			if err != nil {
+				return nil, err
+			}
+			inbounds, err := s.store.ListInbounds(ctx)
+			if err != nil {
+				return nil, err
+			}
+			genCfg := autoCfg
+			genCfg.Enabled = false
+			generated, err := core.GenerateAutoSNI(genCfg, core.AutoSNIInput{
+				Server:           *srv,
+				Port:             taskIntParam(values, "port"),
+				ExistingInbounds: inbounds,
+			})
+			if err != nil {
+				return nil, err
+			}
+			certificateDomain = generated.Domain
+			delete(values, "auto_sni")
+		}
 	}
 	if certificateDomain == "" && dnsDomain != "" {
 		certificateDomain = dnsDomain

@@ -87,11 +87,11 @@ func (s *Server) validateInboundCreateForm(ctx context.Context, principal applic
 		b, _ := json.Marshal(raw)
 		inboundRaw = b
 	}
-	inbound, err := s.decodeInboundCreateOperation(inboundRawWrapper(inboundRaw))
+	inbound, explicitSNI, err := s.decodeInboundCreateOperation(inboundRawWrapper(inboundRaw))
 	if err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
-	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, nil, explicitSNI); err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
 	sanitizedInbound := sanitizeInboundForFormOutput(inbound, true)
@@ -151,11 +151,11 @@ func (s *Server) validateInboundUpdateForm(ctx context.Context, principal applic
 		}
 		return nil, nil, nil, []formValidationError{{Code: "missing_field", Path: "inbound_id", Message: "inbound_id and changes are required"}}, nil, nil
 	}
-	current, inbound, err := s.decodeInboundUpdateOperation(ctx, principal, input)
+	current, inbound, explicitSNI, err := s.decodeInboundUpdateOperation(ctx, principal, input)
 	if err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
-	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+	if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, current, explicitSNI); err != nil {
 		return nil, nil, nil, mapInboundError(err), nil, nil
 	}
 	// PATCH semantics: never echo raw stored ConfigJSON secrets back in normalized_values.

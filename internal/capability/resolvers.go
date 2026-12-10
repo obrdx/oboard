@@ -28,6 +28,25 @@ func serverRefFromServerID(ctx context.Context, input any) ([]mcpauth.ResourceRe
 	return refsFromSingleID(ctx, input, "server_id", "server")
 }
 
+func optionalServerRefFromServerID(_ context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	object, err := canonicalMap(input)
+	if err != nil {
+		return nil, err
+	}
+	raw, exists := object["server_id"]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	id, ok := int64Value(raw)
+	if !ok || id < 0 {
+		return nil, errors.New("server_id must be a non-negative integer ID")
+	}
+	if id == 0 {
+		return nil, nil
+	}
+	return []mcpauth.ResourceRef{{Type: "server", ID: strconv.FormatInt(id, 10)}}, nil
+}
+
 func userRefFromID(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
 	return refsFromSingleID(ctx, input, "user_id", "user")
 }

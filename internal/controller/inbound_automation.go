@@ -36,7 +36,7 @@ var inboundAutomationFields = map[string]bool{
 	"entry_ip_mode": true, "external_ip": true, "dns_sync_enabled": true, "dns_credential_id": true,
 	"dns_domain": true, "dns_proxy_enabled": true, "dns_record_types": true, "ddns_record_id": true,
 	"tls": true, "certificate_mode": true, "certificate_id": true,
-	"certificate_domain": true, "config_json": true, "kind": true, "reality": true,
+	"certificate_domain": true, "auto_sni": true, "config_json": true, "kind": true, "reality": true,
 	"rotate_reality_key": true, "enabled": true,
 	"anytls_padding": true,
 }
@@ -99,40 +99,40 @@ func (s *Server) registerInboundAutomationOperations() {
 	})
 
 	s.automation.RegisterValidator("inbounds.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		inbound, err := s.decodeInboundCreateOperation(input)
+		inbound, explicitSNI, err := s.decodeInboundCreateOperation(input)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, nil, explicitSNI); err != nil {
 			return nil, err
 		}
 		if err := s.applyInboundDomainSideEffects(ctx, nil, &inbound); err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
-			return nil, err
-		}
 		return map[string]any{"inbound": automationInboundView(inbound), "requires_deployment": true}, nil
 	})
 	s.automation.RegisterRevisionResolver("inbounds.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
-		inbound, err := s.decodeInboundCreateOperation(input)
+		inbound, explicitSNI, err := s.decodeInboundCreateOperation(input)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, nil, explicitSNI); err != nil {
 			return nil, err
 		}
 		return s.inboundAutomationRevisions(ctx, principal, 0, inbound.ServerID)
 	})
 	s.automation.Register("inbounds.create", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		inbound, err := s.decodeInboundCreateOperation(input)
+		inbound, explicitSNI, err := s.decodeInboundCreateOperation(input)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.application.PrepareInboundCreate(ctx, &inbound); err != nil {
 			return nil, err
 		}
-		if err := s.applyInboundDomainSideEffects(ctx, nil, &inbound); err != nil {
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, nil, explicitSNI); err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+		if err := s.applyInboundDomainSideEffects(ctx, nil, &inbound); err != nil {
 			return nil, err
 		}
 		if err := s.store.CreateInbound(ctx, &inbound); err != nil {
@@ -146,34 +146,34 @@ func (s *Server) registerInboundAutomationOperations() {
 	})
 
 	s.automation.RegisterValidator("inbounds.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		current, inbound, err := s.decodeInboundUpdateOperation(ctx, principal, input)
+		current, inbound, explicitSNI, err := s.decodeInboundUpdateOperation(ctx, principal, input)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, current, explicitSNI); err != nil {
 			return nil, err
 		}
 		if err := s.applyInboundDomainSideEffects(ctx, current, &inbound); err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
-			return nil, err
-		}
 		return map[string]any{"inbound": automationInboundView(inbound), "requires_deployment": true}, nil
 	})
 	s.automation.RegisterRevisionResolver("inbounds.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
-		current, inbound, err := s.decodeInboundUpdateOperation(ctx, principal, input)
+		current, inbound, explicitSNI, err := s.decodeInboundUpdateOperation(ctx, principal, input)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, current, explicitSNI); err != nil {
 			return nil, err
 		}
 		return s.inboundAutomationRevisions(ctx, principal, current.ID, inbound.ServerID)
 	})
 	s.automation.Register("inbounds.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
-		current, inbound, err := s.decodeInboundUpdateOperation(ctx, principal, input)
+		current, inbound, explicitSNI, err := s.decodeInboundUpdateOperation(ctx, principal, input)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound); err != nil {
+		if err := s.validateInboundAutomationCandidate(ctx, principal, &inbound, current, explicitSNI); err != nil {
 			return nil, err
 		}
 		if err := s.applyInboundDomainSideEffects(ctx, current, &inbound); err != nil {
@@ -267,54 +267,57 @@ func (s *Server) inboundDeleteAutomationCandidate(ctx context.Context, principal
 	return *inbound, pathCount, nil
 }
 
-func (s *Server) decodeInboundCreateOperation(input json.RawMessage) (model.Inbound, error) {
+func (s *Server) decodeInboundCreateOperation(input json.RawMessage) (model.Inbound, bool, error) {
 	var request inboundCreateOperation
 	if err := strictAutomationInput(input, &request); err != nil {
-		return model.Inbound{}, err
+		return model.Inbound{}, false, err
 	}
 	fields, err := decodeInboundAutomationFields(request.Inbound)
 	if err != nil {
-		return model.Inbound{}, err
+		return model.Inbound{}, false, err
 	}
 	var inbound model.Inbound
 	if err := json.Unmarshal(request.Inbound, &inbound); err != nil {
-		return model.Inbound{}, err
+		return model.Inbound{}, false, err
 	}
 	if _, exists := fields["enabled"]; !exists {
 		inbound.Enabled = true
 	}
-	return normalizeInboundAutomationCandidate(inbound, nil)
+	explicitSNI := hasNonEmptyJSONString(fields, "certificate_domain")
+	normalized, err := normalizeInboundAutomationCandidate(inbound, nil)
+	return normalized, explicitSNI, err
 }
 
-func (s *Server) decodeInboundUpdateOperation(ctx context.Context, principal application.Principal, input json.RawMessage) (*model.Inbound, model.Inbound, error) {
+func (s *Server) decodeInboundUpdateOperation(ctx context.Context, principal application.Principal, input json.RawMessage) (*model.Inbound, model.Inbound, bool, error) {
 	var request inboundUpdateOperation
 	if err := strictAutomationInput(input, &request); err != nil {
-		return nil, model.Inbound{}, err
+		return nil, model.Inbound{}, false, err
 	}
 	if request.InboundID <= 0 {
-		return nil, model.Inbound{}, errors.New("inbound_id must be a positive integer")
+		return nil, model.Inbound{}, false, errors.New("inbound_id must be a positive integer")
 	}
 	current, err := s.store.GetInbound(ctx, request.InboundID)
 	if err != nil {
-		return nil, model.Inbound{}, err
+		return nil, model.Inbound{}, false, err
 	}
 	if !principal.AllowsInt64("server_ids", current.ServerID) {
-		return nil, model.Inbound{}, errors.New("inbound is outside the authorized server boundary")
+		return nil, model.Inbound{}, false, errors.New("inbound is outside the authorized server boundary")
 	}
 	fields, err := decodeInboundAutomationFields(request.Changes)
 	if err != nil {
-		return nil, model.Inbound{}, err
+		return nil, model.Inbound{}, false, err
 	}
 	if len(fields) == 0 {
-		return nil, model.Inbound{}, errors.New("changes must contain at least one inbound field")
+		return nil, model.Inbound{}, false, errors.New("changes must contain at least one inbound field")
 	}
 	if _, supplied := fields["anytls_padding"]; supplied {
-		return nil, model.Inbound{}, errors.New("anytls_padding can only be changed through inbounds.padding.update")
+		return nil, model.Inbound{}, false, errors.New("anytls_padding can only be changed through inbounds.padding.update")
 	}
 	var patch model.Inbound
 	if err := json.Unmarshal(request.Changes, &patch); err != nil {
-		return nil, model.Inbound{}, err
+		return nil, model.Inbound{}, false, err
 	}
+	explicitSNI := hasNonEmptyJSONString(fields, "certificate_domain")
 	inbound := mergeInboundPatch(*current, patch, fields)
 	inbound.ID = current.ID
 	inbound, err = normalizeInboundAutomationCandidate(inbound, current)
@@ -323,7 +326,7 @@ func (s *Server) decodeInboundUpdateOperation(ctx context.Context, principal app
 	} else if err == nil && current.Protocol != model.ProtocolAnyTLS && inbound.Protocol == model.ProtocolAnyTLS {
 		err = s.application.PrepareInboundCreate(ctx, &inbound)
 	}
-	return current, inbound, err
+	return current, inbound, explicitSNI, err
 }
 
 func decodeInboundAutomationFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
@@ -363,7 +366,7 @@ func normalizeInboundAutomationCandidate(inbound model.Inbound, current *model.I
 	return inbound, nil
 }
 
-func (s *Server) validateInboundAutomationCandidate(ctx context.Context, principal application.Principal, inbound *model.Inbound) error {
+func (s *Server) validateInboundAutomationCandidate(ctx context.Context, principal application.Principal, inbound *model.Inbound, current *model.Inbound, explicitSNI bool) error {
 	if inbound == nil {
 		return errors.New("inbound required")
 	}
@@ -381,10 +384,13 @@ func (s *Server) validateInboundAutomationCandidate(ctx context.Context, princip
 	if err := normalizeMieruInboundPorts(inbound); err != nil {
 		return err
 	}
-	if err := s.resolveInboundDNSCredential(ctx, inbound); err != nil {
+	if err := s.resolveInboundAutoSNI(ctx, inbound, current, explicitSNI); err != nil {
 		return err
 	}
 	if err := s.inheritInboundDDNSSNI(ctx, inbound); err != nil {
+		return err
+	}
+	if err := s.resolveInboundDNSCredential(ctx, inbound); err != nil {
 		return err
 	}
 	if err := validateInbound(*inbound); err != nil {

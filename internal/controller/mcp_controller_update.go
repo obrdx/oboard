@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -322,6 +323,14 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 			return nil, err
 		}
 		return s.agentFleetStatus(ctx)
+	case "inbounds.auto_sni.preview":
+		var request autoSNIPreviewRequest
+		if len(bytes.TrimSpace(input)) > 0 && string(bytes.TrimSpace(input)) != "null" {
+			if err := strictAutomationInput(input, &request); err != nil {
+				return nil, err
+			}
+		}
+		return s.previewAutoSNI(ctx, principal, request)
 	default:
 		if strings.HasPrefix(capabilityName, "plugins.") || strings.HasPrefix(capabilityName, "plugin_") {
 			return s.queryPluginCapability(ctx, principal, capabilityName, input)
