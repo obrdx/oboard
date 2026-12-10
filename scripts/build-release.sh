@@ -120,6 +120,21 @@ package_controller() {
   echo "$archive"
 }
 
+verify_subscription_relay_archive() {
+  local archive=$1
+  tar -tzf "$archive" | awk '
+    $0 == "bin/oboard-subscription-relay" { found = 1 }
+    $0 == "deploy/systemd/oboard-subscription-relay.service" { systemd_relay = 1 }
+    $0 == "deploy/systemd/oboard-subscription-relay-updater.service" { systemd_updater = 1 }
+    $0 == "deploy/openrc/oboard-subscription-relay" { openrc_relay = 1 }
+    $0 == "deploy/openrc/oboard-subscription-relay-updater" { openrc_updater = 1 }
+    /^\.($|\/)/ { prefixed = 1 }
+    /^\// || /(^|\/)\.\.($|\/)/ { unsafe = 1 }
+    END { exit (found && systemd_relay && systemd_updater && openrc_relay && openrc_updater && !prefixed && !unsafe) ? 0 : 1 }
+  '
+  tar -xOzf "$archive" bin/oboard-subscription-relay >/dev/null
+}
+
 package_subscription_relay() {
   local os=$1 arch=$2
   local stage archive
@@ -127,12 +142,14 @@ package_subscription_relay() {
   archive="$OUT_DIR/relay-release/oboard-subscription-relay-${os}-${arch}.tar.gz"
   mkdir -p "$stage/bin" "$stage/deploy/systemd" "$stage/deploy/openrc"
   cp "$OUT_DIR/bin/$os-$arch/oboard-subscription-relay" "$stage/bin/oboard-subscription-relay"
+  chmod 0755 "$stage/bin/oboard-subscription-relay"
   cp "$CONTROLLER_DIR/deploy/systemd/oboard-subscription-relay.service" "$stage/deploy/systemd/"
   cp "$CONTROLLER_DIR/deploy/systemd/oboard-subscription-relay-updater.service" "$stage/deploy/systemd/"
   cp "$CONTROLLER_DIR/deploy/openrc/oboard-subscription-relay" "$stage/deploy/openrc/"
   cp "$CONTROLLER_DIR/deploy/openrc/oboard-subscription-relay-updater" "$stage/deploy/openrc/"
-  create_tar_archive "$stage" "$archive" .
+  create_tar_archive "$stage" "$archive" bin deploy
   rm -rf "$stage"
+  verify_subscription_relay_archive "$archive"
 }
 
 for platform in $PLATFORMS; do
@@ -158,6 +175,10 @@ done
   cd "$OUT_DIR/relay-release"
   find . -maxdepth 1 -name '*.tar.gz' -print0 | sort -z | xargs -0 shasum -a 256 | sed 's#  \./#  #'
 ) > "$OUT_DIR/relay-release/subscription-relay-sha256s.txt"
+(
+  cd "$OUT_DIR/relay-release"
+  shasum -a 256 -c subscription-relay-sha256s.txt >/dev/null
+)
 
 for platform in $PLATFORMS; do
   os=${platform%/*}

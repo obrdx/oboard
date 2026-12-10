@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +22,7 @@ func TestBinaryOnlyControllerReleaseAssets(t *testing.T) {
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 	required := map[string][]string{
-		"scripts/build-release.sh":                                 {"create_tar_archive \"$stage\" \"$archive\" bin/oboard-controller bin/oboard-controller-updater bin/oboard-ai-worker bin/oboard-plugin-worker web downloads", "${arch}_install.tar.gz", "package_subscription_relay", "relay-release/oboard-subscription-relay-", "subscription-relay-sha256s.txt", "install-subscription-relay.sh", "deploy/systemd", "deploy/openrc"},
+		"scripts/build-release.sh":                                 {"create_tar_archive \"$stage\" \"$archive\" bin/oboard-controller bin/oboard-controller-updater bin/oboard-ai-worker bin/oboard-plugin-worker web downloads", "create_tar_archive \"$stage\" \"$archive\" bin deploy", "verify_subscription_relay_archive", "tar -xOzf \"$archive\" bin/oboard-subscription-relay >/dev/null", "${arch}_install.tar.gz", "package_subscription_relay", "relay-release/oboard-subscription-relay-", "subscription-relay-sha256s.txt", "install-subscription-relay.sh", "deploy/systemd", "deploy/openrc"},
 		"internal/controller/assets/install-subscription-relay.sh": {"OBOARD_SUBSCRIPTION_RELAY_ENROLLMENT_TOKEN", "stored_relay_secret", "OBOARD_SUBSCRIPTION_RELAY_ADDR:-${stored_relay_addr:-:2777}", "${CONTROLLER_URL%/}/downloads", "subscription-relay-sha256s.txt", "oboard-subscription-relay-updater.service", "OBOARD_ACTION", "mktemp -d \"$INSTALL_DIR/.update.XXXXXX\"", "bin/oboard-subscription-relay", "[1/4] 检查运行环境", "[2/4] 从主控下载中继组件", "[3/4] 校验并安装中继组件", "[4/4] 接入主控并启动中继服务", "--progress-bar", "%{speed_download}", "OBoard 订阅中继操作未完成", "OBoard 订阅中继安装完成", "OBoard 订阅中继更新完成"},
 		"scripts/install.sh":                                       {"OBOARD_UPDATE_CHANNEL", "oboard-controller-updater", "install_component controller", "prepare_controller_updater_runtime", "uninstall_controller", "OBOARD_PURGE_DATA", "resolve_purge_data", "drain_piped_script", "enable-plugins", "want_plugin_runtime"},
 		"scripts/verify-release.sh":                                {"Testing Controller", "Building Web UI", "Building current-platform binaries", "cmd/controller-updater"},
@@ -302,6 +305,146 @@ func TestSubscriptionRelayInstallerDownloadsFromController(t *testing.T) {
 	if strings.Contains(script, "github.com") || strings.Contains(script, "OBOARD_REPO") {
 		t.Fatal("subscription relay installer still depends on GitHub releases")
 	}
+
+	t.Run("package_subscription_relay_archive_paths", func(t *testing.T) {
+		releaseScript, err := os.ReadFile(filepath.Join(root, "scripts", "build-release.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var harness strings.Builder
+		harness.WriteString("set -euo pipefail\n")
+		for _, fn := range []string{"create_tar_archive", "verify_subscription_relay_archive", "package_subscription_relay"} {
+			harness.WriteString(extractShellFunction(t, string(releaseScript), fn))
+			harness.WriteByte('\n')
+		}
+
+		outDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(outDir, "relay-release"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		arches := []string{"amd64", "arm64"}
+		for _, arch := range arches {
+			binDir := filepath.Join(outDir, "bin", "linux-"+arch)
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			payload := []byte("#!/bin/sh\necho relay-" + arch + "\n")
+			if err := os.WriteFile(filepath.Join(binDir, "oboard-subscription-relay"), payload, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		pkgCmd := exec.Command("bash", "-c", harness.String()+"package_subscription_relay linux amd64\npackage_subscription_relay linux arm64\n")
+		pkgCmd.Env = controllerTestEnv("CONTROLLER_DIR="+root, "OUT_DIR="+outDir)
+		if output, err := pkgCmd.CombinedOutput(); err != nil {
+			t.Fatalf("package_subscription_relay failed: %v\n%s", err, output)
+		}
+
+		requiredEntries := []string{
+			"bin/oboard-subscription-relay",
+			"deploy/systemd/oboard-subscription-relay.service",
+			"deploy/systemd/oboard-subscription-relay-updater.service",
+			"deploy/openrc/oboard-subscription-relay",
+			"deploy/openrc/oboard-subscription-relay-updater",
+		}
+		for _, arch := range arches {
+			archive := filepath.Join(outDir, "relay-release", "oboard-subscription-relay-linux-"+arch+".tar.gz")
+			wantPayload := []byte("#!/bin/sh\necho relay-" + arch + "\n")
+
+			fileHandle, err := os.Open(archive)
+			if err != nil {
+				t.Fatalf("open %s: %v", archive, err)
+			}
+			gz, err := gzip.NewReader(fileHandle)
+			if err != nil {
+				_ = fileHandle.Close()
+				t.Fatalf("gzip %s: %v", archive, err)
+			}
+			tr := tar.NewReader(gz)
+			seen := map[string]bool{}
+			for {
+				hdr, err := tr.Next()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					_ = gz.Close()
+					_ = fileHandle.Close()
+					t.Fatalf("tar %s: %v", archive, err)
+				}
+				if hdr.Name == "." || strings.HasPrefix(hdr.Name, "./") || strings.HasPrefix(hdr.Name, "/") || strings.Contains(hdr.Name, "..") {
+					t.Errorf("%s contains non-canonical entry %q", archive, hdr.Name)
+				}
+				seen[hdr.Name] = true
+				if hdr.Name == "bin/oboard-subscription-relay" {
+					if hdr.Typeflag != tar.TypeReg {
+						t.Errorf("%s binary entry type %q is not a regular file", archive, hdr.Typeflag)
+					}
+					if hdr.Mode&0o111 == 0 {
+						t.Errorf("%s binary mode %#o is not executable", archive, hdr.Mode)
+					}
+					got, err := io.ReadAll(tr)
+					if err != nil {
+						t.Fatalf("read relay binary from %s: %v", archive, err)
+					}
+					if !bytes.Equal(got, wantPayload) {
+						t.Errorf("%s binary mismatch: got %q, want %q", archive, got, wantPayload)
+					}
+				}
+			}
+			_ = gz.Close()
+			_ = fileHandle.Close()
+			for _, entry := range requiredEntries {
+				if !seen[entry] {
+					t.Errorf("%s missing exact archive entry %q", archive, entry)
+				}
+			}
+
+			exactOut, err := exec.Command("tar", "-xOzf", archive, "bin/oboard-subscription-relay").CombinedOutput()
+			if err != nil {
+				t.Fatalf("tar -xOzf %s bin/oboard-subscription-relay failed: %v\n%s", archive, err, exactOut)
+			}
+			if !bytes.Equal(exactOut, wantPayload) {
+				t.Errorf("tar -xOzf %s mismatch: got %q, want %q", archive, exactOut, wantPayload)
+			}
+
+			extractDir := t.TempDir()
+			if output, err := exec.Command("tar", "-xzf", archive, "-C", extractDir, "bin/oboard-subscription-relay").CombinedOutput(); err != nil {
+				t.Fatalf("managed update tar extraction failed for %s: %v\n%s", archive, err, output)
+			}
+			extractedBin := filepath.Join(extractDir, "bin", "oboard-subscription-relay")
+			info, err := os.Stat(extractedBin)
+			if err != nil {
+				t.Fatalf("extracted relay binary missing for %s: %v", archive, err)
+			}
+			if info.Mode()&0o111 == 0 {
+				t.Errorf("extracted relay binary is not executable for %s: mode %#o", archive, info.Mode())
+			}
+		}
+
+		badDir := t.TempDir()
+		badArchive := filepath.Join(badDir, "dot-prefixed.tar.gz")
+		badStage := filepath.Join(badDir, "stage")
+		for _, rel := range requiredEntries {
+			dst := filepath.Join(badStage, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		createBadCmd := exec.Command("bash", "-c", harness.String()+"create_tar_archive \"$BAD_STAGE\" \"$BAD_ARCHIVE\" .\n")
+		createBadCmd.Env = controllerTestEnv("BAD_STAGE="+badStage, "BAD_ARCHIVE="+badArchive)
+		if output, err := createBadCmd.CombinedOutput(); err != nil {
+			t.Fatalf("failed to create ./-prefixed test archive: %v\n%s", err, output)
+		}
+		verifyBadCmd := exec.Command("bash", "-c", harness.String()+"verify_subscription_relay_archive \"$BAD_ARCHIVE\"\n")
+		verifyBadCmd.Env = controllerTestEnv("BAD_ARCHIVE=" + badArchive)
+		if output, err := verifyBadCmd.CombinedOutput(); err == nil {
+			t.Fatalf("verify_subscription_relay_archive unexpectedly accepted ./-prefixed archive:\n%s", output)
+		}
+	})
 }
 
 func TestBinaryInstallerBuildsDetectedPanelURLs(t *testing.T) {
