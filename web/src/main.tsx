@@ -187,7 +187,7 @@ import { BatchMeshActivateDialog } from './components/server/BatchMeshActivateDi
 import { EdgeMeshMenuItem } from './components/proxy-path/EdgeMeshMenuItem'
 import { parseStepInterconnect, type InterconnectNetwork, type MeshLinkProbe, type ServerMeshMember } from './components/interconnect/types'
 const ProxyDSCPSettings = lazySurface(() => import('./components/settings/ProxyDSCPSettings').then(module => ({ default: module.ProxyDSCPSettings })))
-const AutoSNISettings = lazySurface(() => import('./components/settings/AutoSNISettings').then(module => ({ default: module.AutoSNISettings })))
+const CertificateSettingsPage = lazySurface(() => import('./components/settings/certificates/CertificateSettingsPage').then(module => ({ default: module.CertificateSettingsPage })))
 const RemoteAccessSettings = lazySurface(() => import('./components/remote-access/RemoteAccessSettings').then(module => ({ default: module.RemoteAccessSettings })))
 import { RemoteAccessStatus } from './components/remote-access/RemoteAccessStatus'
 const loadTerminalWorkspace = () => import('./components/remote-access/TerminalWorkspace')
@@ -467,7 +467,6 @@ type DNSProvider = 'cloudflare' | 'alidns' | 'tencent_dns' | 'tencent_esa' | 'hu
 type DNSCredentialZone = { id: number; credential_id: number; zone_name: string; provider_zone_id?: string; server_id?: number }
 type DNSCredential = { id: number; name: string; provider: DNSProvider; zones: DNSCredentialZone[]; configured: boolean; enabled: boolean; verified_at?: string; last_error?: string }
 type DNSRecord = { id: string; credential_id: number; dns_zone_id?: number; zone_id?: string; zone_name: string; type: string; name: string; content: string; comment?: string; server_id?: number; inbound_id?: number; proxied?: boolean; ttl: number; enabled: boolean }
-type GoogleEABCredential = { id: number; key_id: string; remark: string; usage_count: number; created_at: string }
 type Certificate = { id: number; name: string; primary_domain: string; domains: string[]; wildcard: boolean; challenge_type: 'http01' | 'dns01' | 'dns01_manual' | 'imported'; dns_credential_id?: number; issuance_server_id?: number; acme_ca: string; account_email: string; google_eab_credential_id?: number; eab_key_id?: string; eab_configured?: boolean; status: string; revision?: string; not_before?: string; not_after?: string; auto_renew: boolean; validation_records?: DNSRecord[]; last_error?: string; last_issued_at?: string; last_renewal_attempt_at?: string }
 type SubscriptionCustomPathPolicy = 'inherit' | 'allow' | 'deny'
 type SubscriptionCustomPathMode = 'disabled' | 'selective' | 'enabled'
@@ -3496,7 +3495,16 @@ function SettingsPage({ data, client, load, notify, realtimeStatus, realtimeRevi
       </>}
       {showing('nodes', 'interconnect') && <InterconnectSettingsPanel client={client} notify={notify} confirm={dialogs.confirm} />}
       {showing('nodes', 'presets') && <NodePresetsPanel data={data} client={client} load={load} notify={notify} />}
-      {showing('nodes', 'certificates') && <CertificateSettings data={data} client={client} load={load} notify={notify} />}
+      {showing('nodes', 'certificates') && (
+        <CertificateSettingsPage
+          data={data}
+          client={client}
+          load={load}
+          notify={notify}
+          localizeError={localizeErrorMessage}
+          renderRelatedJumps={serverID => <ServerRelatedJumps serverID={serverID} />}
+        />
+      )}
       {showing('nodes', 'ip-data') && <section id="settings-panel-ip-data" className="settings-card"><IPDataSettings client={client} notify={notify} /></section>}
       {showing('subscriptions') && <><section id="settings-panel-subscriptions" className="settings-card">
         <SettingsGroup title="Mihomo Age 加密" description="服务端只保存用户公钥，私钥始终留在客户端。" actions={<span className={`status-pill ${subscriptionAgePolicy === 'required' ? 'warning' : 'ok'}`}>{subscriptionAgePolicy === 'required' ? '强制开启' : '用户可选'}</span>}>
@@ -4672,20 +4680,6 @@ const dnsProviderCredentialURLs: Record<DNSProvider, string> = {
   huawei_cloud: 'https://console.huaweicloud.com/iam/?region=cn-north-4#/mine/accessKey',
 }
 
-const certificateValueLabels: Record<string, string> = {
-  issuing: '签发中',
-  archived: '已归档',
-  awaiting_dns: '等待 DNS 解析',
-  http01: 'Agent HTTP-01',
-  dns01: '面板 DNS-01',
-  dns01_manual: '手动 DNS-01',
-  imported: '导入证书',
-}
-
-function certificateLabelValue(value: string) {
-  return certificateValueLabels[value] || labelValue(value)
-}
-
 const dnsProviderFields: Record<DNSProvider, Array<{ key: string; label: string; optional?: boolean }>> = {
   cloudflare: [{ key: 'api_token', label: 'API Token' }, { key: 'account_id', label: 'Account ID', optional: true }],
   alidns: [{ key: 'access_key_id', label: 'AccessKey ID' }, { key: 'access_key_secret', label: 'AccessKey Secret' }],
@@ -5142,328 +5136,6 @@ function DNSCredentialDialog({ draft, setDraft, editing, saving, onCancel, onSub
     </div></div>
     <footer className="dialog-actions"><button className="ghost" onClick={onCancel} disabled={saving}>取消</button><button onClick={() => void onSubmit()} disabled={saving} aria-busy={saving}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{saving ? '保存中…' : editing ? '保存修改' : '创建账号'}</button></footer>
   </MotionDialogPanel>
-}
-
-function defaultCertificateAccountEmail(rawDomains: unknown) {
-  const domain = String(rawDomains || '').split(/[\s,]+/).map(item => item.trim().toLowerCase().replace(/\.$/, '')).find(Boolean)?.replace(/^\*\./, '') || ''
-  return domain ? `admin@${domain}` : ''
-}
-
-function CertificateLogDialog({ certificate, onClose }: { certificate: Certificate; onClose: () => void }) {
-  const log = String(certificate.last_error || '').trim()
-  return <MotionDialogPanel onCancel={onClose} className="certificate-log-dialog" placement="right" drawerSize="wide" ariaLabel="签发日志">
-    <header className="dialog-head"><div><h2>签发日志</h2><p className="muted">{certificate.name} · {certificate.domains.join(' · ')}</p></div><button type="button" className="ghost dialog-close icon-button" onClick={onClose} aria-label="关闭" title="关闭"><XIcon /></button></header>
-    <div className="dialog-body certificate-log-body">
-      <div className="certificate-log-meta"><span className={`status-pill ${certificate.status === 'ready' ? 'ok' : certificate.status === 'failed' ? 'warning' : ''}`}>{certificateLabelValue(certificate.status)}</span><span>{certificate.last_renewal_attempt_at ? `最近尝试：${formatTableTime(certificate.last_renewal_attempt_at)}` : '尚未开始签发'}</span></div>
-      {log ? <div className="raw-log-copy"><CopyBlock value={log} /></div> : <div className="certificate-log-empty"><FileText size={20} /><span>最近一次签发没有可查看的错误日志。</span></div>}
-    </div>
-    <footer className="dialog-actions"><button type="button" onClick={onClose}>关闭</button></footer>
-  </MotionDialogPanel>
-}
-
-function CertificateEABDialog({ keyID, hmacKey, remark, retain, retainLocked = false, configured, secretRequired, credentials, saving, deletingID, onChange, onSelectCredential, onDeleteCredential, onCancel, onSubmit }: { keyID: string; hmacKey: string; remark: string; retain: boolean; retainLocked?: boolean; configured: boolean; secretRequired: boolean; credentials: GoogleEABCredential[]; saving: boolean; deletingID: number; onChange: (patch: { keyID?: string; hmacKey?: string; remark?: string; retain?: boolean }) => void; onSelectCredential: (credential: GoogleEABCredential) => void; onDeleteCredential: (credential: GoogleEABCredential) => void; onCancel: () => void; onSubmit: () => void }) {
-  return <MotionDialogPanel onCancel={onCancel} className="certificate-eab-dialog">
-    <header className="dialog-head"><div><h2>填写 Google EAB</h2><p className="muted">连接您的 Google Cloud 公共 CA 账号</p></div><button type="button" className="ghost dialog-close icon-button" onClick={onCancel} aria-label="关闭" title="关闭"><XIcon /></button></header>
-    <div className="dialog-body">
-      <div className="certificate-eab-guide"><KeyRound size={20} /><div><strong>需要从 Google 获取两项信息</strong><p>Google Trust Services 要求先完成外部账号绑定。请打开 Google 官方页面，按页面指引获取 Key ID 和 HMAC Key。</p><a href="https://cloud.google.com/certificate-manager/docs/public-ca-tutorial?hl=zh-cn#request-key-hmac" target="_blank" rel="noreferrer">打开 Google 官方获取页面<ExternalLink size={14} /></a></div></div>
-      <div className="certificate-eab-secret-note">HMAC Key 是敏感信息，请在获取后尽快使用。提交后 OBoard 不会再次展示密钥。</div>
-      <div className="form server-dialog-form labeled-form">
-        <FormField label="Key ID（密钥编号）" required hint="粘贴 Google 返回的 keyId。"><input value={keyID} onChange={event => onChange({ keyID: event.target.value })} autoComplete="off" spellCheck={false} /></FormField>
-        <FormField label="HMAC Key（绑定密钥）" required={secretRequired} hint={retain && configured ? '长期保存需要重新填写 HMAC Key，原密钥无法再次查看。' : configured && !secretRequired ? '已保存。留空则保持当前值。' : configured ? '更换 Key ID 时，需要同时填写新的 HMAC Key。' : '粘贴 Google 返回的 b64MacKey。'}><input type="password" value={hmacKey} onChange={event => onChange({ hmacKey: event.target.value })} autoComplete="new-password" spellCheck={false} placeholder={configured && !secretRequired ? '留空保持当前值' : ''} /></FormField>
-        <div className="switch-form-row"><span className="switch-form-label">保存到 EAB 列表，供以后签发使用</span><Switch checked={retain} disabled={retainLocked} onChange={checked => onChange({ retain: checked })} ariaLabel="保存到 EAB 列表" /></div>
-        {retain && <FormField label="备注" hint="只用于区分不同 EAB。"><input value={remark} maxLength={120} onChange={event => onChange({ remark: event.target.value })} placeholder="例如：生产账号" /></FormField>}
-      </div>
-      <div className="certificate-eab-saved">
-        <div className="certificate-eab-saved-head"><strong>已保存的 EAB</strong><span>{credentials.length} 项</span></div>
-        {credentials.length ? <div className="certificate-eab-saved-list">{credentials.map(credential => <div className="certificate-eab-saved-row" key={credential.id}>
-          <div><strong>{credential.key_id}</strong><span>{credential.remark || '无备注'} · 创建于 {formatTableTime(credential.created_at)}</span></div>
-          <div className="record-actions"><button type="button" className="ghost" onClick={() => onSelectCredential(credential)} disabled={saving}>使用</button><button type="button" className="ghost icon-button danger-text" onClick={() => onDeleteCredential(credential)} disabled={deletingID === credential.id} title="删除已保存的 EAB" aria-label="删除已保存的 EAB"><Trash2 size={14} /></button></div>
-        </div>)}</div> : <div className="certificate-eab-saved-empty">还没有保存的 EAB</div>}
-      </div>
-    </div>
-    <footer className="dialog-actions"><button type="button" className="ghost" onClick={onCancel}>取消</button><button type="button" onClick={onSubmit} disabled={saving || !keyID || (secretRequired && !hmacKey)}>{saving ? '保存中...' : retain ? '保存并使用' : configured ? '保存 EAB' : '仅用于此证书'}</button></footer>
-  </MotionDialogPanel>
-}
-
-function CertificateSettings({ data, client, load, notify }: any) {
-  const mutations = useMutationCoordinator(useRefreshResources())
-  const dialogs = useDialogs()
-  const certificates: Certificate[] = data.certificates || []
-  const credentials: DNSCredential[] = data.dns_credentials || []
-  const servers: Server[] = data.servers || []
-  const [draft, setDraft] = useState<any>({ name: '', domains: '', challenge_type: 'dns01', dns_credential_id: 0, issuance_server_id: 0, acme_ca: 'letsencrypt', account_email: '', google_eab_credential_id: 0, eab_key_id: '', eab_hmac_key: '', auto_renew: true })
-  const [eabCredentials, setEABCredentials] = useState<GoogleEABCredential[]>(data.google_eab_credentials || [])
-  const [autoMatch, setAutoMatch] = useState(data.settings?.certificate_auto_match_enabled !== false && data.settings?.certificate_auto_match_enabled !== 'false')
-  const [preference, setPreference] = useState(data.settings?.certificate_default_preference === 'wildcard' ? 'wildcard' : 'subdomain')
-  const [autoIssueCA, setAutoIssueCA] = useState(String(data.settings?.certificate_auto_issue_acme_ca || 'letsencrypt'))
-  const [autoIssueEABCredentialID, setAutoIssueEABCredentialID] = useState(Number(data.settings?.certificate_auto_issue_google_eab_credential_id || 0))
-  const [working, setWorking] = useState('')
-  const [deletingCertificateID, setDeletingCertificateID] = useState<number | null>(null)
-  const [importDraft, setImportDraft] = useState({ name: '', certificate_pem: '', fullchain_pem: '', private_key_pem: '' })
-  const [createDialogOpen, setCreateDialogOpen] = useState(false)
-  const [importDialogOpen, setImportDialogOpen] = useState(false)
-  const [eabTarget, setEABTarget] = useState<'draft' | 'auto' | Certificate | null>(null)
-  const [eabDraft, setEABDraft] = useState({ keyID: '', hmacKey: '', remark: '', retain: false })
-  const [logCertificate, setLogCertificate] = useState<Certificate | null>(null)
-  useEffect(() => {
-    setAutoMatch(data.settings?.certificate_auto_match_enabled !== false && data.settings?.certificate_auto_match_enabled !== 'false')
-    setPreference(data.settings?.certificate_default_preference === 'wildcard' ? 'wildcard' : 'subdomain')
-    setAutoIssueCA(String(data.settings?.certificate_auto_issue_acme_ca || 'letsencrypt'))
-    setAutoIssueEABCredentialID(Number(data.settings?.certificate_auto_issue_google_eab_credential_id || 0))
-  }, [data.settings])
-  useEffect(() => { setEABCredentials(data.google_eab_credentials || []) }, [data.google_eab_credentials])
-  const createCertificate = async () => {
-    const domains = String(draft.domains).split(/[\s,]+/).map(item => item.trim()).filter(Boolean)
-    if (!draft.name.trim() || !domains.length) return
-    const payload: any = { ...draft, domains, dns_credential_id: draft.challenge_type === 'dns01' ? Number(draft.dns_credential_id || 0) : undefined, issuance_server_id: draft.challenge_type === 'http01' ? Number(draft.issuance_server_id || 0) : undefined }
-    setWorking('create')
-    try {
-      const result = await client.request('/certificates', { method: 'POST', body: JSON.stringify(payload) })
-      const certificate = result.certificate as Certificate
-      setDraft({ ...draft, name: '', domains: '', account_email: '', google_eab_credential_id: 0, eab_key_id: '', eab_hmac_key: '' })
-      setCreateDialogOpen(false)
-      let issueError: any = null
-      try {
-        await client.request(`/certificates/${certificate.id}/issue`, { method: 'POST', body: '{}' })
-      } catch (error: any) {
-        issueError = error
-      }
-      try {
-        await load()
-      } catch (error: any) {
-        notify?.(`证书已创建，但页面刷新失败：${localizeErrorMessage(error?.message || error)}`, 'error')
-        return
-      }
-      if (issueError) {
-        notify?.(`证书已创建，但自动签发失败：${localizeErrorMessage(issueError?.message || issueError)}`, 'error')
-      } else {
-        notify?.('证书已创建，签发已自动开始', 'success')
-      }
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const certificateAction = async (certificate: Certificate, action: 'issue' | 'renew' | 'confirm-dns') => {
-    setWorking(`${action}-${certificate.id}`)
-    try { await client.request(`/certificates/${certificate.id}/${action}`, { method: 'POST', body: '{}' }); await load(); notify?.(action === 'confirm-dns' ? 'DNS 验证已继续' : action === 'renew' ? '续签任务已提交' : '签发任务已提交', 'success') } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const refreshCertificateStatus = async (certificate: Certificate) => {
-    setWorking(`refresh-${certificate.id}`)
-    try {
-      await client.request(`/certificates/${certificate.id}`)
-      await load(undefined, { background: true })
-      notify?.(`${certificate.name} 状态已刷新`, 'success')
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const deleteCertificate = async (certificate: Certificate) => {
-    if (deletingCertificateID !== null) return
-    const ok = await dialogs.confirm({ title: '删除证书', message: `确认删除 ${certificate.name}？`, confirmText: '删除', tone: 'danger' })
-    if (!ok) return
-    setDeletingCertificateID(certificate.id)
-    try {
-      const outcome = await mutations.submit({
-        key: `certificate:${certificate.id}`,
-        resources: ['certificates'],
-        run: () => client.request(`/certificates/${certificate.id}`, { method: 'DELETE' }),
-      })
-      if (outcome.outcome === 'applied') { await load(); notify?.('证书已删除', 'success'); return }
-      if (outcome.outcome === 'superseded') return
-      await load()
-      if (outcome.outcome === 'unknown') mutations.clearUnknown(outcome.id)
-      notify?.(describeMutationOutcome(outcome, '删除证书'), outcome.outcome === 'unknown' ? 'warning' : 'error')
-    } finally { setDeletingCertificateID(null) }
-  }
-  const saveMatching = async () => {
-    if (working || (autoIssueCA === 'google' && !autoIssueEABCredentialID)) return
-    setWorking('matching')
-    try { await client.request('/settings', { method: 'POST', body: JSON.stringify({ certificate_auto_match_enabled: autoMatch, certificate_default_preference: preference, certificate_auto_issue_acme_ca: autoIssueCA, certificate_auto_issue_google_eab_credential_id: autoIssueCA === 'google' ? autoIssueEABCredentialID : 0 }) }); await load(); notify?.('证书自动匹配与签发设置已保存', 'success') } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const importCertificate = async () => {
-    if (working || !importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()) return false
-    setWorking('import')
-    try { await client.request('/certificates/import', { method: 'POST', body: JSON.stringify(importDraft) }); setImportDraft({ name: '', certificate_pem: '', fullchain_pem: '', private_key_pem: '' }); await load(); notify?.('证书已导入', 'success'); return true } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error'); return false } finally { setWorking('') }
-  }
-  const openDraftEAB = () => {
-    setEABDraft({ keyID: String(draft.eab_key_id || ''), hmacKey: String(draft.eab_hmac_key || ''), remark: '', retain: false })
-    setEABTarget('draft')
-  }
-  const openAutoIssueEAB = () => {
-    setEABDraft({ keyID: '', hmacKey: '', remark: '', retain: true })
-    setEABTarget('auto')
-  }
-  const openCertificateEAB = (certificate: Certificate) => {
-    setEABDraft({ keyID: certificate.google_eab_credential_id ? '' : certificate.eab_key_id || '', hmacKey: '', remark: '', retain: false })
-    setEABTarget(certificate)
-  }
-  const closeEAB = () => {
-    setEABTarget(null)
-    setEABDraft({ keyID: '', hmacKey: '', remark: '', retain: false })
-  }
-  const certificateEABTarget = eabTarget && typeof eabTarget !== 'string' ? eabTarget : null
-  const existingDirectEAB = Boolean(certificateEABTarget && !certificateEABTarget.google_eab_credential_id && certificateEABTarget.eab_configured)
-  const eabSecretRequired = eabDraft.retain || eabTarget === 'draft' || eabTarget === 'auto' || Boolean(certificateEABTarget && (!existingDirectEAB || eabDraft.keyID !== (certificateEABTarget.eab_key_id || '')))
-  const selectSavedEAB = async (credential: GoogleEABCredential) => {
-    if (eabTarget === 'draft') {
-      setDraft((current: any) => ({ ...current, google_eab_credential_id: credential.id, eab_key_id: '', eab_hmac_key: '' }))
-      closeEAB()
-      return
-    }
-    if (eabTarget === 'auto') {
-      setAutoIssueEABCredentialID(credential.id)
-      closeEAB()
-      return
-    }
-    if (!eabTarget) return
-    setWorking(`eab-select-${eabTarget.id}`)
-    try {
-      await client.request(`/certificates/${eabTarget.id}`, { method: 'PATCH', body: JSON.stringify({ google_eab_credential_id: credential.id }) })
-      closeEAB()
-      await load()
-      notify?.(`已使用 EAB ${credential.key_id}`, 'success')
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const saveEAB = async () => {
-    if (!eabDraft.keyID || (eabSecretRequired && !eabDraft.hmacKey)) return
-    setWorking(eabTarget === 'draft' ? 'eab-save-draft' : eabTarget === 'auto' ? 'eab-save-auto' : `eab-save-${eabTarget?.id || 0}`)
-    try {
-      let credentialID = 0
-      if (eabDraft.retain || eabTarget === 'auto') {
-        const result = await client.request('/google-eab-credentials', { method: 'POST', body: JSON.stringify({ key_id: eabDraft.keyID, hmac_key: eabDraft.hmacKey, remark: eabDraft.remark }) })
-        const credential = result.google_eab_credential as GoogleEABCredential
-        credentialID = credential.id
-        setEABCredentials(current => [credential, ...current.filter(item => item.id !== credential.id)])
-      }
-      if (eabTarget === 'draft') {
-        setDraft((current: any) => credentialID
-          ? { ...current, google_eab_credential_id: credentialID, eab_key_id: '', eab_hmac_key: '' }
-          : { ...current, google_eab_credential_id: 0, eab_key_id: eabDraft.keyID, eab_hmac_key: eabDraft.hmacKey })
-        closeEAB()
-        if (credentialID) await load(undefined, { background: true })
-        return
-      }
-      if (eabTarget === 'auto') {
-        setAutoIssueEABCredentialID(credentialID)
-        closeEAB()
-        return
-      }
-      if (!eabTarget) return
-      const payload: Record<string, string | number> = credentialID
-        ? { google_eab_credential_id: credentialID }
-        : { google_eab_credential_id: 0, eab_key_id: eabDraft.keyID }
-      if (!credentialID && eabDraft.hmacKey) payload.eab_hmac_key = eabDraft.hmacKey
-      await client.request(`/certificates/${eabTarget.id}`, { method: 'PATCH', body: JSON.stringify(payload) })
-      closeEAB()
-      await load()
-      notify?.(credentialID ? 'Google EAB 已保存并应用' : 'Google EAB 已应用', 'success')
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const deleteSavedEAB = async (credential: GoogleEABCredential) => {
-    const ok = await dialogs.confirm({ title: '删除已保存的 EAB', message: `确认删除 ${credential.key_id}？HMAC Key 无法找回。`, confirmText: '删除', tone: 'danger' })
-    if (!ok) return
-    setWorking(`eab-delete-${credential.id}`)
-    try {
-      await client.request(`/google-eab-credentials/${credential.id}`, { method: 'DELETE' })
-      setEABCredentials(current => current.filter(item => item.id !== credential.id))
-      setDraft((current: any) => Number(current.google_eab_credential_id || 0) === credential.id ? { ...current, google_eab_credential_id: 0 } : current)
-      setAutoIssueEABCredentialID(current => current === credential.id ? 0 : current)
-      await load(undefined, { background: true })
-      notify?.('已删除保存的 Google EAB', 'success')
-    } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
-  }
-  const draftDirectEABConfigured = Boolean(draft.eab_key_id && draft.eab_hmac_key)
-  const draftEABConfigured = Boolean(Number(draft.google_eab_credential_id || 0) > 0 || draftDirectEABConfigured)
-  const draftEABSelection = Number(draft.google_eab_credential_id || 0) > 0 ? String(draft.google_eab_credential_id) : draftDirectEABConfigured ? 'direct' : ''
-  const googleHTTPUnsupported = draft.acme_ca === 'google' && draft.challenge_type === 'http01'
-  const createBlocked = !String(draft.name || '').trim()
-    || !String(draft.domains || '').trim()
-    || (draft.challenge_type === 'dns01' && !Number(draft.dns_credential_id || 0))
-    || (draft.challenge_type === 'http01' && !Number(draft.issuance_server_id || 0))
-    || googleHTTPUnsupported
-    || (draft.acme_ca === 'google' && !draftEABConfigured)
-  const challengeGuide = draft.challenge_type === 'dns01'
-    ? 'OBoard 会通过所选域名服务账号自动添加并清理验证记录，适合普通域名和泛域名。'
-    : draft.challenge_type === 'dns01_manual'
-      ? '提交后请按证书列表中的提示添加 TXT 记录，解析生效后点击“已解析”继续签发。'
-      : '域名需要已解析到所选服务器，服务器会通过 80 端口完成验证；泛域名不能使用此方式。'
-  return <div className="settings-grid">
-    <section className="settings-card">
-      <div className="settings-card-head certificate-apply-head"><div className="settings-heading"><h3>证书</h3><FieldHelp label="证书" hint="申请或导入证书，并在下方查看签发进度。" /></div><div className="settings-card-actions"><button type="button" className="ghost" onClick={() => setCreateDialogOpen(true)}><Plus size={14} />手动申请</button><button type="button" className="ghost" onClick={() => { setImportDraft({ name: '', certificate_pem: '', fullchain_pem: '', private_key_pem: '' }); setImportDialogOpen(true) }}><ArrowUp size={14} />导入证书</button></div></div>
-    </section>
-    <section className="settings-card">
-      <SettingsGroup collapsible title="自动匹配与签发" description="为入口域名自动选择或申请证书。">
-      <div className="form settings-form">
-        <div className="switch-form-row"><span className="switch-form-label">启用自动匹配</span><Switch checked={autoMatch} onChange={setAutoMatch} ariaLabel="启用自动匹配" /></div>
-        <FormField label="默认策略"><Select variant="segmented" value={preference} onChange={e => setPreference(e.target.value)}><option value="subdomain">精确子域证书</option><option value="wildcard">泛域名证书</option></Select></FormField>
-        <FormField label="签发机构"><Select value={autoIssueCA} onChange={e => { setAutoIssueCA(e.target.value); if (e.target.value !== 'google') setAutoIssueEABCredentialID(0) }}><option value="letsencrypt">Let's Encrypt</option><option value="zerossl">ZeroSSL</option><option value="buypass">Buypass</option><option value="google">Google Trust Services</option></Select></FormField>
-        {autoIssueCA === 'google' && <div className="certificate-eab-row"><div className="certificate-eab-state"><KeyRound size={16} /><span><strong>默认 Google EAB</strong><small>{autoIssueEABCredentialID ? '新建自动证书时使用此 EAB' : 'Google Trust Services 自动签发必须选择 EAB'}</small></span></div><div className="certificate-eab-controls"><Select value={autoIssueEABCredentialID || 0} onChange={event => setAutoIssueEABCredentialID(Number(event.target.value) || 0)}><option value={0}>选择已保存的 EAB</option>{eabCredentials.map(credential => <option key={credential.id} value={credential.id}>{credential.key_id}{credential.remark ? ` · ${credential.remark}` : ''}</option>)}</Select><button type="button" className="ghost" onClick={openAutoIssueEAB}><Plus size={14} />新增 EAB</button></div></div>}
-      </div>
-      <div className="settings-actions"><button onClick={saveMatching} disabled={working === 'matching' || (autoIssueCA === 'google' && !autoIssueEABCredentialID)}>{working === 'matching' ? '保存中...' : '保存策略'}</button></div>
-      </SettingsGroup>
-      <AutoSNISettings data={data} client={client} load={load} notify={notify} localizeError={localizeErrorMessage} />
-      <div className="dns-record-list certificate-record-list">{certificates.map(certificate => {
-        const ready = certificate.status === 'ready'
-        const issueAction = ready ? 'renew' : 'issue'
-        const issueLabel = ready ? '续签证书' : '签发证书'
-        const issueWorking = working === `${issueAction}-${certificate.id}`
-        const refreshWorking = working === `refresh-${certificate.id}`
-        const isDeleting = deletingCertificateID === certificate.id
-        return <div className={`dns-record-row${isDeleting ? ' is-pending-delete' : ''}`} key={certificate.id}>
-          <span className="record-type">{certificate.wildcard ? 'WILD' : 'TLS'}</span>
-          <div className="record-main"><strong>{certificate.name}</strong><span>{certificate.domains.join(' · ')}</span><small>{certificate.last_error || (certificate.not_after ? `有效至 ${formatTableTime(certificate.not_after)}` : certificateLabelValue(certificate.challenge_type))}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}{certificate.status === 'awaiting_dns' && (certificate.validation_records || []).map(record => <code key={`${record.name}-${record.content}`}>{record.name} TXT {record.content}</code>)}</div>
-          <span className={`status-pill ${ready ? 'ok' : certificate.status === 'failed' ? 'warning' : ''}`}>{certificateLabelValue(certificate.status)}</span>
-          <div className="record-actions">
-            <button type="button" className="ghost icon-button tooltip-button" onClick={() => void refreshCertificateStatus(certificate)} disabled={refreshWorking} data-tooltip="刷新证书状态" aria-label="刷新证书状态"><RefreshCw size={14} className={refreshWorking ? 'spin' : ''} /></button>
-            <button type="button" className="ghost icon-button tooltip-button" onClick={() => setLogCertificate(certificate)} data-tooltip="查看签发日志" aria-label="查看签发日志"><FileText size={14} /></button>
-            {certificate.acme_ca === 'google' && <button type="button" className="ghost icon-button tooltip-button" onClick={() => openCertificateEAB(certificate)} data-tooltip={certificate.eab_configured ? '更新 Google EAB' : '填写 Google EAB'} aria-label={certificate.eab_configured ? '更新 Google EAB' : '填写 Google EAB'}><KeyRound size={14} /></button>}
-            {certificate.status === 'awaiting_dns' ? <button type="button" className="ghost" onClick={() => void certificateAction(certificate, 'confirm-dns')} disabled={working === `confirm-dns-${certificate.id}`}>已解析</button> : certificate.challenge_type !== 'imported' ? <button type="button" className="ghost icon-button tooltip-button" onClick={() => void certificateAction(certificate, issueAction)} disabled={issueWorking || certificate.status === 'issuing'} data-tooltip={issueLabel} aria-label={issueLabel}>{ready ? <CalendarSync size={14} className={issueWorking ? 'spin' : ''} /> : <BadgeCheck size={14} />}</button> : null}
-            <button type="button" className="ghost icon-button tooltip-button danger-text" onClick={() => void deleteCertificate(certificate)} disabled={deletingCertificateID !== null} aria-busy={isDeleting} data-tooltip={isDeleting ? '删除中' : '删除证书'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${certificate.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} />}</button>
-          </div>
-        </div>
-      })}</div>
-    </section>
-    <AnimatePresence>{importDialogOpen && <MotionDialogPanel onCancel={() => setImportDialogOpen(false)} className="certificate-create-dialog">
-      <header className="dialog-head"><div><h2>导入现有证书</h2><p className="muted">导入后可用于节点入口和自动匹配。</p></div><button type="button" className="ghost dialog-close icon-button" onClick={() => setImportDialogOpen(false)} aria-label="关闭" title="关闭"><XIcon /></button></header>
-      <form id="certificate-import-form" className="dialog-body certificate-create-form" onSubmit={event => { event.preventDefault(); if (importDraft.certificate_pem.trim() && importDraft.private_key_pem.trim()) void importCertificate().then(success => { if (success) setImportDialogOpen(false) }) }}>
-        <div className="form server-dialog-form labeled-form">
-          <FormField label="名称"><input value={importDraft.name} onChange={e => setImportDraft({ ...importDraft, name: e.target.value })} autoFocus /></FormField>
-          <FormField label="证书 PEM" required><textarea rows={4} value={importDraft.certificate_pem} onChange={e => setImportDraft({ ...importDraft, certificate_pem: e.target.value })} /></FormField>
-          <FormField label="完整链 PEM"><textarea rows={4} value={importDraft.fullchain_pem} onChange={e => setImportDraft({ ...importDraft, fullchain_pem: e.target.value })} /></FormField>
-          <FormField label="私钥 PEM" required><textarea rows={4} value={importDraft.private_key_pem} onChange={e => setImportDraft({ ...importDraft, private_key_pem: e.target.value })} /></FormField>
-        </div>
-      </form>
-      <footer className="dialog-actions"><button type="button" className="ghost" onClick={() => setImportDialogOpen(false)} disabled={working === 'import'}>取消</button><button type="submit" form="certificate-import-form" disabled={working === 'import' || !importDraft.certificate_pem.trim() || !importDraft.private_key_pem.trim()}>{working === 'import' ? '导入中...' : '导入'}</button></footer>
-    </MotionDialogPanel>}</AnimatePresence>
-    <AnimatePresence>{createDialogOpen && <MotionDialogPanel onCancel={() => setCreateDialogOpen(false)} className="certificate-create-dialog">
-      <header className="dialog-head"><div><h2>手动申请证书</h2><p className="muted">填写域名与验证方式，提交后会立即开始签发。</p></div><button type="button" className="ghost dialog-close icon-button" onClick={() => setCreateDialogOpen(false)} aria-label="关闭" title="关闭"><XIcon /></button></header>
-      <form id="certificate-create-form" className="dialog-body certificate-create-form" onSubmit={event => { event.preventDefault(); if (!createBlocked) void createCertificate() }}>
-        <div className="form server-dialog-form labeled-form">
-          <FormField label="名称" required hint="仅用于在面板中识别这张证书。"><input required autoFocus value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="例如：网站主证书" /></FormField>
-          <FormField label="域名" required hint="可填写多个域名，使用逗号或空格分隔。"><input required value={draft.domains} onChange={e => { const domains = e.target.value; const previousDefault = defaultCertificateAccountEmail(draft.domains); setDraft({ ...draft, domains, account_email: !draft.account_email || draft.account_email === previousDefault ? defaultCertificateAccountEmail(domains) : draft.account_email }) }} placeholder="example.com, *.example.com" autoCapitalize="none" spellCheck={false} /></FormField>
-          <FormField label="验证方式" required><Select required value={draft.challenge_type} onChange={e => setDraft({ ...draft, challenge_type: e.target.value })}><option value="dns01">面板 DNS-01</option><option value="dns01_manual">手动 DNS-01</option><option value="http01">Agent HTTP-01</option></Select></FormField>
-          <div className="certificate-challenge-guide"><Info size={17} /><span>{challengeGuide}</span></div>
-          {draft.challenge_type === 'dns01' && <FormField label="域名服务账号" required hint="用于自动完成域名所有权验证。">
-            <Select required value={draft.dns_credential_id} onChange={e => setDraft({ ...draft, dns_credential_id: Number(e.target.value) })}><option value={0}>选择已验证的账号</option>{credentials.filter(item => item.verified_at).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select>
-            <ServerRelatedJumps />
-          </FormField>}
-          {draft.challenge_type === 'http01' && <FormField label="签发服务器" required hint="域名需要已解析到这台服务器。">
-            <Select required value={draft.issuance_server_id} onChange={e => setDraft({ ...draft, issuance_server_id: Number(e.target.value) })}><option value={0}>选择服务器</option>{servers.map(server => <option key={server.id} value={server.id}>{server.name}</option>)}</Select>
-            <ServerRelatedJumps serverID={Number(draft.issuance_server_id || 0)} />
-          </FormField>}
-          <FormField label="证书颁发机构" required><Select required value={draft.acme_ca} onChange={e => { const acmeCA = e.target.value; setDraft({ ...draft, acme_ca: acmeCA, ...(acmeCA === 'google' ? {} : { google_eab_credential_id: 0, eab_key_id: '', eab_hmac_key: '' }) }) }}><option value="letsencrypt">Let's Encrypt</option><option value="zerossl">ZeroSSL</option><option value="buypass">Buypass</option><option value="google">Google Trust Services</option></Select></FormField>
-          {draft.acme_ca === 'google' && <div className="certificate-eab-row"><div className="certificate-eab-state"><KeyRound size={16} /><span><strong>Google EAB</strong><small>{draftEABConfigured ? '已配置，可用于本次签发' : '请选择已保存的 EAB，或填写新的 EAB'}</small></span></div><div className="certificate-eab-controls"><Select value={draftEABSelection} onChange={event => {
-            const value = event.target.value
-            if (value === 'direct') setDraft({ ...draft, google_eab_credential_id: 0 })
-            else if (Number(value) > 0) setDraft({ ...draft, google_eab_credential_id: Number(value), eab_key_id: '', eab_hmac_key: '' })
-            else setDraft({ ...draft, google_eab_credential_id: 0, eab_key_id: '', eab_hmac_key: '' })
-          }}><option value="">选择已保存的 EAB</option>{draftDirectEABConfigured && <option value="direct">{draft.eab_key_id} · 仅本次使用</option>}{eabCredentials.map(credential => <option key={credential.id} value={credential.id}>{credential.key_id}{credential.remark ? ` · ${credential.remark}` : ''}</option>)}</Select><button type="button" className="ghost" onClick={openDraftEAB}><Plus size={14} />新增 EAB</button></div></div>}
-          {googleHTTPUnsupported && <div className="certificate-eab-warning">Google Trust Services 暂不支持通过 Agent HTTP-01 验证，请改用面板 DNS-01 或手动 DNS-01。</div>}
-          <FormField label="账户邮箱" hint="用于证书颁发机构发送账户和到期通知。"><input type="email" value={draft.account_email} onChange={e => setDraft({ ...draft, account_email: e.target.value })} placeholder={defaultCertificateAccountEmail(draft.domains) || 'admin@example.com'} /></FormField>
-          <div className="switch-form-row certificate-renew-row"><span className="switch-form-label">到期前自动续期</span><Switch checked={draft.auto_renew} onChange={checked => setDraft({ ...draft, auto_renew: checked })} ariaLabel="到期前自动续期" /></div>
-        </div>
-      </form>
-      <footer className="dialog-actions"><button type="button" className="ghost" onClick={() => setCreateDialogOpen(false)}>取消</button><button type="submit" form="certificate-create-form" disabled={working === 'create' || createBlocked}>{working === 'create' ? '申请中...' : '开始申请'}</button></footer>
-    </MotionDialogPanel>}</AnimatePresence>
-    <AnimatePresence>{logCertificate && <CertificateLogDialog certificate={logCertificate} onClose={() => setLogCertificate(null)} />}</AnimatePresence>
-    <AnimatePresence>{eabTarget && <CertificateEABDialog keyID={eabDraft.keyID} hmacKey={eabDraft.hmacKey} remark={eabDraft.remark} retain={eabDraft.retain} retainLocked={eabTarget === 'auto'} configured={existingDirectEAB} secretRequired={eabSecretRequired} credentials={eabCredentials} saving={working.startsWith('eab-') && !working.startsWith('eab-delete-')} deletingID={working.startsWith('eab-delete-') ? Number(working.slice('eab-delete-'.length)) : 0} onChange={patch => setEABDraft(current => ({ ...current, ...patch }))} onSelectCredential={credential => void selectSavedEAB(credential)} onDeleteCredential={credential => void deleteSavedEAB(credential)} onCancel={closeEAB} onSubmit={() => void saveEAB()} />}</AnimatePresence>
-  </div>
 }
 
 function ControllerLogsPanel({ client, dialogs, notify, maxMB, backups, setMaxMB, setBackups, saving, onSave }: any) {
