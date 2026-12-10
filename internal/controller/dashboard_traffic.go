@@ -205,7 +205,8 @@ func (state *trafficHourlyBackfillSchedule) next(result store.TrafficHourlyBackf
 func (s *Server) runTrafficHourlyBackfill(ctx context.Context, state *trafficHourlyBackfillSchedule) (time.Duration, bool) {
 	at := time.Now()
 	stats := s.store.DBStats()
-	waited := stats.WaitDuration > state.wait
+	hasBaseline := !state.sampledAt.IsZero()
+	waited := hasBaseline && stats.WaitDuration > state.wait
 	state.wait = stats.WaitDuration
 	samples := []metrics.Sample{{Name: "/cpu/classes/user:cpu-seconds"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
 	metrics.Read(samples)
@@ -215,7 +216,8 @@ func (s *Server) runTrafficHourlyBackfill(ctx context.Context, state *trafficHou
 			cpu += sample.Value.Float64()
 		}
 	}
-	cpuBusy := !state.sampledAt.IsZero() && cpu >= state.cpu && (cpu-state.cpu)/at.Sub(state.sampledAt).Seconds() > 0.8
+	elapsed := at.Sub(state.sampledAt).Seconds()
+	cpuBusy := hasBaseline && elapsed > 0 && cpu >= state.cpu && (cpu-state.cpu)/elapsed > 0.8
 	state.cpu, state.sampledAt = cpu, at
 	if waited || cpuBusy {
 		state.delay = max(state.delay, 5*time.Second)

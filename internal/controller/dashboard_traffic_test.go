@@ -430,6 +430,19 @@ func TestTrafficHourlyBackfillScheduleBoundsAndStops(t *testing.T) {
 	if !done || delay != 0 {
 		t.Fatalf("completion: delay=%s done=%v", delay, done)
 	}
+
+	// End-to-end runTrafficHourlyBackfill completes immediately on a clean store
+	// without spuriously yielding on the initial baseline sample.
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "test-secret", "")
+	runSched := newTrafficHourlyBackfillSchedule()
+	if nextDelay, finished := srv.runTrafficHourlyBackfill(context.Background(), runSched); !finished || nextDelay != 0 {
+		t.Fatalf("initial runTrafficHourlyBackfill = (%s, %v), want (0, true)", nextDelay, finished)
+	}
 }
 
 func TestDashboardTrafficInvalidatesCacheOnUserAndServerDelete(t *testing.T) {
