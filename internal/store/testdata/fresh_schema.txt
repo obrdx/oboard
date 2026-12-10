@@ -2629,6 +2629,16 @@ table traffic_counter_streams
     first_seen_at TEXT notnull=1 default=- pk=0
     last_seen_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
+table traffic_hourly
+    utc_hour TEXT notnull=0 default=- pk=1
+    upload_bytes INTEGER notnull=1 default=0 pk=0
+    download_bytes INTEGER notnull=1 default=0 pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table traffic_hourly_state
+    id INTEGER notnull=0 default=- pk=1
+    covered_from_hour TEXT notnull=1 default='' pk=0
+    backfill_complete INTEGER notnull=1 default=0 pk=0
+    updated_at TEXT notnull=1 default=- pk=0
 table traffic_leases
     id INTEGER notnull=0 default=- pk=1
     server_id INTEGER notnull=1 default=- pk=0
@@ -3089,4 +3099,6 @@ trigger routing_rev_warp_profiles_insert on warp_profiles
 trigger routing_rev_warp_profiles_update on warp_profiles
 trigger task_operations_task_delete on agent_tasks
 trigger task_operations_task_update on agent_tasks
+trigger traffic_hourly_on_stats_delete on traffic_stats
+trigger traffic_hourly_on_stats_insert on traffic_stats
 trigger traffic_tail_on_user_delete on users

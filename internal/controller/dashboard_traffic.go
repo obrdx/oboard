@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"log"
+	"runtime/metrics"
 	"sync"
 	"time"
 
@@ -12,6 +15,11 @@ const (
 	dashboardTrafficDays     = 30
 	dashboardTrafficTTL      = 5 * time.Minute
 	dashboardTrafficTopUsers = 8
+
+	trafficHourlyBackfillMaxHours = 12
+	trafficHourlyBackfillTimeout  = 250 * time.Millisecond
+	trafficHourlyBackfillMinDelay = time.Second
+	trafficHourlyBackfillMaxDelay = 5 * time.Minute
 )
 
 type dashboardTrafficDay struct {
@@ -138,4 +146,95 @@ func bucketDashboardTrafficDays(hourly []store.TrafficHourBucket, now time.Time,
 		}
 	}
 	return out
+}
+
+func (s *Server) invalidateDashboardTrafficCache() {
+	s.dashboardTrafficCache.mu.Lock()
+	s.dashboardTrafficCache.hourly = nil
+	s.dashboardTrafficCache.loadedAt = time.Time{}
+	s.dashboardTrafficCache.mu.Unlock()
+}
+
+type trafficHourlyBackfillSchedule struct {
+	hours             int
+	successfulBatches int
+	batches           int
+	totalBuckets      int
+	delay             time.Duration
+	wait              time.Duration
+	cpu               float64
+	sampledAt         time.Time
+	lastLog           time.Time
+}
+
+func newTrafficHourlyBackfillSchedule() *trafficHourlyBackfillSchedule {
+	return &trafficHourlyBackfillSchedule{
+		hours: store.TrafficHourlyBackfillBatchHours,
+		delay: 2 * time.Second,
+	}
+}
+
+func (state *trafficHourlyBackfillSchedule) next(result store.TrafficHourlyBackfillResult, duration time.Duration, err error) (time.Duration, bool) {
+	if err != nil {
+		state.successfulBatches = 0
+		if errors.Is(err, context.DeadlineExceeded) {
+			state.hours = max(1, state.hours/2)
+		}
+		state.delay = min(trafficHourlyBackfillMaxDelay, max(5*time.Second, state.delay*2))
+		return state.delay, false
+	}
+	if result.Complete {
+		return 0, true
+	}
+	state.batches++
+	state.totalBuckets += result.BucketsWritten
+	if duration > 80*time.Millisecond {
+		state.hours = max(1, state.hours/2)
+		state.successfulBatches = 0
+	} else {
+		state.successfulBatches++
+		if state.successfulBatches >= 4 && duration < 40*time.Millisecond {
+			state.hours = min(trafficHourlyBackfillMaxHours, state.hours+2)
+			state.successfulBatches = 0
+		}
+	}
+	state.delay = max(trafficHourlyBackfillMinDelay, duration*10)
+	return state.delay, false
+}
+
+func (s *Server) runTrafficHourlyBackfill(ctx context.Context, state *trafficHourlyBackfillSchedule) (time.Duration, bool) {
+	at := time.Now()
+	stats := s.store.DBStats()
+	waited := stats.WaitDuration > state.wait
+	state.wait = stats.WaitDuration
+	samples := []metrics.Sample{{Name: "/cpu/classes/user:cpu-seconds"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
+	metrics.Read(samples)
+	cpu := 0.0
+	for _, sample := range samples {
+		if sample.Value.Kind() == metrics.KindFloat64 {
+			cpu += sample.Value.Float64()
+		}
+	}
+	cpuBusy := !state.sampledAt.IsZero() && cpu >= state.cpu && (cpu-state.cpu)/at.Sub(state.sampledAt).Seconds() > 0.8
+	state.cpu, state.sampledAt = cpu, at
+	if waited || cpuBusy {
+		state.delay = max(state.delay, 5*time.Second)
+		return state.delay, false
+	}
+	batchCtx, cancel := context.WithTimeout(ctx, trafficHourlyBackfillTimeout)
+	defer cancel()
+	result, err := s.store.BackfillTrafficHourlyBatch(batchCtx, state.hours)
+	duration := time.Since(at)
+	nextDelay, done := state.next(result, duration, err)
+	if ctx.Err() == nil {
+		if done {
+			if state.batches > 0 || result.BucketsWritten > 0 {
+				log.Printf("traffic hourly backfill completed: batches=%d buckets=%d duration=%s", state.batches+1, state.totalBuckets+result.BucketsWritten, duration.Round(time.Millisecond))
+			}
+		} else if (err != nil || result.BucketsWritten > 0) && at.Sub(state.lastLog) >= time.Minute {
+			log.Printf("traffic hourly backfill: hours=%d buckets=%d covered_from=%s duration=%s error=%v", result.HoursProcessed, result.BucketsWritten, result.CoveredFrom.Format(time.RFC3339), duration.Round(time.Millisecond), err)
+			state.lastLog = at
+		}
+	}
+	return nextDelay, done
 }

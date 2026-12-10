@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/store"
 )
 
@@ -395,5 +396,128 @@ func TestDashboardTrafficPageDataLogsSegmentedTimings(t *testing.T) {
 	}
 	if !sawLeader || !sawWaiter {
 		t.Fatalf("expected both leader (hourly>=200ms) and waiter (lock>=150ms, hourly=0ms) logs:\n%s", logBuf.String())
+	}
+}
+
+func TestTrafficHourlyBackfillScheduleBoundsAndStops(t *testing.T) {
+	sched := newTrafficHourlyBackfillSchedule()
+	if sched.hours != store.TrafficHourlyBackfillBatchHours {
+		t.Fatalf("initial hours = %d", sched.hours)
+	}
+	// Timeout halves hours and backs off delay.
+	delay, done := sched.next(store.TrafficHourlyBackfillResult{}, 250*time.Millisecond, context.DeadlineExceeded)
+	if done || sched.hours != store.TrafficHourlyBackfillBatchHours/2 || delay < 5*time.Second {
+		t.Fatalf("after timeout: hours=%d delay=%s done=%v", sched.hours, delay, done)
+	}
+	// Four consecutive fast batches grow hours back up, bounded by max.
+	for i := 0; i < 4; i++ {
+		delay, done = sched.next(store.TrafficHourlyBackfillResult{HoursProcessed: sched.hours, BucketsWritten: 2}, 10*time.Millisecond, nil)
+		if done || delay < trafficHourlyBackfillMinDelay {
+			t.Fatalf("fast batch %d: delay=%s done=%v", i, delay, done)
+		}
+	}
+	if sched.hours <= store.TrafficHourlyBackfillBatchHours/2 {
+		t.Fatalf("expected hours to recover after fast batches, got %d", sched.hours)
+	}
+	// Slow batch shrinks hours and applies 10x pacing.
+	before := sched.hours
+	delay, done = sched.next(store.TrafficHourlyBackfillResult{HoursProcessed: before, BucketsWritten: 2}, 120*time.Millisecond, nil)
+	if done || sched.hours != max(1, before/2) || delay < 1200*time.Millisecond {
+		t.Fatalf("slow batch: hours=%d delay=%s done=%v", sched.hours, delay, done)
+	}
+	// Completion signals stop.
+	delay, done = sched.next(store.TrafficHourlyBackfillResult{Complete: true}, 5*time.Millisecond, nil)
+	if !done || delay != 0 {
+		t.Fatalf("completion: delay=%s done=%v", delay, done)
+	}
+}
+
+func TestDashboardTrafficInvalidatesCacheOnUserAndServerDelete(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "oboard.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := newTestServer(db, "test-secret", "")
+	h := srv.Handler()
+	request(t, h, http.MethodPost, "/api/v1/ui/auth/bootstrap", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusCreated)
+	login := request(t, h, http.MethodPost, "/api/v1/ui/auth/login", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusOK)
+	token := login["token"].(string)
+
+	ctx := context.Background()
+	s1 := &model.Server{Name: "dash-s1", ListenIP: "0.0.0.0"}
+	s2 := &model.Server{Name: "dash-s2", ListenIP: "0.0.0.0"}
+	for _, node := range []*model.Server{s1, s2} {
+		if err := db.CreateServer(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createdUser := request(t, h, http.MethodPost, "/api/v1/ui/users", token, map[string]any{"username": "alice", "password": "very-secure-password"}, http.StatusCreated)
+	userObj := createdUser["user"].(map[string]any)
+	aliceID := int64(userObj["id"].(float64))
+	createdUser2 := request(t, h, http.MethodPost, "/api/v1/ui/users", token, map[string]any{"username": "bob", "password": "very-secure-password"}, http.StatusCreated)
+	bobID := int64(createdUser2["user"].(map[string]any)["id"].(float64))
+
+	nowUTC := time.Now().UTC()
+	pAlice := model.TrafficPeriod{UserID: aliceID, PeriodKey: "2026-12", StartedAt: nowUTC.Add(-time.Hour), EndsAt: nowUTC.Add(24 * time.Hour)}
+	pBob := model.TrafficPeriod{UserID: bobID, PeriodKey: "2026-12", StartedAt: nowUTC.Add(-time.Hour), EndsAt: nowUTC.Add(24 * time.Hour)}
+	if _, err := db.CommitTrafficLedger(ctx, store.TrafficLedgerCommit{
+		ServerID: s1.ID, Periods: store.TrafficPeriods(pAlice),
+		Reports: []model.TrafficReport{{
+			ReportID: "dash-a1", ServerID: s1.ID, UserID: aliceID, PeriodKey: "2026-12",
+			CounterSource: "core", StreamID: "sa", CounterEpoch: "e1",
+			FromUploadBytes: 0, ToUploadBytes: 100, FromDownloadBytes: 0, ToDownloadBytes: 200,
+			StartedAt: nowUTC, EndedAt: nowUTC,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitTrafficLedger(ctx, store.TrafficLedgerCommit{
+		ServerID: s2.ID, Periods: store.TrafficPeriods(pBob),
+		Reports: []model.TrafficReport{{
+			ReportID: "dash-b1", ServerID: s2.ID, UserID: bobID, PeriodKey: "2026-12",
+			CounterSource: "core", StreamID: "sb", CounterEpoch: "e1",
+			FromUploadBytes: 0, ToUploadBytes: 300, FromDownloadBytes: 0, ToDownloadBytes: 400,
+			StartedAt: nowUTC, EndedAt: nowUTC,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	totalTraffic := func() (int64, int64) {
+		t.Helper()
+		res, err := srv.dashboardTraffic(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var up, down int64
+		for _, day := range res.Days {
+			up += day.Upload
+			down += day.Download
+		}
+		return up, down
+	}
+
+	// Warm the 5-minute cache.
+	if up, down := totalTraffic(); up != 400 || down != 600 {
+		t.Fatalf("warm totals = (%d, %d), want (400, 600)", up, down)
+	}
+
+	// Deleting alice via HTTP API must immediately invalidate the warm cache.
+	request(t, h, http.MethodDelete, "/api/v1/ui/users/"+strconv.FormatInt(aliceID, 10), token, nil, http.StatusOK)
+	if up, down := totalTraffic(); up != 300 || down != 400 {
+		t.Fatalf("after user delete totals = (%d, %d), want (300, 400)", up, down)
+	}
+
+	// Deleting server s2 must immediately invalidate the warm cache too.
+	deletion, _, err := db.BeginServerDeletion(ctx, s2.ID, s2.Name, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.removeDeletedServerRecord(ctx, deletion); err != nil {
+		t.Fatal(err)
+	}
+	if up, down := totalTraffic(); up != 0 || down != 0 {
+		t.Fatalf("after server delete totals = (%d, %d), want (0, 0)", up, down)
 	}
 }

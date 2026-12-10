@@ -12439,6 +12439,7 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 500)
 			return
 		}
+		s.invalidateDashboardTrafficCache()
 		s.applyChangePlanOn(r.Context(), id, serverIDs, ClassifyUserRemoval())
 		auditReq(s, r, "delete", "user", fmt.Sprint(id))
 		write(w, 200, map[string]any{"deleted": true})

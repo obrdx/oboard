@@ -151,6 +151,7 @@ func (s *Server) registerUserAutomationOperations() {
 		if err := s.store.Delete(ctx, "users", user.ID); err != nil {
 			return nil, err
 		}
+		s.invalidateDashboardTrafficCache()
 		s.applyChangePlanOn(ctx, user.ID, serverIDs, ClassifyUserRemoval())
 		return s.attachDeliveryCompletionOn(ctx, map[string]any{"deleted": true, "user_id": user.ID}, user.ID, 0, serverIDs), nil
 	})

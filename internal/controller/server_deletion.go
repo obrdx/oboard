@@ -279,6 +279,7 @@ func (s *Server) removeDeletedServerRecord(ctx context.Context, deletion store.S
 	if err := s.store.DeleteServer(ctx, deletion.ServerID); err != nil {
 		return deletion, err
 	}
+	s.invalidateDashboardTrafficCache()
 	s.forgetServerRuntimeState(deletion.ServerID)
 	s.evictAgentSessions(deletion.ServerID)
 	if err := s.store.SetServerDeletionStage(ctx, deletion.ServerID, store.ServerDeletionExternal); err != nil {

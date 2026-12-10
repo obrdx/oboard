@@ -303,7 +303,16 @@ func (s *Store) RunMaintenance(ctx context.Context, at time.Time) (MaintenanceRe
 		{
 			name: "traffic stats retention",
 			custom: func(ctx context.Context, cutoff time.Time) (int64, bool, error) {
-				return s.deleteIndexedMaintenanceBatches(ctx, "idx_traffic_stats_created", `delete from traffic_stats where id in (select id from traffic_stats where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+				deleted, hitCap, err := s.deleteIndexedMaintenanceBatches(ctx, "idx_traffic_stats_created", `delete from traffic_stats where id in (select id from traffic_stats where created_at < ? order by created_at limit ?)`, cutoff, largeTableMaintenanceBatchSize, largeTableMaintenanceMaxBatches)
+				if err != nil {
+					return deleted, hitCap, err
+				}
+				if deleted > 0 {
+					if _, pruneErr := s.pruneEmptyTrafficHourly(ctx); pruneErr != nil {
+						return deleted, hitCap, pruneErr
+					}
+				}
+				return deleted, hitCap, nil
 			},
 			cutoff: at.Add(-trafficStatsRetention),
 			count:  &result.TrafficStatsDeleted,

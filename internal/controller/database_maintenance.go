@@ -69,6 +69,14 @@ func (s *Server) StartDatabaseMaintenance(ctx context.Context) {
 	}
 	presenceTimer := time.NewTimer(presencePruneInterval)
 	defer presenceTimer.Stop()
+	trafficBackfill := newTrafficHourlyBackfillSchedule()
+	var trafficBackfillTick <-chan time.Time
+	var trafficBackfillTimer *time.Timer
+	if state, err := s.store.TrafficHourlyState(ctx); err != nil || !state.BackfillComplete {
+		trafficBackfillTimer = time.NewTimer(2 * time.Second)
+		trafficBackfillTick = trafficBackfillTimer.C
+		defer trafficBackfillTimer.Stop()
+	}
 
 	for {
 		select {
@@ -79,6 +87,15 @@ func (s *Server) StartDatabaseMaintenance(ctx context.Context) {
 			nextRollup := s.runLatencyRollup(ctx, rollup)
 			doneRollup()
 			rollupTimer.Reset(nextRollup)
+		case <-trafficBackfillTick:
+			doneBackfill := s.trackWorkerTick("traffic_hourly_backfill")
+			nextBackfill, done := s.runTrafficHourlyBackfill(ctx, trafficBackfill)
+			doneBackfill()
+			if done {
+				trafficBackfillTick = nil
+			} else {
+				trafficBackfillTimer.Reset(nextBackfill)
+			}
 		case <-presenceTimer.C:
 			donePresence := s.trackWorkerTick("presence_prune")
 			nextPresence := s.runConnectionPresencePrune(ctx)

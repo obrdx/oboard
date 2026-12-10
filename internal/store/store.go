@@ -1459,6 +1459,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 	if err := s.migrateServerProxyTraffic(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateTrafficHourly(ctx); err != nil {
+		return err
+	}
 	for _, column := range []struct {
 		name string
 		sql  string
