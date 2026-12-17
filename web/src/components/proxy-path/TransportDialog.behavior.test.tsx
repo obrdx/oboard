@@ -248,6 +248,76 @@ describe('TransportDialog preview', () => {
       oproto_padding_mode: 'random',
     })
   })
+
+  it('uses a scrollable div around the disabled fieldset instead of scrolling on fieldset', () => {
+    const onSubmit = vi.fn(() => new Promise<void>(() => {}))
+    act(() => root.render(
+      <TransportDialog
+        target={{ sourceLabel: 'A', targetLabel: 'B', editing: true }}
+        chainMethods={[]}
+        onCancel={() => {}}
+        onSubmit={onSubmit}
+      />,
+    ))
+
+    const body = container.querySelector('.dialog-body.transport-dialog-body')
+    const fieldset = body?.querySelector<HTMLFieldSetElement>('fieldset.transport-dialog-fields')
+    expect(body?.tagName).toBe('DIV')
+    expect(fieldset).not.toBeNull()
+    expect(fieldset?.disabled).toBe(false)
+
+    act(() => button('确定').click())
+    expect(fieldset?.disabled).toBe(true)
+  })
+
+  it('places tunnel settings ahead of OProto settings and validates WireGuard keepalive cleanly', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    act(() => root.render(
+      <TransportDialog
+        target={{ sourceLabel: '沪日', targetLabel: 'NB TYO', editing: true }}
+        currentMode="tunnel"
+        current={JSON.stringify({ chain_protocol: 'oproto', type: 'wireguard', persistent_keepalive: null })}
+        chainMethods={[]}
+        onCancel={() => {}}
+        onSubmit={onSubmit}
+      />,
+    ))
+
+    const rows = Array.from(container.querySelectorAll('.transport-mode-settings .transport-settings-row'))
+    expect(rows).toHaveLength(2)
+    expect(rows[0].classList.contains('transport-tunnel-settings')).toBe(true)
+    expect(rows[1].classList.contains('transport-oproto-settings')).toBe(true)
+    expect(rows[0].querySelector('.transport-settings-title')?.textContent).toBe('隧道设置')
+    expect(rows[1].querySelector('.transport-settings-title')?.textContent).toBe('OProto 链路参数')
+    expect(rows[0].textContent).toContain('目标端 UDP 监听端口由系统从目标服务器公网端口范围自动分配')
+
+    const keepaliveInput = rows[0].querySelector<HTMLInputElement>('input[type="number"]')!
+    expect(keepaliveInput.value).toBe('25')
+    expect(button('确定').disabled).toBe(false)
+
+    const setInputValue = (value: string) => {
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(keepaliveInput, value)
+        keepaliveInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+
+    setInputValue('')
+    expect(keepaliveInput.getAttribute('aria-invalid')).toBe('true')
+    expect(button('确定').disabled).toBe(true)
+
+    setInputValue('0')
+    expect(keepaliveInput.getAttribute('aria-invalid')).toBe('false')
+    expect(button('确定').disabled).toBe(false)
+
+    await act(async () => button('确定').click())
+    expect(JSON.parse(onSubmit.mock.calls[0][0].config_json)).toMatchObject({
+      chain_protocol: 'oproto',
+      type: 'wireguard',
+      persistent_keepalive: 0,
+    })
+  })
 })
 
 const previewResult: ProxyPathReusePreview = {

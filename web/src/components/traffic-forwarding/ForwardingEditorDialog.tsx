@@ -104,7 +104,8 @@ export function ForwardingEditorDialog({
           <button type="button" className="ghost icon-button dialog-close" onClick={onCancel} disabled={saving} aria-label="关闭" title="关闭"><X size={17} /></button>
         </header>
 
-        <fieldset className="tf-editor-body" disabled={saving}>
+        <div className="tf-editor-body">
+          <fieldset className="tf-editor-fields" disabled={saving}>
           {creating && (
             <div className="tf-kind-choice" role="radiogroup" aria-label="转发类型">
               {kindChoices.map(choice => (
@@ -129,7 +130,8 @@ export function ForwardingEditorDialog({
           {editor.kind === 'forward'
             ? <ForwardFields servers={servers} draft={editor.draft} errors={shownErrors} onChange={draft => setEditor({ ...editor, draft })} />
             : <TunnelFields servers={servers} draft={editor.draft} editing={!creating} errors={shownErrors} onChange={draft => setEditor({ ...editor, draft })} />}
-        </fieldset>
+          </fieldset>
+        </div>
 
         <footer className="tf-editor-foot">
           <div className="tf-editor-status" role={error || (submitted && issue) ? 'alert' : 'status'}>

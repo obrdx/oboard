@@ -193,15 +193,18 @@ export function TransportDialog({
   previewHandlerRef.current = onPreview
 
   const sshPortValue = Number(sshPort)
-  const keepaliveValue = Number(keepalive)
+  const keepaliveTrimmed = keepalive.trim()
+  const keepaliveValue = keepaliveTrimmed === '' ? Number.NaN : Number(keepaliveTrimmed)
   const realityPortValue = Number(realityPort)
   const oprotoMaxLinksTrimmed = oprotoMaxLinks.trim()
   const oprotoMaxLinksValue = oprotoMaxLinksTrimmed === '' ? 0 : Number(oprotoMaxLinksTrimmed)
   const needsSSHPort = mode === 'tunnel' && tunnelKind === 'ssh'
   const showRealitySettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'vless'
   const showOProtoSettings = mode !== 'port_forward' && targetKind === 'generated' && chainProtocol === 'oproto'
+  const showTunnelSettings = mode === 'tunnel'
+  const hasTwoSettingGroups = (showRealitySettings || showOProtoSettings) && showTunnelSettings && !target.importedOnly
   const sshPortInvalid = needsSSHPort && (!Number.isInteger(sshPortValue) || sshPortValue < 1 || sshPortValue > 65535)
-  const keepaliveInvalid = mode === 'tunnel' && tunnelKind === 'wireguard' && (!Number.isInteger(keepaliveValue) || keepaliveValue < 0 || keepaliveValue > 65535)
+  const keepaliveInvalid = mode === 'tunnel' && tunnelKind === 'wireguard' && (keepaliveTrimmed === '' || !Number.isInteger(keepaliveValue) || keepaliveValue < 0 || keepaliveValue > 65535)
   const realityInvalid = showRealitySettings && (realityServer.trim() === '' || !Number.isInteger(realityPortValue) || realityPortValue < 1 || realityPortValue > 65535)
   const oprotoMaxLinksInvalid = showOProtoSettings && oprotoMaxLinksTrimmed !== '' && (!Number.isInteger(oprotoMaxLinksValue) || oprotoMaxLinksValue < 1 || oprotoMaxLinksValue > 32)
   const branchInvalid = targetKind === 'existing' && copyMode === 'single' && branchPathID <= 0
@@ -331,7 +334,8 @@ export function TransportDialog({
         <div><h2>{target.editing ? '编辑传递方式' : '选择传递方式'}</h2><p className="muted">{target.sourceLabel} → {target.targetLabel}</p></div>
         <button type="button" className="ghost dialog-close icon-button" onClick={onCancel} disabled={saving} aria-label="关闭" title="关闭"><X size={16} /></button>
       </header>
-      <fieldset disabled={saving} className="dialog-body transport-dialog-body" style={{ border: 0, margin: 0, minWidth: 0 }}>
+      <div className="dialog-body transport-dialog-body">
+        <fieldset disabled={saving} className="transport-dialog-fields">
         <div className="transport-mode-options" role="radiogroup" aria-label="传递方式">
           {modeOptions.map(option => {
             const active = mode === option.value
@@ -353,8 +357,16 @@ export function TransportDialog({
           <TargetGroup title="已有入口" hint="直接复用目标服务器上已启用的多用户入站" options={existingOptions} selected={selectedTarget} onChoose={chooseTarget} />
         </div>}
 
-        <div className={`transport-mode-settings${(showRealitySettings || showOProtoSettings) && mode === 'tunnel' && !target.importedOnly ? ' has-two-rows' : ''}`}>
+        <div className={`transport-mode-settings${hasTwoSettingGroups ? ' has-two-rows' : ''}`}>
+          {showTunnelSettings && <div className="transport-settings-row transport-tunnel-settings">
+            {hasTwoSettingGroups && <span className="transport-settings-title">隧道设置</span>}
+            <label className="transport-field"><span>隧道类型</span><select value={tunnelKind} onChange={event => setTunnelKind(event.target.value as TunnelKind)}><option value="ssh">SSH 隧道</option><option value="wireguard">WireGuard 隧道</option></select></label>
+            {needsSSHPort && <label className="transport-field"><span>目标端隧道服务端口</span><input type="number" min={1} max={65535} value={sshPort} placeholder="1-65535" onChange={event => setSSHPort(event.target.value)} aria-invalid={sshPortInvalid} /><small className={sshPortInvalid ? 'transport-field-error' : 'muted'}>{sshPortInvalid ? '端口必须是 1 到 65535 的整数。' : 'OBoard 专用服务端口，不是服务器登录端口。'}</small></label>}
+            {tunnelKind === 'wireguard' && <label className="transport-field"><span>保活间隔（秒）</span><input type="number" min={0} max={65535} value={keepalive} placeholder={`默认 ${DEFAULT_KEEPALIVE}`} onChange={event => setKeepalive(event.target.value)} aria-invalid={keepaliveInvalid} /><small className={keepaliveInvalid ? 'transport-field-error' : 'muted'}>{keepaliveInvalid ? '保活间隔必须是 0 到 65535 的整数。' : '0 表示不发送保活包。'}</small></label>}
+            {tunnelKind === 'wireguard' && <small className="muted">密钥、隧道内网地址与目标端 UDP 监听端口由系统从目标服务器公网端口范围自动分配并同步；同对服务器复用同一条 WireGuard 隧道。</small>}
+          </div>}
           {showOProtoSettings && <div className="transport-settings-row transport-oproto-settings">
+            {hasTwoSettingGroups && <span className="transport-settings-title">OProto 链路参数</span>}
             <label className="transport-field">
               <span>UDP 承载</span>
               <select value={oprotoUDP} onChange={event => setOProtoUDP(event.target.value as OProtoUDPMode)}>
@@ -382,14 +394,10 @@ export function TransportDialog({
               : <small className="muted">OProto 在节点间复用持久链路（默认最多 8 条）并支持 0-RTT 开流与 X25519 前向保密；原生 UDP 不通时自动回退 UoT。</small>}
           </div>}
           {showRealitySettings && <div className="transport-settings-row transport-reality-settings">
+            {hasTwoSettingGroups && <span className="transport-settings-title">VLESS Reality 参数</span>}
             <label className="transport-field"><span>Reality 握手域名</span><input value={realityServer} onChange={event => setRealityServer(event.target.value)} aria-invalid={realityInvalid} /></label>
             <label className="transport-field"><span>握手端口</span><input type="number" min={1} max={65535} value={realityPort} onChange={event => setRealityPort(event.target.value)} aria-invalid={realityInvalid} /></label>
             {realityInvalid && <small className="transport-field-error">请输入有效域名和 1 到 65535 的端口。</small>}
-          </div>}
-          {mode === 'tunnel' && <div className="transport-settings-row">
-            <label className="transport-field"><span>隧道类型</span><select value={tunnelKind} onChange={event => setTunnelKind(event.target.value as TunnelKind)}><option value="ssh">SSH 隧道</option><option value="wireguard">WireGuard 隧道</option></select></label>
-            {needsSSHPort && <label className="transport-field"><span>目标端隧道服务端口</span><input type="number" min={1} max={65535} value={sshPort} placeholder="1-65535" onChange={event => setSSHPort(event.target.value)} aria-invalid={sshPortInvalid} /><small className={sshPortInvalid ? 'transport-field-error' : 'muted'}>{sshPortInvalid ? '端口必须是 1 到 65535 的整数。' : 'OBoard 专用服务端口，不是服务器登录端口。'}</small></label>}
-            {tunnelKind === 'wireguard' && <label className="transport-field"><span>保活间隔（秒）</span><input type="number" min={0} max={65535} value={keepalive} onChange={event => setKeepalive(event.target.value)} aria-invalid={keepaliveInvalid} /><small className={keepaliveInvalid ? 'transport-field-error' : 'muted'}>{keepaliveInvalid ? '保活间隔必须是 0 到 65535 的整数。' : '0 表示不发送保活包。'}</small></label>}
           </div>}
         </div>
 
@@ -424,8 +432,9 @@ export function TransportDialog({
             {requestFailed && !previewLoading && <button type="button" onClick={() => setRetry(value => value + 1)}>重试检查</button>}
           </div>}
         </div>
-      </fieldset>
-      {saveError && <p role="alert" className="transport-field-error">保存失败：{saveError}</p>}
+        </fieldset>
+      </div>
+      {saveError && <p role="alert" className="transport-field-error transport-dialog-error">保存失败：{saveError}</p>}
       <footer className="dialog-actions"><button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button><button type="button" onClick={() => void submit()} disabled={saving || blocked}>{saving ? '保存中...' : '确定'}</button></footer>
     </MotionDialogPanel>
   )
@@ -581,6 +590,8 @@ function stringOr(value: any, fallback: string) {
 }
 
 function numberOr(value: any, fallback: number) {
+  if (value === null || value === undefined || typeof value === 'boolean') return fallback
+  if (typeof value === 'string' && value.trim() === '') return fallback
   const parsed = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(parsed) ? parsed : fallback
 }

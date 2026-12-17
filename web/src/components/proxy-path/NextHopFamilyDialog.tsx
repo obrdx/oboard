@@ -48,7 +48,8 @@ export function NextHopFamilyDialog({
         <div><h2>后续连接地址族</h2><p className="muted">{nodeLabel} 连接后续节点时使用的 IP 版本</p></div>
         <button type="button" className="ghost dialog-close icon-button" onClick={onCancel} disabled={saving} aria-label="关闭" title="关闭"><X size={16} /></button>
       </header>
-      <fieldset disabled={saving} className="dialog-body transport-dialog-body" style={{ border: 0, margin: 0, minWidth: 0 }}>
+      <div className="dialog-body transport-dialog-body">
+        <fieldset disabled={saving} className="transport-dialog-fields">
         <div className="transport-mode-options next-hop-family-options" role="radiogroup" aria-label="后续连接地址族">
           {ADDRESS_FAMILY_OPTIONS.map(option => {
             const active = family === option.value
@@ -65,8 +66,9 @@ export function NextHopFamilyDialog({
           <strong>{targetLabels.join('、')}</strong>
           <small className="muted">只改变这些连接使用的 IP 版本；之后从这个节点新连出的链路会沿用此设置。</small>
         </div>
-      </fieldset>
-      {error && <p role="alert" className="transport-field-error">保存失败：{error}</p>}
+        </fieldset>
+      </div>
+      {error && <p role="alert" className="transport-field-error transport-dialog-error">保存失败：{error}</p>}
       <footer className="dialog-actions"><button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button><button type="button" onClick={() => void submit()} disabled={saving || family === 'mixed'}>{saving ? '保存中...' : '确定'}</button></footer>
     </MotionDialogPanel>
   )
