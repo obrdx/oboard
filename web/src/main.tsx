@@ -249,7 +249,8 @@ import { createServerRecord, deleteServerRecord, serverDeleteConfirmName, server
 import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-impact'
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
-import { applyServerExpiryExtension, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, type ServerExpiryExtension } from './server-expiry'
+import { applyBillingAnchorReset, applyServerExpiryExtension, billingAnchorResetDay, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, serverTrafficCycleChanged, serverTrafficCycleLabel, type ServerExpiryExtension } from './server-expiry'
+import { TrafficCycleChangeConfirmDialog } from './components/server/TrafficCycleChangeConfirmDialog'
 import { collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, sortByRegionOrder } from './region-order'
 import {
   CONTROLLER_UPDATE_FORCE_FINISH_PHRASE,
@@ -6345,7 +6346,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         expires_at: next.expires_at ? serverExpiryOutputValue(next.expires_at) : null,
         clear_expires_at: !next.expires_at,
       }
-      const result = await client.request(`/servers/${next.id}`, { method: 'PATCH', body: JSON.stringify(payload) }) as { server?: Server; time_check_error?: string; port_migration?: { moves?: Array<{ from_port: number; to_port: number }> } }
+      const result = await client.request(`/servers/${next.id}`, { method: 'PATCH', body: JSON.stringify(payload) }) as { server?: Server; time_check_error?: string; traffic_cycle_action?: 'reset' | 'recalculate'; port_migration?: { moves?: Array<{ from_port: number; to_port: number }> } }
       if (!result.server?.id) throw new Error('服务器设置已保存，但接口未返回服务器数据')
       localServerSnapshotsRef.current.set(result.server.id, result.server)
       setServers(current => upsertServerSnapshot(current, result.server as Server))
@@ -6353,6 +6354,8 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
       if (editServer?.id === next.id) setEditServer(null)
       void refreshServers()
       if (modeChanged) notify?.(result.time_check_error ? `时间校准设置已保存，但检测未能启动：${result.time_check_error}` : '时间校准设置已保存，已开始检测', result.time_check_error ? 'warning' : 'success')
+      else if (result.traffic_cycle_action === 'recalculate') notify?.('服务器设置已保存，已按新周期重新计算流量', 'success')
+      else if (result.traffic_cycle_action === 'reset') notify?.('服务器设置已保存，当前周期流量已清零', 'success')
       else notify?.('服务器设置已保存', 'success')
       const moves = result.port_migration?.moves || []
       if (moves.length > 0) notify?.(`${moves.length} 个托管端口已自动迁移到新范围（${moves.map(move => `${move.from_port} → ${move.to_port}`).join('，')}），下发配置后生效`, 'info')
@@ -7023,27 +7026,6 @@ function CommandCopyBlock({ value, buttonText = '复制命令', language = 'bash
   </div>
 }
 
-function billingAnchorResetDay(anchor: any): number {
-  const day = Number(String(anchor || '').split('-')[2])
-  return Number.isFinite(day) && day >= 1 && day <= 31 ? day : 0
-}
-
-function applyBillingAnchorReset(old: any, patch: Record<string, any>): any {
-  const next: any = { ...old, ...patch }
-  if ('traffic_reset_mode' in patch || 'traffic_reset_day' in patch) return next
-  if (!('service_start_at' in patch) && !('expires_at' in patch)) return next
-  const day = billingAnchorResetDay(next.service_start_at || next.expires_at)
-  if (!day) return next
-  const mode = old.traffic_reset_mode || 'monthly'
-  const currentDay = Number(old.traffic_reset_day || 1)
-  const previousDay = billingAnchorResetDay(old.service_start_at || old.expires_at)
-  const looksAuto = (mode === 'monthly' && currentDay === 1) || (mode === 'month_day' && previousDay > 0 && currentDay === previousDay)
-  if (!looksAuto) return next
-  next.traffic_reset_mode = 'month_day'
-  next.traffic_reset_day = day
-  return next
-}
-
 function BillingAnchorResetNote({ draft }: { draft: any }) {
   const anchor = draft.service_start_at || draft.expires_at
   if (!anchor) return null
@@ -7088,7 +7070,8 @@ type ServerSettingsDialogProps = {
   draft: any
   update: (patch: Record<string, any>) => void
   onCancel: () => void
-  onSubmit: () => Promise<unknown>
+  onSubmit: (options?: { resetTrafficOnCycleChange?: boolean }) => Promise<unknown>
+  trafficUsedDirty?: boolean
   servers?: Server[]
   connectionAuditGated?: boolean
   client?: any
@@ -7150,10 +7133,11 @@ function ServerBBRSettings({ draft, update, creating, enrolled, panelBBR }: { dr
   </SettingGroup>
 }
 
-export function ServerSettingsDialog({ mode, server, draft, update, onCancel, onSubmit, servers, connectionAuditGated, client, notify, role = 'viewer', panelBBR, credentials = [], inbounds = [], initialTab }: ServerSettingsDialogProps) {
+export function ServerSettingsDialog({ mode, server, draft, update, onCancel, onSubmit, trafficUsedDirty = false, servers, connectionAuditGated, client, notify, role = 'viewer', panelBBR, credentials = [], inbounds = [], initialTab }: ServerSettingsDialogProps) {
   const creating = mode === 'create'
   const [tab, setTab] = useState<ServerSettingsTab>(initialTab || 'basic')
   const [mtuDialogOpen, setMtuDialogOpen] = useState(false)
+  const [cycleConfirmOpen, setCycleConfirmOpen] = useState(false)
   const [portRangeValid, setPortRangeValid] = useState(true)
   const [internalPortRangeValid, setInternalPortRangeValid] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -7162,6 +7146,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
   const entryDDNSMissing = draft.entry_ip_mode === 'ddns' && !Number(draft.entry_ddns_record_id || 0)
   const entryAddressInvalid = (Boolean(String(draft.entry_address || '').trim()) && draft.entry_ip_mode !== 'custom') || entryDDNSMissing
   const nameMissing = !String(draft.name || '').trim()
+  const trafficCycleChanged = !creating && Boolean(server) && !trafficUsedDirty && serverTrafficCycleChanged(server!, draft)
   const invalid: Partial<Record<ServerSettingsTab, boolean>> = {
     basic: nameMissing,
     billing: cycleMissing && Boolean(draft.auto_renew_enabled) && Boolean(draft.expires_at),
@@ -7172,6 +7157,16 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
     setTab(next)
     bodyRef.current?.scrollTo?.({ top: 0 })
     document.getElementById(`server-settings-tab-${next}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+  const executeSubmit = async (resetTrafficOnCycleChange?: boolean) => {
+    if (saving) return
+    setSaving(true)
+    try {
+      await onSubmit(resetTrafficOnCycleChange === undefined ? undefined : { resetTrafficOnCycleChange })
+      setCycleConfirmOpen(false)
+    } finally {
+      setSaving(false)
+    }
   }
   const submit = async () => {
     if (saving || nameMissing) {
@@ -7187,12 +7182,11 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
       choose('billing')
       return
     }
-    setSaving(true)
-    try {
-      await onSubmit()
-    } finally {
-      setSaving(false)
+    if (trafficCycleChanged) {
+      setCycleConfirmOpen(true)
+      return
     }
+    await executeSubmit()
   }
   const cancel = () => { if (!saving) onCancel() }
   const title = creating ? '添加服务器' : '服务器设置'
@@ -7440,6 +7434,15 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
         <button onClick={() => void submit()} disabled={saving || nameMissing || !portRangeValid || !internalPortRangeValid || entryAddressInvalid} aria-busy={saving}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{creating ? (saving ? '创建中…' : '创建') : (saving ? '保存中…' : '保存')}</button>
       </footer>
       {mtuDialogOpen && <MTUSettingsDialog draft={draft} onCancel={() => setMtuDialogOpen(false)} onSave={patch => { update(patch); setMtuDialogOpen(false) }} />}
+      {!creating && server && <TrafficCycleChangeConfirmDialog
+        isOpen={cycleConfirmOpen}
+        fromLabel={serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}
+        toLabel={serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}
+        busy={saving}
+        onCancel={() => setCycleConfirmOpen(false)}
+        onRecalculate={() => void executeSubmit(false)}
+        onReset={() => void executeSubmit(true)}
+      />}
   </MotionDialogPanel>
 }
 
@@ -7470,8 +7473,20 @@ function serverToDraft(server: Server) {
 
 function ServerEditDialog({ server, initialTab, client, notify, role = 'viewer', onCancel, onSubmit, servers, connectionAuditGated, panelBBR, credentials, inbounds }: { server: Server; initialTab?: ServerSettingsTab; client: any; notify?: (message: string, tone?: string) => void; role?: Role; onCancel: () => void; onSubmit: (server: any) => Promise<boolean>; servers?: Server[]; connectionAuditGated?: boolean; panelBBR?: PanelBBRDefaults; credentials?: DNSCredential[]; inbounds?: Inbound[] }) {
   const [draft, setDraft] = useState<any>(() => serverToDraft(server))
-  const update = (patch: Record<string, any>) => setDraft((old: any) => applyBillingAnchorReset(old, patch))
-  return <ServerSettingsDialog mode="edit" server={server} initialTab={initialTab} draft={draft} update={update} onCancel={onCancel} onSubmit={() => onSubmit(draft)} servers={servers} connectionAuditGated={connectionAuditGated} client={client} notify={notify} role={role} panelBBR={panelBBR} credentials={credentials} inbounds={inbounds} />
+  const [trafficUsedDirty, setTrafficUsedDirty] = useState(false)
+  const update = (patch: Record<string, any>) => {
+    if ('traffic_used_bytes' in patch) setTrafficUsedDirty(true)
+    setDraft((old: any) => applyBillingAnchorReset(old, patch))
+  }
+  const handleSubmit = (options?: { resetTrafficOnCycleChange?: boolean }) => {
+    const submitted = { ...draft }
+    if (!trafficUsedDirty) delete submitted.traffic_used_bytes
+    if (options?.resetTrafficOnCycleChange !== undefined) {
+      submitted.reset_traffic_on_cycle_change = options.resetTrafficOnCycleChange
+    }
+    return onSubmit(submitted)
+  }
+  return <ServerSettingsDialog mode="edit" server={server} initialTab={initialTab} draft={draft} update={update} onCancel={onCancel} onSubmit={handleSubmit} trafficUsedDirty={trafficUsedDirty} servers={servers} connectionAuditGated={connectionAuditGated} client={client} notify={notify} role={role} panelBBR={panelBBR} credentials={credentials} inbounds={inbounds} />
 }
 
 type ServerExtendUnit = 'days' | 'months' | 'years'

@@ -4770,11 +4770,12 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			AutoRenewEnabled         *bool                     `json:"auto_renew_enabled"`
 			RenewalCycle             *model.ServerRenewalCycle `json:"renewal_cycle"`
 			ExpiryNotifyEnabled      *bool                     `json:"expiry_notify_enabled"`
-			TrafficResetMode         *string                   `json:"traffic_reset_mode"`
-			TrafficResetDay          *int                      `json:"traffic_reset_day"`
-			TrafficLimitBytes        *int64                    `json:"traffic_limit_bytes"`
-			TrafficUsedBytes         *int64                    `json:"traffic_used_bytes"`
-			AuthorizationFastLane    *bool                     `json:"authorization_fast_lane"`
+			TrafficResetMode          *string                   `json:"traffic_reset_mode"`
+			TrafficResetDay           *int                      `json:"traffic_reset_day"`
+			TrafficLimitBytes         *int64                    `json:"traffic_limit_bytes"`
+			TrafficUsedBytes          *int64                    `json:"traffic_used_bytes"`
+			ResetTrafficOnCycleChange *bool                     `json:"reset_traffic_on_cycle_change"`
+			AuthorizationFastLane     *bool                     `json:"authorization_fast_lane"`
 			RuntimeUsersEnabled      *bool                     `json:"runtime_users_enabled"`
 			ClearBBRQdisc            *bool                     `json:"clear_bbr_qdisc"`
 			ClearTCPTuning           *bool                     `json:"clear_tcp_tuning"`
@@ -4895,9 +4896,13 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			if input.TrafficResetMode == nil {
-				v.TrafficResetMode = current.TrafficResetMode
-				if strings.TrimSpace(v.TrafficResetMode) == "" {
-					v.TrafficResetMode = "monthly"
+				if input.TrafficResetDay != nil {
+					v.TrafficResetMode = model.TrafficResetMonthDay
+				} else {
+					v.TrafficResetMode = current.TrafficResetMode
+					if strings.TrimSpace(v.TrafficResetMode) == "" {
+						v.TrafficResetMode = "monthly"
+					}
 				}
 			} else {
 				v.TrafficResetMode = normalizeControllerTrafficResetMode(*input.TrafficResetMode)
@@ -4980,13 +4985,18 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 400)
 			return
 		}
+		cycleAction, err := resolveServerTrafficCycleAction(*current, v, input.TrafficUsedBytes, input.ResetTrafficOnCycleChange)
+		if err != nil {
+			fail(w, err, http.StatusBadRequest)
+			return
+		}
 		actor := currentUser(r)
 		if actor == nil {
 			fail(w, errors.New("authenticated user required"), http.StatusUnauthorized)
 			return
 		}
 		intent := &store.ServerConfigurationIntent{ActorPrincipal: "user:" + strconv.FormatInt(actor.ID, 10), ActorUserID: &actor.ID, Source: "web", Fields: serverIntentFields(rawFields)}
-		migration, err := s.saveServerUpdate(r.Context(), &v, input.TrafficUsedBytes, input.AuthorizationFastLane, input.RuntimeUsersEnabled, intent)
+		migration, err := s.saveServerUpdateWithTrafficCycle(r.Context(), &v, input.TrafficUsedBytes, cycleAction, input.AuthorizationFastLane, input.RuntimeUsersEnabled, intent)
 		if err != nil {
 			var portMigration *serverPortMigrationRequiredError
 			if errors.As(err, &portMigration) {
@@ -5007,6 +5017,9 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 		auditReq(s, r, "update", "server", fmt.Sprint(id))
 		updated := &v
 		response := map[string]any{"server": updated, "operation_id": intent.OperationID}
+		if cycleAction != store.ServerTrafficCycleActionNone {
+			response["traffic_cycle_action"] = string(cycleAction)
+		}
 		if migration != nil && !migration.Empty() {
 			response["port_migration"] = migration
 		}
@@ -16324,13 +16337,21 @@ func (s *Server) processAgentSocketMessage(ctx context.Context, server *model.Se
 			// per-report GetServer query is needed; settings come from the
 			// revision-keyed in-memory snapshot.
 			settings := s.runtimeSettings(ctx)
-			_, start, end := trafficWindow(time.Now(), server.TrafficResetMode, server.TrafficResetDay, time.Time{}, trafficLocation(settings))
+			loc := trafficLocation(settings)
+			now := time.Now()
+			_, start, end := trafficWindow(now, server.TrafficResetMode, server.TrafficResetDay, time.Time{}, loc)
 			window := model.ServerTrafficWindow{Key: start.Format("2006-01-02"), Start: start, End: end}
 			// A changed capability is written inside the health transaction
 			// rather than as a second commit right after it; an unchanged one
 			// costs no statement at all.
 			pendingAccess, accessIdentity := s.pendingRemoteAccessStatus(server.ID, server.AgentID, h.RemoteAccess)
-			result, err := s.store.ApplyHealthReportWithOptions(ctx, server.ID, h, window, store.ApplyHealthReportOptions{RemoteAccess: pendingAccess})
+			result, err := s.store.ApplyHealthReportWithOptions(ctx, server.ID, h, window, store.ApplyHealthReportOptions{
+				RemoteAccess: pendingAccess,
+				WindowForPolicy: func(mode string, day int) model.ServerTrafficWindow {
+					key, windowStart, windowEnd := trafficWindow(now, mode, day, time.Time{}, loc)
+					return model.ServerTrafficWindow{Key: key, Start: windowStart, End: windowEnd}
+				},
+			})
 			if err != nil && pendingAccess != nil {
 				s.hotPath.remoteAccessFailed.Add(1)
 			}
@@ -16539,6 +16560,18 @@ func applyHealthReportToServer(server *model.Server, result store.HealthApplyRes
 	server.NetworkDownloadBPS = result.Curr.NetworkDownloadBPS
 	server.TrafficUploadBytes = result.Curr.TrafficUploadBytes
 	server.TrafficDownloadBytes = result.Curr.TrafficDownloadBytes
+	if result.Curr.TrafficResetMode != "" {
+		server.TrafficResetMode = result.Curr.TrafficResetMode
+	}
+	if result.Curr.TrafficResetDay > 0 {
+		server.TrafficResetDay = result.Curr.TrafficResetDay
+	}
+	if result.Curr.TrafficPeriodStart != "" {
+		server.TrafficPeriodStart = result.Curr.TrafficPeriodStart
+	}
+	if result.Curr.TrafficPeriodEnd != "" {
+		server.TrafficPeriodEnd = result.Curr.TrafficPeriodEnd
+	}
 	server.AgentVersion = current.AgentVersion
 	server.AgentBuild = current.AgentBuild
 	server.SingBoxVersion = current.SingBoxVersion

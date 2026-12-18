@@ -80,3 +80,45 @@ export function serverExpiryExtensionLabel(extension: ServerExpiryExtension) {
   if (!extension.months) return `${extension.days} 天`
   return extension.months % 12 === 0 ? `${extension.months / 12} 年` : `${extension.months} 个月`
 }
+
+export function billingAnchorResetDay(anchor: unknown): number {
+  const day = Number(String(anchor || '').split('-')[2])
+  return Number.isFinite(day) && day >= 1 && day <= 31 ? day : 0
+}
+
+export function applyBillingAnchorReset(old: any, patch: Record<string, any>): any {
+  const next: any = { ...old, ...patch }
+  if ('traffic_reset_mode' in patch || 'traffic_reset_day' in patch) return next
+  if (!('service_start_at' in patch) && !('expires_at' in patch)) return next
+  const day = billingAnchorResetDay(next.service_start_at || next.expires_at)
+  if (!day) return next
+  const mode = old.traffic_reset_mode || 'monthly'
+  const currentDay = Number(old.traffic_reset_day || 1)
+  const previousDay = billingAnchorResetDay(old.service_start_at || old.expires_at)
+  const looksAuto = (mode === 'monthly' && currentDay === 1) || (mode === 'month_day' && previousDay > 0 && currentDay === previousDay)
+  if (!looksAuto) return next
+  next.traffic_reset_mode = 'month_day'
+  next.traffic_reset_day = day
+  return next
+}
+
+export function effectiveServerTrafficResetDay(mode?: string | null, day?: number | string | null): number {
+  if (String(mode || 'monthly').trim().toLowerCase() !== 'month_day') return 1
+  const parsed = Number(day)
+  if (!Number.isFinite(parsed) || parsed < 1) return 1
+  if (parsed > 31) return 31
+  return Math.floor(parsed)
+}
+
+export function serverTrafficCycleChanged(
+  before: { traffic_reset_mode?: string | null; traffic_reset_day?: number | string | null },
+  after: { traffic_reset_mode?: string | null; traffic_reset_day?: number | string | null },
+): boolean {
+  return effectiveServerTrafficResetDay(before.traffic_reset_mode, before.traffic_reset_day)
+    !== effectiveServerTrafficResetDay(after.traffic_reset_mode, after.traffic_reset_day)
+}
+
+export function serverTrafficCycleLabel(mode?: string | null, day?: number | string | null): string {
+  if (String(mode || 'monthly').trim().toLowerCase() !== 'month_day') return '自然月（每月 1 日）'
+  return `每月 ${effectiveServerTrafficResetDay(mode, day)} 日`
+}

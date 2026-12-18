@@ -2,7 +2,8 @@ import React, { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
-import { applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions } from '../../server-expiry'
+import { applyBillingAnchorReset, applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverTrafficCycleChanged, serverTrafficCycleLabel } from '../../server-expiry'
+import { TrafficCycleChangeConfirmDialog } from './TrafficCycleChangeConfirmDialog'
 import { FormField } from '../ui/form-field'
 import type { Server, RegionMode } from '../proxy-path/types'
 
@@ -91,8 +92,10 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
     display_tags: Array.isArray(server.display_tags)? server.display_tags: [],
   }))
   const [saving, setSaving]=useState(false)
-  const update = (patch:any)=> setDraft((old:any)=>({...old,...patch}))
-  const submit = async()=>{
+  const [cycleConfirmOpen, setCycleConfirmOpen]=useState(false)
+  const update = (patch:any)=> setDraft((old:any)=> applyBillingAnchorReset(old, patch))
+  const cycleChanged = serverTrafficCycleChanged(server, draft)
+  const executeSubmit = async(resetTrafficOnCycleChange?: boolean)=>{
     if(saving) return
     if(!String(draft.name||'').trim()) return
     setSaving(true)
@@ -100,7 +103,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
       const manualRegionCode = draft.region_mode === 'manual'
         ? (normalizeRegionCode(draft.region_code) || normalizeRegionCode(draft.detected_region_code) || 'US')
         : draft.region_code
-      const payload = {
+      const payload: Record<string, any> = {
         ...draft,
         region_code: manualRegionCode,
         service_start_at: draft.service_start_at ? (serverExpiryOutputValue(draft.service_start_at) ?? null) : null,
@@ -108,8 +111,21 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
         expires_at: draft.expires_at ? (serverExpiryOutputValue(draft.expires_at) ?? null) : null,
         clear_expires_at: !draft.expires_at,
       }
+      if (resetTrafficOnCycleChange !== undefined) {
+        payload.reset_traffic_on_cycle_change = resetTrafficOnCycleChange
+      }
       await onSubmit(payload)
+      setCycleConfirmOpen(false)
     } finally{ setSaving(false) }
+  }
+  const submit = async()=>{
+    if(saving) return
+    if(!String(draft.name||'').trim()) return
+    if (cycleChanged) {
+      setCycleConfirmOpen(true)
+      return
+    }
+    await executeSubmit()
   }
   const regionPreview = draft.region_mode==='manual' ? normalizeRegionCode(draft.region_code) : normalizeRegionCode(draft.detected_region_code)
   return (
@@ -144,6 +160,12 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
               })}
             </div>
           </FormField>
+          {cycleChanged ? (
+            <div className="access-note">
+              <strong>流量重置周期将同步调整</strong>
+              <span>将由「{serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}」变更为「{serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}」，保存时将询问是否重置当前周期流量。</span>
+            </div>
+          ) : null}
           <FormField label="自动续期" hint="到期后保留 3 天宽限期，第 3 天自动顺延">
             <div style={{ display:'flex', gap:8, alignItems:'center' }}>
               <label style={{display:'inline-flex', alignItems:'center', gap:6}}>
@@ -172,6 +194,15 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
         <button className="ghost" onClick={onCancel} disabled={saving}>取消</button>
         <button onClick={()=>void submit()} disabled={saving || !String(draft.name||'').trim()} aria-busy={saving}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{saving? '保存中…':'保存修改'}</button>
       </footer>
+      <TrafficCycleChangeConfirmDialog
+        isOpen={cycleConfirmOpen}
+        fromLabel={serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}
+        toLabel={serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}
+        busy={saving}
+        onCancel={() => setCycleConfirmOpen(false)}
+        onRecalculate={() => void executeSubmit(false)}
+        onReset={() => void executeSubmit(true)}
+      />
     </MotionDialogPanel>
   )
 }

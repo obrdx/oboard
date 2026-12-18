@@ -825,7 +825,8 @@ func executableSchemas(name string) (json.RawMessage, json.RawMessage, string) {
 			"latency_probe_max_targets":  map[string]any{"type": "integer", "minimum": 1, "maximum": 256},
 			"offline_notify_enabled":     boolValue, "offline_after_seconds": map[string]any{"type": "integer"},
 			"service_start_at": stringValue, "clear_service_start_at": boolValue, "expires_at": stringValue, "clear_expires_at": boolValue, "auto_renew_enabled": boolValue, "renewal_cycle": map[string]any{"type": "string", "enum": []string{"monthly", "quarterly", "semiannual", "annual"}}, "expiry_notify_enabled": boolValue,
-			"traffic_reset_mode": map[string]any{"type": "string", "enum": []string{"monthly", "month_day"}, "description": "为空且账期日期变更时自动按当前 service_start_at(优先)或 expires_at 的日推导；仅设置 traffic_reset_day 时自动使用 month_day"}, "traffic_reset_day": map[string]any{"type": "integer", "minimum": 1, "maximum": 31, "description": "单独设置时自动将 traffic_reset_mode 切换为 month_day；为空时可按账期日期推导"}, "traffic_limit_bytes": map[string]any{"type": "integer", "minimum": 0}, "traffic_used_bytes": map[string]any{"type": "integer", "minimum": 0},
+			"traffic_reset_mode":            map[string]any{"type": "string", "enum": []string{"monthly", "month_day"}, "description": "为空且账期日期变更时自动按当前 service_start_at(优先)或 expires_at 的日推导；仅设置 traffic_reset_day 时自动使用 month_day"}, "traffic_reset_day": map[string]any{"type": "integer", "minimum": 1, "maximum": 31, "description": "单独设置时自动将 traffic_reset_mode 切换为 month_day；为空时可按账期日期推导"}, "traffic_limit_bytes": map[string]any{"type": "integer", "minimum": 0}, "traffic_used_bytes": map[string]any{"type": "integer", "minimum": 0},
+			"reset_traffic_on_cycle_change": map[string]any{"type": "boolean", "description": "仅在本次修改导致生效流量重置周期变化且未显式传 traffic_used_bytes 时生效：true 清零重置当前周期流量从 0 重新统计；false 不清零，按新周期从历史监控与代理流量记录重新计算（默认 false）。与 traffic_used_bytes 互斥；通过 MCP 修改前应先询问用户是否重置当前周期流量"},
 			"display_tags":            serverDisplayTagsSchema(),
 			"authorization_fast_lane": boolValue, "runtime_users_enabled": boolValue,
 			"bbr_qdisc": map[string]any{"type": "string", "enum": []string{"off", "fq", "cake", "fq_pie"}, "description": "单台服务器的 BBR 安装覆盖；省略不修改，改回跟随系统设置 server_default_bbr_qdisc 请传 clear_bbr_qdisc=true。签发接入令牌时若仍跟随系统设置会把当时的系统设置固定到此服务器，之后修改系统设置不再影响它；只影响此服务器之后签发的安装命令，已安装服务器需重新运行安装命令"}, "clear_bbr_qdisc": map[string]any{"type": "boolean", "description": "为 true 时清除单台服务器的 BBR 安装覆盖（并清零 CAKE 带宽），改回跟随系统设置 server_default_bbr_qdisc"}, "bbr_cake_bandwidth_mbit": map[string]any{"type": "integer", "minimum": 0, "maximum": 100000, "description": "仅 bbr_qdisc=cake 时使用的出站整形带宽 Mbit/s，0 为不限速"},
@@ -838,7 +839,20 @@ func executableSchemas(name string) (json.RawMessage, json.RawMessage, string) {
 			"released": map[string]any{"type": "array", "items": portItem},
 		})
 		portMigration["description"] = "端口范围变更时自动迁移的托管监听：moves 为移到新范围内的端口，released 为已无路径使用而释放的记录；需下发部署后生效。新范围空闲端口不足时整次更新被拒绝，需扩大范围或手动迁移"
-		return schemaObject(map[string]any{"server_id": positiveID, "changes": changes}, "server_id", "changes"), simpleOutput(map[string]any{"operation_id": stringValue, "server_id": positiveID, "revision": stringValue, "changed_fields": stringArray(1, 32), "port_migration": portMigration}), "server_ids"
+		return schemaObject(map[string]any{"server_id": positiveID, "changes": changes}, "server_id", "changes"), simpleOutput(map[string]any{
+			"operation_id":                 stringValue,
+			"server_id":                    positiveID,
+			"revision":                     stringValue,
+			"changed_fields":               stringArray(1, 32),
+			"port_migration":               portMigration,
+			"traffic_cycle_action":         map[string]any{"type": "string", "enum": []string{"reset", "recalculate"}},
+			"traffic_upload_bytes":         map[string]any{"type": "integer", "minimum": 0},
+			"traffic_download_bytes":       map[string]any{"type": "integer", "minimum": 0},
+			"proxy_traffic_upload_bytes":   map[string]any{"type": "integer", "minimum": 0},
+			"proxy_traffic_download_bytes": map[string]any{"type": "integer", "minimum": 0},
+			"traffic_period_start":         stringValue,
+			"traffic_period_end":           stringValue,
+		}), "server_ids"
 	case "servers.enrollment.issue":
 		return schemaObject(map[string]any{"server_id": positiveID}, "server_id"), simpleOutput(map[string]any{
 			"server":                closedObject(map[string]any{"id": positiveID, "name": stringValue, "stealth_enabled": boolValue, "agent_connected": boolValue, "status": stringValue}),

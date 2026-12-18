@@ -3362,6 +3362,7 @@ type ServerUpdateOptions struct {
 
 	ExpectedUpdatedAt     *time.Time
 	TrafficUsedBytes      *int64
+	TrafficCycleAction    ServerTrafficCycleAction
 	TrafficWindow         model.ServerTrafficWindow
 	AuthorizationFastLane *bool
 	RuntimeUsersEnabled   *bool
@@ -3397,6 +3398,10 @@ func (s *Store) UpdateServerSettings(ctx context.Context, v *model.Server, optio
 	// Note: enrollment_hash is intentionally not cleared via empty string here —
 	// coalesce(nullif('',''), enrollment_hash) would preserve the old hash.
 	// Use SetServerEnrollmentHash / ClaimServerEnrollment for one-time token lifecycle.
+	var metricTrafficHistory serverMetricTrafficHistory
+	if used == nil && options.TrafficCycleAction == ServerTrafficCycleActionRecalculate {
+		metricTrafficHistory = s.readServerMetricTrafficHistory(ctx, v.ID, window.Start, window.End)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -3459,7 +3464,8 @@ func (s *Store) UpdateServerSettings(ctx context.Context, v *model.Server, optio
 		return err
 	}
 	var previousTimeMode string
-	if err := tx.QueryRowContext(ctx, `select time_correction_mode from server_telemetry where server_id=?`, v.ID).Scan(&previousTimeMode); err != nil && err != sql.ErrNoRows {
+	var previousTelemetryUpdatedAt sql.NullString
+	if err := tx.QueryRowContext(ctx, `select time_correction_mode, updated_at from server_telemetry where server_id=?`, v.ID).Scan(&previousTimeMode, &previousTelemetryUpdatedAt); err != nil && err != sql.ErrNoRows {
 		return err
 	}
 	if err := s.updateServerTelemetrySettingsTx(ctx, tx, v); err != nil {
@@ -3473,6 +3479,33 @@ func (s *Store) UpdateServerSettings(ctx context.Context, v *model.Server, optio
 			return err
 		}
 		v.TrafficUploadBytes, v.TrafficDownloadBytes = uint64(*used), 0
+		v.TrafficPeriodStart, v.TrafficPeriodEnd = window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano)
+		if *used == 0 {
+			v.ProxyTrafficUploadBytes, v.ProxyTrafficDownloadBytes = 0, 0
+		} else if options.TrafficCycleAction == ServerTrafficCycleActionRecalculate {
+			proxyUp, proxyDown, err := sumServerProxyTrafficTx(ctx, tx, v.ID, window.Start, window.End)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `update server_telemetry set proxy_period_key=?, proxy_upload_bytes=?, proxy_download_bytes=? where server_id=?`, window.Key, proxyUp, proxyDown, v.ID); err != nil {
+				return err
+			}
+			v.ProxyTrafficUploadBytes, v.ProxyTrafficDownloadBytes = proxyUp, proxyDown
+		}
+	} else if options.TrafficCycleAction == ServerTrafficCycleActionReset {
+		if err := setServerTrafficUsed(ctx, tx, v.ID, 0, window); err != nil {
+			return err
+		}
+		v.TrafficUploadBytes, v.TrafficDownloadBytes = 0, 0
+		v.ProxyTrafficUploadBytes, v.ProxyTrafficDownloadBytes = 0, 0
+		v.TrafficPeriodStart, v.TrafficPeriodEnd = window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano)
+	} else if options.TrafficCycleAction == ServerTrafficCycleActionRecalculate {
+		hostUp, hostDown, proxyUp, proxyDown, err := recalculateServerTrafficTx(ctx, tx, v.ID, window, metricTrafficHistory, parseNullTime(previousTelemetryUpdatedAt))
+		if err != nil {
+			return err
+		}
+		v.TrafficUploadBytes, v.TrafficDownloadBytes = hostUp, hostDown
+		v.ProxyTrafficUploadBytes, v.ProxyTrafficDownloadBytes = proxyUp, proxyDown
 		v.TrafficPeriodStart, v.TrafficPeriodEnd = window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano)
 	}
 	if previousTimeMode != string(v.TimeCorrectionMode) {
@@ -3911,7 +3944,7 @@ func (s *Store) updateServerTelemetrySettingsTx(ctx context.Context, tx *sql.Tx,
 		return previousErr
 	}
 	if _, err := tx.ExecContext(ctx, `insert into server_telemetry(server_id,monitoring_mode,resource_history_enabled,traffic_reset_mode,traffic_reset_day,traffic_limit_bytes,time_correction_mode,offline_notify_enabled,offline_after_seconds,service_start_at,expires_at,renewal_cycle,auto_renew_enabled,expiry_notify_enabled,last_auto_renewed_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		on conflict(server_id) do update set monitoring_mode=excluded.monitoring_mode,resource_history_enabled=excluded.resource_history_enabled,traffic_reset_mode=excluded.traffic_reset_mode,traffic_reset_day=excluded.traffic_reset_day,traffic_limit_bytes=excluded.traffic_limit_bytes,time_correction_mode=excluded.time_correction_mode,offline_notify_enabled=excluded.offline_notify_enabled,offline_after_seconds=excluded.offline_after_seconds,expires_at=excluded.expires_at,renewal_cycle=excluded.renewal_cycle,auto_renew_enabled=excluded.auto_renew_enabled,expiry_notify_enabled=excluded.expiry_notify_enabled,last_auto_renewed_at=excluded.last_auto_renewed_at,updated_at=excluded.updated_at`, server.ID, server.MonitoringMode, boolInt(server.ResourceHistoryEnabled), server.TrafficResetMode, server.TrafficResetDay, server.TrafficLimitBytes, server.TimeCorrectionMode, boolInt(server.OfflineNotifyEnabled), server.OfflineAfterSeconds, timePtrString(server.ServiceStartAt), timePtrString(server.ExpiresAt), normalizeRenewalCycle(server.RenewalCycle), boolInt(server.AutoRenewEnabled), boolInt(server.ExpiryNotifyEnabled), timePtrString(server.LastAutoRenewedAt), updatedAt.Format(time.RFC3339Nano)); err != nil {
+		on conflict(server_id) do update set monitoring_mode=excluded.monitoring_mode,resource_history_enabled=excluded.resource_history_enabled,traffic_reset_mode=excluded.traffic_reset_mode,traffic_reset_day=excluded.traffic_reset_day,traffic_limit_bytes=excluded.traffic_limit_bytes,time_correction_mode=excluded.time_correction_mode,offline_notify_enabled=excluded.offline_notify_enabled,offline_after_seconds=excluded.offline_after_seconds,service_start_at=excluded.service_start_at,expires_at=excluded.expires_at,renewal_cycle=excluded.renewal_cycle,auto_renew_enabled=excluded.auto_renew_enabled,expiry_notify_enabled=excluded.expiry_notify_enabled,last_auto_renewed_at=excluded.last_auto_renewed_at,updated_at=excluded.updated_at`, server.ID, server.MonitoringMode, boolInt(server.ResourceHistoryEnabled), server.TrafficResetMode, server.TrafficResetDay, server.TrafficLimitBytes, server.TimeCorrectionMode, boolInt(server.OfflineNotifyEnabled), server.OfflineAfterSeconds, timePtrString(server.ServiceStartAt), timePtrString(server.ExpiresAt), normalizeRenewalCycle(server.RenewalCycle), boolInt(server.AutoRenewEnabled), boolInt(server.ExpiryNotifyEnabled), timePtrString(server.LastAutoRenewedAt), updatedAt.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	if previousErr == nil && previousResourceHistory != 0 && !server.ResourceHistoryEnabled {

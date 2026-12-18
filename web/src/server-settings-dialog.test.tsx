@@ -125,3 +125,59 @@ it('explains which inbounds a DDNS default entry reaches and requires a record',
   expect(panel()).toContain('1 个入口仍在维护自己的解析域名')
   expect(tab('连接与端口').querySelector('.ss-nav-alert')).not.toBeNull()
 })
+
+it('prompts to reset or recalculate traffic when editing the effective traffic reset cycle', async () => {
+  const server = { id: 9, name: 'tokyo', traffic_reset_mode: 'month_day', traffic_reset_day: 5, expires_at: '2027-01-05T00:00:00Z', auto_renew_enabled: true, renewal_cycle: 'monthly' } as any
+  const onSubmit = vi.fn().mockResolvedValue(undefined)
+  function EditBillingHarness() {
+    const [draft, setDraft] = useState<any>({ ...baseDraft, ...server, expires_at: '2027-01-05' })
+    return <ServerSettingsDialog mode="edit" server={server} draft={draft} update={patch => setDraft((old: any) => ({ ...old, ...patch }))} onCancel={vi.fn()} onSubmit={options => onSubmit(draft, options)} />
+  }
+  await act(async () => root.render(<EditBillingHarness />))
+  await act(async () => tab('计费与流量').click())
+
+  // Change reset day from 5 to 15.
+  const resetDayInput = document.querySelector<HTMLInputElement>('[aria-label="流量重置日"]')!
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    setValue.call(resetDayInput, '15')
+    resetDayInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  // Saving opens confirmation prompt instead of submitting immediately.
+  await act(async () => button('保存').click())
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('是否重置当前周期流量？')
+  expect(document.body.textContent).toContain('每月 5 日')
+  expect(document.body.textContent).toContain('每月 15 日')
+
+  // Cancel closes prompt without submitting.
+  const cancelButtons = [...document.body.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === '取消')
+  await act(async () => cancelButtons[cancelButtons.length - 1].click())
+  expect(onSubmit).not.toHaveBeenCalled()
+
+  // Choosing "不重置，重新计算" submits with resetTrafficOnCycleChange: false.
+  await act(async () => button('保存').click())
+  await act(async () => button('不重置，重新计算').click())
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(onSubmit.mock.calls[0][1]).toEqual({ resetTrafficOnCycleChange: false })
+
+  // Choosing "重置为 0" submits with resetTrafficOnCycleChange: true.
+  await act(async () => button('保存').click())
+  await act(async () => button('重置为 0').click())
+  expect(onSubmit).toHaveBeenCalledTimes(2)
+  expect(onSubmit.mock.calls[1][1]).toEqual({ resetTrafficOnCycleChange: true })
+})
+
+it('does not prompt when effective traffic reset day stays unchanged', async () => {
+  const server = { id: 10, name: 'osaka', traffic_reset_mode: 'monthly', traffic_reset_day: 1, auto_renew_enabled: false } as any
+  const onSubmit = vi.fn().mockResolvedValue(undefined)
+  function SameDayHarness() {
+    const [draft, setDraft] = useState<any>({ ...baseDraft, ...server, traffic_reset_mode: 'month_day', traffic_reset_day: 1 })
+    return <ServerSettingsDialog mode="edit" server={server} draft={draft} update={patch => setDraft((old: any) => ({ ...old, ...patch }))} onCancel={vi.fn()} onSubmit={options => onSubmit(draft, options)} />
+  }
+  await act(async () => root.render(<SameDayHarness />))
+  await act(async () => button('保存').click())
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(document.body.textContent).not.toContain('是否重置当前周期流量？')
+})

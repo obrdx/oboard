@@ -56,6 +56,10 @@ type ServerRuntimeState struct {
 	NetworkDownloadBPS    uint64
 	TrafficUploadBytes    uint64
 	TrafficDownloadBytes  uint64
+	TrafficResetMode      string
+	TrafficResetDay       int
+	TrafficPeriodStart    string
+	TrafficPeriodEnd      string
 	ConnectivityStatus    string
 	ConnectivityLatencyMS int64
 	ConnectivityCheckedAt *time.Time
@@ -95,6 +99,11 @@ type ApplyHealthReportOptions struct {
 	// must not cost a statement, and a changed one must not cost a second
 	// commit.
 	RemoteAccess *model.RemoteAccessReport
+	// WindowForPolicy derives the authoritative traffic window inside the
+	// transaction from the persisted traffic_reset_mode/traffic_reset_day so an
+	// Agent session whose cached server snapshot has not refreshed yet cannot
+	// falsely trigger a period rollover right after a settings update.
+	WindowForPolicy func(mode string, day int) model.ServerTrafficWindow
 }
 
 func (s *Store) ApplyHealthReport(ctx context.Context, serverID int64, report model.HealthReport, window model.ServerTrafficWindow) (HealthApplyResult, error) {
@@ -106,7 +115,7 @@ func (s *Store) ApplyHealthReportWithOptions(ctx context.Context, serverID int64
 	if serverID <= 0 {
 		return HealthApplyResult{}, errors.New("health report requires a server id")
 	}
-	if window.Key == "" || window.Start.IsZero() || window.End.IsZero() {
+	if opts.WindowForPolicy == nil && (window.Key == "" || window.Start.IsZero() || window.End.IsZero()) {
 		return HealthApplyResult{}, errors.New("invalid server telemetry report window")
 	}
 	tx, err := s.db.BeginCountedTx(ctx, nil)
@@ -212,7 +221,7 @@ func (s *Store) ApplyHealthReportWithOptions(ctx context.Context, serverID int64
 	} else {
 		curr.LastSeenAt = prev.LastSeenAt
 	}
-	pendingSample, sampleDue, err := s.updateServerTelemetryReportTx(ctx, tx, serverID, report, window, ts, nowText, &curr)
+	pendingSample, sampleDue, err := s.updateServerTelemetryReportTx(ctx, tx, serverID, report, window, opts.WindowForPolicy, ts, nowText, &curr)
 	if err != nil {
 		return HealthApplyResult{}, err
 	}
@@ -377,16 +386,27 @@ func (s *Store) insertMetricSampleHistory(ctx context.Context, p *pendingMetricS
 	return affected == 1, nil
 }
 
-func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingTx, serverID int64, report model.HealthReport, window model.ServerTrafficWindow, ts time.Time, nowText string, curr *ServerRuntimeState) (*pendingMetricSample, bool, error) {
-	var periodKey string
+func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingTx, serverID int64, report model.HealthReport, window model.ServerTrafficWindow, windowForPolicy func(mode string, day int) model.ServerTrafficWindow, ts time.Time, nowText string, curr *ServerRuntimeState) (*pendingMetricSample, bool, error) {
+	var periodKey, resetMode string
+	var resetDay int
 	var periodUp, periodDown, previousUp, previousDown uint64
 	var lastRawAt sql.NullString
 	var resourceHistoryEnabled, connectivityAvailable int
 	var connectivityLatency int64
 	var connectivityChecked sql.NullString
 	var connectivityError string
-	if err := tx.QueryRowContext(ctx, `select period_key,traffic_upload_bytes,traffic_download_bytes,raw_upload_bytes,raw_download_bytes,last_reported_at,resource_history_enabled,connectivity_available,connectivity_latency_ms,connectivity_checked_at,connectivity_error from server_telemetry where server_id=?`, serverID).Scan(&periodKey, &periodUp, &periodDown, &previousUp, &previousDown, &lastRawAt, &resourceHistoryEnabled, &connectivityAvailable, &connectivityLatency, &connectivityChecked, &connectivityError); err != nil {
+	if err := tx.QueryRowContext(ctx, `select period_key,traffic_reset_mode,traffic_reset_day,traffic_upload_bytes,traffic_download_bytes,raw_upload_bytes,raw_download_bytes,last_reported_at,resource_history_enabled,connectivity_available,connectivity_latency_ms,connectivity_checked_at,connectivity_error from server_telemetry where server_id=?`, serverID).Scan(&periodKey, &resetMode, &resetDay, &periodUp, &periodDown, &previousUp, &previousDown, &lastRawAt, &resourceHistoryEnabled, &connectivityAvailable, &connectivityLatency, &connectivityChecked, &connectivityError); err != nil {
 		return nil, false, err
+	}
+	resetMode = normalizeTrafficResetMode(resetMode)
+	resetDay = normalizeTrafficResetDay(resetDay)
+	if windowForPolicy != nil {
+		if resolved := windowForPolicy(resetMode, resetDay); resolved.Key != "" && !resolved.Start.IsZero() && !resolved.End.IsZero() {
+			window = resolved
+		}
+	}
+	if window.Key == "" || window.Start.IsZero() || window.End.IsZero() {
+		return nil, false, errors.New("invalid server telemetry report window")
 	}
 	periodChanged := periodKey != window.Key
 	hasBaseline := lastRawAt.Valid && !periodChanged
@@ -427,13 +447,19 @@ func (s *Store) updateServerTelemetryReportTx(ctx context.Context, tx *countingT
 			downloadBPS = calculatedDown
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `update server_telemetry set period_key=?,period_start=?,period_end=?,traffic_upload_bytes=?,traffic_download_bytes=?,raw_upload_bytes=?,raw_download_bytes=?,network_upload_bps=?,network_download_bps=?,last_reported_at=?,updated_at=? where server_id=?`, window.Key, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano), periodUp, periodDown, report.NetworkTotalUploadBytes, report.NetworkTotalDownloadBytes, uploadBPS, downloadBPS, nowText, nowText, serverID); err != nil {
+	periodStartText := window.Start.UTC().Format(time.RFC3339Nano)
+	periodEndText := window.End.UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `update server_telemetry set period_key=?,period_start=?,period_end=?,traffic_upload_bytes=?,traffic_download_bytes=?,raw_upload_bytes=?,raw_download_bytes=?,network_upload_bps=?,network_download_bps=?,last_reported_at=?,updated_at=? where server_id=?`, window.Key, periodStartText, periodEndText, periodUp, periodDown, report.NetworkTotalUploadBytes, report.NetworkTotalDownloadBytes, uploadBPS, downloadBPS, nowText, nowText, serverID); err != nil {
 		return nil, false, err
 	}
 	curr.NetworkUploadBPS = uploadBPS
 	curr.NetworkDownloadBPS = downloadBPS
 	curr.TrafficUploadBytes = periodUp
 	curr.TrafficDownloadBytes = periodDown
+	curr.TrafficResetMode = resetMode
+	curr.TrafficResetDay = resetDay
+	curr.TrafficPeriodStart = periodStartText
+	curr.TrafficPeriodEnd = periodEndText
 	curr.TelemetryUpdatedAt = &ts
 	curr.ConnectivityLatencyMS = connectivityLatency
 	curr.ConnectivityError = connectivityError

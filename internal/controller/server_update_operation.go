@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"time"
@@ -54,11 +55,12 @@ type serverUpdateChanges struct {
 	RenewalCycle             *model.ServerRenewalCycle `json:"renewal_cycle,omitempty"`
 	AutoRenewEnabled         *bool                     `json:"auto_renew_enabled,omitempty"`
 	ExpiryNotifyEnabled      *bool                     `json:"expiry_notify_enabled,omitempty"`
-	TrafficResetMode         *string                   `json:"traffic_reset_mode,omitempty"`
-	TrafficResetDay          *int                      `json:"traffic_reset_day,omitempty"`
-	TrafficLimitBytes        *int64                    `json:"traffic_limit_bytes,omitempty"`
-	TrafficUsedBytes         *int64                    `json:"traffic_used_bytes,omitempty"`
-	DisplayTags              *[]model.ServerDisplayTag `json:"display_tags,omitempty"`
+	TrafficResetMode          *string                   `json:"traffic_reset_mode,omitempty"`
+	TrafficResetDay           *int                      `json:"traffic_reset_day,omitempty"`
+	TrafficLimitBytes         *int64                    `json:"traffic_limit_bytes,omitempty"`
+	TrafficUsedBytes          *int64                    `json:"traffic_used_bytes,omitempty"`
+	ResetTrafficOnCycleChange *bool                     `json:"reset_traffic_on_cycle_change,omitempty"`
+	DisplayTags               *[]model.ServerDisplayTag `json:"display_tags,omitempty"`
 	AuthorizationFastLane    *bool                     `json:"authorization_fast_lane,omitempty"`
 	RuntimeUsersEnabled      *bool                     `json:"runtime_users_enabled,omitempty"`
 	StealthEnabled           *bool                     `json:"stealth_enabled,omitempty"`
@@ -98,17 +100,84 @@ func decodeServerUpdateOperation(input json.RawMessage) (serverUpdateOperation, 
 	return request, nil
 }
 
+func effectiveServerTrafficResetDay(mode string, day int) int {
+	if normalizeControllerTrafficResetMode(mode) == model.TrafficResetMonthly {
+		return 1
+	}
+	return normalizeControllerTrafficResetDay(day)
+}
+
+func serverTrafficCycleChanged(current, next model.Server) bool {
+	return effectiveServerTrafficResetDay(current.TrafficResetMode, current.TrafficResetDay) !=
+		effectiveServerTrafficResetDay(next.TrafficResetMode, next.TrafficResetDay)
+}
+
+func serverTrafficCycleLabel(mode string, day int) string {
+	normalizedMode := normalizeControllerTrafficResetMode(mode)
+	if normalizedMode == model.TrafficResetMonthly {
+		return "自然月（每月 1 日）"
+	}
+	return fmt.Sprintf("每月 %d 日", normalizeControllerTrafficResetDay(day))
+}
+
+func resolveServerTrafficCycleAction(current, next model.Server, trafficUsed *int64, resetOnCycleChange *bool) (store.ServerTrafficCycleAction, error) {
+	if trafficUsed != nil && resetOnCycleChange != nil {
+		return store.ServerTrafficCycleActionNone, errors.New("traffic_used_bytes and reset_traffic_on_cycle_change are mutually exclusive")
+	}
+	if !serverTrafficCycleChanged(current, next) {
+		return store.ServerTrafficCycleActionNone, nil
+	}
+	if trafficUsed != nil {
+		if *trafficUsed > 0 {
+			return store.ServerTrafficCycleActionRecalculate, nil
+		}
+		return store.ServerTrafficCycleActionNone, nil
+	}
+	if resetOnCycleChange != nil && *resetOnCycleChange {
+		return store.ServerTrafficCycleActionReset, nil
+	}
+	return store.ServerTrafficCycleActionRecalculate, nil
+}
+
+func applyServerBillingResetDerivation(next *model.Server, changes serverUpdateChanges, loc *time.Location) []string {
+	extra := []string{}
+	if changes.TrafficResetMode == nil && changes.TrafficResetDay != nil && next.TrafficResetMode != model.TrafficResetMonthDay {
+		next.TrafficResetMode = model.TrafficResetMonthDay
+		extra = append(extra, "traffic_reset_mode")
+	}
+	// Auto-derive server traffic reset when the caller leaves traffic_reset_mode/day
+	// unspecified but updates billing dates. Priority: service_start_at > expires_at.
+	if changes.TrafficResetMode == nil && changes.TrafficResetDay == nil {
+		billingChanged := changes.ServiceStartAt != nil || (changes.ClearServiceStartAt != nil && *changes.ClearServiceStartAt) || changes.ExpiresAt != nil || (changes.ClearExpiresAt != nil && *changes.ClearExpiresAt)
+		if billingChanged {
+			if derivedMode, derivedDay, ok := deriveServerTrafficReset(nil, nil, next.ServiceStartAt, next.ExpiresAt, loc); ok {
+				if derivedMode != next.TrafficResetMode || derivedDay != next.TrafficResetDay {
+					next.TrafficResetMode = derivedMode
+					next.TrafficResetDay = derivedDay
+					extra = append(extra, "traffic_reset_mode", "traffic_reset_day")
+				}
+			}
+		}
+	}
+	return extra
+}
+
 func (s *Server) validateServerUpdateOperation(ctx context.Context, principal application.Principal, request serverUpdateOperation) (*model.Server, []string, error) {
+	next, changed, _, err := s.validateServerUpdateOperationWithTrafficCycle(ctx, principal, request)
+	return next, changed, err
+}
+
+func (s *Server) validateServerUpdateOperationWithTrafficCycle(ctx context.Context, principal application.Principal, request serverUpdateOperation) (*model.Server, []string, store.ServerTrafficCycleAction, error) {
 	if !principal.AllowsInt64("server_ids", request.ServerID) {
-		return nil, nil, errors.New("authorized server_id is required")
+		return nil, nil, store.ServerTrafficCycleActionNone, errors.New("authorized server_id is required")
 	}
 	if target := request.Changes.MonitoringTargetTaskID; target != nil && *target > 0 {
 		task, err := s.latencyProbeTaskBoundary(ctx, principal, *target)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, store.ServerTrafficCycleActionNone, err
 		}
 		if !task.Enabled {
-			return nil, nil, errors.New("探测任务已停用")
+			return nil, nil, store.ServerTrafficCycleActionNone, errors.New("探测任务已停用")
 		}
 		assigned := false
 		for _, serverID := range task.ServerIDs {
@@ -117,43 +186,32 @@ func (s *Server) validateServerUpdateOperation(ctx context.Context, principal ap
 			}
 		}
 		if !assigned {
-			return nil, nil, errors.New("探测任务未分配给该服务器")
+			return nil, nil, store.ServerTrafficCycleActionNone, errors.New("探测任务未分配给该服务器")
 		}
 	}
 	if request.Changes.TrafficUsedBytes != nil && *request.Changes.TrafficUsedBytes < 0 {
-		return nil, nil, errors.New("traffic_used_bytes must be >= 0")
+		return nil, nil, store.ServerTrafficCycleActionNone, errors.New("traffic_used_bytes must be >= 0")
 	}
 	current, err := s.store.GetServer(ctx, request.ServerID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, store.ServerTrafficCycleActionNone, err
 	}
 	next := *current
 	changed := applyServerUpdateChanges(&next, request.Changes)
-	if request.Changes.TrafficResetMode == nil && request.Changes.TrafficResetDay != nil && next.TrafficResetMode != model.TrafficResetMonthDay {
-		next.TrafficResetMode = model.TrafficResetMonthDay
-		changed = append(changed, "traffic_reset_mode")
+	if len(changed) == 0 {
+		return nil, nil, store.ServerTrafficCycleActionNone, errors.New("at least one server setting change is required")
 	}
-	// Auto-derive server traffic reset when the caller leaves traffic_reset_mode/day
-	// unspecified but updates billing dates. Priority: service_start_at > expires_at.
-	if request.Changes.TrafficResetMode == nil && request.Changes.TrafficResetDay == nil {
-		billingChanged := request.Changes.ServiceStartAt != nil || (request.Changes.ClearServiceStartAt != nil && *request.Changes.ClearServiceStartAt) || request.Changes.ExpiresAt != nil || (request.Changes.ClearExpiresAt != nil && *request.Changes.ClearExpiresAt)
-		if billingChanged {
-			settings, _ := s.store.ListSettings(ctx)
-			loc := trafficLocation(settings)
-			if derivedMode, derivedDay, ok := deriveServerTrafficReset(nil, nil, next.ServiceStartAt, next.ExpiresAt, loc); ok {
-				if derivedMode != next.TrafficResetMode || derivedDay != next.TrafficResetDay {
-					next.TrafficResetMode = derivedMode
-					next.TrafficResetDay = derivedDay
-					changed = append(changed, "traffic_reset_mode", "traffic_reset_day")
-				}
-			}
-		}
+	settings, _ := s.store.ListSettings(ctx)
+	changed = append(changed, applyServerBillingResetDerivation(&next, request.Changes, trafficLocation(settings))...)
+	cycleAction, err := resolveServerTrafficCycleAction(*current, next, request.Changes.TrafficUsedBytes, request.Changes.ResetTrafficOnCycleChange)
+	if err != nil {
+		return nil, nil, store.ServerTrafficCycleActionNone, err
 	}
 	if err := s.validateServerUpdateCandidate(ctx, *current, &next); err != nil {
-		return nil, nil, err
+		return nil, nil, store.ServerTrafficCycleActionNone, err
 	}
 	sort.Strings(changed)
-	return &next, changed, nil
+	return &next, changed, cycleAction, nil
 }
 
 func (s *Server) validateServerUpdateCandidate(ctx context.Context, current model.Server, next *model.Server) error {
@@ -317,11 +375,15 @@ func (s *Server) registerServerUpdateOperation() {
 		if err != nil {
 			return nil, err
 		}
-		next, changed, err := s.validateServerUpdateOperation(ctx, principal, request)
+		next, changed, cycleAction, err := s.validateServerUpdateOperationWithTrafficCycle(ctx, principal, request)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"server_id": next.ID, "changed_fields": changed}, nil
+		preview := map[string]any{"server_id": next.ID, "changed_fields": changed}
+		if cycleAction != store.ServerTrafficCycleActionNone {
+			preview["traffic_cycle_action"] = string(cycleAction)
+		}
+		return preview, nil
 	})
 	s.automation.RegisterRevisionResolver("servers.update", func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
 		request, err := decodeServerUpdateOperation(input)
@@ -351,12 +413,12 @@ func (s *Server) registerServerUpdateOperation() {
 		if err != nil {
 			return nil, err
 		}
-		next, changed, err := s.validateServerUpdateOperation(ctx, principal, request)
+		next, changed, cycleAction, err := s.validateServerUpdateOperationWithTrafficCycle(ctx, principal, request)
 		if err != nil {
 			return nil, err
 		}
 		intent := &store.ServerConfigurationIntent{ActorPrincipal: principal.ID, ActorUserID: principal.UserID, Source: "automation", Fields: serverIntentFields(request.Changes)}
-		migration, err := s.saveServerUpdate(ctx, next, request.Changes.TrafficUsedBytes, request.Changes.AuthorizationFastLane, request.Changes.RuntimeUsersEnabled, intent)
+		migration, err := s.saveServerUpdateWithTrafficCycle(ctx, next, request.Changes.TrafficUsedBytes, cycleAction, request.Changes.AuthorizationFastLane, request.Changes.RuntimeUsersEnabled, intent)
 		if err != nil {
 			return nil, err
 		}
@@ -373,6 +435,15 @@ func (s *Server) registerServerUpdateOperation() {
 			stealthQueued = true
 		}
 		result := map[string]any{"operation_id": intent.OperationID, "server_id": next.ID, "revision": next.UpdatedAt.UTC().Format(time.RFC3339Nano), "changed_fields": changed}
+		if cycleAction != store.ServerTrafficCycleActionNone {
+			result["traffic_cycle_action"] = string(cycleAction)
+			result["traffic_upload_bytes"] = next.TrafficUploadBytes
+			result["traffic_download_bytes"] = next.TrafficDownloadBytes
+			result["proxy_traffic_upload_bytes"] = next.ProxyTrafficUploadBytes
+			result["proxy_traffic_download_bytes"] = next.ProxyTrafficDownloadBytes
+			result["traffic_period_start"] = next.TrafficPeriodStart
+			result["traffic_period_end"] = next.TrafficPeriodEnd
+		}
 		if stealthQueued {
 			result["stealth_task_queued"] = true
 		}
@@ -401,6 +472,10 @@ func serverIntentFields(changes any) []string {
 }
 
 func (s *Server) saveServerUpdate(ctx context.Context, server *model.Server, trafficUsed *int64, auth, users *bool, intents ...*store.ServerConfigurationIntent) (*core.ServerPortPolicyMigration, error) {
+	return s.saveServerUpdateWithTrafficCycle(ctx, server, trafficUsed, store.ServerTrafficCycleActionNone, auth, users, intents...)
+}
+
+func (s *Server) saveServerUpdateWithTrafficCycle(ctx context.Context, server *model.Server, trafficUsed *int64, cycleAction store.ServerTrafficCycleAction, auth, users *bool, intents ...*store.ServerConfigurationIntent) (*core.ServerPortPolicyMigration, error) {
 	expected := server.UpdatedAt
 	if revision, ok := automation.ApprovedResourceRevision(ctx, "server:"+strconv.FormatInt(server.ID, 10)); ok {
 		parsed, err := time.Parse(time.RFC3339Nano, revision)
@@ -409,11 +484,18 @@ func (s *Server) saveServerUpdate(ctx context.Context, server *model.Server, tra
 		}
 		expected = parsed
 	}
-	options := store.ServerUpdateOptions{ExpectedUpdatedAt: &expected, TrafficUsedBytes: trafficUsed, AuthorizationFastLane: auth, RuntimeUsersEnabled: users, RejectWhenDeleting: true}
+	options := store.ServerUpdateOptions{
+		ExpectedUpdatedAt:     &expected,
+		TrafficUsedBytes:      trafficUsed,
+		TrafficCycleAction:    cycleAction,
+		AuthorizationFastLane: auth,
+		RuntimeUsersEnabled:   users,
+		RejectWhenDeleting:    true,
+	}
 	if len(intents) > 0 {
 		options.ConfigurationIntent = intents[0]
 	}
-	if trafficUsed != nil {
+	if trafficUsed != nil || cycleAction != store.ServerTrafficCycleActionNone {
 		settings, err := s.store.ListSettings(ctx)
 		if err != nil {
 			return nil, err
@@ -434,6 +516,21 @@ func (s *Server) saveServerUpdate(ctx context.Context, server *model.Server, tra
 	}
 	if err := s.store.UpdateServerSettings(ctx, server, options); err != nil {
 		return nil, err
+	}
+	if s.realtime != nil && (trafficUsed != nil || cycleAction != store.ServerTrafficCycleActionNone) {
+		s.realtime.publishServerPatch(realtimeServerPatch{
+			ServerID: server.ID,
+			Fields: map[string]any{
+				"traffic_reset_mode":           server.TrafficResetMode,
+				"traffic_reset_day":            server.TrafficResetDay,
+				"traffic_upload_bytes":         server.TrafficUploadBytes,
+				"traffic_download_bytes":       server.TrafficDownloadBytes,
+				"proxy_traffic_upload_bytes":   server.ProxyTrafficUploadBytes,
+				"proxy_traffic_download_bytes": server.ProxyTrafficDownloadBytes,
+				"traffic_period_start":         server.TrafficPeriodStart,
+				"traffic_period_end":           server.TrafficPeriodEnd,
+			},
+		})
 	}
 	if auth != nil || users != nil {
 		s.wakeAuthorizationSync()
