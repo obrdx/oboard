@@ -627,6 +627,8 @@ textarea:disabled {
   gap: 8px;
   flex: 0 1 auto;
   min-height: 0;
+  margin: -3px -4px;
+  padding: 3px 4px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2355,7 +2357,7 @@ body:has(.dialog-root) .proxy-path-topbar-slot {
   border-color: var(--primary);
   background: color-mix(in srgb, var(--primary-soft) 70%, var(--surface-solid)) !important;
   color: var(--text-strong) !important;
-  box-shadow: 0 0 0 3px var(--primary-soft) !important;
+  box-shadow: inset 0 0 0 1px var(--primary) !important;
 }
 .sub-format-card.active strong {
   color: var(--text-strong);
@@ -3984,7 +3986,7 @@ body:has(.dialog-root) .proxy-path-topbar-slot {
 .routing-rule-card.is-editing {
   border-color: var(--primary);
   background: var(--primary-softer);
-  box-shadow: 0 0 0 1px var(--primary-soft);
+  box-shadow: inset 0 0 0 1px var(--primary);
 }
 
 .routing-rule-card:active {
@@ -4282,7 +4284,7 @@ body:has(.dialog-root) .proxy-path-topbar-slot {
   background: var(--primary-softer);
   color: var(--primary);
   font-weight: 650;
-  box-shadow: 0 0 0 1px var(--primary-soft);
+  box-shadow: inset 0 0 0 1px var(--primary);
 }
 
 .routing-action-target-panel {
@@ -4607,7 +4609,7 @@ button.routing-ruleset-card .routing-ruleset-info,
 .transport-copy-modes button { min-height: 34px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--muted); background: var(--surface-2); box-shadow: none; font-size: 12px; }
 .transport-copy-modes button:hover { transform: none; }
 .transport-copy-modes button.is-active { border-color: var(--primary); color: var(--text-strong); background: color-mix(in srgb, var(--primary) 8%, var(--surface-solid)); }
-.transport-branch-list { display: grid; gap: 5px; max-height: 190px; overflow: auto; }
+.transport-branch-list { display: grid; gap: 5px; max-height: 190px; margin: -4px; padding: 4px; overflow: auto; }
 .transport-branch-list label { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid); }
 .transport-branch-list label.is-disabled { opacity: .55; }
 .transport-branch-list label > span { display: grid; gap: 2px; min-width: 0; }
@@ -24734,7 +24736,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  margin-inline-end: calc(-1 * var(--probe-settings-gutter));
+  margin: 0 calc(-1 * var(--probe-settings-gutter)) 0 -6px;
+  padding: 0;
 }
 
 .dialog.probe-settings-dialog .return-latency-editor {
@@ -24755,7 +24758,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px var(--probe-settings-gutter) 16px 0;
+  padding: 16px var(--probe-settings-gutter) 16px 6px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -24781,7 +24784,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
 
 .dialog.probe-settings-dialog .return-latency-form-actions {
   flex-shrink: 0;
-  margin-inline-end: var(--probe-settings-gutter);
+  margin-inline: 6px var(--probe-settings-gutter);
   padding: 12px 0 calc(16px + env(safe-area-inset-bottom, 0px));
   background: var(--surface-solid);
   border-top: 1px solid var(--border);
@@ -24808,7 +24811,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
 /* Only the fields scroll: the scrollbar runs along the dialog edge and the actions stay visible. */
 .dialog.probe-task-editor-dialog { --probe-task-gutter: 24px; padding-bottom: 0; }
 .dialog.probe-task-editor-dialog .dialog-chrome-head { margin-bottom: 0; }
-.dialog.probe-task-editor-dialog .dialog-chrome-body { display: flex; flex-direction: column; overflow: hidden; margin-inline-end: calc(-1 * var(--probe-task-gutter)); }
+.dialog.probe-task-editor-dialog .dialog-chrome-body { display: flex; flex-direction: column; overflow: hidden; margin: 0 calc(-1 * var(--probe-task-gutter)) 0 -6px; padding: 0; }
 .dialog.probe-task-editor-dialog .probe-task-form { flex: 1 1 auto; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0; }
 .dialog.probe-task-editor-dialog .probe-task-form > .return-latency-fields { display: contents; }
 .dialog.probe-task-editor-dialog .probe-task-form-scroll {
@@ -24817,14 +24820,14 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px var(--probe-task-gutter) 16px 0;
+  padding: 16px var(--probe-task-gutter) 16px 6px;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 .dialog.probe-task-editor-dialog .return-latency-form-actions {
   flex-shrink: 0;
-  margin-inline-end: var(--probe-task-gutter);
+  margin-inline: 6px var(--probe-task-gutter);
   padding: 12px 0 calc(16px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--surface-solid);
@@ -26091,7 +26094,7 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 .gp-kind-card > * { justify-self: start; text-align: left; }
 .gp-kind-card small { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
 .gp-kind-card:hover { border-color: var(--border-strong); }
-.gp-kind-card.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.gp-kind-card.active { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .gp-kind-card.active .gp-kind-icon { border-color: transparent; background: var(--primary); color: var(--surface-solid); }
 .gp-form-section { display: grid; gap: 12px; min-width: 0; }
 .gp-form-section > h4 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -26117,7 +26120,7 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 .gp-form .gp-picker-head .ui-segmented-select { width: auto; min-width: 200px; }
 .gp-picker-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .gp-picker-tools .return-latency-search { flex: 1 1 200px; }
-.gp-chip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; max-height: 232px; overflow: auto; padding: 2px; }
+.gp-chip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; max-height: 232px; margin: -4px; padding: 4px; overflow: auto; }
 .gp-server-chip { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-solid); font-size: 13px; cursor: pointer; }
 .gp-server-chip input { margin: 0; accent-color: var(--primary); }
 .gp-server-chip.checked { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--surface-solid)); }
@@ -26257,6 +26260,9 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
   .gp-route-arrow { display: none; }
   .gp-hop-list > li { grid-template-columns: auto minmax(0, 1fr); }
   .gp-hop-list > li > .custom-select, .gp-hop-list > li > div:nth-child(n+3) { grid-column: 1 / -1; }
+}
+@container probe-task (max-width: 440px) {
+  .gp-dest { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .gp-empty-kinds { grid-template-columns: minmax(0, 1fr); }

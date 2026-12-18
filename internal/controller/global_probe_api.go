@@ -77,15 +77,86 @@ func (s *Server) buildGlobalProbePlan(ctx context.Context, p application.Princip
 	}
 	switch request.Kind {
 	case model.GlobalProbeKindPing, model.GlobalProbeKindTrace:
-		if request.SourceServerID != 0 || request.Destination != nil || request.MaxRelays != 0 || request.RelayPenaltyMS != nil {
+		if request.SourceServerID != 0 || request.MaxRelays != 0 || request.RelayPenaltyMS != nil || request.RelayPort != 0 {
 			return nil, errors.New("Ping 与路由追踪不接受最优路径参数")
 		}
-		target, err := plugin.ValidateNetworkTarget(request.Target)
-		if err != nil {
-			return nil, errors.New("目标必须是公网 IP 或域名")
+		if request.Destination != nil {
+			if strings.TrimSpace(request.Target) != "" {
+				return nil, errors.New("target 与 destination 不能同时填写")
+			}
+			destination := *request.Destination
+			destination.Kind = strings.TrimSpace(destination.Kind)
+			switch destination.Kind {
+			case model.GlobalProbeDestinationServer:
+				if strings.TrimSpace(destination.Target) != "" {
+					return nil, errors.New("目标为服务器时不填写 target")
+				}
+				dest, ok := byID[destination.ServerID]
+				if !ok {
+					return nil, errors.New("目标服务器不存在或超出授权范围")
+				}
+				v4 := strings.TrimSpace(globalServerAddress(dest, model.NetworkFamilyIPv4))
+				v6 := strings.TrimSpace(globalServerAddress(dest, model.NetworkFamilyIPv6))
+				switch request.IPFamily {
+				case model.NetworkFamilyIPv4:
+					if v4 == "" {
+						return nil, errors.New("目标服务器没有 IPv4 公网地址")
+					}
+				case model.NetworkFamilyIPv6:
+					if v6 == "" {
+						return nil, errors.New("目标服务器没有 IPv6 公网地址")
+					}
+				default:
+					if v4 == "" && v6 == "" {
+						return nil, errors.New("目标服务器没有可用的公网地址")
+					}
+				}
+				plan.destServer = &dest
+				plan.destName = globalProbeServerName(dest)
+				plan.destIPv4, plan.destIPv6 = v4, v6
+				request.Target = ""
+			case model.GlobalProbeDestinationTarget:
+				if destination.ServerID != 0 {
+					return nil, errors.New("目标为 IP 或域名时不填写 server_id")
+				}
+				target, err := plugin.ValidateNetworkTarget(destination.Target)
+				if err != nil {
+					return nil, errors.New("目标必须是公网 IP 或域名")
+				}
+				destination.Target = target
+				plan.destTarget, plan.destName = target, target
+				request.Target = ""
+			default:
+				return nil, errors.New("目标类型必须是 server 或 target")
+			}
+			request.Destination = &destination
+		} else {
+			target, err := plugin.ValidateNetworkTarget(request.Target)
+			if err != nil {
+				return nil, errors.New("目标必须是公网 IP 或域名")
+			}
+			request.Target = target
+			plan.destTarget, plan.destName = target, target
 		}
-		request.Target = target
+		if plan.destServer != nil {
+			filtered := make([]model.Server, 0, len(selected))
+			filteredIDs := make([]int64, 0, len(selected))
+			for _, server := range selected {
+				if server.ID == plan.destServer.ID {
+					continue
+				}
+				filtered = append(filtered, server)
+				filteredIDs = append(filteredIDs, server.ID)
+			}
+			selected = filtered
+			if !request.AllServers {
+				request.ServerIDs = filteredIDs
+			}
+		}
 		if len(selected) == 0 {
+			if plan.destServer != nil {
+				return nil, errors.New("请至少选择一台除目标服务器以外的服务器")
+			}
 			return nil, errors.New("请至少选择一台服务器")
 		}
 		if request.Mode != model.PingBatchModeICMP && request.Mode != model.PingBatchModeTCP {

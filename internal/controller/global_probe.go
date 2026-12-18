@@ -185,6 +185,8 @@ type globalProbePlan struct {
 	destServer *model.Server
 	family     string
 	destTarget string
+	destIPv4   string
+	destIPv6   string
 	destName   string
 	penaltyMS  float64
 	progress   model.GlobalProbeProgress
@@ -242,6 +244,29 @@ func globalTraceCapability(mode string) string {
 	return model.AgentCapabilityNetworkTraceICMP
 }
 
+// fanoutTargetFor picks the target address one probing server should measure.
+// For a server target in auto mode, it prefers IPv4 when available and falls
+// back to IPv6 for IPv6-only probing servers.
+func (plan *globalProbePlan) fanoutTargetFor(server model.Server) string {
+	if plan.destServer == nil {
+		if plan.destTarget != "" {
+			return plan.destTarget
+		}
+		return plan.request.Target
+	}
+	switch plan.request.IPFamily {
+	case model.NetworkFamilyIPv4:
+		return plan.destIPv4
+	case model.NetworkFamilyIPv6:
+		return plan.destIPv6
+	default:
+		if plan.destIPv4 != "" && (plan.destIPv6 == "" || globalServerAddress(server, model.NetworkFamilyIPv4) != "" || globalServerAddress(server, model.NetworkFamilyIPv6) == "") {
+			return plan.destIPv4
+		}
+		return plan.destIPv6
+	}
+}
+
 // executeGlobalFanout runs one ping or trace on every selected server.
 func (s *Server) executeGlobalFanout(ctx context.Context, plan *globalProbePlan) (string, string, any) {
 	request := plan.request
@@ -261,6 +286,7 @@ func (s *Server) executeGlobalFanout(ctx context.Context, plan *globalProbePlan)
 			defer wg.Done()
 			defer func() { <-slots }()
 			item := model.GlobalProbeServerResult{ServerID: server.ID, ServerName: server.Name}
+			target := plan.fanoutTargetFor(server)
 			var result any
 			if request.Kind == model.GlobalProbeKindPing {
 				if status, message := globalProbeServerReady(server, model.AgentCapabilityNetworkPingBatch); status != "" {
@@ -270,14 +296,14 @@ func (s *Server) executeGlobalFanout(ctx context.Context, plan *globalProbePlan)
 					if request.Mode == model.PingBatchModeTCP {
 						port = request.Port
 					}
-					items, err := s.globalProbeBatch(ctx, server, request.Mode, request.IPFamily, request.Count, 1000, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: request.Target, Port: port}})
+					items, err := s.globalProbeBatch(ctx, server, request.Mode, request.IPFamily, request.Count, 1000, []model.NetworkPingBatchTarget{{ID: globalProbeTargetKey, Target: target, Port: port}})
 					item.Status, item.Error, result = globalPingItemOutcome(items, globalProbeTargetKey, serverSupportsCapability(server, model.AgentCapabilityNetworkPingIntercept), err)
 				}
 			} else {
 				if status, message := globalProbeServerReady(server, model.AgentCapabilityRouteMonitor, globalTraceCapability(request.Mode)); status != "" {
 					item.Status, item.Error = status, message
 				} else {
-					trace, err := s.globalProbeTrace(ctx, server, request.Target, request.IPFamily, request.Mode, request.Port)
+					trace, err := s.globalProbeTrace(ctx, server, target, request.IPFamily, request.Mode, request.Port)
 					switch {
 					case err != nil:
 						item.Status, item.Error = globalProbeErrorStatus(err), err.Error()
@@ -303,6 +329,18 @@ func (s *Server) executeGlobalFanout(ctx context.Context, plan *globalProbePlan)
 		return model.GlobalProbeFailed, "读取拨测结果失败", nil
 	}
 	summary := summarizeGlobalFanout(request.Kind, saved.ServerResults)
+	if plan.destServer != nil {
+		addr := plan.destIPv4
+		if request.IPFamily == model.NetworkFamilyIPv6 || addr == "" {
+			addr = plan.destIPv6
+		}
+		summary.Destination = &globalPathNode{
+			Kind:     model.GlobalProbeDestinationServer,
+			ServerID: plan.destServer.ID,
+			Name:     plan.destName,
+			Address:  addr,
+		}
+	}
 	status := model.GlobalProbeCompleted
 	if summary.OK == 0 {
 		status = model.GlobalProbeFailed
@@ -381,6 +419,7 @@ func globalProbeAgentError(code string) string {
 
 type globalFanoutSummary struct {
 	Kind        string                `json:"kind"`
+	Destination *globalPathNode       `json:"destination,omitempty"`
 	OK          int                   `json:"ok"`
 	Failed      int                   `json:"failed"`
 	Offline     int                   `json:"offline"`

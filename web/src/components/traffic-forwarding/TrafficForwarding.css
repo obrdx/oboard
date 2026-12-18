@@ -29,7 +29,7 @@
 
 button.tf-summary-tile { cursor: pointer; }
 button.tf-summary-tile:hover { border-color: color-mix(in srgb, var(--primary) 30%, var(--border)); background: var(--surface-solid); color: var(--text); }
-.tf-summary-tile[data-active="true"] { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); box-shadow: 0 0 0 3px var(--primary-soft); }
+.tf-summary-tile[data-active="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 
 .tf-summary-icon {
   display: grid;

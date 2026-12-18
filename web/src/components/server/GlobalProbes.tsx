@@ -54,13 +54,23 @@ const relative = (value: string) => {
 }
 const isOnline = (server?: Server) => Boolean(server?.agent_id) && server?.status === "online"
 
-function runTarget(run: GlobalProbeRun, serverName: (id: number) => string) {
+function runTarget(run: GlobalProbeRun, serverName: (id: number, fallback?: string) => string) {
   const r = run.request
   if (run.kind === "best_path") {
-    const dest = r.destination?.kind === "server" ? serverName(r.destination.server_id || 0) : r.destination?.target
-    return `${serverName(r.source_server_id || 0)} → ${dest || "—"}`
+    const dest = r.destination?.kind === "server" ? serverName(r.destination.server_id || 0, run.result?.destination?.name) : r.destination?.target
+    return `${serverName(r.source_server_id || 0, run.result?.source?.name)} → ${dest || "—"}`
   }
-  return `${r.target}${r.mode === "tcp" ? `:${r.port} · TCP` : " · ICMP"}`
+  const target = r.destination?.kind === "server"
+    ? serverName(r.destination.server_id || 0, run.result?.destination?.name)
+    : (r.destination?.target || r.target || "—")
+  return `${target}${r.mode === "tcp" ? `:${r.port} · TCP` : " · ICMP"}`
+}
+
+function runScopeCount(run: GlobalProbeRun) {
+  if (run.kind !== "best_path" && run.request.destination?.kind === "server" && run.request.destination.server_id) {
+    return run.server_ids.filter(id => id !== run.request.destination!.server_id).length
+  }
+  return run.server_ids.length
 }
 
 export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }: { client: Client; servers: Server[]; canManage: boolean; toolbarSlot?: HTMLElement | null; notify?: ToastNotify }) {
@@ -91,7 +101,7 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
     return () => { abort.abort(); window.clearInterval(timer) }
   }, [refresh, anyRunning])
   const serverByID = useMemo(() => new Map(servers.map(server => [server.id, server])), [servers])
-  const serverName = useCallback((id: number) => serverByID.get(id)?.name || `#${id}`, [serverByID])
+  const serverName = useCallback((id: number, fallback?: string) => serverByID.get(id)?.name || fallback || `#${id}`, [serverByID])
 
   const guard = async (action: () => Promise<void>) => {
     if (busyRef.current) return
@@ -148,7 +158,7 @@ export function GlobalProbes({ client, servers, canManage, toolbarSlot, notify }
       <thead><tr><th scope="col">拨测</th><th scope="col">范围</th><th scope="col">状态</th><th scope="col">发起</th><th scope="col" className="network-probe-actions-heading">操作</th></tr></thead>
       <tbody>{visible.map(run => { const Icon = kindMeta[run.kind].icon; return <tr key={run.id} className="probe-task-card gp-run-row" onClick={event => { if (!(event.target as HTMLElement).closest("button")) setDetailID(run.id) }}>
         <td><div className="gp-run-title"><span className="gp-kind-icon"><Icon size={16} aria-hidden="true" /></span><span><strong>{kindMeta[run.kind].title}</strong><span className="probe-task-target">{runTarget(run, serverName)}</span></span></div></td>
-        <td data-label="范围">{run.server_ids.length} 台</td>
+        <td data-label="范围">{runScopeCount(run)} 台</td>
         <td data-label="状态"><RunStatus run={run} /></td>
         <td data-label="发起"><span title={date(run.created_at)}>{relative(run.created_at)}</span><small className="muted gp-block">{run.requested_by}</small></td>
         <td><div className="probe-task-card-actions">
@@ -239,6 +249,8 @@ function ServerPicker({ servers, all, selected, onAll, onSelected, label }: { se
 
 function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boolean; onSubmit: (input: ProbeRequest) => void }) {
   const [kind, setKind] = useState<Kind>("ping")
+  const [targetKind, setTargetKind] = useState<"target" | "server">("target")
+  const [targetServer, setTargetServer] = useState(0)
   const [target, setTarget] = useState("")
   const [mode, setMode] = useState("icmp")
   const [port, setPort] = useState(443)
@@ -255,15 +267,23 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const [relayPort, setRelayPort] = useState("")
   const [attempted, setAttempted] = useState(false)
   const best = kind === "best_path"
-  const excludedRelayIDs = useMemo(() => {
+  const excludedServerIDs = useMemo(() => {
     const ids = new Set<number>()
-    if (best && source) ids.add(source)
-    if (best && destKind === "server" && destServer) ids.add(destServer)
+    if (best) {
+      if (source) ids.add(source)
+      if (destKind === "server" && destServer) ids.add(destServer)
+    } else if (targetKind === "server" && targetServer) {
+      ids.add(targetServer)
+    }
     return ids
-  }, [best, source, destKind, destServer])
+  }, [best, source, destKind, destServer, targetKind, targetServer])
+  const pickerServers = useMemo(
+    () => servers.filter(server => !excludedServerIDs.has(server.id)),
+    [servers, excludedServerIDs],
+  )
   const effectiveSelected = useMemo(
-    () => (best ? selected.filter(id => !excludedRelayIDs.has(id)) : selected),
-    [best, selected, excludedRelayIDs],
+    () => selected.filter(id => !excludedServerIDs.has(id)),
+    [selected, excludedServerIDs],
   )
   const portInvalid = !best && mode === "tcp" && (!Number.isInteger(port) || port < 1 || port > 65535)
   const penaltyInvalid = !(penalty >= 0 && penalty <= 100)
@@ -272,15 +292,18 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
   const destPortInvalid = best && !validPort(destPort, false)
   const relayPortInvalid = best && !validPort(relayPort, false)
   const destinationProblem = destKind === "server" ? (!destServer ? "请选择终点服务器" : destServer === source ? "终点不能是出发服务器" : "") : !target.trim() ? "请填写终点 IP 或域名" : ""
+  const targetProblem = targetKind === "server"
+    ? (!targetServer ? "请选择目标服务器" : pickerServers.length === 0 ? "除目标服务器外没有其他可拨测的服务器" : "")
+    : (!target.trim() ? "请填写目标 IP 或域名" : "")
   const problem = best
     ? !source ? "请选择出发服务器" : destinationProblem ? destinationProblem : destPortInvalid ? "终点端口需在 1-65535 之间" : relayPortInvalid ? "中转端口需在 1-65535 之间" : penaltyInvalid ? "中转加计需在 0-100 ms" : scopeInvalid ? "请至少选择一台候选服务器" : ""
-    : !target.trim() ? "请填写目标 IP 或域名" : portInvalid ? "请填写 1-65535 的端口" : scopeInvalid ? "请至少选择一台服务器" : !(count >= 1 && count <= 5) ? "次数需在 1-5 之间" : ""
+    : targetProblem ? targetProblem : portInvalid ? "请填写 1-65535 的端口" : scopeInvalid ? "请至少选择一台服务器" : !(count >= 1 && count <= 5) ? "次数需在 1-5 之间" : ""
   const submit = () => {
     setAttempted(true)
     if (problem || busy) return
     const scope = all ? { all_servers: true } : { server_ids: effectiveSelected }
     if (best) onSubmit({ kind, ip_family: family, port: Number(destPort) || 0, relay_port: Number(relayPort) || 0, source_server_id: source, destination: destKind === "server" ? { kind: "server", server_id: destServer } : { kind: "target", target: target.trim() }, max_relays: maxRelays, relay_penalty_ms: penalty, ...scope })
-    else onSubmit({ kind, target: target.trim(), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
+    else onSubmit({ kind, ...(targetKind === "server" ? { destination: { kind: "server", server_id: targetServer } } : { target: target.trim() }), ip_family: family, mode, port: mode === "tcp" ? port : 0, ...(kind === "ping" ? { count } : {}), ...scope })
   }
   const serverOptions = (exclude: number) => servers.filter(server => server.id !== exclude).map(server => <option key={server.id} value={server.id}>{server.name}{isOnline(server) ? "" : "（离线）"}</option>)
   return <form id="gp-probe-form" className="probe-task-form gp-form" onSubmit={event => { event.preventDefault(); submit() }}>
@@ -344,8 +367,23 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
         </div>
       </div> : <div className="gp-form-section">
         <div className="gp-target-row">
-          <FormField label="目标" required hint="只接受公网 IP 或域名。">
-            <input aria-label="目标 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />
+          <FormField label="目标" required hint={targetKind === "server" ? "测试到该服务器公网 IP 的连通性，目标服务器本身不参与拨测。" : "只接受公网 IP 或域名。"}>
+            <div className="gp-dest">
+              <Select variant="segmented" aria-label="目标类型" value={targetKind} onChange={event => {
+                const nextKind = event.target.value as "target" | "server"
+                setTargetKind(nextKind)
+                if (nextKind !== "server") setTargetServer(0)
+              }}>
+                <option value="target">IP / 域名</option><option value="server">服务器</option>
+              </Select>
+              {targetKind === "server" ? <Select aria-label="目标服务器" value={String(targetServer)} onChange={event => {
+                const nextTarget = Number(event.target.value)
+                setTargetServer(nextTarget)
+                if (nextTarget) setSelected(current => current.filter(id => id !== nextTarget))
+              }}>
+                <option value="0">选择服务器</option>{serverOptions(0)}
+              </Select> : <input aria-label="目标 IP / 域名" maxLength={253} placeholder="example.com 或 1.1.1.1" value={target} onChange={event => setTarget(event.target.value)} />}
+            </div>
           </FormField>
           <FormField label="协议">
             <Select variant="segmented" aria-label="协议" value={mode} onChange={event => setMode(event.target.value)}>
@@ -369,14 +407,14 @@ function ProbeForm({ servers, busy, onSubmit }: { servers: Server[]; busy: boole
           </FormField>
         </div>
       </div>}
-      <ServerPicker servers={best ? servers.filter(server => !excludedRelayIDs.has(server.id)) : servers} all={all} selected={effectiveSelected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
+      <ServerPicker servers={pickerServers} all={all} selected={effectiveSelected} onAll={setAll} onSelected={setSelected} label={best ? "候选中转" : "拨测服务器"} />
       <p className="muted gp-note">{best ? "出发服务器先测终点与候选，候选再测终点，表现最好的候选之间互测，最后追踪最优路径每一段的路由。测得的延迟不含中转处理代理的开销。" : "每台服务器同一时间只执行一个网络诊断，忙碌时稍后重试。只保存结果摘要。"}</p>
       {attempted && problem && <p className="danger-text" role="alert">{problem}</p>}
     </fieldset>
   </form>
 }
 
-function RunDetail({ id, request, serverByID, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>; serverByID: Map<number, Server>; canManage: boolean; serverName: (id: number) => string; notify?: ToastNotify; onClose: () => void }) {
+function RunDetail({ id, request, serverByID, canManage, serverName, notify, onClose }: { id: number; request: (path: string, init?: RequestInit & { readOnly?: boolean }) => Promise<any>; serverByID: Map<number, Server>; canManage: boolean; serverName: (id: number, fallback?: string) => string; notify?: ToastNotify; onClose: () => void }) {
   const [run, setRun] = useState<GlobalProbeRun | null>(null)
   const [, setError] = useErrorToast(notify)
   const [pathRank, setPathRank] = useState<number | null>(null)

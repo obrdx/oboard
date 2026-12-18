@@ -404,6 +404,10 @@ tbody tr:hover td { background: var(--row-hover); }
 .dialog-head { padding: 20px 24px 16px; }
 .dialog-head h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.3; }
 .dialog-body { padding: 20px 24px; line-height: 1.55; }
+:where(.dialog-layer:not([data-modal-placement="right"]) > .dialog-panel) > .dialog-chrome-body {
+  margin: -6px;
+  padding: 6px;
+}
 .dialog-actions { gap: 8px; padding: 16px 24px; }
 .dialog-close { border-radius: var(--radius-sm); }
 .dialog-detail ul { border-radius: var(--radius-sm); }

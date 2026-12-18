@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs"
+import path from "node:path"
 import React, { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -151,4 +153,80 @@ it("renders a failed best_path detail safely when result omits routes array", as
   await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="查看拨测 #20 的结果"]')!.click())
   expect(document.body.textContent).toContain("没有找到可达路径")
+})
+
+it("starts a ping probe targeting a server and excludes it from probing servers", async () => {
+  const requestV2 = vi.fn(async (path: string, init?: RequestInit) => init?.method === "POST"
+    ? { id: 30, status: "running" }
+    : path === "/global-probes"
+      ? { runs: [] }
+      : { run: { id: 30, kind: "ping", request: { kind: "ping", destination: { kind: "server", server_id: 3 }, mode: "icmp" }, status: "running", progress: { done: 0, total: 2 }, server_ids: [1, 2, 3], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" } })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  await act(async () => button("发起拨测").click())
+  await choose("目标类型", "服务器")
+  await choose("目标服务器", "LA")
+  expect(document.body.textContent).toContain("2 台在线参与")
+  await act(async () => button("开始拨测").click())
+  const pingCall = requestV2.mock.calls.find(([, init]) => init?.method === "POST")!
+  const pingPayload = JSON.parse(String(pingCall[1]?.body))
+  expect(pingPayload).toMatchObject({ action: "run", input: { kind: "ping", destination: { kind: "server", server_id: 3 }, mode: "icmp", port: 0, count: 4, all_servers: true } })
+  expect(pingPayload.input).not.toHaveProperty("target")
+})
+
+it("starts a TCP trace probe targeting a server and hides the target in manual server picker", async () => {
+  const requestV2 = vi.fn(async (path: string, init?: RequestInit) => init?.method === "POST"
+    ? { id: 32, status: "running" }
+    : path === "/global-probes"
+      ? { runs: [] }
+      : { run: { id: 32, kind: "trace", request: { kind: "trace", destination: { kind: "server", server_id: 2 }, mode: "tcp", port: 443 }, status: "running", progress: { done: 0, total: 1 }, server_ids: [1, 2], requested_by: "admin", created_at: "2026-12-01T00:00:00Z" } })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  await act(async () => button("发起拨测").click())
+  await choose("拨测类型", "路由追踪")
+  await choose("目标类型", "服务器")
+  await choose("目标服务器", "HK")
+  await choose("协议", "TCP")
+  await choose("拨测服务器范围", "手动选择")
+  const chipNames = [...document.querySelectorAll(".gp-chip-name")].map(el => el.textContent)
+  expect(chipNames).toEqual(["Tokyo", "LA"])
+  const tokyoCheckbox = [...document.querySelectorAll<HTMLLabelElement>(".gp-server-chip")].find(el => el.textContent?.includes("Tokyo"))!.querySelector<HTMLInputElement>("input")!
+  await act(async () => tokyoCheckbox.click())
+  await act(async () => button("开始拨测").click())
+  const traceCall = requestV2.mock.calls.find(([, init]) => init?.method === "POST")!
+  expect(JSON.parse(String(traceCall[1]?.body))).toMatchObject({ action: "run", input: { kind: "trace", destination: { kind: "server", server_id: 2 }, mode: "tcp", port: 443, server_ids: [1] } })
+})
+
+it("displays server target name and probing server count in runs table and detail", async () => {
+  const run = {
+    id: 31,
+    kind: "ping",
+    request: { kind: "ping", destination: { kind: "server", server_id: 3 }, mode: "icmp" },
+    status: "completed",
+    progress: { done: 2, total: 2 },
+    server_ids: [1, 2, 3],
+    requested_by: "admin",
+    created_at: "2026-12-01T00:00:00Z",
+    result: { kind: "ping", ok: 2, destination: { kind: "server", server_id: 3, name: "LA", address: "198.51.100.3" } },
+    server_results: [
+      { server_id: 1, server_name: "Tokyo", status: "ok", result: { resolved_ip: "198.51.100.3", sent: 4, received: 4, loss_percent: 0, min_rtt_ms: 95, avg_rtt_ms: 100, max_rtt_ms: 105 }, finished_at: "2026-12-01T00:00:01Z" },
+      { server_id: 2, server_name: "HK", status: "ok", result: { resolved_ip: "198.51.100.3", sent: 4, received: 4, loss_percent: 0, min_rtt_ms: 135, avg_rtt_ms: 140, max_rtt_ms: 145 }, finished_at: "2026-12-01T00:00:01Z" },
+    ],
+  }
+  const requestV2 = vi.fn(async (path: string) => path === "/global-probes" ? { runs: [run] } : { run })
+  await act(async () => root.render(<GlobalProbes client={{ request: vi.fn(), requestV2 }} servers={servers} canManage />))
+  expect(document.querySelector(".probe-task-target")?.textContent).toBe("LA · ICMP")
+  expect(document.querySelector('td[data-label="范围"]')?.textContent).toBe("2 台")
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="查看拨测 #31 的结果"]')!.click())
+  expect(document.querySelector(".gp-drawer-title")?.textContent).toContain("LA · ICMP")
+})
+
+it("prevents clipped selection borders via inset active rings and dialog body bleed", () => {
+  const styleCSS = readFileSync(path.resolve(__dirname, "../../style.css"), "utf8")
+  const surfaceCSS = readFileSync(path.resolve(__dirname, "../../styles/surface-system.css"), "utf8")
+  const tfCSS = readFileSync(path.resolve(__dirname, "../traffic-forwarding/TrafficForwarding.css"), "utf8")
+  expect(styleCSS).toMatch(/\.gp-kind-card\.active\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--primary\)/)
+  expect(styleCSS).toMatch(/\.routing-rule-card\.is-editing\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--primary\)/)
+  expect(styleCSS).toMatch(/\.routing-action-card-btn\.selected\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--primary\)/)
+  expect(styleCSS).toMatch(/\.sub-format-card\.active[\s\S]*?box-shadow:\s*inset 0 0 0 1px var\(--primary\)/)
+  expect(tfCSS).toMatch(/\.tf-summary-tile\[data-active="true"\]\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--primary\)/)
+  expect(surfaceCSS).toMatch(/:where\(\.dialog-layer:not\(\[data-modal-placement="right"\]\) > \.dialog-panel\) > \.dialog-chrome-body\s*\{[^}]*margin:\s*-6px;[^}]*padding:\s*6px;/s)
 })

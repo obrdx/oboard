@@ -658,3 +658,140 @@ func TestGlobalProbeDeleteAndClearRespectRunningAndScope(t *testing.T) {
 		t.Fatalf("remaining runs = %+v, want only running #%d", runs, runningRun.ID)
 	}
 }
+
+func TestGlobalProbePingAndTraceToServerTarget(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	app.StartGlobalProbes(ctx)
+	admin := &model.User{Username: "global-srv-target-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	caps := []string{model.AgentCapabilityNetworkPingBatch, model.AgentCapabilityRouteMonitor, model.AgentCapabilityNetworkTraceICMP, model.AgentCapabilityNetworkTraceTCP}
+
+	targetSrv := globalProbeTestServer(t, app, "gt-target", "198.51.100.71", caps...)
+	targetSrv.PublicIPv6 = "2001:db8::71"
+	if err := db.UpdateServer(ctx, targetSrv); err != nil {
+		t.Fatal(err)
+	}
+	v4Prober := globalProbeTestServer(t, app, "gt-v4", "198.51.100.72", caps...)
+	v6Prober := globalProbeTestServer(t, app, "gt-v6", "", caps...)
+	v6Prober.PublicIPv6 = "2001:db8::73"
+	if err := db.UpdateServer(ctx, v6Prober); err != nil {
+		t.Fatal(err)
+	}
+	noIP := globalProbeTestServer(t, app, "gt-noip", "", caps...)
+
+	for name, body := range map[string]string{
+		"target and destination":   fmt.Sprintf(`{"kind":"ping","target":"1.1.1.1","destination":{"kind":"server","server_id":%d},"all_servers":true}`, targetSrv.ID),
+		"server with target text":  fmt.Sprintf(`{"kind":"ping","destination":{"kind":"server","server_id":%d,"target":"1.1.1.1"},"all_servers":true}`, targetSrv.ID),
+		"probe self only":          fmt.Sprintf(`{"kind":"ping","destination":{"kind":"server","server_id":%d},"server_ids":[%d]}`, targetSrv.ID, targetSrv.ID),
+		"target server without ip": fmt.Sprintf(`{"kind":"ping","destination":{"kind":"server","server_id":%d},"all_servers":true}`, noIP.ID),
+		"ipv6 on ipv4-only target": fmt.Sprintf(`{"kind":"trace","ip_family":"ipv6","destination":{"kind":"server","server_id":%d},"all_servers":true}`, v4Prober.ID),
+		"relay port on ping":       fmt.Sprintf(`{"kind":"ping","target":"1.1.1.1","relay_port":443,"all_servers":true}`),
+	} {
+		var req model.GlobalProbeRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.buildGlobalProbePlan(ctx, p, req); err == nil {
+			t.Fatalf("%s must be rejected", name)
+		}
+	}
+
+	restricted := p
+	restricted.ID = "restricted-target-operator"
+	restricted.ResourceFilter, _ = json.Marshal(application.ResourceFilter{Servers: &application.ResourceSelection{Mode: "selected", IDs: []int64{v4Prober.ID}}})
+	if _, err := app.automation.ValidateDraft(ctx, restricted, automation.DraftValidationRequest{Operations: []automation.OperationRequest{{
+		Capability: "global_probes.run",
+		Input:      json.RawMessage(fmt.Sprintf(`{"kind":"ping","destination":{"kind":"server","server_id":%d},"server_ids":[%d]}`, targetSrv.ID, v4Prober.ID)),
+	}}}); err == nil {
+		t.Fatal("restricted principal must not target server outside its scope")
+	}
+
+	probedTargets := map[int64]string{}
+	pingCtx, stopPingMock := context.WithCancel(ctx)
+	fakeGlobalProbeAgentPorts(pingCtx, t, app, func(serverID int64, target string, port int) float64 {
+		probedTargets[serverID] = target
+		return 18.5
+	})
+
+	// Auto IP family picks IPv4 for IPv4 probers and IPv6 for IPv6-only probers,
+	// and never probes the target server from itself.
+	run, err := app.startGlobalProbe(ctx, p, model.GlobalProbeRequest{
+		Kind:        model.GlobalProbeKindPing,
+		Destination: &model.GlobalProbeDestination{Kind: model.GlobalProbeDestinationServer, ServerID: targetSrv.ID},
+		ServerIDs:   []int64{v4Prober.ID, v6Prober.ID, targetSrv.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitGlobalProbe(t, app, run.ID)
+	stopPingMock()
+	if done.Status != model.GlobalProbeCompleted || len(done.ServerResults) != 2 {
+		t.Fatalf("ping to server run = %+v", done)
+	}
+	for _, item := range done.ServerResults {
+		if item.ServerID == targetSrv.ID {
+			t.Fatalf("target server must not probe itself: %+v", done.ServerResults)
+		}
+	}
+	if probedTargets[v4Prober.ID] != "198.51.100.71" || probedTargets[v6Prober.ID] != "2001:db8::71" {
+		t.Fatalf("probedTargets = %+v, want v4->198.51.100.71 and v6->2001:db8::71", probedTargets)
+	}
+	var summary globalFanoutSummary
+	if err := json.Unmarshal(done.Result, &summary); err != nil || summary.Destination == nil || summary.Destination.ServerID != targetSrv.ID || summary.Destination.Name != targetSrv.Name {
+		t.Fatalf("summary = %s err=%v", done.Result, err)
+	}
+	if _, err := app.visibleGlobalProbeRun(ctx, restricted, done.ID); err == nil {
+		t.Fatal("run targeting out-of-scope server must not be visible")
+	}
+
+	// Answer trace with a realistic two-hop route so it is not flagged as a hop-1 transparent proxy.
+	go func() {
+		for ctx.Err() == nil {
+			tasks, _ := app.store.ListPendingTasksByType(ctx, model.AgentTaskTypeNetworkTrace)
+			for _, task := range tasks {
+				var payload model.NetworkTraceTaskPayload
+				_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+				res := model.NetworkTraceResult{
+					OperationID: payload.OperationID,
+					Target:      payload.Target,
+					ResolvedIP:  payload.Target,
+					IPFamily:    model.NetworkFamilyIPv6,
+					Mode:        payload.Mode,
+					Port:        payload.Port,
+					Reached:     true,
+					Hops: []model.NetworkTraceHop{
+						{Hop: 1, Addresses: []string{"2001:db8::1"}, Probes: []model.NetworkTraceProbe{{Address: "2001:db8::1", RTTMS: 1.2}}},
+						{Hop: 2, Addresses: []string{payload.Target}, Probes: []model.NetworkTraceProbe{{Address: payload.Target, RTTMS: 14.5}}},
+					},
+				}
+				raw, _ := json.Marshal(res)
+				_ = app.store.CompleteTask(ctx, task.ID, "succeeded", string(raw))
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+
+	// Trace to server target via automation Changeset with explicit IPv6 + TCP port.
+	traceInput := json.RawMessage(fmt.Sprintf(`{"kind":"trace","destination":{"kind":"server","server_id":%d},"ip_family":"ipv6","mode":"tcp","port":443,"server_ids":[%d,%d]}`, targetSrv.ID, v6Prober.ID, targetSrv.ID))
+	cs := applyAutomationChangesetResult(t, app, p, "gp-trace-server", automation.OperationRequest{Capability: "global_probes.run", Input: traceInput})
+	var started struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(cs.Operations[0].Result, &started); err != nil || started.ID == 0 {
+		t.Fatalf("trace start result = %s err=%v", cs.Operations[0].Result, err)
+	}
+	traceRun := waitGlobalProbe(t, app, started.ID)
+	if traceRun.Status != model.GlobalProbeCompleted || len(traceRun.ServerResults) != 1 || traceRun.ServerResults[0].ServerID != v6Prober.ID {
+		t.Fatalf("trace to server run = %+v", traceRun)
+	}
+	var traceSummary globalTraceSummary
+	if err := json.Unmarshal(traceRun.ServerResults[0].Result, &traceSummary); err != nil || traceSummary.Target != "2001:db8::71" || traceSummary.Port != 443 || !traceSummary.Reached {
+		t.Fatalf("trace result = %s err=%v", traceRun.ServerResults[0].Result, err)
+	}
+}
