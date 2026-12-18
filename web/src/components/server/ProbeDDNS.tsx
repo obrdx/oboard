@@ -12,6 +12,8 @@ import { Switch } from '../ui/switch'
 import type { Server } from '../proxy-path/types'
 import { ddnsAddressChoices, ddnsPrefixFromAddress, type DDNSInterface } from './ddns-addresses'
 import { ServerPickerSelect } from './ServerPickerSelect'
+import { DNSLinePicker } from '../DNSLinePicker'
+import { formatDNSLineLabel, HUAWEI_DNS_DEFAULT_LINE } from '../../dns-lines'
 
 type Client = { request: (path: string, init?: RequestInit) => Promise<any>; requestV2?: (path: string, init?: RequestInit) => Promise<any> }
 type Credential = { id: number; name: string; provider: string; enabled: boolean; verified_at?: string; zones?: { zone_name: string }[] }
@@ -22,6 +24,7 @@ export type ProbeDDNSRecord = {
   name: string
   dns_credential_id?: number
   domain: string
+  line?: string
   record_types: 'a' | 'aaaa' | 'both'
   proxy_enabled: boolean
   interval_seconds: number
@@ -38,7 +41,7 @@ export type ProbeDDNSRecord = {
 }
 
 const emptyRecord = (serverID = 0, recordTypes: ProbeDDNSRecord['record_types'] = 'a'): ProbeDDNSRecord => ({
-  id: 0, server_id: serverID, revision: 0, name: '', domain: '', record_types: recordTypes, proxy_enabled: false,
+  id: 0, server_id: serverID, revision: 0, name: '', domain: '', line: '', record_types: recordTypes, proxy_enabled: false,
   interval_seconds: 300, enabled: true, address_family: '', exclude_private: false,
 })
 
@@ -137,7 +140,7 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
   const visibleGroups = groups.flatMap(group => {
     if (scope === 'configured' && !group.records.length) return []
     if (!needle || group.name.toLowerCase().includes(needle)) return [group]
-    const matched = group.records.filter(record => `${record.name} ${record.domain} ${record.current_address || ''}`.toLowerCase().includes(needle))
+    const matched = group.records.filter(record => `${record.name} ${record.domain} ${record.line || ''} ${record.line ? formatDNSLineLabel(record.line) : ''} ${record.current_address || ''}`.toLowerCase().includes(needle))
     return matched.length ? [{ ...group, records: matched }] : []
   })
   const configuredServers = groups.filter(group => group.records.length).length
@@ -199,7 +202,7 @@ export function ProbeDDNS({ client, servers, credentials, canManage, notify, too
                     ? ' offline'
                     : ''
               return <li key={record.id} className="probe-ddns-row">
-              <div className="probe-ddns-cell is-name"><strong>{record.name} <small className="muted">#{record.id}</small>{ddnsDefaultEntryServer(servers, record) ? <span className="probe-task-badge is-on" title="这台服务器的默认入口，所有跟随服务器的入口使用此域名">默认入口</span> : null}</strong><span className="probe-task-target">{record.domain}</span></div>
+              <div className="probe-ddns-cell is-name"><strong>{record.name} <small className="muted">#{record.id}</small>{record.line ? <span className="probe-task-badge">{formatDNSLineLabel(record.line)}</span> : null}{ddnsDefaultEntryServer(servers, record) ? <span className="probe-task-badge is-on" title="这台服务器的默认入口，所有跟随服务器的入口使用此域名">默认入口</span> : null}</strong><span className="probe-task-target">{record.domain}</span></div>
               <div className="probe-ddns-cell">
                 <span className="probe-ddns-label">当前解析</span>
                 {parts.length ? <span className={`probe-ddns-addresses${hasTypes ? '' : ' is-plain'}`}>{parts.map(part => <span key={part.value}>{hasTypes ? <span className="probe-ddns-type">{part.type}</span> : null}<span className="probe-ddns-value">{part.value}</span></span>)}</span> : <span className="muted">尚未解析</span>}
@@ -297,7 +300,7 @@ export function InboundDDNSField({ serverID, recordID, domain, client, credentia
     onChange(records.find(record => record.id === id) || null)
   }}>
     <option value={0}>选择记录</option>
-    {records.map(record => <option key={record.id} value={record.id}>{record.name} · {record.domain}{record.record_types === 'both' ? ' · 双栈' : ''}{record.enabled ? '' : ' · 已停用'}</option>)}
+    {records.map(record => <option key={record.id} value={record.id}>{record.name} · {record.domain}{record.line ? ` · ${formatDNSLineLabel(record.line)}` : ''}{record.record_types === 'both' ? ' · 双栈' : ''}{record.enabled ? '' : ' · 已停用'}</option>)}
   </Select>
   const createDialog = <Dialog isOpen={creating} onClose={() => { if (!busy) setCreating(false) }} title="新建 DDNS" size="lg">
     <ProbeDDNSForm notify={notify} record={emptyRecord(serverID, defaultRecordTypes)} servers={[]} credentials={credentials} client={client} busy={busy} canManage serverLocked onCancel={() => setCreating(false)} onSubmit={create} />
@@ -344,6 +347,7 @@ function inputOf(record: ProbeDDNSRecord) {
     name: record.name.trim(),
     dns_credential_id: record.dns_credential_id,
     domain: record.domain.trim(),
+    line: record.line?.trim() || '',
     record_types: record.record_types,
     proxy_enabled: record.proxy_enabled,
     interval_seconds: record.interval_seconds,
@@ -459,7 +463,16 @@ export function ProbeDDNSForm({ record, servers, credentials, client, busy, canM
           <input aria-label="DDNS 名称" required maxLength={60} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
         </FormField>
         <FormField label="域名服务账号" required>
-          <Select aria-label="域名服务账号" required value={draft.dns_credential_id || 0} onChange={event => setDraft({ ...draft, dns_credential_id: Number(event.target.value) || undefined, proxy_enabled: false })}>
+          <Select aria-label="域名服务账号" required value={draft.dns_credential_id || 0} onChange={event => {
+            const nextID = Number(event.target.value) || undefined
+            const nextProvider = usable.find(item => item.id === nextID)?.provider
+            setDraft({
+              ...draft,
+              dns_credential_id: nextID,
+              proxy_enabled: false,
+              line: nextProvider === 'huawei_cloud' ? (draft.line || '') : '',
+            })
+          }}>
             <option value={0}>选择账号</option>
             {usable.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </Select>
@@ -468,6 +481,16 @@ export function ProbeDDNSForm({ record, servers, credentials, client, busy, canM
         <FormField label="解析域名" required hint="每个任务只维护自己的解析，同一域名可创建多个任务。">
           <input aria-label="解析域名" required value={draft.domain} onChange={event => setDraft({ ...draft, domain: event.target.value })} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         </FormField>
+        {provider === 'huawei_cloud' && <FormField label="解析线路" hint="留空或选全网默认；可为同一域名分别创建电信、联通、移动等分运营商任务。">
+          <DNSLinePicker
+            ariaLabel="DDNS 解析线路"
+            client={client}
+            credentialID={draft.dns_credential_id}
+            value={draft.line || HUAWEI_DNS_DEFAULT_LINE}
+            onChange={next => setDraft({ ...draft, line: next === HUAWEI_DNS_DEFAULT_LINE ? '' : next })}
+            disabled={!canManage || busy}
+          />
+        </FormField>}
         <FormField label="记录类型">
           <Select aria-label="记录类型" value={draft.record_types} disabled={bound} onChange={event => setDraft({ ...draft, record_types: event.target.value as ProbeDDNSRecord['record_types'] })}>
             <option value="a">A</option>

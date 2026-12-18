@@ -14,10 +14,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OboardProject/oboard/internal/application"
 	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
 )
+
+type dnsLineCacheEntry struct {
+	result    dnsLineListResult
+	expiresAt time.Time
+}
+
+const dnsLineCacheTTL = 5 * time.Minute
 
 type dnsCredentialRequest struct {
 	Name     string                    `json:"name"`
@@ -105,6 +113,7 @@ func (s *Server) dnsCredentialSubroutes(w http.ResponseWriter, r *http.Request) 
 			fail(w, err, 500)
 			return
 		}
+		s.invalidateDNSLineCache(id)
 		auditReq(s, r, "update", "dns_credential", strconv.FormatInt(id, 10))
 		write(w, 200, map[string]any{"dns_credential": credential})
 	case http.MethodDelete:
@@ -116,6 +125,7 @@ func (s *Server) dnsCredentialSubroutes(w http.ResponseWriter, r *http.Request) 
 			fail(w, err, 500)
 			return
 		}
+		s.invalidateDNSLineCache(id)
 		auditReq(s, r, "delete", "dns_credential", strconv.FormatInt(id, 10))
 		write(w, 200, map[string]any{"deleted": true})
 	default:
@@ -363,11 +373,13 @@ func (s *Server) dnsRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		record.CredentialID = credential.ID
 		record.CredentialZoneID = zoneID
+		record.Line = strings.TrimSpace(record.Line)
 		record.Comment = normalizeDNSComment(record.Comment)
 		if err := validateDNSRecord(scopedCredential, record); err != nil {
 			fail(w, err, 400)
 			return
 		}
+		previousID := strings.TrimSpace(record.ID)
 		saved, err := client.UpsertRecord(r.Context(), record)
 		if err != nil {
 			if saved.ID != "" {
@@ -381,6 +393,9 @@ func (s *Server) dnsRecords(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.UpsertDNSRecordMetadata(r.Context(), zoneID, saved); err != nil {
 			fail(w, err, 500)
 			return
+		}
+		if previousID != "" && saved.ID != previousID {
+			_ = s.store.DeleteDNSRecordMetadata(r.Context(), zoneID, previousID)
 		}
 		auditReq(s, r, "upsert", "dns_record", saved.ID)
 		write(w, 200, map[string]any{"dns_record": saved})
@@ -403,6 +418,160 @@ func (s *Server) dnsRecords(w http.ResponseWriter, r *http.Request) {
 	default:
 		method(w)
 	}
+}
+
+func (s *Server) invalidateDNSLineCache(credentialID int64) {
+	s.dnsLineCacheMu.Lock()
+	defer s.dnsLineCacheMu.Unlock()
+	delete(s.dnsLineCache, credentialID)
+}
+
+func cloneDNSLineListResult(in dnsLineListResult) dnsLineListResult {
+	out := in
+	out.Lines = append([]model.DNSLineOption(nil), in.Lines...)
+	return out
+}
+
+func (s *Server) dnsLines(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		method(w)
+		return
+	}
+	var zoneID, credentialID int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("dns_zone_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			fail(w, errors.New("invalid dns_zone_id"), 400)
+			return
+		}
+		zoneID = id
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("dns_credential_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			fail(w, errors.New("invalid dns_credential_id"), 400)
+			return
+		}
+		credentialID = id
+	}
+	refresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "1") || strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
+	result, status, err := s.listDNSLinesWithStatus(r.Context(), nil, zoneID, credentialID, refresh)
+	if err != nil {
+		fail(w, err, status)
+		return
+	}
+	write(w, 200, result)
+}
+
+func (s *Server) listDNSLines(ctx context.Context, principal *application.Principal, zoneID, credentialID int64, refresh bool) (dnsLineListResult, error) {
+	result, _, err := s.listDNSLinesWithStatus(ctx, principal, zoneID, credentialID, refresh)
+	return result, err
+}
+
+func (s *Server) listDNSLinesWithStatus(ctx context.Context, principal *application.Principal, zoneID, credentialID int64, refresh bool) (dnsLineListResult, int, error) {
+	if zoneID <= 0 && credentialID <= 0 {
+		return dnsLineListResult{}, 400, errors.New("dns_zone_id or dns_credential_id required")
+	}
+	var credential *model.DNSCredential
+	var zone *model.DNSCredentialZone
+	var err error
+	if zoneID > 0 {
+		zone, err = s.store.GetDNSCredentialZone(ctx, zoneID)
+		if err != nil {
+			return dnsLineListResult{}, 404, err
+		}
+		if principal != nil && zone.ServerID != nil && !principal.AllowsInt64("server_ids", *zone.ServerID) {
+			return dnsLineListResult{}, 403, errors.New("not authorized")
+		}
+		credential, err = s.store.GetDNSCredential(ctx, zone.CredentialID)
+		if err != nil {
+			return dnsLineListResult{}, 404, err
+		}
+	} else {
+		credential, err = s.store.GetDNSCredential(ctx, credentialID)
+		if err != nil {
+			return dnsLineListResult{}, 404, err
+		}
+		for i := range credential.Zones {
+			candidate := &credential.Zones[i]
+			if principal != nil && candidate.ServerID != nil && !principal.AllowsInt64("server_ids", *candidate.ServerID) {
+				continue
+			}
+			zone = candidate
+			if candidate.ServerID == nil {
+				break
+			}
+		}
+		if zone == nil && len(credential.Zones) > 0 && principal != nil {
+			return dnsLineListResult{}, 403, errors.New("not authorized")
+		}
+	}
+	if !credential.Enabled {
+		return dnsLineListResult{}, 409, errors.New("DNS credential is disabled")
+	}
+	if credential.Provider != model.DNSProviderHuaweiCloud {
+		return dnsLineListResult{
+			Provider:  string(credential.Provider),
+			Supported: false,
+			Source:    "unsupported",
+			Lines:     []model.DNSLineOption{},
+		}, 200, nil
+	}
+	if !refresh {
+		s.dnsLineCacheMu.Lock()
+		entry, ok := s.dnsLineCache[credential.ID]
+		s.dnsLineCacheMu.Unlock()
+		if ok && time.Now().Before(entry.expiresAt) {
+			return cloneDNSLineListResult(entry.result), 200, nil
+		}
+	}
+	scopedCredential := *credential
+	if zone != nil {
+		scopedCredential = credentialForDNSZone(*credential, *zone)
+	}
+	client, err := s.dnsProviderClient(scopedCredential)
+	if err != nil {
+		return dnsLineListResult{
+			Provider:  string(model.DNSProviderHuaweiCloud),
+			Supported: true,
+			Source:    "preset",
+			Warning:   "无法初始化华为云 DNS 客户端，当前仅显示常用预设线路",
+			Lines:     huaweiDNSPresetLines(),
+		}, 200, nil
+	}
+	lineClient, ok := client.(dnsLineProvider)
+	if !ok {
+		return dnsLineListResult{
+			Provider:  string(credential.Provider),
+			Supported: false,
+			Source:    "unsupported",
+			Lines:     []model.DNSLineOption{},
+		}, 200, nil
+	}
+	result, err := lineClient.ListLines(ctx)
+	if err != nil {
+		return dnsLineListResult{}, 502, err
+	}
+	if result.Source == "live" {
+		s.dnsLineCacheMu.Lock()
+		if s.dnsLineCache == nil {
+			s.dnsLineCache = make(map[int64]dnsLineCacheEntry)
+		}
+		if len(s.dnsLineCache) >= 128 {
+			now := time.Now()
+			for key, entry := range s.dnsLineCache {
+				if !now.Before(entry.expiresAt) {
+					delete(s.dnsLineCache, key)
+				}
+			}
+			if len(s.dnsLineCache) >= 128 {
+				clear(s.dnsLineCache)
+			}
+		}
+		s.dnsLineCache[credential.ID] = dnsLineCacheEntry{result: cloneDNSLineListResult(result), expiresAt: time.Now().Add(dnsLineCacheTTL)}
+		s.dnsLineCacheMu.Unlock()
+	}
+	return result, 200, nil
 }
 
 func dnsZoneIDFromRequest(r *http.Request) (int64, error) {
@@ -432,6 +601,13 @@ func validateDNSRecord(credential model.DNSCredential, record model.DNSRecord) e
 	}
 	if record.Proxied && credential.Provider != model.DNSProviderCloudflare {
 		return errors.New("DNS proxy is only supported by Cloudflare")
+	}
+	line := strings.TrimSpace(record.Line)
+	if !model.ValidDNSLineID(line) {
+		return errors.New("解析线路标识格式无效")
+	}
+	if line != "" && credential.Provider != model.DNSProviderHuaweiCloud {
+		return errors.New("DNS line is only supported by Huawei Cloud DNS")
 	}
 	return nil
 }
@@ -658,22 +834,46 @@ func (s *Server) syncDNSInbound(ctx context.Context, servers map[int64]model.Ser
 	if err != nil {
 		return "", err
 	}
-	return s.publishDNSTargets(ctx, client, credential.ID, *zone, domain, inbound.DNSProxyEnabled, normalizeDNSComment(fmt.Sprintf("OBoard: 入口 %s / 服务器 %s", inbound.Name, server.Name)), &inbound.ServerID, &inbound.ID, targets)
+	return s.publishDNSTargets(ctx, client, dnsPublishOptions{
+		CredentialID: credential.ID,
+		Provider:     credential.Provider,
+		Zone:         *zone,
+		Domain:       domain,
+		Proxied:      inbound.DNSProxyEnabled,
+		Comment:      normalizeDNSComment(fmt.Sprintf("OBoard: 入口 %s / 服务器 %s", inbound.Name, server.Name)),
+		ServerID:     &inbound.ServerID,
+		InboundID:    &inbound.ID,
+	}, targets)
 }
 
-func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient, credentialID int64, zone model.DNSCredentialZone, domain string, proxied bool, comment string, serverID, inboundID *int64, targets []dnsRecordTarget, ddnsOwner ...int64) (string, error) {
+type dnsPublishOptions struct {
+	CredentialID int64
+	Provider     model.DNSProvider
+	Zone         model.DNSCredentialZone
+	Domain       string
+	Line         string
+	Proxied      bool
+	Comment      string
+	ServerID     *int64
+	InboundID    *int64
+	DDNSOwnerID  *int64
+}
+
+func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient, opts dnsPublishOptions, targets []dnsRecordTarget) (string, error) {
+	domain := normalizeDomainName(opts.Domain)
+	targetLine := ""
+	if opts.Provider == model.DNSProviderHuaweiCloud {
+		targetLine = normalizeHuaweiDNSLine(opts.Line)
+	}
 	records, err := listDNSRecordsForDomain(ctx, client, domain)
 	if err != nil {
 		return "", err
 	}
-	metadata, err := s.store.ListDNSRecordMetadata(ctx, zone.ID)
+	metadata, err := s.store.ListDNSRecordMetadata(ctx, opts.Zone.ID)
 	if err != nil {
 		return "", err
 	}
-	var owner *int64
-	if len(ddnsOwner) > 0 {
-		owner = &ddnsOwner[0]
-	}
+	owner := opts.DDNSOwnerID
 	existing := map[string]model.DNSRecord{}
 	for _, record := range records {
 		if local, ok := metadata[record.ID]; ok {
@@ -683,15 +883,22 @@ func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient
 		if owner != nil {
 			if record.ProbeDDNSID == nil || *record.ProbeDDNSID != *owner {
 				if record.ProbeDDNSID == nil && normalizeDomainName(record.Name) == domain && strings.HasPrefix(record.Comment, "OBoard: DDNS ") {
-					return "", errors.New("该域名存在归属不明确的旧 DDNS 解析，请先在域名解析中核对并清理，未更新解析")
+					if opts.Provider != model.DNSProviderHuaweiCloud || normalizeHuaweiDNSLine(record.Line) == targetLine {
+						return "", errors.New("该域名存在归属不明确的旧 DDNS 解析，请先在域名解析中核对并清理，未更新解析")
+					}
 				}
 				continue
 			}
-		} else if record.ProbeDDNSID != nil || strings.HasPrefix(record.Comment, "OBoard: DDNS ") {
-			if normalizeDomainName(record.Name) == domain {
-				return "由拨测 DDNS 维护", nil
+		} else {
+			if opts.Provider == model.DNSProviderHuaweiCloud && normalizeHuaweiDNSLine(record.Line) != targetLine {
+				continue
 			}
-			continue
+			if record.ProbeDDNSID != nil || strings.HasPrefix(record.Comment, "OBoard: DDNS ") {
+				if normalizeDomainName(record.Name) == domain {
+					return "由拨测 DDNS 维护", nil
+				}
+				continue
+			}
 		}
 		if normalizeDomainName(record.Name) == domain {
 			recordType := strings.ToUpper(record.Type)
@@ -708,37 +915,47 @@ func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient
 	actions := make([]string, 0, len(targets))
 	for _, target := range targets {
 		desired[target.Type] = true
-		record := existing[target.Type]
-		record.CredentialID = credentialID
+		old, found := existing[target.Type]
+		record := old
+		record.CredentialID = opts.CredentialID
 		record.Name = domain
 		record.Type = target.Type
 		record.Content = target.Content
+		record.Line = targetLine
 		record.TTL = 300
-		record.Proxied = proxied
-		record.CredentialZoneID = zone.ID
-		record.Comment = comment
-		record.ServerID = serverID
-		record.InboundID = inboundID
+		record.Proxied = opts.Proxied
+		record.CredentialZoneID = opts.Zone.ID
+		record.Comment = opts.Comment
+		record.ServerID = opts.ServerID
+		record.InboundID = opts.InboundID
 		record.ProbeDDNSID = owner
-		if old, found := existing[target.Type]; found && strings.EqualFold(strings.TrimSuffix(old.Content, "."), strings.TrimSuffix(target.Content, ".")) && old.Proxied == proxied && old.Comment == record.Comment {
+		oldLine := old.Line
+		if opts.Provider == model.DNSProviderHuaweiCloud && found {
+			oldLine = normalizeHuaweiDNSLine(old.Line)
+		}
+		if found && strings.EqualFold(strings.TrimSuffix(old.Content, "."), strings.TrimSuffix(target.Content, ".")) && old.Proxied == opts.Proxied && old.Comment == record.Comment && oldLine == targetLine {
 			actions = append(actions, target.Type+" 无变化")
 			continue
 		}
+		previousID := old.ID
 		saved, err := client.UpsertRecord(ctx, record)
 		if err != nil {
 			if saved.ID != "" {
 				saved.ProbeDDNSID = owner
-				saved.CredentialZoneID, saved.ServerID, saved.InboundID = zone.ID, record.ServerID, record.InboundID
-				_ = s.store.UpsertDNSRecordMetadata(ctx, zone.ID, saved)
+				saved.CredentialZoneID, saved.ServerID, saved.InboundID = opts.Zone.ID, record.ServerID, record.InboundID
+				_ = s.store.UpsertDNSRecordMetadata(ctx, opts.Zone.ID, saved)
 			}
 			return "", err
 		}
 		saved.ProbeDDNSID = owner
-		saved.CredentialZoneID, saved.Comment, saved.ServerID, saved.InboundID = zone.ID, record.Comment, record.ServerID, record.InboundID
-		if err := s.store.UpsertDNSRecordMetadata(ctx, zone.ID, saved); err != nil {
+		saved.CredentialZoneID, saved.Comment, saved.ServerID, saved.InboundID = opts.Zone.ID, record.Comment, record.ServerID, record.InboundID
+		if err := s.store.UpsertDNSRecordMetadata(ctx, opts.Zone.ID, saved); err != nil {
 			return "", err
 		}
-		if record.ID == "" {
+		if previousID != "" && saved.ID != previousID {
+			_ = s.store.DeleteDNSRecordMetadata(ctx, opts.Zone.ID, previousID)
+		}
+		if previousID == "" {
 			actions = append(actions, target.Type+" 已新建")
 		} else {
 			actions = append(actions, target.Type+" 已更新")
@@ -749,7 +966,7 @@ func (s *Server) publishDNSTargets(ctx context.Context, client dnsProviderClient
 			if err := client.DeleteRecord(ctx, record.ID); err != nil {
 				return "", err
 			}
-			if err := s.store.DeleteDNSRecordMetadata(ctx, zone.ID, record.ID); err != nil {
+			if err := s.store.DeleteDNSRecordMetadata(ctx, opts.Zone.ID, record.ID); err != nil {
 				return "", err
 			}
 			actions = append(actions, recordType+" 已删除")
@@ -834,6 +1051,9 @@ func (s *Server) deleteDNSInboundRecords(ctx context.Context, inbound model.Inbo
 		}
 
 		if normalizeDomainName(record.Name) != domain {
+			continue
+		}
+		if credential.Provider == model.DNSProviderHuaweiCloud && normalizeHuaweiDNSLine(record.Line) != model.HuaweiDNSDefaultLine {
 			continue
 		}
 		switch strings.ToUpper(record.Type) {

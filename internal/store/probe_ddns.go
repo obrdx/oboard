@@ -170,7 +170,7 @@ func probeDDNSDomain(domain string) bool {
 	return strings.Count(domain, ".") >= 1
 }
 
-const probeDDNSColumns = `id,server_id,name,dns_credential_id,domain,record_types,proxy_enabled,interval_seconds,enabled,interface_name,interface_address,interface_prefix,address_family,exclude_private,revision,status,error,current_address,last_synced_at,created_at,updated_at`
+const probeDDNSColumns = `id,server_id,name,dns_credential_id,domain,line,record_types,proxy_enabled,interval_seconds,enabled,interface_name,interface_address,interface_prefix,address_family,exclude_private,revision,status,error,current_address,last_synced_at,created_at,updated_at`
 
 func (s *Store) ListProbeDDNS(ctx context.Context) ([]model.ProbeDDNSRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `select `+probeDDNSColumns+` from probe_ddns_records order by id desc limit 1000`)
@@ -203,7 +203,7 @@ func scanProbeDDNS(row probeDDNSScanner) (model.ProbeDDNSRecord, error) {
 	var credential sql.NullInt64
 	var proxy, enabled, exclude int
 	var synced, created, updated sql.NullString
-	err := row.Scan(&v.ID, &v.ServerID, &v.Name, &credential, &v.Domain, &v.RecordTypes, &proxy, &v.IntervalSeconds, &enabled, &v.InterfaceName, &v.InterfaceAddress, &v.InterfacePrefix, &v.AddressFamily, &exclude, &v.Revision, &v.Status, &v.Error, &v.CurrentAddress, &synced, &created, &updated)
+	err := row.Scan(&v.ID, &v.ServerID, &v.Name, &credential, &v.Domain, &v.Line, &v.RecordTypes, &proxy, &v.IntervalSeconds, &enabled, &v.InterfaceName, &v.InterfaceAddress, &v.InterfacePrefix, &v.AddressFamily, &exclude, &v.Revision, &v.Status, &v.Error, &v.CurrentAddress, &synced, &created, &updated)
 	if err != nil {
 		return v, err
 	}
@@ -250,7 +250,7 @@ func (s *Store) SaveProbeDDNS(ctx context.Context, server model.Server, v *model
 		if count >= 1000 {
 			return errors.New("最多支持 1000 条 DDNS 记录")
 		}
-		result, e := tx.ExecContext(ctx, `insert into probe_ddns_records(server_id,name,dns_credential_id,domain,record_types,proxy_enabled,interval_seconds,enabled,interface_name,interface_address,interface_prefix,address_family,exclude_private,revision,status,error,current_address,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,1,'','','',?,?)`, v.ServerID, v.Name, v.DNSCredentialID, v.Domain, v.RecordTypes, boolInt(v.ProxyEnabled), v.IntervalSeconds, boolInt(v.Enabled), v.InterfaceName, v.InterfaceAddress, v.InterfacePrefix, v.AddressFamily, boolInt(v.ExcludePrivate), ts, ts)
+		result, e := tx.ExecContext(ctx, `insert into probe_ddns_records(server_id,name,dns_credential_id,domain,line,record_types,proxy_enabled,interval_seconds,enabled,interface_name,interface_address,interface_prefix,address_family,exclude_private,revision,status,error,current_address,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'','','',?,?)`, v.ServerID, v.Name, v.DNSCredentialID, v.Domain, v.Line, v.RecordTypes, boolInt(v.ProxyEnabled), v.IntervalSeconds, boolInt(v.Enabled), v.InterfaceName, v.InterfaceAddress, v.InterfacePrefix, v.AddressFamily, boolInt(v.ExcludePrivate), ts, ts)
 		if e != nil {
 			return e
 		}
@@ -264,7 +264,7 @@ func (s *Store) SaveProbeDDNS(ctx context.Context, server model.Server, v *model
 				return err
 			}
 		}
-		result, e := tx.ExecContext(ctx, `update probe_ddns_records set name=?,dns_credential_id=?,domain=?,record_types=?,proxy_enabled=?,interval_seconds=?,enabled=?,interface_name=?,interface_address=?,interface_prefix=?,address_family=?,exclude_private=?,revision=revision+1,next_at=0,updated_at=? where id=? and server_id=? and revision=?`, v.Name, v.DNSCredentialID, v.Domain, v.RecordTypes, boolInt(v.ProxyEnabled), v.IntervalSeconds, boolInt(v.Enabled), v.InterfaceName, v.InterfaceAddress, v.InterfacePrefix, v.AddressFamily, boolInt(v.ExcludePrivate), ts, v.ID, v.ServerID, v.Revision)
+		result, e := tx.ExecContext(ctx, `update probe_ddns_records set name=?,dns_credential_id=?,domain=?,line=?,record_types=?,proxy_enabled=?,interval_seconds=?,enabled=?,interface_name=?,interface_address=?,interface_prefix=?,address_family=?,exclude_private=?,revision=revision+1,next_at=0,updated_at=? where id=? and server_id=? and revision=?`, v.Name, v.DNSCredentialID, v.Domain, v.Line, v.RecordTypes, boolInt(v.ProxyEnabled), v.IntervalSeconds, boolInt(v.Enabled), v.InterfaceName, v.InterfaceAddress, v.InterfacePrefix, v.AddressFamily, boolInt(v.ExcludePrivate), ts, v.ID, v.ServerID, v.Revision)
 		if e != nil {
 			return e
 		}
@@ -356,13 +356,17 @@ func (s *Store) FinishProbeDDNS(ctx context.Context, v model.ProbeDDNSRecord, st
 
 func (s *Store) ProbeDDNSByDomain(ctx context.Context, serverID int64, domain string) (model.ProbeDDNSRecord, error) {
 	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	row := s.db.QueryRowContext(ctx, `select `+probeDDNSColumns+` from probe_ddns_records where server_id=? and domain=? and enabled=1`, serverID, domain)
+	row := s.db.QueryRowContext(ctx, `select `+probeDDNSColumns+` from probe_ddns_records where server_id=? and domain=? and enabled=1 and line=''`, serverID, domain)
 	return scanProbeDDNS(row)
 }
 
 func ValidateProbeDDNS(v *model.ProbeDDNSRecord) error {
 	v.Name = strings.TrimSpace(v.Name)
 	v.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v.Domain)), ".")
+	v.Line = strings.TrimSpace(v.Line)
+	if v.Line == model.HuaweiDNSDefaultLine {
+		v.Line = ""
+	}
 	v.RecordTypes = strings.ToLower(strings.TrimSpace(v.RecordTypes))
 	v.AddressFamily = strings.ToLower(strings.TrimSpace(v.AddressFamily))
 	v.InterfaceName = strings.TrimSpace(v.InterfaceName)
@@ -375,6 +379,9 @@ func ValidateProbeDDNS(v *model.ProbeDDNSRecord) error {
 	}
 	if !probeDDNSDomain(v.Domain) {
 		return errors.New("请填写有效的解析域名")
+	}
+	if !model.ValidDNSLineID(v.Line) {
+		return errors.New("解析线路标识格式无效")
 	}
 	switch v.RecordTypes {
 	case "a", "aaaa", "both":

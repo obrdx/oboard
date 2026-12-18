@@ -3058,6 +3058,52 @@ body:has(.dialog-root) .proxy-path-topbar-slot {
   font-variant-numeric: tabular-nums;
 }
 
+.dns-line-picker {
+  display: grid;
+  gap: 6px;
+}
+
+.dns-line-picker-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dns-line-picker-control > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dns-line-picker-refresh {
+  flex: 0 0 auto;
+}
+
+.dns-line-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dns-line-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dns-line-option-code {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.dns-line-picker-status {
+  margin: 0;
+}
+
 .custom-select-group-label {
   position: sticky;
   top: -4px;

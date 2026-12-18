@@ -57,7 +57,17 @@ func TestProbeDDNSOwnershipIsolation(t *testing.T) {
 	}
 	publish := func(r model.ProbeDDNSRecord, targets []dnsRecordTarget) {
 		t.Helper()
-		if _, err := srv.publishDNSTargets(ctx, provider, cred.ID, cred.Zones[0], r.Domain, false, r.Name, &node.ID, nil, targets, r.ID); err != nil {
+		ownerID := r.ID
+		if _, err := srv.publishDNSTargets(ctx, provider, dnsPublishOptions{
+			CredentialID: cred.ID,
+			Provider:     cred.Provider,
+			Zone:         cred.Zones[0],
+			Domain:       r.Domain,
+			Line:         r.Line,
+			Comment:      r.Name,
+			ServerID:     &node.ID,
+			DDNSOwnerID:  &ownerID,
+		}, targets); err != nil {
 			t.Fatal(err)
 		}
 	}

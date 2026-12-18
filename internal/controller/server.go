@@ -156,6 +156,8 @@ type Server struct {
 	cfMeshWake                    chan struct{}
 	dnsDDNSMu                     sync.Mutex
 	dnsDDNSNext                   map[int64]time.Time
+	dnsLineCacheMu                sync.Mutex
+	dnsLineCache                  map[int64]dnsLineCacheEntry
 	acmeCommand                   string
 	acmeHome                      string
 	logs                          *oboardlog.Manager
@@ -538,6 +540,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/google-eab-credentials", s.auth(s.googleEABCredentials, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/google-eab-credentials/", s.auth(s.googleEABCredentials, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/dns-records", s.auth(s.dnsRecords, model.RoleOperator))
+	mux.HandleFunc("/api/v1/dns-lines", s.auth(s.dnsLines, model.RoleOperator))
 	mux.HandleFunc("/api/v1/dns-sync", s.auth(s.dnsSync, model.RoleOperator))
 	mux.HandleFunc("/api/v1/certificates", s.auth(s.certificates, model.RoleOperator))
 	mux.HandleFunc("/api/v1/certificates/", s.auth(s.certificateSubroutes, model.RoleOperator))

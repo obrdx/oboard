@@ -116,4 +116,67 @@ describe('DNSRecordDialog', () => {
     expect(latestDraft.current?.proxied).toBe(false)
     expect(latestDraft.current?.ttl).toBe(300)
   })
+
+  it('shows Huawei Cloud line picker, loads live lines, and clears line when switching away', async () => {
+    const latestDraft = { current: null as DNSRecordDraft | null }
+    const request = vi.fn(async (path: string) => {
+      if (path.startsWith('/dns-lines?dns_zone_id=9')) {
+        return {
+          provider: 'huawei_cloud',
+          supported: true,
+          source: 'live',
+          lines: [
+            { id: 'default_view', name: '全网默认', category: 'default' },
+            { id: 'Dianxin', name: '电信', category: 'isp' },
+            { id: 'Dianxin_Guangdong', name: '广东', category: 'isp', parent_id: 'Dianxin' },
+            { id: 'cust_vip', name: 'VIP 专享', category: 'custom' },
+          ],
+        }
+      }
+      return { provider: 'cloudflare', supported: false, source: 'unsupported', lines: [] }
+    })
+    function Harness() {
+      const [zoneID, setZoneID] = useState(9)
+      const [draft, setDraft] = useState<DNSRecordDraft>(() =>
+        dnsRecordDraftFromRecord({ type: 'A', name: 'edge.example.com', content: '203.0.113.10', ttl: 300, line: 'Dianxin' }),
+      )
+      latestDraft.current = draft
+      return <>
+        <button type="button" data-testid="switch-to-cf" onClick={() => setZoneID(7)}>switch</button>
+        <DNSRecordDialog
+          zoneOptions={[
+            { credential: { name: '华为云', provider: 'huawei_cloud' }, zone: { id: 9, zone_name: 'example.com' } },
+            { credential: { name: 'CF', provider: 'cloudflare' }, zone: { id: 7, zone_name: 'cf.example' } },
+          ]}
+          zoneID={zoneID}
+          setZoneID={setZoneID}
+          draft={draft}
+          setDraft={setDraft}
+          serverName={() => ''}
+          editing={false}
+          saving={false}
+          onCancel={() => {}}
+          onSubmit={async () => {}}
+          client={{ request }}
+        />
+      </>
+    }
+
+    await act(async () => root.render(<Harness />))
+    expect(request).toHaveBeenCalledWith('/dns-lines?dns_zone_id=9')
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="解析线路"]')
+    expect(trigger).not.toBeNull()
+    expect(trigger?.textContent).toContain('电信')
+
+    await act(async () => trigger!.click())
+    const subOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes('电信 · 广东'))
+    expect(subOption).not.toBeUndefined()
+    await act(async () => subOption!.click())
+    expect(latestDraft.current?.line).toBe('Dianxin_Guangdong')
+    expect(dnsRecordPayload(latestDraft.current!).line).toBe('Dianxin_Guangdong')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="switch-to-cf"]')?.click())
+    expect(latestDraft.current?.line).toBe('')
+    expect(container.querySelector('[aria-label="解析线路"]')).toBeNull()
+  })
 })

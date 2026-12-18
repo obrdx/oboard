@@ -103,17 +103,22 @@ func TestHuaweiDNSProviderRequests(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"zones": []map[string]any{{"id": "zone-1", "name": "example.com."}}})
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/zones/zone-1/recordsets":
+		case r.Method == http.MethodPost && r.URL.Path == "/v2.1/zones/zone-1/recordsets":
 			var payload struct {
 				Records     []string `json:"records"`
 				Description string   `json:"description"`
+				Line        string   `json:"line"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&payload)
 			description = payload.Description
+			if payload.Line != model.HuaweiDNSDefaultLine {
+				http.Error(w, "unexpected line: "+payload.Line, 400)
+				return
+			}
 			if len(payload.Records) > 0 {
 				txtValue = payload.Records[0]
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "record-1"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "record-1", "line": payload.Line})
 		default:
 			http.Error(w, r.URL.Path, 404)
 		}
@@ -132,7 +137,7 @@ func TestHuaweiDNSProviderRequests(t *testing.T) {
 func TestHuaweiACMETXTValueRestoresExistingRecordset(t *testing.T) {
 	var payloads [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut || r.URL.Path != "/v2/zones/zone-1/recordsets/record-1" {
+		if r.Method != http.MethodPut || r.URL.Path != "/v2.1/zones/zone-1/recordsets/record-1" {
 			http.Error(w, r.URL.Path, 404)
 			return
 		}

@@ -112,3 +112,50 @@ it("keeps a server's default entry DDNS from being deleted or disabled", async (
   await act(async () => root.render(<ProbeDDNSForm record={record(1, 1, "a") as any} servers={entryServers} credentials={[]} client={{ request: vi.fn() }} busy={false} canManage onCancel={vi.fn()} onSubmit={vi.fn()} />))
   expect(document.body.textContent).toContain("这是服务器的默认入口")
 })
+
+it("supports selecting Huawei Cloud ISP lines in ProbeDDNSForm and shows line badges in the list", async () => {
+  const submit = vi.fn(async () => {})
+  const request = vi.fn(async (path: string) => {
+    if (path.startsWith("/dns-lines?dns_credential_id=2")) {
+      return {
+        provider: "huawei_cloud",
+        supported: true,
+        source: "live",
+        lines: [
+          { id: "default_view", name: "全网默认", category: "default" },
+          { id: "Dianxin", name: "电信", category: "isp" },
+          { id: "Liantong", name: "联通", category: "isp" },
+        ],
+      }
+    }
+    return {}
+  })
+  const credentials = [
+    { id: 1, name: "cf-main", provider: "cloudflare", enabled: true, verified_at: "2026-01-01T00:00:00Z" },
+    { id: 2, name: "hw-main", provider: "huawei_cloud", enabled: true, verified_at: "2026-01-01T00:00:00Z" },
+  ]
+  await act(async () => root.render(
+    <ProbeDDNSForm
+      record={{ ...record(0, 1, "电信节点"), dns_credential_id: 2, domain: "edge.example.com" } as any}
+      servers={servers}
+      credentials={credentials}
+      client={{ request }}
+      busy={false}
+      canManage
+      onCancel={vi.fn()}
+      onSubmit={submit}
+    />,
+  ))
+  expect(request).toHaveBeenCalledWith("/dns-lines?dns_credential_id=2")
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="DDNS 解析线路"]')!.click())
+  const telecomOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes("电信"))
+  await act(async () => telecomOption!.click())
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ line: "Dianxin" }))
+
+  act(() => root.unmount())
+  root = createRoot(host)
+  const requestV2 = vi.fn(async () => ({ records: [{ ...record(1, 1, "电信"), line: "Dianxin" }] }))
+  await act(async () => root.render(<ProbeDDNS client={{ request: vi.fn(), requestV2 }} servers={servers} credentials={credentials} canManage />))
+  expect(document.body.querySelector(".probe-ddns-row")?.textContent).toContain("电信")
+})

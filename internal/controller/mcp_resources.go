@@ -610,7 +610,7 @@ func (s *Server) listDNSZoneRecords(ctx context.Context, principal application.P
 		}
 		records = append(records, map[string]any{
 			"id": item.ID, "dns_zone_id": zoneID, "zone_name": zone.ZoneName,
-			"type": item.Type, "name": item.Name, "content": item.Content,
+			"type": item.Type, "name": item.Name, "content": item.Content, "line": item.Line,
 			"proxied": item.Proxied, "ttl": item.TTL, "enabled": item.Enabled,
 			"comment": item.Comment, "server_id": item.ServerID, "inbound_id": item.InboundID,
 		})

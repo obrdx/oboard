@@ -26,6 +26,7 @@ type probeDDNSInput struct {
 	Name             string `json:"name,omitempty"`
 	DNSCredentialID  *int64 `json:"dns_credential_id,omitempty"`
 	Domain           string `json:"domain,omitempty"`
+	Line             string `json:"line,omitempty"`
 	RecordTypes      string `json:"record_types,omitempty"`
 	ProxyEnabled     bool   `json:"proxy_enabled"`
 	IntervalSeconds  int    `json:"interval_seconds,omitempty"`
@@ -40,7 +41,7 @@ type probeDDNSInput struct {
 func (v probeDDNSInput) model() model.ProbeDDNSRecord {
 	return model.ProbeDDNSRecord{
 		ID: v.ID, ServerID: v.ServerID, Revision: v.Revision, Name: v.Name, DNSCredentialID: v.DNSCredentialID,
-		Domain: v.Domain, RecordTypes: v.RecordTypes, ProxyEnabled: v.ProxyEnabled, IntervalSeconds: v.IntervalSeconds,
+		Domain: v.Domain, Line: v.Line, RecordTypes: v.RecordTypes, ProxyEnabled: v.ProxyEnabled, IntervalSeconds: v.IntervalSeconds,
 		Enabled: v.Enabled, InterfaceName: v.InterfaceName, InterfaceAddress: v.InterfaceAddress, InterfacePrefix: v.InterfacePrefix,
 		AddressFamily: v.AddressFamily, ExcludePrivate: v.ExcludePrivate,
 	}
@@ -209,6 +210,9 @@ func (s *Server) prepareProbeDDNS(ctx context.Context, server model.Server, reco
 	if record.ProxyEnabled && credential.Provider != model.DNSProviderCloudflare {
 		return errors.New("代理访问只适用于 Cloudflare")
 	}
+	if record.Line != "" && credential.Provider != model.DNSProviderHuaweiCloud {
+		return errors.New("解析线路目前仅支持华为云 DNS")
+	}
 	if !record.InterfaceBound() {
 		return nil
 	}
@@ -259,7 +263,16 @@ func (s *Server) deleteProbeDDNSNames(ctx context.Context, record model.ProbeDDN
 	if err != nil {
 		return err
 	}
-	_, err = s.publishDNSTargets(ctx, client, credential.ID, *zone, normalizeDomainName(record.Domain), false, "", &record.ServerID, nil, nil, record.ID)
+	ownerID := record.ID
+	_, err = s.publishDNSTargets(ctx, client, dnsPublishOptions{
+		CredentialID: credential.ID,
+		Provider:     credential.Provider,
+		Zone:         *zone,
+		Domain:       normalizeDomainName(record.Domain),
+		Line:         record.Line,
+		ServerID:     &record.ServerID,
+		DDNSOwnerID:  &ownerID,
+	}, nil)
 	return err
 }
 
@@ -370,7 +383,18 @@ func (s *Server) publishProbeDDNS(ctx context.Context, server model.Server, reco
 		return "", err
 	}
 	comment := normalizeDNSComment(fmt.Sprintf("OBoard: DDNS #%d %s / 服务器 %s", record.ID, record.Name, server.Name))
-	return s.publishDNSTargets(ctx, client, credential.ID, *zone, domain, record.ProxyEnabled, comment, &record.ServerID, nil, targets, record.ID)
+	ownerID := record.ID
+	return s.publishDNSTargets(ctx, client, dnsPublishOptions{
+		CredentialID: credential.ID,
+		Provider:     credential.Provider,
+		Zone:         *zone,
+		Domain:       domain,
+		Line:         record.Line,
+		Proxied:      record.ProxyEnabled,
+		Comment:      comment,
+		ServerID:     &record.ServerID,
+		DDNSOwnerID:  &ownerID,
+	}, targets)
 }
 
 func probeDDNSAddressText(targets []dnsRecordTarget) string {

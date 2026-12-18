@@ -732,6 +732,14 @@ func (p *huaweiDNSProvider) Verify(ctx context.Context) error {
 }
 
 func (p *huaweiDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord, error) {
+	return p.listRecords(ctx, "")
+}
+
+func (p *huaweiDNSProvider) ListRecordsForName(ctx context.Context, name string) ([]model.DNSRecord, error) {
+	return p.listRecords(ctx, name)
+}
+
+func (p *huaweiDNSProvider) listRecords(ctx context.Context, name string) ([]model.DNSRecord, error) {
 	zoneID, err := p.zoneID(ctx)
 	if err != nil {
 		return nil, err
@@ -739,10 +747,15 @@ func (p *huaweiDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord,
 	const pageSize = 500
 	var out []model.DNSRecord
 	marker := ""
+	targetName := normalizeDomainName(name)
 	for page := 0; page < 200; page++ {
 		query := url.Values{"limit": {strconv.Itoa(pageSize)}}
 		if marker != "" {
 			query.Set("marker", marker)
+		}
+		if targetName != "" {
+			query.Set("name", targetName+".")
+			query.Set("search_mode", "equal")
 		}
 		var response struct {
 			Recordsets []struct {
@@ -753,15 +766,18 @@ func (p *huaweiDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord,
 				Records     []string `json:"records"`
 				Status      string   `json:"status"`
 				Description string   `json:"description"`
+				Line        string   `json:"line"`
 			} `json:"recordsets"`
 		}
-		if err := p.dnsRequest(ctx, http.MethodGet, "/v2/zones/"+url.PathEscape(zoneID)+"/recordsets?"+query.Encode(), nil, &response); err != nil {
+		if err := p.dnsRequest(ctx, http.MethodGet, "/v2.1/zones/"+url.PathEscape(zoneID)+"/recordsets?"+query.Encode(), nil, &response); err != nil {
 			return nil, err
 		}
 		for _, set := range response.Recordsets {
+			line := normalizeHuaweiDNSLine(set.Line)
 			for _, value := range set.Records {
 				record := p.record(set.ID, set.Type, strings.TrimSuffix(set.Name, "."), normalizeHuaweiRecordValue(set.Type, value), set.TTL, false, strings.EqualFold(set.Status, "ACTIVE"))
 				record.Comment = set.Description
+				record.Line = line
 				out = append(out, record)
 			}
 		}
@@ -777,6 +793,17 @@ func (p *huaweiDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord,
 	return out, nil
 }
 
+func (p *huaweiDNSProvider) getRecordsetLine(ctx context.Context, zoneID, recordID string) (string, error) {
+	var current struct {
+		ID   string `json:"id"`
+		Line string `json:"line"`
+	}
+	if err := p.dnsRequest(ctx, http.MethodGet, "/v2.1/zones/"+url.PathEscape(zoneID)+"/recordsets/"+url.PathEscape(recordID), nil, &current); err != nil {
+		return "", err
+	}
+	return normalizeHuaweiDNSLine(current.Line), nil
+}
+
 func (p *huaweiDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRecord) (model.DNSRecord, error) {
 	zoneID, err := p.zoneID(ctx)
 	if err != nil {
@@ -786,28 +813,109 @@ func (p *huaweiDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRe
 	if strings.EqualFold(record.Type, "TXT") {
 		value = strconv.Quote(value)
 	}
-	payload := map[string]any{"name": normalizeDomainName(record.Name) + ".", "type": strings.ToUpper(record.Type), "ttl": normalizeDNSTTL(record.TTL), "records": []string{value}, "description": record.Comment}
-	method := http.MethodPost
-	path := "/v2/zones/" + url.PathEscape(zoneID) + "/recordsets"
-	if record.ID != "" {
-		method = http.MethodPut
-		path += "/" + url.PathEscape(record.ID)
-	}
-	var saved struct {
-		ID string `json:"id"`
-	}
-	if err := p.dnsRequest(ctx, method, path, payload, &saved); err != nil {
-		return model.DNSRecord{}, err
-	}
-	if saved.ID != "" {
-		record.ID = saved.ID
+	recordName := normalizeDomainName(record.Name)
+	recordType := strings.ToUpper(record.Type)
+	ttl := normalizeDNSTTL(record.TTL)
+	basePath := "/v2.1/zones/" + url.PathEscape(zoneID) + "/recordsets"
+	if record.ID == "" {
+		line := normalizeHuaweiDNSLine(record.Line)
+		payload := map[string]any{
+			"name":        recordName + ".",
+			"type":        recordType,
+			"ttl":         ttl,
+			"records":     []string{value},
+			"line":        line,
+			"description": record.Comment,
+		}
+		var saved struct {
+			ID   string `json:"id"`
+			Line string `json:"line"`
+		}
+		if err := p.dnsRequest(ctx, http.MethodPost, basePath, payload, &saved); err != nil {
+			return model.DNSRecord{}, err
+		}
+		if saved.ID != "" {
+			record.ID = saved.ID
+		}
+		record.Line = line
+		if strings.TrimSpace(saved.Line) != "" {
+			record.Line = normalizeHuaweiDNSLine(saved.Line)
+		}
+	} else {
+		currentLine, err := p.getRecordsetLine(ctx, zoneID, record.ID)
+		if err != nil {
+			return model.DNSRecord{}, err
+		}
+		targetLine := currentLine
+		if strings.TrimSpace(record.Line) != "" {
+			targetLine = normalizeHuaweiDNSLine(record.Line)
+		}
+		if targetLine == currentLine {
+			// Huawei Cloud DNS UpdateRecordSets (PUT /v2.1/zones/{zone_id}/recordsets/{id})
+			// does not accept a line field; keep the existing line in place.
+			payload := map[string]any{
+				"name":        recordName + ".",
+				"type":        recordType,
+				"ttl":         ttl,
+				"records":     []string{value},
+				"description": record.Comment,
+			}
+			var saved struct {
+				ID   string `json:"id"`
+				Line string `json:"line"`
+			}
+			if err := p.dnsRequest(ctx, http.MethodPut, basePath+"/"+url.PathEscape(record.ID), payload, &saved); err != nil {
+				return model.DNSRecord{}, err
+			}
+			if saved.ID != "" {
+				record.ID = saved.ID
+			}
+			record.Line = currentLine
+			if strings.TrimSpace(saved.Line) != "" {
+				record.Line = normalizeHuaweiDNSLine(saved.Line)
+			}
+		} else {
+			// Changing a Huawei Cloud recordset's line requires creating a new
+			// recordset on the target line before deleting the previous one.
+			oldID := record.ID
+			createPayload := map[string]any{
+				"name":        recordName + ".",
+				"type":        recordType,
+				"ttl":         ttl,
+				"records":     []string{value},
+				"line":        targetLine,
+				"description": record.Comment,
+			}
+			var created struct {
+				ID   string `json:"id"`
+				Line string `json:"line"`
+			}
+			if err := p.dnsRequest(ctx, http.MethodPost, basePath, createPayload, &created); err != nil {
+				return model.DNSRecord{}, err
+			}
+			if strings.TrimSpace(created.ID) == "" {
+				return model.DNSRecord{}, errors.New("huawei cloud DNS did not return a recordset id when switching line")
+			}
+			if err := p.dnsRequest(ctx, http.MethodDelete, basePath+"/"+url.PathEscape(oldID), nil, nil); err != nil {
+				rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				_ = p.dnsRequest(rollbackCtx, http.MethodDelete, basePath+"/"+url.PathEscape(created.ID), nil, nil)
+				return model.DNSRecord{}, fmt.Errorf("delete previous Huawei Cloud DNS recordset after switching line: %w", err)
+			}
+			record.ID = created.ID
+			record.Line = targetLine
+			if strings.TrimSpace(created.Line) != "" {
+				record.Line = normalizeHuaweiDNSLine(created.Line)
+			}
+		}
 	}
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, zoneID
-	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	record.Name, record.Type, record.TTL, record.Enabled = recordName, recordType, ttl, true
 	return record, nil
 }
 
 func (p *huaweiDNSProvider) addTXTValue(ctx context.Context, record model.DNSRecord, existing []model.DNSRecord) (func(context.Context) error, error) {
+	record.Line = model.HuaweiDNSDefaultLine
 	if !strings.EqualFold(record.Type, "TXT") {
 		saved, err := p.UpsertRecord(ctx, record)
 		if err != nil {
@@ -818,7 +926,7 @@ func (p *huaweiDNSProvider) addTXTValue(ctx context.Context, record model.DNSRec
 	original := make([]string, 0)
 	recordID := ""
 	for _, item := range existing {
-		if strings.EqualFold(item.Type, "TXT") && normalizeDomainName(item.Name) == normalizeDomainName(record.Name) {
+		if strings.EqualFold(item.Type, "TXT") && normalizeDomainName(item.Name) == normalizeDomainName(record.Name) && normalizeHuaweiDNSLine(item.Line) == model.HuaweiDNSDefaultLine {
 			if recordID == "" {
 				recordID = item.ID
 			}
@@ -856,7 +964,7 @@ func (p *huaweiDNSProvider) putRecordValues(ctx context.Context, recordID, name,
 		encoded = append(encoded, value)
 	}
 	payload := map[string]any{"name": normalizeDomainName(name) + ".", "type": strings.ToUpper(recordType), "ttl": normalizeDNSTTL(ttl), "records": encoded}
-	path := "/v2/zones/" + url.PathEscape(zoneID) + "/recordsets/" + url.PathEscape(recordID)
+	path := "/v2.1/zones/" + url.PathEscape(zoneID) + "/recordsets/" + url.PathEscape(recordID)
 	return p.dnsRequest(ctx, http.MethodPut, path, payload, nil)
 }
 
@@ -865,7 +973,7 @@ func (p *huaweiDNSProvider) DeleteRecord(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return p.dnsRequest(ctx, http.MethodDelete, "/v2/zones/"+url.PathEscape(zoneID)+"/recordsets/"+url.PathEscape(id), nil, nil)
+	return p.dnsRequest(ctx, http.MethodDelete, "/v2.1/zones/"+url.PathEscape(zoneID)+"/recordsets/"+url.PathEscape(id), nil, nil)
 }
 
 func normalizeHuaweiRecordValue(recordType, value string) string {

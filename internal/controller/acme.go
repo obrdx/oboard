@@ -651,7 +651,7 @@ func createACMEDNSRecord(ctx context.Context, client dnsProviderClient, record m
 		return nil, err
 	}
 	for _, item := range existing {
-		if strings.EqualFold(item.Type, record.Type) && normalizeDomainName(item.Name) == normalizeDomainName(record.Name) && item.Content == record.Content {
+		if strings.EqualFold(item.Type, record.Type) && normalizeDomainName(item.Name) == normalizeDomainName(record.Name) && item.Content == record.Content && (item.Line == "" || item.Line == model.HuaweiDNSDefaultLine) {
 			return nil, nil
 		}
 	}

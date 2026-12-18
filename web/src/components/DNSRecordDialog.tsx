@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 
+import { HUAWEI_DNS_DEFAULT_LINE, type DNSLineOption } from '../dns-lines'
+import { DNSLinePicker } from './DNSLinePicker'
 import { FormField } from './ui/form-field'
 import { MotionDialogPanel } from './ui/motion'
 import { Select } from './ui/select'
@@ -10,12 +12,14 @@ export type DNSRecordDraft = {
   type: string
   name: string
   content: string
+  line: string
   comment: string
   ttl: number
   proxied: boolean
 }
 
-type DNSRecordSource = Omit<DNSRecordDraft, 'comment' | 'proxied'> & {
+type DNSRecordSource = Omit<DNSRecordDraft, 'comment' | 'proxied' | 'line'> & {
+  line?: string
   comment?: string
   proxied?: boolean
 }
@@ -25,8 +29,12 @@ type DNSRecordZoneOption = {
   zone: { id: number; zone_name: string; server_id?: number }
 }
 
+type DNSRecordDialogClient = {
+  request: (path: string, init?: RequestInit) => Promise<any>
+}
+
 export function emptyDNSRecordDraft(): DNSRecordDraft {
-  return { type: 'A', name: '', content: '', comment: '', ttl: 300, proxied: false }
+  return { type: 'A', name: '', content: '', line: '', comment: '', ttl: 300, proxied: false }
 }
 
 export function dnsRecordDraftFromRecord(record: DNSRecordSource): DNSRecordDraft {
@@ -35,29 +43,53 @@ export function dnsRecordDraftFromRecord(record: DNSRecordSource): DNSRecordDraf
     type: record.type.trim().toUpperCase(),
     name: record.name,
     content: record.content,
+    line: record.line?.trim() || '',
     comment: record.comment || '',
     ttl: proxied ? 1 : (record.ttl > 0 ? record.ttl : 300),
     proxied,
   }
 }
 
-export function dnsRecordPayload<T extends { enabled?: boolean }>(draft: DNSRecordDraft, existing?: T) {
+export function dnsRecordPayload<T extends { enabled?: boolean; line?: string }>(draft: DNSRecordDraft, existing?: T) {
   const rawTTL = Number(draft.ttl)
   const ttl = draft.proxied
     ? 1
     : Number.isFinite(rawTTL) && rawTTL >= 1
       ? Math.trunc(rawTTL)
       : 300
+  const { line: rawLine, ...rest } = draft
+  const line = String(rawLine || '').trim()
+  const base = { ...(existing || {} as T) }
+  if (!line) delete base.line
   return {
-    ...(existing || {} as T),
-    ...draft,
+    ...base,
+    ...rest,
+    ...(line ? { line } : {}),
     ttl,
     type: (draft.type || 'A').trim().toUpperCase(),
     enabled: existing?.enabled ?? true,
   }
 }
 
-export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraft, serverName, editing, saving, onCancel, onSubmit }: {
+export function DNSRecordDialog({
+  zoneOptions,
+  zoneID,
+  setZoneID,
+  draft,
+  setDraft,
+  serverName,
+  editing,
+  saving,
+  onCancel,
+  onSubmit,
+  client,
+  dnsLines,
+  dnsLinesZoneID,
+  dnsLinesSource,
+  dnsLinesWarning,
+  dnsLinesLoading,
+  onRefreshDNSLines,
+}: {
   zoneOptions: DNSRecordZoneOption[]
   zoneID: number
   setZoneID: (zoneID: number) => void
@@ -68,6 +100,13 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
   saving: boolean
   onCancel: () => void
   onSubmit: () => Promise<void>
+  client?: DNSRecordDialogClient
+  dnsLines?: DNSLineOption[]
+  dnsLinesZoneID?: number
+  dnsLinesSource?: 'live' | 'preset' | 'unsupported'
+  dnsLinesWarning?: string
+  dnsLinesLoading?: boolean
+  onRefreshDNSLines?: () => Promise<void> | void
 }) {
   const formID = useId()
   const selectedOption = zoneOptions.find(item => item.zone.id === zoneID)
@@ -104,8 +143,10 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
     const nextOption = zoneOptions.find(item => item.zone.id === nextZoneID)
     const nextZoneName = nextOption?.zone.zone_name?.trim() || ''
     const nextCloudflare = nextOption?.credential.provider === 'cloudflare'
+    const nextHuawei = nextOption?.credential.provider === 'huawei_cloud'
     update({
       name: hostPrefix === '@' || !hostPrefix ? nextZoneName : `${hostPrefix}.${nextZoneName}`,
+      line: nextHuawei ? (draft.line || HUAWEI_DNS_DEFAULT_LINE) : '',
       ...(!nextCloudflare && draft.proxied
         ? { proxied: false, ttl: Number(draft.ttl) <= 1 ? 300 : draft.ttl }
         : !nextCloudflare
@@ -115,6 +156,7 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
   }
 
   const cloudflare = selectedOption?.credential.provider === 'cloudflare'
+  const huaweiCloud = selectedOption?.credential.provider === 'huawei_cloud'
   useEffect(() => {
     if (!cloudflare && draft.proxied) {
       setDraft(current => current.proxied
@@ -122,6 +164,14 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
         : current)
     }
   }, [cloudflare, draft.proxied, setDraft])
+  useEffect(() => {
+    if (huaweiCloud && !draft.line) {
+      setDraft(current => current.line ? current : { ...current, line: HUAWEI_DNS_DEFAULT_LINE })
+    } else if (!huaweiCloud && draft.line) {
+      setDraft(current => current.line ? { ...current, line: '' } : current)
+    }
+  }, [huaweiCloud, draft.line, setDraft])
+  const useExternalLines = huaweiCloud && dnsLines !== undefined && (dnsLinesZoneID === undefined || dnsLinesZoneID === zoneID)
   const canSubmit = Boolean(zoneID && hostPrefix.trim() && draft.content.trim())
   const submitHint = canSubmit ? undefined : '请填写域名、主机记录和记录值'
 
@@ -146,6 +196,21 @@ export function DNSRecordDialog({ zoneOptions, zoneID, setZoneID, draft, setDraf
           </div>
         </FormField>
         <FormField label="记录值" required><input aria-label="记录值" required value={draft.content} onChange={event => update({ content: event.target.value })} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder={draft.type === 'AAAA' ? '例如：2001:db8::1' : draft.type === 'CNAME' ? '例如：target.example.com' : draft.type === 'TXT' ? '例如：v=spf1...' : '例如：1.2.3.4'} /></FormField>
+        {huaweiCloud && <FormField label="解析线路" hint={editing ? '按运营商、地域或自定义线路返回解析结果；修改线路时会自动重建记录。' : '按运营商、地域或自定义线路返回解析结果；默认使用全网默认线路。'}>
+          <DNSLinePicker
+            ariaLabel="解析线路"
+            value={draft.line || HUAWEI_DNS_DEFAULT_LINE}
+            onChange={line => update({ line })}
+            client={client}
+            zoneID={zoneID}
+            lines={useExternalLines ? dnsLines : undefined}
+            source={useExternalLines ? dnsLinesSource : undefined}
+            warning={useExternalLines ? dnsLinesWarning : undefined}
+            loading={useExternalLines ? dnsLinesLoading : undefined}
+            onRefresh={useExternalLines ? onRefreshDNSLines : undefined}
+            disabled={saving}
+          />
+        </FormField>}
         <FormField label="TTL" required hint={draft.proxied ? 'Cloudflare 代理开启时使用自动 TTL。' : '记录在解析缓存中的有效时间，单位为秒。'}>
           <input
             aria-label="TTL"

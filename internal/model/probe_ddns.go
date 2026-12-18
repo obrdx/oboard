@@ -11,6 +11,7 @@ type ProbeDDNSRecord struct {
 	Name             string     `json:"name"`
 	DNSCredentialID  *int64     `json:"dns_credential_id,omitempty"`
 	Domain           string     `json:"domain"`
+	Line             string     `json:"line,omitempty"`
 	RecordTypes      string     `json:"record_types"`
 	ProxyEnabled     bool       `json:"proxy_enabled"`
 	IntervalSeconds  int        `json:"interval_seconds"`

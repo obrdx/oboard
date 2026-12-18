@@ -195,3 +195,67 @@ func TestProbeDDNSPrefixOwnershipPreviousSchema(t *testing.T) {
 		t.Fatalf("ownership changed: %+v %v", metadata, err)
 	}
 }
+
+func TestProbeDDNSLineColumnPreviousSchema(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "previous-line.sqlite")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Server{Name: "edge"}
+	if err = db.CreateServer(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	cred := &model.DNSCredential{Name: "hw", Provider: model.DNSProviderHuaweiCloud, Enabled: true, ConfigEncrypted: "enc", Zones: []model.DNSCredentialZone{{ZoneName: "example.com", ProviderZoneID: "zone"}}}
+	if err = db.CreateDNSCredential(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
+	existing := model.ProbeDDNSRecord{ServerID: node.ID, Name: "default", DNSCredentialID: &cred.ID, Domain: "a.example.com", RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+	if err = db.SaveProbeDDNS(ctx, *node, &existing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.Exec("alter table probe_ddns_records drop column line"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetProbeDDNS(ctx, existing.ID)
+	if err != nil || got.Line != "" {
+		t.Fatalf("migrated existing=%+v err=%v", got, err)
+	}
+	telecom := model.ProbeDDNSRecord{ServerID: node.ID, Name: "telecom", DNSCredentialID: &cred.ID, Domain: "a.example.com", Line: "Dianxin", RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+	if err = db.SaveProbeDDNS(ctx, *node, &telecom); err != nil {
+		t.Fatal(err)
+	}
+	defaultAlias := model.ProbeDDNSRecord{ServerID: node.ID, Name: "default-explicit", DNSCredentialID: &cred.ID, Domain: "a.example.com", Line: model.HuaweiDNSDefaultLine, RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+	if err = db.SaveProbeDDNS(ctx, *node, &defaultAlias); err != nil {
+		t.Fatal(err)
+	}
+	if defaultAlias.Line != "" {
+		t.Fatalf("default_view did not normalize to empty: %q", defaultAlias.Line)
+	}
+	invalid := telecom
+	invalid.ID = 0
+	invalid.Line = "Dianxin bad/line"
+	if err = db.SaveProbeDDNS(ctx, *node, &invalid); err == nil {
+		t.Fatal("invalid line accepted")
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	gotTelecom, err := db.GetProbeDDNS(ctx, telecom.ID)
+	if err != nil || gotTelecom.Line != "Dianxin" {
+		t.Fatalf("reopened telecom=%+v err=%v", gotTelecom, err)
+	}
+}

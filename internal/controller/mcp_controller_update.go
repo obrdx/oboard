@@ -30,6 +30,16 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 		return s.queryGlobalProbes(ctx, principal, capabilityName, input)
 	case "probe_ddns.list":
 		return s.queryProbeDDNS(ctx, principal, input)
+	case "dns_lines.list":
+		var request struct {
+			ZoneID       int64 `json:"dns_zone_id"`
+			CredentialID int64 `json:"dns_credential_id"`
+			Refresh      bool  `json:"refresh"`
+		}
+		if err := strictAutomationInput(input, &request); err != nil {
+			return nil, err
+		}
+		return s.listDNSLines(ctx, &principal, request.ZoneID, request.CredentialID, request.Refresh)
 	case "ip_data.providers.list", "ip_data.lookup":
 		return s.queryIPData(ctx, principal, capabilityName, input)
 	case "vpngate.overview", "vpngate.catalog.list":

@@ -201,6 +201,7 @@ const StealthTransportSettings = lazySurface(() => import('./components/settings
 const AppearanceSettingsPanel = lazySurface(() => import('./components/settings/AppearanceSettingsPanel').then(module => ({ default: module.AppearanceSettingsPanel })))
 import { SettingsDisclosure, SettingsGroup, SettingsRow, SettingsSwitchRow } from './components/settings/SettingsLayout'
 import { DNSRecordDialog, dnsRecordDraftFromRecord, dnsRecordPayload, emptyDNSRecordDraft } from './components/DNSRecordDialog'
+import { formatDNSLineLabel, HUAWEI_DNS_DEFAULT_LINE, HUAWEI_DNS_LINE_PRESETS, normalizeHuaweiDNSLine, type DNSLineListResponse, type DNSLineOption } from './dns-lines'
 import { InboundDDNSField } from './components/server/ProbeDDNS'
 import { ServerPickerSelect } from './components/server/ServerPickerSelect'
 const ServerAboutDialog = lazySurface(() => import('./components/server/ServerAboutDialog').then(module => ({ default: module.ServerAboutDialog })))
@@ -466,7 +467,7 @@ type LatencyProbeMode = 'tcp' | 'icmp'
 type DNSProvider = 'cloudflare' | 'alidns' | 'tencent_dns' | 'tencent_esa' | 'huawei_cloud'
 type DNSCredentialZone = { id: number; credential_id: number; zone_name: string; provider_zone_id?: string; server_id?: number }
 type DNSCredential = { id: number; name: string; provider: DNSProvider; zones: DNSCredentialZone[]; configured: boolean; enabled: boolean; verified_at?: string; last_error?: string }
-type DNSRecord = { id: string; credential_id: number; dns_zone_id?: number; zone_id?: string; zone_name: string; type: string; name: string; content: string; comment?: string; server_id?: number; inbound_id?: number; proxied?: boolean; ttl: number; enabled: boolean }
+type DNSRecord = { id: string; credential_id: number; dns_zone_id?: number; zone_id?: string; zone_name: string; type: string; name: string; content: string; line?: string; comment?: string; server_id?: number; inbound_id?: number; proxied?: boolean; ttl: number; enabled: boolean }
 type Certificate = { id: number; name: string; primary_domain: string; domains: string[]; wildcard: boolean; challenge_type: 'http01' | 'dns01' | 'dns01_manual' | 'imported'; dns_credential_id?: number; issuance_server_id?: number; acme_ca: string; account_email: string; google_eab_credential_id?: number; eab_key_id?: string; eab_configured?: boolean; status: string; revision?: string; not_before?: string; not_after?: string; auto_renew: boolean; validation_records?: DNSRecord[]; last_error?: string; last_issued_at?: string; last_renewal_attempt_at?: string }
 type SubscriptionCustomPathPolicy = 'inherit' | 'allow' | 'deny'
 type SubscriptionCustomPathMode = 'disabled' | 'selective' | 'enabled'
@@ -4709,11 +4710,13 @@ type DNSRecordFilterGroup = {
   onChange: (value: string[]) => void
   options: { value: string; label: string }[]
   searchable?: boolean
+  searchPlaceholder?: string
+  emptyMessage?: string
 }
 
 function DNSRecordFilterDropdown({ groups, active, onReset }: { groups: DNSRecordFilterGroup[]; active: boolean; onReset: () => void }) {
   const [open, setOpen] = useState(false)
-  const [serverQuery, setServerQuery] = useState('')
+  const [groupQueries, setGroupQueries] = useState<Record<string, string>>({})
   const [position, setPosition] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -4782,14 +4785,15 @@ function DNSRecordFilterDropdown({ groups, active, onReset }: { groups: DNSRecor
         </div>
         {groups.map(group => {
           const selected = new Set(group.value)
-          const options = group.searchable && group.options.length > 6 && serverQuery.trim()
-            ? group.options.filter(option => option.label.toLocaleLowerCase().includes(serverQuery.trim().toLocaleLowerCase()))
+          const groupQuery = groupQueries[group.label] || ''
+          const options = group.searchable && group.options.length > 6 && groupQuery.trim()
+            ? group.options.filter(option => option.label.toLocaleLowerCase().includes(groupQuery.trim().toLocaleLowerCase()))
             : group.options
           return <fieldset className="server-filter-popover-field" key={group.label}>
             <legend className="server-filter-popover-field-label">{group.label}</legend>
-            {group.searchable && group.options.length > 6 && <label className="dns-filter-server-search"><Search size={14} aria-hidden="true" /><input value={serverQuery} onChange={event => setServerQuery(event.target.value)} placeholder="搜索服务器" aria-label="搜索筛选服务器" /></label>}
+            {group.searchable && group.options.length > 6 && <label className="dns-filter-server-search"><Search size={14} aria-hidden="true" /><input value={groupQuery} onChange={event => setGroupQueries(current => ({ ...current, [group.label]: event.target.value }))} placeholder={group.searchPlaceholder || `搜索${group.label}`} aria-label={group.searchPlaceholder || `搜索${group.label}`} /></label>}
             <div className={`server-filter-options dns-filter-options${group.searchable ? ' dns-filter-server-options' : ''}`}>
-              {options.length ? options.map(option => <button key={option.value} type="button" className="server-filter-option" aria-pressed={selected.has(option.value)} onClick={() => group.onChange(selected.has(option.value) ? group.value.filter(value => value !== option.value) : [...group.value, option.value])}>{option.label}</button>) : <span className="dns-filter-empty">没有匹配的服务器</span>}
+              {options.length ? options.map(option => <button key={option.value} type="button" className="server-filter-option" aria-pressed={selected.has(option.value)} onClick={() => group.onChange(selected.has(option.value) ? group.value.filter(value => value !== option.value) : [...group.value, option.value])}>{option.label}</button>) : <span className="dns-filter-empty">{group.emptyMessage || '没有匹配的选项'}</span>}
             </div>
           </fieldset>
         })}
@@ -4828,30 +4832,48 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
   }
   const [recordDialogZoneID, setRecordDialogZoneID] = useState(Number(zoneOptions[0]?.zone.id || 0))
   const [records, setRecords] = useState<DNSRecord[]>([])
+  const [zoneLines, setZoneLines] = useState<DNSLineOption[]>(HUAWEI_DNS_LINE_PRESETS)
+  const [zoneLinesZoneID, setZoneLinesZoneID] = useState(0)
+  const [zoneLinesSource, setZoneLinesSource] = useState<'live' | 'preset' | 'unsupported'>('preset')
+  const [zoneLinesWarning, setZoneLinesWarning] = useState('')
+  const [zoneLinesLoading, setZoneLinesLoading] = useState(false)
   const [recordDraft, setRecordDraft] = useState(emptyDNSRecordDraft())
   const [editingRecord, setEditingRecord] = useState<DNSRecord | null>(null)
   const [working, setWorking] = useState('')
   const [deleting, setDeleting] = useState('')
   const recordsLoadSeqRef = useRef(0)
+  const linesLoadSeqRef = useRef(0)
   const mountedRef = useRef(true)
   useEffect(() => () => { mountedRef.current = false }, [])
   const [recordQuery, setRecordQuery] = useState('')
   const [recordTypeFilters, setRecordTypeFilters] = useState<string[]>([])
+  const [recordLineFilters, setRecordLineFilters] = useState<string[]>([])
   const [recordSourceFilters, setRecordSourceFilters] = useState<string[]>([])
   const [recordServerFilters, setRecordServerFilters] = useState<string[]>([])
   const [recordProxyFilters, setRecordProxyFilters] = useState<string[]>([])
+  const selectedOption = zoneOptions.find(item => item.zone.id === selectedZoneID)
+  const selectedIsHuawei = selectedOption?.credential.provider === 'huawei_cloud'
   const serverNames = useMemo(() => new Map(servers.map(server => [server.id, server.name])), [servers])
   const recordTypeOptions = useMemo(() => {
     const types = Array.from(new Set(['A', 'AAAA', 'CNAME', ...records.map(record => record.type.trim().toUpperCase()).filter(Boolean)]))
     const priority = new Map(['A', 'AAAA', 'CNAME'].map((type, index) => [type, index]))
     return types.sort((left, right) => (priority.get(left) ?? 99) - (priority.get(right) ?? 99) || left.localeCompare(right)).map(type => ({ value: type, label: type }))
   }, [records])
+  const recordLineOptions = useMemo(() => {
+    if (!selectedIsHuawei) return []
+    const lines = Array.from(new Set(records.map(record => normalizeHuaweiDNSLine(record.line))))
+    const order = new Map(zoneLines.map((item, index) => [item.id, index]))
+    return lines
+      .sort((left, right) => (order.get(left) ?? 9999) - (order.get(right) ?? 9999) || left.localeCompare(right))
+      .map(line => ({ value: line, label: formatDNSLineLabel(line, zoneLines) }))
+  }, [records, selectedIsHuawei, zoneLines])
   const recordServerOptions = useMemo(() => Array.from(new Set(records.map(record => record.server_id).filter((id): id is number => Boolean(id && serverNames.has(id)))))
     .map(id => ({ value: String(id), label: serverNames.get(id) || `服务器 ${id}` }))
     .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN')), [records, serverNames])
   const visibleRecords = useMemo(() => {
     const terms = recordQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
     const types = new Set(recordTypeFilters)
+    const lines = new Set(recordLineFilters)
     const sources = new Set(recordSourceFilters)
     const serverIDs = new Set(recordServerFilters)
     const proxyStates = new Set(recordProxyFilters)
@@ -4859,19 +4881,23 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       const oboardManaged = isOBoardDNSRecord(record)
       const source = oboardManaged ? 'oboard' : 'other'
       const proxyState = record.proxied ? 'proxied' : 'dns-only'
+      const lineID = selectedIsHuawei ? normalizeHuaweiDNSLine(record.line) : ''
+      const lineLabel = selectedIsHuawei ? formatDNSLineLabel(lineID, zoneLines) : ''
       const server = record.server_id ? serverNames.get(record.server_id) || '' : ''
-      const searchable = [record.type, record.name, record.content, dnsRecordDetail(record.comment, record.ttl, server), oboardManaged ? 'OBoard 管理' : '其他来源'].join(' ').toLocaleLowerCase()
+      const searchable = [record.type, record.name, record.content, lineID, lineLabel, dnsRecordDetail(record.comment, record.ttl, server), oboardManaged ? 'OBoard 管理' : '其他来源'].join(' ').toLocaleLowerCase()
       return (!types.size || types.has(record.type.trim().toUpperCase()))
+        && (!lines.size || lines.has(lineID))
         && (!sources.size || sources.has(source))
         && (!serverIDs.size || Boolean(record.server_id && serverIDs.has(String(record.server_id))))
         && (!proxyStates.size || proxyStates.has(proxyState))
         && terms.every(term => searchable.includes(term))
     })
-  }, [recordProxyFilters, recordQuery, recordServerFilters, recordSourceFilters, recordTypeFilters, records, serverNames])
-  const hasRecordFilters = Boolean(recordQuery.trim() || recordTypeFilters.length || recordSourceFilters.length || recordServerFilters.length || recordProxyFilters.length)
+  }, [recordLineFilters, recordProxyFilters, recordQuery, recordServerFilters, recordSourceFilters, recordTypeFilters, records, selectedIsHuawei, serverNames, zoneLines])
+  const hasRecordFilters = Boolean(recordQuery.trim() || recordTypeFilters.length || recordLineFilters.length || recordSourceFilters.length || recordServerFilters.length || recordProxyFilters.length)
   const clearRecordFilters = () => {
     setRecordQuery('')
     setRecordTypeFilters([])
+    setRecordLineFilters([])
     setRecordSourceFilters([])
     setRecordServerFilters([])
     setRecordProxyFilters([])
@@ -4883,9 +4909,12 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
   useEffect(() => {
     const availableTypes = new Set(recordTypeOptions.map(option => option.value))
     setRecordTypeFilters(current => current.every(value => availableTypes.has(value)) ? current : current.filter(value => availableTypes.has(value)))
+    const availableLines = new Set(recordLineOptions.map(option => option.value))
+    setRecordLineFilters(current => current.every(value => availableLines.has(value)) ? current : current.filter(value => availableLines.has(value)))
     const availableServers = new Set(recordServerOptions.map(option => option.value))
     setRecordServerFilters(current => current.every(value => availableServers.has(value)) ? current : current.filter(value => availableServers.has(value)))
-  }, [recordServerOptions, recordTypeOptions])
+    if (selectedIsHuawei) setRecordProxyFilters([])
+  }, [recordLineOptions, recordServerOptions, recordTypeOptions, selectedIsHuawei])
   const resetDraft = () => { setEditingID(0); setDraft(emptyDNSCredentialDraft()) }
   const openCreateCredential = () => {
     resetDraft()
@@ -4896,8 +4925,13 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
     setCredentialDialogOpen(false)
   }
   const openCreateRecord = () => {
-    setRecordDialogZoneID(selectedZoneID || Number(zoneOptions[0]?.zone.id || 0))
-    setRecordDraft(emptyDNSRecordDraft())
+    const targetZoneID = selectedZoneID || Number(zoneOptions[0]?.zone.id || 0)
+    const targetOption = zoneOptions.find(item => item.zone.id === targetZoneID)
+    setRecordDialogZoneID(targetZoneID)
+    setRecordDraft({
+      ...emptyDNSRecordDraft(),
+      line: targetOption?.credential.provider === 'huawei_cloud' ? HUAWEI_DNS_DEFAULT_LINE : '',
+    })
     setEditingRecord(null)
     setRecordDialogOpen(true)
   }
@@ -4991,7 +5025,47 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       if (seq === recordsLoadSeqRef.current && mountedRef.current) setWorking(current => current === 'records-load' ? '' : current)
     }
   }
-  useEffect(() => { if (selectedZoneID) void loadRecords(); else setRecords([]) }, [selectedZoneID])
+  const loadZoneLines = async (zoneID = selectedZoneID, refresh = false) => {
+    const seq = ++linesLoadSeqRef.current
+    const option = zoneOptions.find(item => item.zone.id === zoneID)
+    if (!zoneID || option?.credential.provider !== 'huawei_cloud') {
+      setZoneLines(HUAWEI_DNS_LINE_PRESETS)
+      setZoneLinesZoneID(0)
+      setZoneLinesSource('unsupported')
+      setZoneLinesWarning('')
+      setZoneLinesLoading(false)
+      return
+    }
+    setZoneLinesLoading(true)
+    try {
+      const result = await client.request(`/dns-lines?dns_zone_id=${zoneID}${refresh ? '&refresh=1' : ''}`) as Partial<DNSLineListResponse>
+      if (seq !== linesLoadSeqRef.current || !mountedRef.current) return
+      setZoneLines(Array.isArray(result?.lines) && result.lines.length > 0 ? result.lines : HUAWEI_DNS_LINE_PRESETS)
+      setZoneLinesZoneID(zoneID)
+      setZoneLinesSource(result?.source === 'live' ? 'live' : 'preset')
+      setZoneLinesWarning(String(result?.warning || ''))
+    } catch {
+      if (seq !== linesLoadSeqRef.current || !mountedRef.current) return
+      setZoneLines(HUAWEI_DNS_LINE_PRESETS)
+      setZoneLinesZoneID(zoneID)
+      setZoneLinesSource('preset')
+      setZoneLinesWarning('未能读取华为云完整线路列表，当前仅显示常用预设线路')
+    } finally {
+      if (seq === linesLoadSeqRef.current && mountedRef.current) setZoneLinesLoading(false)
+    }
+  }
+  useEffect(() => {
+    if (selectedZoneID) {
+      void loadRecords(selectedZoneID)
+      void loadZoneLines(selectedZoneID, false)
+    } else {
+      setRecords([])
+      setZoneLines(HUAWEI_DNS_LINE_PRESETS)
+      setZoneLinesZoneID(0)
+      setZoneLinesSource('unsupported')
+      setZoneLinesWarning('')
+    }
+  }, [selectedZoneID, selectedIsHuawei])
   const saveRecord = async () => {
     const zoneID = recordDialogZoneID
     if (!zoneID || !recordDraft.name.trim() || !recordDraft.content.trim()) return
@@ -5029,7 +5103,6 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
       notify?.(describeMutationOutcome(outcome, '删除解析记录'), outcome.outcome === 'unknown' ? 'warning' : 'error')
     } finally { setDeleting('') }
   }
-  const selectedOption = zoneOptions.find(item => item.zone.id === selectedZoneID)
   const serverName = (id?: number) => id ? serverNames.get(id) || '' : ''
   const formatOptionLabel = (credential: DNSCredential, zone: DNSCredentialZone) => {
     const accountName = credential.name?.trim()
@@ -5064,20 +5137,22 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
         </div>
       </div>
       {records.length > 0 && <div className="dns-record-filter-toolbar">
-        <label className="dns-record-search"><Search size={15} /><input value={recordQuery} onChange={event => setRecordQuery(event.target.value)} placeholder="搜索记录" aria-label="搜索域名、记录值或服务器" /></label>
+        <label className="dns-record-search"><Search size={15} /><input value={recordQuery} onChange={event => setRecordQuery(event.target.value)} placeholder={selectedIsHuawei ? '搜索记录、线路或服务器' : '搜索记录'} aria-label="搜索域名、记录值或服务器" /></label>
         <DNSRecordFilterDropdown active={hasRecordFilters} onReset={clearRecordFilters} groups={[
           { label: '记录类型', value: recordTypeFilters, onChange: setRecordTypeFilters, options: recordTypeOptions },
+          ...(selectedIsHuawei && recordLineOptions.length ? [{ label: '解析线路', value: recordLineFilters, onChange: setRecordLineFilters, options: recordLineOptions, searchable: recordLineOptions.length > 6, searchPlaceholder: '搜索解析线路', emptyMessage: '没有匹配的解析线路' }] : []),
           { label: '记录来源', value: recordSourceFilters, onChange: setRecordSourceFilters, options: [{ value: 'oboard', label: 'OBoard 管理' }, { value: 'other', label: '其他来源' }] },
-          { label: '关联服务器', value: recordServerFilters, onChange: setRecordServerFilters, options: recordServerOptions, searchable: true },
-          { label: '代理状态', value: recordProxyFilters, onChange: setRecordProxyFilters, options: [{ value: 'proxied', label: '已开启代理' }, { value: 'dns-only', label: '仅域名解析' }] },
+          { label: '关联服务器', value: recordServerFilters, onChange: setRecordServerFilters, options: recordServerOptions, searchable: true, searchPlaceholder: '搜索服务器', emptyMessage: '没有匹配的服务器' },
+          ...(!selectedIsHuawei ? [{ label: '代理状态', value: recordProxyFilters, onChange: setRecordProxyFilters, options: [{ value: 'proxied', label: '已开启代理' }, { value: 'dns-only', label: '仅域名解析' }] }] : []),
         ]} />
         <span className="dns-record-filter-count">{visibleRecords.length} / {records.length}</span>
       </div>}
-      {visibleRecords.length ? <div className="dns-record-list">{visibleRecords.map(record => {
+      {visibleRecords.length ? <div className="dns-record-list">{visibleRecords.map((record, index) => {
         const linkedServerName = record.server_id ? serverName(record.server_id) : ''
         const detail = dnsRecordDetail(record.comment, record.ttl, linkedServerName)
         const isDeleting = deleting === `record-${record.id}`
-        return <div className={`dns-record-row dns-record-entry${isDeleting ? ' is-pending-delete' : ''}`} key={record.id}><span className="record-type">{record.type}</span><div className="record-main"><strong>{record.name}</strong><span>{record.content}</span><small>{detail}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}</div><div className="record-badges"><span className={`status-pill ${isOBoardDNSRecord(record) ? 'managed' : ''}`}>{isOBoardDNSRecord(record) ? 'OBoard 管理' : '其他来源'}</span><span className={`status-pill ${record.proxied ? 'warning' : ''}`}>{record.proxied ? '已开启代理' : '仅域名解析'}</span></div><div className="record-actions"><button className="ghost icon-button" onClick={() => editRecord(record)} disabled={Boolean(deleting)} title="编辑" aria-label={`编辑 ${record.name}`}><Edit3 size={14} aria-hidden="true" /></button><button className="ghost icon-button danger-text" onClick={() => deleteRecord(record)} disabled={Boolean(deleting)} aria-busy={isDeleting} title={isDeleting ? '删除中' : '删除'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${record.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}</button></div></div>
+        const lineID = selectedIsHuawei ? normalizeHuaweiDNSLine(record.line) : ''
+        return <div className={`dns-record-row dns-record-entry${isDeleting ? ' is-pending-delete' : ''}`} key={`${record.id}:${lineID}:${record.content}:${index}`}><span className="record-type">{record.type}</span><div className="record-main"><strong>{record.name}</strong><span>{record.content}</span><small>{detail}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}</div><div className="record-badges"><span className={`status-pill ${isOBoardDNSRecord(record) ? 'managed' : ''}`}>{isOBoardDNSRecord(record) ? 'OBoard 管理' : '其他来源'}</span>{selectedIsHuawei ? <span className={`status-pill ${lineID !== HUAWEI_DNS_DEFAULT_LINE ? 'ok' : ''}`}>{formatDNSLineLabel(lineID, zoneLines)}</span> : <span className={`status-pill ${record.proxied ? 'warning' : ''}`}>{record.proxied ? '已开启代理' : '仅域名解析'}</span>}</div><div className="record-actions"><button className="ghost icon-button" onClick={() => editRecord(record)} disabled={Boolean(deleting)} title="编辑" aria-label={`编辑 ${record.name}`}><Edit3 size={14} aria-hidden="true" /></button><button className="ghost icon-button danger-text" onClick={() => deleteRecord(record)} disabled={Boolean(deleting)} aria-busy={isDeleting} title={isDeleting ? '删除中' : '删除'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${record.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}</button></div></div>
       })}</div> : <div className="dns-credential-empty">{!selectedZoneID ? '请先选择一个域名或在“域名管理”中添加账号。' : records.length ? '没有符合条件的解析记录。' : '该域名当前没有解析记录。'}</div>}
     </section> : <section className="settings-card dns-management-card">
       <div className="settings-card-head"><div><h3>域名与解析服务商</h3></div><button className="ghost" onClick={openCreateCredential}><Plus size={14} />新建账号</button></div>
@@ -5086,7 +5161,7 @@ function ManagedDNSSettings({ data, client, load, notify }: any) {
         return <div className={`dns-record-row dns-credential-row${isDeleting ? ' is-pending-delete' : ''}`} key={credential.id}><div className="dns-provider-logo-box" title={dnsProviderLabels[credential.provider]}><DNSProviderIcon provider={credential.provider} size={22} /></div><div className="record-main"><strong>{credential.name}</strong><span><small className="dns-provider-sublabel">{dnsProviderLabels[credential.provider]}</small>{(credential.zones || []).length ? ` · ${(credential.zones || []).map(zone => `${zone.zone_name}${zone.server_id ? `（${serverName(zone.server_id)}）` : ''}`).join(' · ')}` : ''}</span><small>{credential.last_error || (credential.verified_at ? `${credential.zones.length} 个域名 · 已验证 ${formatTableTime(credential.verified_at)}` : `${credential.zones.length} 个域名 · 待验证`)}</small>{isDeleting && <small role="status">正在删除，请等待确认…</small>}</div><span className={`status-pill ${credential.verified_at ? 'ok' : credential.last_error ? 'warning' : ''}`}>{credential.verified_at ? '可用' : '待验证'}</span><div className="record-actions"><button className="ghost icon-button" onClick={() => verifyCredential(credential)} disabled={Boolean(deleting) || Boolean(working)} title="验证" aria-label={`验证 ${credential.name}`}><RefreshCw size={14} className={working === `verify-${credential.id}` ? 'spin' : ''} aria-hidden="true" /></button><button className="ghost icon-button" onClick={() => editCredential(credential)} disabled={Boolean(deleting)} title="编辑" aria-label={`编辑 ${credential.name}`}><Edit3 size={14} aria-hidden="true" /></button><button className="ghost icon-button danger-text" onClick={() => deleteCredential(credential)} disabled={Boolean(deleting)} aria-busy={isDeleting} title={isDeleting ? '删除中' : '删除'} aria-label={`${isDeleting ? '正在删除' : '删除'} ${credential.name}`}>{isDeleting ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Trash2 size={14} />}</button></div></div>
       })}</div> : <div className="dns-credential-empty">还没有解析服务账号。</div>}
     </section>}
-    <AnimatePresence>{recordDialogOpen && <DNSRecordDialog zoneOptions={zoneOptions} zoneID={recordDialogZoneID} setZoneID={setRecordDialogZoneID} draft={recordDraft} setDraft={setRecordDraft} serverName={serverName} editing={Boolean(editingRecord)} saving={working === 'record-save'} onCancel={closeRecordDialog} onSubmit={saveRecord} />}</AnimatePresence>
+    <AnimatePresence>{recordDialogOpen && <DNSRecordDialog zoneOptions={zoneOptions} zoneID={recordDialogZoneID} setZoneID={setRecordDialogZoneID} draft={recordDraft} setDraft={setRecordDraft} serverName={serverName} editing={Boolean(editingRecord)} saving={working === 'record-save'} onCancel={closeRecordDialog} onSubmit={saveRecord} client={client} dnsLines={zoneLinesZoneID === selectedZoneID ? zoneLines : undefined} dnsLinesZoneID={zoneLinesZoneID || undefined} dnsLinesSource={zoneLinesSource} dnsLinesWarning={zoneLinesWarning} dnsLinesLoading={zoneLinesLoading} onRefreshDNSLines={() => void loadZoneLines(selectedZoneID, true)} />}</AnimatePresence>
     <AnimatePresence>{credentialDialogOpen && <DNSCredentialDialog draft={draft} setDraft={setDraft} editing={editingID > 0} saving={working === 'credential-save'} onCancel={closeCredentialDialog} onSubmit={saveCredential} />}</AnimatePresence>
   </div>
 }

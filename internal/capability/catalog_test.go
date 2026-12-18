@@ -298,6 +298,25 @@ func TestProbeDDNSPrefixMCPSchemas(t *testing.T) {
 		if !strings.Contains(string(raw), "interface_prefix") {
 			t.Fatalf("%s lacks prefix schema", name)
 		}
+		if !strings.Contains(string(raw), `"line"`) {
+			t.Fatalf("%s lacks line schema", name)
+		}
+	}
+	linesCap, ok := catalog.Get("dns_lines.list")
+	if !ok || !linesCap.ReadOnly || !linesCap.MCPEnabled {
+		t.Fatalf("dns_lines.list missing or misconfigured: %+v %v", linesCap, ok)
+	}
+	for _, name := range []string{"dns_records.list", "dns_records.create", "dns_records.update"} {
+		d, ok := catalog.Get(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		if !strings.Contains(string(d.OutputSchema), `"line"`) {
+			t.Fatalf("%s output lacks line schema", name)
+		}
+		if name != "dns_records.list" && !strings.Contains(string(d.InputSchema), `"line"`) {
+			t.Fatalf("%s input lacks line schema", name)
+		}
 	}
 }
 

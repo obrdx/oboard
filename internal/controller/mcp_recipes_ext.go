@@ -425,7 +425,7 @@ func (s *Server) prepareDNSRecordRecipe(ctx context.Context, principal applicati
 		if nested, ok := input.Params["changes"].(map[string]any); ok {
 			changes = nested
 		}
-		for _, key := range []string{"type", "name", "content", "proxied", "ttl", "comment", "server_id", "inbound_id"} {
+		for _, key := range []string{"type", "name", "content", "line", "proxied", "ttl", "comment", "server_id", "inbound_id"} {
 			if value, ok := input.Params[key]; ok {
 				changes[key] = value
 			}
@@ -442,7 +442,7 @@ func (s *Server) prepareDNSRecordRecipe(ctx context.Context, principal applicati
 			record[key] = value
 		}
 	}
-	for _, key := range []string{"type", "name", "content", "proxied", "ttl", "comment", "server_id", "inbound_id"} {
+	for _, key := range []string{"type", "name", "content", "line", "proxied", "ttl", "comment", "server_id", "inbound_id"} {
 		if value, ok := input.Params[key]; ok {
 			record[key] = value
 		}

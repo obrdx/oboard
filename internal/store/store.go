@@ -700,7 +700,7 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists vpngate_pool_servers (pool_id integer not null references vpngate_pools(id) on delete cascade, server_id integer not null references servers(id) on delete cascade, state_json text not null default '{}', updated_at text not null, primary key(pool_id, server_id))`,
 		`create table if not exists vpngate_catalog_state (id integer primary key check (id = 1), fetched_at text not null default '', source text not null default '', entries integer not null default 0, skipped integer not null default 0, error text not null default '')`,
 		`create index if not exists idx_probe_route_versions_monitor on probe_route_versions(monitor_id,id desc)`,
-		`create table if not exists probe_ddns_records (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, name text not null, dns_credential_id integer references dns_credentials(id) on delete set null, domain text not null, record_types text not null default 'a', proxy_enabled integer not null default 0, interval_seconds integer not null default 300, enabled integer not null default 1, interface_name text not null default '', interface_address text not null default '', interface_prefix text not null default '', address_family text not null default '', exclude_private integer not null default 0, revision integer not null default 1, next_at integer not null default 0, status text not null default '', error text not null default '', current_address text not null default '', last_synced_at text, created_at text not null, updated_at text not null)`,
+		`create table if not exists probe_ddns_records (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, name text not null, dns_credential_id integer references dns_credentials(id) on delete set null, domain text not null, line text not null default '', record_types text not null default 'a', proxy_enabled integer not null default 0, interval_seconds integer not null default 300, enabled integer not null default 1, interface_name text not null default '', interface_address text not null default '', interface_prefix text not null default '', address_family text not null default '', exclude_private integer not null default 0, revision integer not null default 1, next_at integer not null default 0, status text not null default '', error text not null default '', current_address text not null default '', last_synced_at text, created_at text not null, updated_at text not null)`,
 		`drop index if exists idx_probe_ddns_server_domain`,
 		`create table if not exists app_settings (key text primary key, value text not null, updated_at text not null)`,
 		`create table if not exists database_diagnostics_samples (id integer primary key autoincrement, sampled_at text not null, role text not null, db_bytes integer not null default 0, wal_bytes integer not null default 0, page_count integer not null default 0, freelist_count integer not null default 0, table_stats_json text not null default '')`,
@@ -1405,6 +1405,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "probe_ddns_records", "interface_prefix", `alter table probe_ddns_records add column interface_prefix text not null default ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "probe_ddns_records", "line", `alter table probe_ddns_records add column line text not null default ''`); err != nil {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "dns_record_metadata", "probe_ddns_id", `alter table dns_record_metadata add column probe_ddns_id integer`); err != nil {

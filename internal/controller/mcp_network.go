@@ -698,7 +698,7 @@ func (s *Server) applyMTUDetectOperation(ctx context.Context, principal applicat
 // ---- DNS records (real-time provider operations) ----
 
 var dnsRecordAutomationFields = map[string]bool{
-	"dns_zone_id": true, "type": true, "name": true, "content": true, "proxied": true,
+	"dns_zone_id": true, "type": true, "name": true, "content": true, "line": true, "proxied": true,
 	"ttl": true, "comment": true, "server_id": true, "inbound_id": true,
 }
 
@@ -816,7 +816,7 @@ func (s *Server) validateDNSRecordAutomationCandidate(ctx context.Context, princ
 	if record.ServerID != nil && !principal.AllowsInt64("server_ids", *record.ServerID) {
 		return errors.New("record server is outside the authorized server boundary")
 	}
-	return validateDNSRecord(*credential, record)
+	return validateDNSRecord(credentialForDNSZone(*credential, *zone), record)
 }
 
 func (s *Server) dnsRecordAutomationRevisions(ctx context.Context, principal application.Principal, input json.RawMessage, name string) (map[string]string, error) {
@@ -875,6 +875,7 @@ func (s *Server) applyDNSRecordOperation(ctx context.Context, principal applicat
 		}
 		return map[string]any{"dns_record": automationDNSRecordView(saved, zone.ZoneName)}, nil
 	case "dns_records.update":
+		previousID := strings.TrimSpace(record.ID)
 		saved, err := client.UpsertRecord(ctx, record)
 		if err != nil {
 			return nil, err
@@ -882,6 +883,9 @@ func (s *Server) applyDNSRecordOperation(ctx context.Context, principal applicat
 		saved.CredentialZoneID, saved.Comment, saved.ServerID, saved.InboundID = record.CredentialZoneID, record.Comment, record.ServerID, record.InboundID
 		if err := s.store.UpsertDNSRecordMetadata(ctx, record.CredentialZoneID, saved); err != nil {
 			return nil, err
+		}
+		if previousID != "" && saved.ID != previousID {
+			_ = s.store.DeleteDNSRecordMetadata(ctx, record.CredentialZoneID, previousID)
 		}
 		return map[string]any{"dns_record": automationDNSRecordView(saved, zone.ZoneName)}, nil
 	case "dns_records.delete":
@@ -900,7 +904,7 @@ func (s *Server) applyDNSRecordOperation(ctx context.Context, principal applicat
 func automationDNSRecordView(record model.DNSRecord, zoneName string) map[string]any {
 	return map[string]any{
 		"id": record.ID, "dns_zone_id": record.CredentialZoneID, "zone_name": zoneName,
-		"type": record.Type, "name": record.Name, "content": record.Content,
+		"type": record.Type, "name": record.Name, "content": record.Content, "line": record.Line,
 		"proxied": record.Proxied, "ttl": record.TTL, "enabled": record.Enabled,
 		"comment": record.Comment, "server_id": record.ServerID, "inbound_id": record.InboundID,
 	}

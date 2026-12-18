@@ -1238,7 +1238,34 @@ const (
 	DNSProviderTencentDNS  DNSProvider = "tencent_dns"
 	DNSProviderTencentESA  DNSProvider = "tencent_esa"
 	DNSProviderHuaweiCloud DNSProvider = "huawei_cloud"
+
+	HuaweiDNSDefaultLine = "default_view"
 )
+
+type DNSLineOption struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+}
+
+// ValidDNSLineID reports whether line is a syntactically safe provider line ID.
+// Empty values are accepted and represent the provider's default line.
+func ValidDNSLineID(line string) bool {
+	if line == "" {
+		return true
+	}
+	if len(line) > 128 {
+		return false
+	}
+	for _, r := range line {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 type DNSCredential struct {
 	ID              int64               `json:"id"`
@@ -1276,6 +1303,7 @@ type DNSRecord struct {
 	Type             string `json:"type"`
 	Name             string `json:"name"`
 	Content          string `json:"content"`
+	Line             string `json:"line,omitempty"`
 	Comment          string `json:"comment,omitempty"`
 	ServerID         *int64 `json:"server_id,omitempty"`
 	InboundID        *int64 `json:"inbound_id,omitempty"`
