@@ -117,12 +117,13 @@ func (s *Server) runProbeMonitor(ctx context.Context, client *ipdata.Service, ta
 		return "failed", err.Error(), nil, nil
 	}
 	s.completeTraceGeography(ctx, &trace)
+	analysis := ipdata.AnalyzeTrace(trace)
 	path, err := monitorASNPath(trace)
 	if err != nil {
-		return "unknown", err.Error(), trace, nil
+		return "unknown", err.Error(), map[string]any{"route": analysis, "trace": trace}, nil
 	}
-	version := &model.ProbeRouteVersion{ASNPath: path, Trace: trace}
-	return "ok", "", map[string]any{"asn_path": path, "trace": trace}, version
+	version := &model.ProbeRouteVersion{ASNPath: path, Route: &analysis, Trace: trace}
+	return "ok", "", map[string]any{"asn_path": path, "route": analysis, "trace": trace}, version
 }
 
 func (s *Server) monitorTrace(ctx context.Context, server model.Server, monitor model.ProbeMonitor) (model.NetworkTraceResult, error) {
@@ -233,38 +234,5 @@ func (s *Server) runMonitorAgentTask(ctx context.Context, server model.Server, m
 }
 
 func monitorASNPath(trace model.NetworkTraceResult) ([]string, error) {
-	if trace.GeographyError != "" {
-		return nil, errors.New("路由归属查询不完整，本次不判定变化")
-	}
-	byIP := map[string]string{}
-	for _, hop := range trace.Hops {
-		if len(hop.Geography) > model.TraceMaxQueriesPerHop {
-			return nil, errors.New("路由归属数量无效")
-		}
-		for _, geo := range hop.Geography {
-			belongs := false
-			for _, ip := range hop.Addresses {
-				if ip == geo.Address {
-					belongs = true
-				}
-			}
-			if !belongs || len(geo.ASN) > 12 {
-				return nil, errors.New("路由归属与探测地址不匹配")
-			}
-			if geo.ASN == "" {
-				continue
-			}
-			if prior, ok := byIP[geo.Address]; ok && prior != geo.ASN {
-				return nil, errors.New("同一 IP 的 ASN 归属冲突")
-			}
-			byIP[geo.Address] = geo.ASN
-		}
-	}
-	return ipdata.ASNPath(trace, func(ip string) (string, error) {
-		asn, ok := byIP[ip]
-		if !ok {
-			return "", errors.New("missing ASN")
-		}
-		return asn, nil
-	})
+	return ipdata.TraceASNPath(trace)
 }

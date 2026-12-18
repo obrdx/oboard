@@ -110,3 +110,94 @@ it("keeps the route task name required", async () => {
   expect(name.required).toBe(true)
   expect(button("创建任务").disabled).toBe(true)
 })
+
+it("lets route tasks quickly pick carrier preset domains and existing latency probe targets", async () => {
+  const requestV2 = vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST" ? { applied: true } : { monitors: [], providers: {} })
+  const carrierPresets = [
+    { id: "sh-ct", province: "上海", carrier: "中国电信", targets: [{ id: "sh-ct-v4", family: "ipv4" as const, host: "sh-ct-v4.ip.zstaticcdn.com" }, { id: "sh-ct-v6", family: "ipv6" as const, host: "sh-ct-v6.ip.zstaticcdn.com" }] },
+    { id: "bj-cu", province: "北京", carrier: "中国联通", targets: [{ id: "bj-cu-v4", family: "ipv4" as const, host: "bj-cu-v4.ip.zstaticcdn.com" }] },
+  ]
+  const latencyTasks = [
+    { id: 1, name: "北京联通延迟", method: "tcp" as const, family: "ipv4" as const, address: "", port: 80, preset_id: "bj-cu", province: "北京", carrier: "中国联通", interval_seconds: 300, enabled: true, server_ids: [1] },
+  ]
+  await act(async () => root.render(<ProbeMonitors client={{ request: vi.fn(), requestV2 }} servers={servers} kind="route" canManage presets={carrierPresets} latencyTasks={latencyTasks} />))
+  await act(async () => button("创建路由监控任务").click())
+  await act(async () => button("从拨测预设选择运营商域名").click())
+  expect(document.body.textContent).toContain("北京联通延迟")
+  expect(document.body.textContent).toContain("sh-ct-v4.ip.zstaticcdn.com")
+  const search = document.body.querySelector<HTMLInputElement>('[aria-label="搜索运营商预设"]')!
+  const setInput = (el: HTMLInputElement, value: string) => {
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+    desc.set!.call(el, value)
+    el.dispatchEvent(new Event("input", { bubbles: true }))
+  }
+  await act(async () => setInput(search, "上海电信"))
+  expect(document.body.textContent).toContain("sh-ct-v4.ip.zstaticcdn.com")
+  expect(document.body.textContent).not.toContain("bj-cu-v4.ip.zstaticcdn.com")
+  await act(async () => button("IPv6").click())
+  expect(document.body.textContent).toContain("sh-ct-v6.ip.zstaticcdn.com")
+  const option = [...document.body.querySelectorAll<HTMLButtonElement>("button.probe-preset-option")].find(el => el.textContent?.includes("sh-ct-v6.ip.zstaticcdn.com"))!
+  await act(async () => option.click())
+  expect(document.body.querySelector<HTMLInputElement>('[aria-label="目标 IP / 域名"]')?.value).toBe("sh-ct-v6.ip.zstaticcdn.com")
+  expect(document.body.querySelector<HTMLInputElement>('[aria-label="任务名称"]')?.value).toBe("上海 · 中国电信 IPv6")
+
+  // Picking an existing latency task target while name is still auto-filled updates both target and name.
+  await act(async () => button("从拨测预设选择运营商域名").click())
+  await act(async () => button("北京联通延迟").click())
+  expect(document.body.querySelector<HTMLInputElement>('[aria-label="目标 IP / 域名"]')?.value).toBe("bj-cu-v4.ip.zstaticcdn.com")
+  expect(document.body.querySelector<HTMLInputElement>('[aria-label="任务名称"]')?.value).toBe("北京联通延迟")
+  await act(async () => button("创建任务").click())
+  const call = requestV2.mock.calls.find(([, init]) => init?.method === "POST")!
+  expect(JSON.parse(String(call[1]?.body)).input).toMatchObject({ name: "北京联通延迟", target: "bj-cu-v4.ip.zstaticcdn.com", kind: "route", mode: "icmp" })
+})
+
+it("displays classified route networks in list, history diffs, and hop rows", async () => {
+  const giaRoute = {
+    summary: "Akari → CTG → CN2 GIA",
+    line: "CTG → CN2 GIA",
+    networks: ["Akari", "CTG", "CN2 GIA"],
+    transits: ["Akari"],
+    complete: true,
+    hops: [
+      { hop: 1, address: "103.1.2.3", asn: "AS983", code: "akari", label: "Akari", category: "transit" },
+      { hop: 2, address: "202.123.1.1", asn: "AS23764", code: "ctg", label: "CTG", category: "china_premium" },
+      { hop: 3, address: "59.43.130.1", asn: "AS4809", code: "cn2_gia", label: "CN2 GIA", category: "china_premium" },
+    ],
+  }
+  const gtRoute = {
+    summary: "Akari → CTG → CN2 GT → 163",
+    line: "CTG → CN2 GT",
+    networks: ["Akari", "CTG", "CN2 GT", "163"],
+    transits: ["Akari"],
+    complete: true,
+    hops: [
+      { hop: 1, address: "103.1.2.3", asn: "AS983", code: "akari", label: "Akari", category: "transit" },
+      { hop: 2, address: "202.123.1.1", asn: "AS23764", code: "ctg", label: "CTG", category: "china_premium" },
+      { hop: 3, address: "59.43.130.1", asn: "AS4809", code: "cn2_gt", label: "CN2 GT", category: "china_mixed" },
+      { hop: 4, address: "202.97.33.1", asn: "AS4134", code: "ct_163", label: "163", category: "china_backbone" },
+    ],
+  }
+  const routeMonitor = {
+    ...task,
+    status: "ok",
+    error: "",
+    name: "上海电信回程",
+    target: "sh-ct-v4.ip.zstaticcdn.com",
+    result: { asn_path: ["AS983", "AS23764", "AS4809", "AS4134"], route: gtRoute, trace: { hops: [] } },
+  }
+  const requestV2 = vi.fn(async (path: string) => path.includes("?id=") ? {
+    versions: [
+      { id: 9, checked_at: "2026-10-14T02:00:00Z", last_seen_at: "2026-10-14T03:00:00Z", asn_path: ["AS983", "AS23764", "AS4809", "AS4134"], route: gtRoute, trace: { hops: [{ hop: 1, addresses: ["103.1.2.3"], probes: [{ rtt_ms: 2, timeout: false }], geography: [{ address: "103.1.2.3", asn: "AS983", owner: "akari.hk" }] }, { hop: 4, addresses: ["202.97.33.1"], probes: [{ rtt_ms: 35, timeout: false }], geography: [{ address: "202.97.33.1", asn: "AS4134", owner: "chinatelecom.cn" }] }] } },
+      { id: 8, checked_at: "2026-10-14T00:00:00Z", last_seen_at: "2026-10-14T01:00:00Z", asn_path: ["AS983", "AS23764", "AS4809", "AS4134"], route: giaRoute, trace: { hops: [] } },
+    ],
+  } : { monitors: [routeMonitor], providers: {} })
+  await act(async () => root.render(<ProbeMonitors client={{ request: vi.fn(), requestV2 }} servers={servers} kind="route" canManage />))
+  const resultCell = document.body.querySelector('[data-label="最近结果"]')!
+  expect(resultCell.textContent).toContain("Akari")
+  expect(resultCell.textContent).toContain("CN2 GT")
+  expect(resultCell.textContent).toContain("163")
+  await act(async () => button("结果").click())
+  expect(document.body.textContent).toContain("识别网络")
+  expect(document.body.textContent).toContain("网络变化：Akari → CTG → CN2 GIA → Akari → CTG → CN2 GT → 163")
+  expect(document.body.textContent).toContain("AS983 · akari.hk")
+})

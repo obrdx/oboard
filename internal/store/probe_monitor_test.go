@@ -125,3 +125,70 @@ func TestValidateProbeMonitorDefaultName(t *testing.T) {
 		t.Fatal("route monitor accepted an empty name")
 	}
 }
+
+func TestProbeMonitorHistoryDetectsNetworkLineChangeWithinSameASNPath(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "probe-route-line.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	server := model.Server{Name: "route-line-node"}
+	if err = db.CreateServer(ctx, &server); err != nil {
+		t.Fatal(err)
+	}
+	task := model.ProbeMonitor{ServerID: server.ID, Name: "上海电信", Kind: "route", Target: "sh-ct-v4.ip.zstaticcdn.com", Mode: "icmp", IntervalSeconds: 900, Enabled: true}
+	if err = db.SaveProbeMonitor(ctx, server, &task); err != nil {
+		t.Fatal(err)
+	}
+	hop := func(n int, ip, asn string) model.NetworkTraceHop {
+		return model.NetworkTraceHop{
+			Hop:       n,
+			Addresses: []string{ip},
+			Probes:    []model.NetworkTraceProbe{{Address: ip, RTTMS: 10}},
+			Geography: []model.NetworkTraceGeography{{Address: ip, ASN: asn}},
+		}
+	}
+	asnPath := []string{"AS983", "AS4809", "AS4134"}
+	gia1 := &model.ProbeRouteVersion{
+		ASNPath: asnPath,
+		Trace: model.NetworkTraceResult{
+			Reached: true,
+			Hops:    []model.NetworkTraceHop{hop(1, "103.1.2.3", "AS983"), hop(2, "59.43.130.1", "AS4809"), hop(3, "219.141.136.10", "AS4134")},
+		},
+	}
+	gia2 := &model.ProbeRouteVersion{
+		ASNPath: asnPath,
+		Trace: model.NetworkTraceResult{
+			Reached: true,
+			Hops:    []model.NetworkTraceHop{hop(1, "103.1.2.4", "AS983"), hop(2, "59.43.130.9", "AS4809"), hop(3, "219.141.136.10", "AS4134")},
+		},
+	}
+	gt := &model.ProbeRouteVersion{
+		ASNPath: asnPath,
+		Trace: model.NetworkTraceResult{
+			Reached: true,
+			Hops:    []model.NetworkTraceHop{hop(1, "103.1.2.4", "AS983"), hop(2, "59.43.130.9", "AS4809"), hop(3, "202.97.33.1", "AS4134"), hop(4, "219.141.136.10", "AS4134")},
+		},
+	}
+	if err = db.FinishProbeMonitor(ctx, task, "ok", "", gia1, gia1); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.FinishProbeMonitor(ctx, task, "ok", "", gia2, gia2); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := db.ProbeRouteHistory(ctx, task.ID, 0)
+	if err != nil || len(versions) != 1 || versions[0].Route == nil || versions[0].Route.Line != "CN2 GIA" {
+		t.Fatalf("expected single CN2 GIA version after hop-IP shift, got %+v err=%v", versions, err)
+	}
+	if err = db.FinishProbeMonitor(ctx, task, "ok", "", gt, gt); err != nil {
+		t.Fatal(err)
+	}
+	versions, err = db.ProbeRouteHistory(ctx, task.ID, 0)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("expected CN2 GIA -> CN2 GT to record a new version, got %d err=%v", len(versions), err)
+	}
+	if versions[0].Route == nil || versions[0].Route.Line != "CN2 GT" || versions[1].Route == nil || versions[1].Route.Line != "CN2 GIA" {
+		t.Fatalf("unexpected route analysis history: latest=%+v prev=%+v", versions[0].Route, versions[1].Route)
+	}
+}

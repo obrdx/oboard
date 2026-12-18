@@ -250,7 +250,7 @@ export function ReturnLatencyPage({ servers, client, loading, canManage, onRefre
         </table></div>}
       </section>}
 
-      {(view === 'routes' || view === 'quality') && <section id={`probe-${view}-panel`} role="tabpanel" aria-labelledby={`probe-${view}-tab`}><ProbeMonitors key={view} client={client} servers={servers} kind={view === 'routes' ? 'route' : 'ip_quality'} canManage={canManage} toolbarSlot={monitorToolbar} notify={notify} /></section>}
+      {(view === 'routes' || view === 'quality') && <section id={`probe-${view}-panel`} role="tabpanel" aria-labelledby={`probe-${view}-tab`}><ProbeMonitors key={view} client={client} servers={servers} kind={view === 'routes' ? 'route' : 'ip_quality'} canManage={canManage} toolbarSlot={monitorToolbar} notify={notify} presets={view === 'routes' ? resource.presets : undefined} presetsLoading={view === 'routes' ? resource.loading : false} presetsError={view === 'routes' ? resource.error : ''} onReloadPresets={view === 'routes' ? () => setResourceRevision(current => current + 1) : undefined} latencyTasks={view === 'routes' ? tasks : undefined} /></section>}
       {view === 'global' && <section id="probe-global-panel" role="tabpanel" aria-labelledby="probe-global-tab"><GlobalProbes client={client} servers={servers} canManage={canManage} toolbarSlot={monitorToolbar} notify={notify} /></section>}
       {view === 'ddns' && <section id="probe-ddns-panel" role="tabpanel" aria-labelledby="probe-ddns-tab"><ProbeDDNS toolbarSlot={monitorToolbar} notify={notify} client={client} servers={servers} credentials={credentials} canManage={canManage} /></section>}
       {view === 'nodes' && <section id="probe-nodes-panel" role="tabpanel" aria-labelledby="probe-nodes-tab" className="return-latency-servers">

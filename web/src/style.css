@@ -26135,11 +26135,24 @@ button.ghost.icon-button.dns-list-more:active { background: var(--surface-3) !im
 .probe-monitor-note code { font-size: 12px; }
 .probe-monitor-form .return-latency-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .probe-monitor-form .return-latency-fields > p { margin: 0; font-size: 13px; }
+.probe-monitor-preset-picker { grid-column: 1 / -1; }
+.probe-route-quick-tasks { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.probe-route-quick-tasks > span { font-size: 12px; }
+.probe-route-preset-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.probe-route-preset-controls .probe-preset-filters { flex: 1 1 240px; }
 .probe-monitor-detail { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; }
 .probe-monitor-detail > p { margin: 0; }
 .probe-monitor-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.probe-monitor-meta-wide { grid-column: 1 / -1; padding-top: 8px; border-top: 1px solid var(--border); }
 .probe-monitor-meta dt, .probe-quality-metrics dt { font-size: 12px; color: var(--muted); }
 .probe-monitor-meta dd, .probe-quality-metrics dd { margin: 2px 0 0; font-size: 13px; font-weight: 500; }
+.probe-route-summary { display: grid; gap: 4px; min-width: 0; }
+.probe-route-chain { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 2px; }
+.probe-route-chain.is-partial { opacity: 0.85; }
+.probe-route-step { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); }
+.probe-route-version-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.probe-route-asn { font-size: 12px; font-variant-numeric: tabular-nums; }
+.probe-route-hop-asn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .probe-route-history { display: grid; gap: 10px; min-width: 0; }
 .probe-route-history h4 { margin: 4px 0 0; font-size: 14px; }
 .probe-route-history > p { margin: 0; }

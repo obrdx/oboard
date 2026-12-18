@@ -19,10 +19,29 @@ type ProbeMonitor struct {
 	Result          json.RawMessage `json:"result"`
 }
 
+type RouteNetworkHop struct {
+	Hop      int    `json:"hop"`
+	Address  string `json:"address"`
+	ASN      string `json:"asn,omitempty"`
+	Code     string `json:"code"`
+	Label    string `json:"label"`
+	Category string `json:"category"`
+}
+
+type RouteAnalysis struct {
+	Summary  string            `json:"summary,omitempty"`
+	Line     string            `json:"line,omitempty"`
+	Networks []string          `json:"networks"`
+	Transits []string          `json:"transits,omitempty"`
+	Complete bool              `json:"complete"`
+	Hops     []RouteNetworkHop `json:"hops,omitempty"`
+}
+
 type ProbeRouteVersion struct {
 	ID         int64              `json:"id"`
 	CheckedAt  string             `json:"checked_at"`
 	LastSeenAt string             `json:"last_seen_at"`
 	ASNPath    []string           `json:"asn_path"`
+	Route      *RouteAnalysis     `json:"route,omitempty"`
 	Trace      NetworkTraceResult `json:"trace"`
 }

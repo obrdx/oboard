@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,69 @@ func (s *Server) probeMonitorBoundary(ctx context.Context, p application.Princip
 	}
 	return nil, nil, errors.New("监控任务不存在")
 }
+func enrichRouteMonitorResult(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return raw
+	}
+	var wrapped struct {
+		ASNPath []string        `json:"asn_path,omitempty"`
+		Trace   json.RawMessage `json:"trace"`
+	}
+	if json.Unmarshal(trimmed, &wrapped) == nil && len(bytes.TrimSpace(wrapped.Trace)) > 0 && !bytes.Equal(bytes.TrimSpace(wrapped.Trace), []byte("null")) {
+		var trace model.NetworkTraceResult
+		if json.Unmarshal(wrapped.Trace, &trace) != nil {
+			return raw
+		}
+		traceRaw := wrapped.Trace
+		if trace.Hops == nil {
+			trace.Hops = []model.NetworkTraceHop{}
+			if encoded, err := json.Marshal(trace); err == nil {
+				traceRaw = encoded
+			}
+		}
+		analysis := ipdata.AnalyzeTrace(trace)
+		out := struct {
+			ASNPath []string            `json:"asn_path,omitempty"`
+			Route   model.RouteAnalysis `json:"route"`
+			Trace   json.RawMessage     `json:"trace"`
+		}{ASNPath: wrapped.ASNPath, Route: analysis, Trace: traceRaw}
+		if encoded, err := json.Marshal(out); err == nil {
+			return encoded
+		}
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) != nil {
+		return raw
+	}
+	if _, hasHops := fields["hops"]; !hasHops {
+		if _, hasOp := fields["operation_id"]; !hasOp {
+			return raw
+		}
+	}
+	var trace model.NetworkTraceResult
+	if json.Unmarshal(trimmed, &trace) != nil {
+		return raw
+	}
+	traceRaw := trimmed
+	if trace.Hops == nil {
+		trace.Hops = []model.NetworkTraceHop{}
+		if encoded, err := json.Marshal(trace); err == nil {
+			traceRaw = encoded
+		}
+	}
+	analysis := ipdata.AnalyzeTrace(trace)
+	out := struct {
+		Route model.RouteAnalysis `json:"route"`
+		Trace json.RawMessage     `json:"trace"`
+	}{Route: analysis, Trace: traceRaw}
+	if encoded, err := json.Marshal(out); err == nil {
+		return encoded
+	}
+	return raw
+}
+
 func (s *Server) queryProbeMonitors(ctx context.Context, p application.Principal, name string, raw json.RawMessage) (any, error) {
 	if name == "probe_monitors.list" {
 		if err := strictAutomationInput(raw, &struct{}{}); err != nil {
@@ -68,6 +132,9 @@ func (s *Server) queryProbeMonitors(ctx context.Context, p application.Principal
 		visible := []model.ProbeMonitor{}
 		for _, task := range tasks {
 			if p.AllowsInt64("server_ids", task.ServerID) {
+				if task.Kind == "route" {
+					task.Result = enrichRouteMonitorResult(task.Result)
+				}
 				visible = append(visible, task)
 			}
 		}

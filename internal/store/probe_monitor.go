@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/OboardProject/oboard/internal/ipdata"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/pluginhttp"
 	"net/netip"
@@ -153,13 +154,23 @@ func (s *Store) FinishProbeMonitor(ctx context.Context, v model.ProbeMonitor, st
 	if route != nil {
 		path, _ := json.Marshal(route.ASNPath)
 		trace, _ := json.Marshal(route.Trace)
-		var previous string
+		var previousPath, previousTraceRaw string
 		var id int64
-		err = tx.QueryRowContext(ctx, "select id,asn_path from probe_route_versions where monitor_id=? order by id desc limit 1", v.ID).Scan(&id, &previous)
+		err = tx.QueryRowContext(ctx, "select id,asn_path,trace from probe_route_versions where monitor_id=? order by id desc limit 1", v.ID).Scan(&id, &previousPath, &previousTraceRaw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if previous == string(path) {
+		same := false
+		if err == nil {
+			var prevASN []string
+			var prevTrace model.NetworkTraceResult
+			if json.Unmarshal([]byte(previousPath), &prevASN) == nil && json.Unmarshal([]byte(previousTraceRaw), &prevTrace) == nil {
+				same = !ipdata.RouteChanged(prevASN, prevTrace, route.ASNPath, route.Trace)
+			} else {
+				same = previousPath == string(path)
+			}
+		}
+		if same {
 			_, err = tx.ExecContext(ctx, "update probe_route_versions set last_seen_at=? where id=?", at, id)
 		} else {
 			_, err = tx.ExecContext(ctx, "insert into probe_route_versions(monitor_id,checked_at,last_seen_at,asn_path,trace) values(?,?,?,?,?)", v.ID, at, at, string(path), string(trace))
@@ -193,6 +204,11 @@ func (s *Store) ProbeRouteHistory(ctx context.Context, id, before int64) ([]mode
 		if err = json.Unmarshal([]byte(trace), &v.Trace); err != nil {
 			return nil, err
 		}
+		if v.Trace.Hops == nil {
+			v.Trace.Hops = []model.NetworkTraceHop{}
+		}
+		analysis := ipdata.AnalyzeTrace(v.Trace)
+		v.Route = &analysis
 		out = append(out, v)
 	}
 	return out, rows.Err()

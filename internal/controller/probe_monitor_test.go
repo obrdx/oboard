@@ -247,3 +247,108 @@ func TestGoogleRegionReportOnlyProbesTheServersOwnOnlineAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeMonitorReadEnrichesExistingRouteResultsAndMatchesSchema(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "test-secret", "")
+	admin := &model.User{Username: "route-enrich-admin", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "55555555-5555-4555-8555-555555555555", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+	server := &model.Server{Name: "enrich-node"}
+	if err := db.CreateServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	monitor := model.ProbeMonitor{ServerID: server.ID, Name: "北京联通", Kind: "route", Target: "bj-cu-v4.ip.zstaticcdn.com", Mode: "icmp", IntervalSeconds: 900, Enabled: true}
+	if err := db.SaveProbeMonitor(ctx, *server, &monitor); err != nil {
+		t.Fatal(err)
+	}
+	completeTrace := model.NetworkTraceResult{
+		OperationID: "op-complete",
+		Target:      monitor.Target,
+		ResolvedIP:  "112.64.1.1",
+		IPFamily:    "ipv4",
+		Mode:        "icmp",
+		StartedAt:   time.Now().UTC(),
+		DurationMS:  45,
+		Reached:     true,
+		Provider:    "NextTrace-API",
+		Hops: []model.NetworkTraceHop{
+			{Hop: 1, Addresses: []string{"45.1.2.3"}, Probes: []model.NetworkTraceProbe{{Address: "45.1.2.3", RTTMS: 2}}, Geography: []model.NetworkTraceGeography{{Address: "45.1.2.3", ASN: "AS137409", Owner: "globalsecurelayer.com"}}},
+			{Hop: 2, Addresses: []string{"203.160.1.1"}, Probes: []model.NetworkTraceProbe{{Address: "203.160.1.1", RTTMS: 20}}, Geography: []model.NetworkTraceGeography{{Address: "203.160.1.1", ASN: "AS10099", Owner: "chinaunicomglobal.com"}}},
+			{Hop: 3, Addresses: []string{"218.105.2.1"}, Probes: []model.NetworkTraceProbe{{Address: "218.105.2.1", RTTMS: 38}}, Geography: []model.NetworkTraceGeography{{Address: "218.105.2.1", ASN: "AS9929", Owner: "chinaunicom.cn"}}},
+		},
+	}
+	// Simulate a legacy stored result without the "route" field.
+	legacyResult := map[string]any{"asn_path": []string{"AS137409", "AS10099", "AS9929"}, "trace": completeTrace}
+	version := &model.ProbeRouteVersion{ASNPath: []string{"AS137409", "AS10099", "AS9929"}, Trace: completeTrace}
+	if err := db.FinishProbeMonitor(ctx, monitor, "ok", "", legacyResult, version); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also simulate a legacy incomplete route monitor storing bare NetworkTraceResult.
+	incomplete := model.ProbeMonitor{ServerID: server.ID, Name: "上海电信", Kind: "route", Target: "sh-ct-v4.ip.zstaticcdn.com", Mode: "icmp", IntervalSeconds: 900, Enabled: true}
+	if err := db.SaveProbeMonitor(ctx, *server, &incomplete); err != nil {
+		t.Fatal(err)
+	}
+	partialTrace := model.NetworkTraceResult{
+		OperationID: "op-partial",
+		Target:      incomplete.Target,
+		Mode:        "icmp",
+		StartedAt:   time.Now().UTC(),
+		Reached:     true,
+		Hops: []model.NetworkTraceHop{
+			{Hop: 1, Addresses: []string{"59.43.130.1"}, Probes: []model.NetworkTraceProbe{{Address: "59.43.130.1", RTTMS: 18}}, Geography: []model.NetworkTraceGeography{{Address: "59.43.130.1", ASN: "AS4809"}}},
+			{Hop: 2, Addresses: []string{}, Probes: []model.NetworkTraceProbe{{Timeout: true}}},
+		},
+	}
+	if err := db.FinishProbeMonitor(ctx, incomplete, "unknown", "路由存在未回应跳，本次不判定变化", partialTrace, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	listOut, err := app.queryProbeMonitors(ctx, p, "probe_monitors.list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCapabilityOutputSchema(t, app, "probe_monitors.list", listOut)
+	monitors := listOut.(map[string]any)["monitors"].([]model.ProbeMonitor)
+	if len(monitors) != 2 {
+		t.Fatalf("monitors=%d", len(monitors))
+	}
+	byID := map[int64]model.ProbeMonitor{}
+	for _, m := range monitors {
+		byID[m.ID] = m
+	}
+	var completeDecoded struct {
+		ASNPath []string            `json:"asn_path"`
+		Route   model.RouteAnalysis `json:"route"`
+	}
+	if err := json.Unmarshal(byID[monitor.ID].Result, &completeDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if completeDecoded.Route.Summary != "GSL → CUG → 9929" || completeDecoded.Route.Line != "CUG → 9929" || !completeDecoded.Route.Complete {
+		t.Fatalf("unexpected enriched complete route: %+v", completeDecoded.Route)
+	}
+	var partialDecoded struct {
+		Route model.RouteAnalysis `json:"route"`
+	}
+	if err := json.Unmarshal(byID[incomplete.ID].Result, &partialDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if partialDecoded.Route.Line != "CN2" || partialDecoded.Route.Complete {
+		t.Fatalf("unexpected enriched partial route: %+v", partialDecoded.Route)
+	}
+
+	histInput, _ := json.Marshal(map[string]any{"id": monitor.ID, "server_id": server.ID})
+	histOut, err := app.queryProbeMonitors(ctx, p, "probe_monitors.history", histInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCapabilityOutputSchema(t, app, "probe_monitors.history", histOut)
+	versions := histOut.(map[string]any)["versions"].([]model.ProbeRouteVersion)
+	if len(versions) != 1 || versions[0].Route == nil || versions[0].Route.Summary != "GSL → CUG → 9929" {
+		t.Fatalf("unexpected history output: %+v", versions)
+	}
+}
