@@ -678,7 +678,7 @@ function BestPathResults({ run, serverByID, canManage, onCreatePath }: { run: Gl
   </div>
 }
 
-type HopSettings = { server_id?: number; target_kind?: string; target_inbound_id?: number; chain_protocol?: string; transport_mode?: string; tunnel_type?: string; ssh_port?: number; address_family?: string }
+type HopSettings = { server_id?: number; target_kind?: string; target_inbound_id?: number; chain_protocol?: string; transport_mode?: string; tunnel_type?: string; ssh_port?: number; mtu?: number; address_family?: string }
 type InboundOption = { id: number; name: string; protocol: string; port: number; enabled: boolean }
 type Preview = { route: PathRoute; hops: { server_id: number; name: string; exit: boolean; inbounds: InboundOption[]; avg_rtt_ms: number; loss_percent: number }[]; options: { entry_inbounds: InboundOption[] }; validation: { ok: boolean; error?: string; impact?: { affected_servers?: number[]; warnings?: string[] } }; measured_at: string; stale: boolean; exit_note: string }
 
@@ -694,7 +694,7 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
   const [checking, setChecking] = useState(true)
   const [busy, setBusy] = useState(false)
   const selection = useMemo(() => {
-    const clean = (value: HopSettings) => Object.fromEntries(Object.entries(value).filter(([key, v]) => v !== "" && v !== undefined && v !== 0 && !(key === "tunnel_type" && value.transport_mode !== "tunnel") && !(key === "ssh_port" && value.transport_mode !== "tunnel")))
+    const clean = (value: HopSettings) => Object.fromEntries(Object.entries(value).filter(([key, v]) => v !== "" && v !== undefined && v !== 0 && !(key === "tunnel_type" && value.transport_mode !== "tunnel") && !(key === "ssh_port" && (value.transport_mode !== "tunnel" || value.tunnel_type === "wireguard")) && !(key === "mtu" && (value.transport_mode !== "tunnel" || value.tunnel_type !== "wireguard"))))
     return { entry_inbound_id: entry, defaults: clean(defaults), hops: Object.entries(hops).map(([id, value]) => ({ ...clean(value), server_id: Number(id) })), name: name.trim(), exit_region_mode: exitMode, exit_region_code: exitMode === "manual" ? exitCode.trim().toUpperCase() : "" }
   }, [entry, defaults, hops, name, exitMode, exitCode])
   useEffect(() => {
@@ -765,6 +765,9 @@ function CreatePathDialog({ run, rank, request, serverByID, notify, onClose }: {
           </FormField>}
           {tunnel && defaults.tunnel_type === "ssh" && <FormField label="SSH 隧道端口" required hint="目标服务器上 OBoard 隧道服务的端口。">
             <input aria-label="SSH 隧道端口" type="number" min={1} max={65535} value={defaults.ssh_port || ""} onChange={event => setDefaults({ ...defaults, ssh_port: Number(event.target.value) })} />
+          </FormField>}
+          {tunnel && defaults.tunnel_type === "wireguard" && <FormField label="WireGuard 隧道 MTU" hint="留空默认 1420（1280-9000），不依赖网卡 Jumbo MTU。">
+            <input aria-label="WireGuard 隧道 MTU" type="number" min={1280} max={9000} placeholder="默认 1420" value={defaults.mtu || ""} onChange={event => setDefaults({ ...defaults, mtu: Number(event.target.value) })} />
           </FormField>}
         </div>
         <ol className="gp-hop-list" aria-label="逐跳设置">{preview.hops.map((hop, index) => {

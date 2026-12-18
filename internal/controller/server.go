@@ -4751,34 +4751,34 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPatch {
 		var input struct {
 			model.Server
-			MTUMode                  *model.MTUMode            `json:"mtu_mode"`
-			StealthEnabled           *bool                     `json:"stealth_enabled"`
-			TimeCorrectionMode       *model.TimeCorrectionMode `json:"time_correction_mode"`
-			ResourceHistoryEnabled   *bool                     `json:"resource_history_enabled"`
-			LatencyProbeEnabled      *bool                     `json:"latency_probe_enabled"`
-			LatencyProbeMode         *model.LatencyProbeMode   `json:"latency_probe_mode"`
-			LatencyProbePublicTarget *model.ConnectivityTarget `json:"latency_probe_public_target"`
-			LatencyProbeInterval     *int                      `json:"latency_probe_interval_seconds"`
-			LatencyProbeSamples      *int                      `json:"latency_probe_sample_count"`
-			LatencyProbeMaxTargets   *int                      `json:"latency_probe_max_targets"`
-			OfflineNotifyEnabled     *bool                     `json:"offline_notify_enabled"`
-			OfflineAfterSeconds      *int                      `json:"offline_after_seconds"`
-			ServiceStartAt           *time.Time                `json:"service_start_at"`
-			ClearServiceStartAt      *bool                     `json:"clear_service_start_at"`
-			ExpiresAt                *time.Time                `json:"expires_at"`
-			ClearExpiresAt           *bool                     `json:"clear_expires_at"`
-			AutoRenewEnabled         *bool                     `json:"auto_renew_enabled"`
-			RenewalCycle             *model.ServerRenewalCycle `json:"renewal_cycle"`
-			ExpiryNotifyEnabled      *bool                     `json:"expiry_notify_enabled"`
+			MTUMode                   *model.MTUMode            `json:"mtu_mode"`
+			StealthEnabled            *bool                     `json:"stealth_enabled"`
+			TimeCorrectionMode        *model.TimeCorrectionMode `json:"time_correction_mode"`
+			ResourceHistoryEnabled    *bool                     `json:"resource_history_enabled"`
+			LatencyProbeEnabled       *bool                     `json:"latency_probe_enabled"`
+			LatencyProbeMode          *model.LatencyProbeMode   `json:"latency_probe_mode"`
+			LatencyProbePublicTarget  *model.ConnectivityTarget `json:"latency_probe_public_target"`
+			LatencyProbeInterval      *int                      `json:"latency_probe_interval_seconds"`
+			LatencyProbeSamples       *int                      `json:"latency_probe_sample_count"`
+			LatencyProbeMaxTargets    *int                      `json:"latency_probe_max_targets"`
+			OfflineNotifyEnabled      *bool                     `json:"offline_notify_enabled"`
+			OfflineAfterSeconds       *int                      `json:"offline_after_seconds"`
+			ServiceStartAt            *time.Time                `json:"service_start_at"`
+			ClearServiceStartAt       *bool                     `json:"clear_service_start_at"`
+			ExpiresAt                 *time.Time                `json:"expires_at"`
+			ClearExpiresAt            *bool                     `json:"clear_expires_at"`
+			AutoRenewEnabled          *bool                     `json:"auto_renew_enabled"`
+			RenewalCycle              *model.ServerRenewalCycle `json:"renewal_cycle"`
+			ExpiryNotifyEnabled       *bool                     `json:"expiry_notify_enabled"`
 			TrafficResetMode          *string                   `json:"traffic_reset_mode"`
 			TrafficResetDay           *int                      `json:"traffic_reset_day"`
 			TrafficLimitBytes         *int64                    `json:"traffic_limit_bytes"`
 			TrafficUsedBytes          *int64                    `json:"traffic_used_bytes"`
 			ResetTrafficOnCycleChange *bool                     `json:"reset_traffic_on_cycle_change"`
 			AuthorizationFastLane     *bool                     `json:"authorization_fast_lane"`
-			RuntimeUsersEnabled      *bool                     `json:"runtime_users_enabled"`
-			ClearBBRQdisc            *bool                     `json:"clear_bbr_qdisc"`
-			ClearTCPTuning           *bool                     `json:"clear_tcp_tuning"`
+			RuntimeUsersEnabled       *bool                     `json:"runtime_users_enabled"`
+			ClearBBRQdisc             *bool                     `json:"clear_bbr_qdisc"`
+			ClearTCPTuning            *bool                     `json:"clear_tcp_tuning"`
 		}
 		var raw json.RawMessage
 		if !decode(w, r, &raw) {
@@ -11804,10 +11804,45 @@ func normalizeProxyPathTunnelConfig(v *model.ProxyPathStep, cfg map[string]any) 
 		if keepalive < 0 || keepalive > 65535 {
 			return errors.New("WireGuard persistent_keepalive 必须是 0 到 65535 的整数")
 		}
+		mtu := 0
+		if rawMTU, ok := cfg["mtu"]; ok && rawMTU != nil {
+			switch typed := rawMTU.(type) {
+			case float64:
+				if float64(int(typed)) != typed {
+					return fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", core.MinWireGuardTunnelMTU, core.MaxWireGuardTunnelMTU)
+				}
+				mtu = int(typed)
+			case int:
+				mtu = typed
+			case json.Number:
+				parsed, err := typed.Int64()
+				if err != nil {
+					return fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", core.MinWireGuardTunnelMTU, core.MaxWireGuardTunnelMTU)
+				}
+				mtu = int(parsed)
+			case string:
+				trimmed := strings.TrimSpace(typed)
+				if trimmed != "" {
+					parsed, err := strconv.Atoi(trimmed)
+					if err != nil {
+						return fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", core.MinWireGuardTunnelMTU, core.MaxWireGuardTunnelMTU)
+					}
+					mtu = parsed
+				}
+			default:
+				return fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", core.MinWireGuardTunnelMTU, core.MaxWireGuardTunnelMTU)
+			}
+			if err := core.ValidateWireGuardTunnelMTU(mtu); err != nil {
+				return fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", core.MinWireGuardTunnelMTU, core.MaxWireGuardTunnelMTU)
+			}
+		}
 		managed := map[string]any{
 			"type":                 string(model.TunnelTypeWireGuard),
 			"managed_pair":         true,
 			"persistent_keepalive": keepalive,
+		}
+		if mtu > 0 {
+			managed["mtu"] = mtu
 		}
 		if v.InboundID == nil || *v.InboundID == 0 {
 			chainFields, err := normalizedProxyPathChainFields(cfg)
@@ -14071,6 +14106,14 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		if err != nil {
 			return nil, 0, serverDeploymentFail(server.ID, 400, err)
 		}
+		if server.OS != "" && !strings.EqualFold(strings.TrimSpace(server.OS), "linux") {
+			for _, tunnel := range tunnelPlan.Tunnels {
+				if tunnel.Type == model.TunnelTypeWireGuard {
+					return nil, 0, serverDeploymentFail(server.ID, http.StatusConflict, fmt.Errorf("服务器 %s（%s）不支持 WireGuard 隧道；WireGuard 隧道仅支持 Linux 服务器", server.Name, server.OS))
+				}
+			}
+		}
+		tunnelPlan.VerifyTargets = core.BuildTunnelVerifyTargets(tunnelPlan, cfg)
 		sshInboundPlan, err := buildSSHInboundPlan(version, server, data, inboundBindings, pathBindings, generated.TrafficPolicies)
 		if err != nil {
 			return nil, 0, serverDeploymentFail(server.ID, 400, err)
@@ -14175,8 +14218,18 @@ func (s *Server) deployConfigurationScoped(ctx context.Context, selectedServerID
 		return nil, 0, deploymentFail(500, err)
 	}
 	// Queue downstream receivers before upstream senders so new shared-chain
-	// listeners (e.g. OProto) start accepting traffic before upstream hops cut over.
+	// listeners (e.g. OProto) and tunnel receivers start accepting traffic before
+	// upstream hops cut over.
 	upstreamByTarget := core.ProxyPathUpstreamServersByTarget(data.ProxyPaths, data.ProxyPathSteps, in)
+	for _, tunnel := range tunnels {
+		if !tunnel.Enabled || tunnel.SourceServerID <= 0 || tunnel.TargetServerID <= 0 || tunnel.SourceServerID == tunnel.TargetServerID {
+			continue
+		}
+		if upstreamByTarget[tunnel.TargetServerID] == nil {
+			upstreamByTarget[tunnel.TargetServerID] = map[int64]bool{}
+		}
+		upstreamByTarget[tunnel.TargetServerID][tunnel.SourceServerID] = true
+	}
 	if len(pendingAllocations) > 0 {
 		previousPorts := make(map[[3]string]int, len(allocations))
 		for _, prev := range allocations {

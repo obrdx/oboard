@@ -1588,23 +1588,23 @@ const (
 )
 
 type RoutingRuleSet struct {
-	ID             int64      `json:"id"`
-	Name           string     `json:"name"`
-	URL            string     `json:"url"`
-	Format         string     `json:"format"`
-	MihomoBehavior string     `json:"mihomo_behavior,omitempty"`
-	ETag           string     `json:"etag,omitempty"`
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	URL             string     `json:"url"`
+	Format          string     `json:"format"`
+	MihomoBehavior  string     `json:"mihomo_behavior,omitempty"`
+	ETag            string     `json:"etag,omitempty"`
 	LastModified    string     `json:"last_modified,omitempty"`
 	Content         []byte     `json:"-"`
 	HasContent      bool       `json:"-"`
 	PreResolveError *string    `json:"-"`
 	Revision        string     `json:"revision,omitempty"`
-	Status         string     `json:"status"`
-	LastError      string     `json:"last_error,omitempty"`
-	LastAttemptAt  *time.Time `json:"last_attempt_at,omitempty"`
-	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	Status          string     `json:"status"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastAttemptAt   *time.Time `json:"last_attempt_at,omitempty"`
+	LastSuccessAt   *time.Time `json:"last_success_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type RoutingRulePlacement struct {
@@ -2213,9 +2213,18 @@ type Tunnel struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
+type TunnelVerifyTarget struct {
+	TunnelID int64  `json:"tunnel_id"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Network  string `json:"network,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+}
+
 type TunnelPlan struct {
-	Version int64    `json:"version"`
-	Tunnels []Tunnel `json:"tunnels"`
+	Version       int64                `json:"version"`
+	Tunnels       []Tunnel             `json:"tunnels"`
+	VerifyTargets []TunnelVerifyTarget `json:"verify_targets,omitempty"`
 }
 
 // SSHInboundPlan is separate from TunnelPlan: tunnels are private Agent
@@ -2354,6 +2363,16 @@ const (
 const AgentCapabilityTrafficPolicy = "traffic_policy_v1"
 
 const AgentCapabilityPortForwardTraffic = "port_forward_traffic_v1"
+
+// AgentCapabilityTunnelPreflight is advertised by Agents that validate tunnel
+// prerequisites (binaries and WireGuard kernel support) before mutating host
+// routing or proxy state, without attempting package-manager auto-installation.
+// AgentCapabilityTunnelWireGuard is advertised while the host currently reports
+// WireGuard tunnel readiness (Linux with wg, wg-quick, ip, and kernel support).
+const (
+	AgentCapabilityTunnelPreflight = "tunnel_preflight_v1"
+	AgentCapabilityTunnelWireGuard = "tunnel_wireguard_v1"
+)
 
 // AgentCapabilityStealth is advertised by Agents that support the
 // apply_stealth task; AgentCapabilityStealthActive is reported while the

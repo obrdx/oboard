@@ -74,6 +74,7 @@ export type TunnelDraft = Omit<TrafficTunnel, 'id' | 'created_at' | 'updated_at'
   peer_public_key: string
   allowed_ips: string
   persistent_keepalive: number
+  mtu: number
   // Config keys the form does not edit (including redacted secrets) are sent
   // back unchanged; the Controller restores redacted values on update.
   extra_config: Record<string, unknown>
@@ -316,12 +317,13 @@ export function emptyTunnelDraft(servers: Server[], sourceServerID?: number): Tu
     peer_public_key: '',
     allowed_ips: '',
     persistent_keepalive: 25,
+    mtu: 0,
     extra_config: {},
   }
 }
 
 export function tunnelDraftFromTunnel(tunnel: TrafficTunnel): TunnelDraft {
-  const { private_key, peer_public_key, allowed_ips, persistent_keepalive, ...extra } = parseObject(tunnel.config_json)
+  const { private_key, peer_public_key, allowed_ips, persistent_keepalive, mtu, ...extra } = parseObject(tunnel.config_json)
   return {
     name: tunnel.name,
     source_server_id: tunnel.source_server_id,
@@ -339,6 +341,7 @@ export function tunnelDraftFromTunnel(tunnel: TrafficTunnel): TunnelDraft {
     peer_public_key: String(peer_public_key ?? ''),
     allowed_ips: Array.isArray(allowed_ips) ? allowed_ips.join(', ') : '',
     persistent_keepalive: Number(persistent_keepalive ?? 0),
+    mtu: Number(mtu ?? 0),
     extra_config: extra,
   }
 }
@@ -350,7 +353,7 @@ export function suggestedTunnelName(draft: TunnelDraft, servers: Server[]) {
 }
 
 export function tunnelPayload(draft: TunnelDraft, servers: Server[] = []) {
-  const { generate_keys, private_key, peer_public_key, allowed_ips, persistent_keepalive, extra_config, ...rest } = draft
+  const { generate_keys, private_key, peer_public_key, allowed_ips, persistent_keepalive, mtu, extra_config, ...rest } = draft
   const generateKeys = draft.type === 'wireguard' && generate_keys
   const config: Record<string, unknown> = { ...extra_config }
   if (draft.type === 'wireguard') {
@@ -360,6 +363,7 @@ export function tunnelPayload(draft: TunnelDraft, servers: Server[] = []) {
       config.allowed_ips = allowed_ips.split(/[\n,]/).map(value => value.trim()).filter(Boolean)
     }
     config.persistent_keepalive = persistent_keepalive
+    if (mtu > 0) config.mtu = mtu
   }
   return {
     ...rest,
@@ -382,7 +386,7 @@ export function tunnelRequiresPairEndpoints(draft: TunnelDraft) {
   ))
 }
 
-export type TunnelField = 'name' | 'source_server_id' | 'target_server_id' | 'private_key' | 'peer_public_key' | 'local_address' | 'peer_address' | 'persistent_keepalive' | 'listen_port' | 'target_port' | 'priority'
+export type TunnelField = 'name' | 'source_server_id' | 'target_server_id' | 'private_key' | 'peer_public_key' | 'local_address' | 'peer_address' | 'persistent_keepalive' | 'mtu' | 'listen_port' | 'target_port' | 'priority'
 
 export function tunnelFieldErrors(draft: TunnelDraft): Partial<Record<TunnelField, string>> {
   const errors: Partial<Record<TunnelField, string>> = {}
@@ -400,6 +404,7 @@ export function tunnelFieldErrors(draft: TunnelDraft): Partial<Record<TunnelFiel
       if (!draft.peer_address.trim()) errors.peer_address = '请填写对端 CIDR。'
     }
     if (!Number.isInteger(draft.persistent_keepalive) || draft.persistent_keepalive < 0 || draft.persistent_keepalive > 65535) errors.persistent_keepalive = '保活间隔必须是 0–65535 秒。'
+    if (draft.mtu !== 0 && (!Number.isInteger(draft.mtu) || draft.mtu < 1280 || draft.mtu > 9000)) errors.mtu = '隧道 MTU 必须是 1280–9000（留空默认 1420）。'
   }
   if (!validOptionalPort(draft.listen_port)) errors.listen_port = '监听端口必须是 0（自动）或 1–65535。'
   if (tunnelRequiresPairEndpoints(draft)) {

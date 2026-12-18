@@ -1476,6 +1476,7 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 		inboundByID[service.Inbound.ID] = service.Inbound
 	}
 	sharedTunnels := map[string]model.Tunnel{}
+	sharedTunnelOwners := map[string]string{}
 	orderedPaths := append([]model.ProxyPath(nil), paths...)
 	sort.SliceStable(orderedPaths, func(i, j int) bool { return orderedPaths[i].ID < orderedPaths[j].ID })
 	out := []model.ProxyPathPlan{}
@@ -1584,9 +1585,18 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 				}
 				tunnelKey := proxyPathTunnelReuseKey(step, previousServerID, targetServerID, plannedInbound)
 				t, exists := sharedTunnels[tunnelKey]
+				if exists && path.Enabled {
+					if err := validateSharedTunnelStepConsistency(t, sharedTunnelOwners[tunnelKey], path, step, serverByID); err != nil {
+						return nil, err
+					}
+				}
 				if !exists {
+					stepLedger := ledger
+					if !path.Enabled {
+						stepLedger = nil
+					}
 					var err error
-					t, err = proxyPathManagedTunnel(path, step, previousServerID, targetServerID, plannedInbound, serverByID, inboundByID, ledger)
+					t, err = proxyPathManagedTunnel(path, step, previousServerID, targetServerID, plannedInbound, serverByID, inboundByID, stepLedger)
 					if err != nil {
 						if path.Enabled {
 							return nil, err
@@ -1594,8 +1604,11 @@ func buildProxyPathTopology(paths []model.ProxyPath, steps []model.ProxyPathStep
 						plan.Warnings = append(plan.Warnings, err.Error())
 						continue
 					}
-					sharedTunnels[tunnelKey] = t
-					reserveProxyPathTunnelPorts(t, inboundByID)
+					if path.Enabled {
+						sharedTunnels[tunnelKey] = t
+						sharedTunnelOwners[tunnelKey] = proxyPathDisplayLabel(path)
+						reserveProxyPathTunnelPorts(t, inboundByID)
+					}
 				}
 				plan.Tunnels = append(plan.Tunnels, t)
 				plan.Steps[planStepIndex].TunnelID = t.ID
@@ -2831,6 +2844,10 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 		if listenPort == 0 {
 			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳的目标服务器管理公网端口范围内没有可用 WireGuard UDP 端口", path.Name, step.Position)
 		}
+		mtu, err := parseWireGuardStepMTU(cfg)
+		if err != nil {
+			return model.Tunnel{}, fmt.Errorf("路径 %s 第 %d 跳: %w", path.Name, step.Position, err)
+		}
 		pair := map[string]any{
 			"managed_pair":         true,
 			"source_address":       sourceAddress,
@@ -2840,6 +2857,7 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 			"target_private_key":   targetPrivateKey,
 			"target_public_key":    targetPublicKey,
 			"persistent_keepalive": intValueFromMap(cfg, "persistent_keepalive", 25),
+			"mtu":                  mtu,
 			"managed_by":           "proxy_path_shared",
 		}
 		b, _ := json.Marshal(pair)
@@ -2854,6 +2872,56 @@ func proxyPathManagedTunnel(path model.ProxyPath, step model.ProxyPathStep, sour
 	return tunnel, nil
 }
 
+func parseWireGuardStepMTU(cfg map[string]any) (int, error) {
+	raw, ok := cfg["mtu"]
+	if !ok || raw == nil {
+		return DefaultWireGuardTunnelMTU, nil
+	}
+	mtu, validInt := wholeNumber(raw)
+	if !validInt {
+		return 0, fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", MinWireGuardTunnelMTU, MaxWireGuardTunnelMTU)
+	}
+	if err := ValidateWireGuardTunnelMTU(mtu); err != nil {
+		return 0, fmt.Errorf("WireGuard mtu 必须是 %d 到 %d 的整数", MinWireGuardTunnelMTU, MaxWireGuardTunnelMTU)
+	}
+	return EffectiveWireGuardTunnelMTU(mtu), nil
+}
+
+func validateSharedTunnelStepConsistency(existing model.Tunnel, ownerLabel string, path model.ProxyPath, step model.ProxyPathStep, serverByID map[int64]model.Server) error {
+	if existing.Type != model.TunnelTypeWireGuard {
+		return nil
+	}
+	var existingCfg wireGuardPairConfig
+	if err := json.Unmarshal([]byte(firstNonEmpty(existing.ConfigJSON, "{}")), &existingCfg); err != nil {
+		return nil
+	}
+	stepMTU, err := parseWireGuardStepMTU(parseStepConfig(step.ConfigJSON))
+	if err != nil {
+		return fmt.Errorf("路径 %s 第 %d 跳: %w", path.Name, step.Position, err)
+	}
+	existingMTU := EffectiveWireGuardTunnelMTU(existingCfg.MTU)
+	if existingMTU != stepMTU {
+		sourceName := fmt.Sprintf("#%d", existing.SourceServerID)
+		if srv, ok := serverByID[existing.SourceServerID]; ok && strings.TrimSpace(srv.Name) != "" {
+			sourceName = srv.Name
+		}
+		targetName := fmt.Sprintf("#%d", existing.TargetServerID)
+		if srv, ok := serverByID[existing.TargetServerID]; ok && strings.TrimSpace(srv.Name) != "" {
+			targetName = srv.Name
+		}
+		return fmt.Errorf("共享 WireGuard 隧道 %s -> %s 的 MTU 冲突（%s 为 %d，%s 为 %d）；同一共享隧道的不同链路不能各自覆盖 MTU，请保持一致", sourceName, targetName, ownerLabel, existingMTU, proxyPathDisplayLabel(path), stepMTU)
+	}
+	return nil
+}
+
+func proxyPathDisplayLabel(path model.ProxyPath) string {
+	name := strings.TrimSpace(path.Name)
+	if name == "" {
+		return fmt.Sprintf("路径 #%d", path.ID)
+	}
+	return fmt.Sprintf("「%s」", name)
+}
+
 func proxyPathTunnelReuseKey(step model.ProxyPathStep, sourceServerID, targetServerID int64, targetInbound model.Inbound) string {
 	cfg := parseStepConfig(step.ConfigJSON)
 	typeName := strings.ToLower(stringValue(cfg, "type", string(model.TunnelTypeSSH)))
@@ -2862,9 +2930,10 @@ func proxyPathTunnelReuseKey(step model.ProxyPathStep, sourceServerID, targetSer
 		sshPort := intValueFromMap(cfg, "ssh_port", 0)
 		return fmt.Sprintf("ssh:%d:%d:%d:%d", sourceServerID, targetServerID, sshPort, targetInbound.Port) + proxyPathTunnelFamilySuffix(step)
 	case model.TunnelTypeWireGuard:
-		// persistent_keepalive is a tuning value, not part of the peer identity.
-		// Including it would rotate the whole key pair and the interface addresses
-		// when an operator only adjusts the keepalive interval.
+		// persistent_keepalive and mtu are tuning values, not part of the peer
+		// identity. Including them would rotate the whole key pair and interface
+		// addresses when an operator adjusts keepalive or MTU. Conflicting MTUs
+		// across enabled paths on the same shared tunnel are rejected explicitly.
 		return fmt.Sprintf("wireguard:%d:%d", sourceServerID, targetServerID) + proxyPathTunnelFamilySuffix(step)
 	default:
 		return fmt.Sprintf("%s:%d:%d", typeName, sourceServerID, targetServerID)

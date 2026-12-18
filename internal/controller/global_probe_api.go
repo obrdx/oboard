@@ -667,6 +667,7 @@ type globalProbeHopSettings struct {
 	TunnelType             string `json:"tunnel_type,omitempty"`
 	SSHPort                int    `json:"ssh_port,omitempty"`
 	PersistentKeepalive    *int   `json:"persistent_keepalive,omitempty"`
+	MTU                    *int   `json:"mtu,omitempty"`
 	AddressFamily          string `json:"address_family,omitempty"`
 }
 
@@ -728,6 +729,9 @@ func mergeGlobalHopSettings(defaults, override globalProbeHopSettings, serverID 
 	}
 	if override.PersistentKeepalive != nil {
 		out.PersistentKeepalive = override.PersistentKeepalive
+	}
+	if override.MTU != nil {
+		out.MTU = override.MTU
 	}
 	if out.TargetKind == "" {
 		out.TargetKind = "generated"
@@ -846,6 +850,9 @@ func (s *Server) globalProbePathDraft(ctx context.Context, p application.Princip
 			}
 			if settings.PersistentKeepalive != nil {
 				step["persistent_keepalive"] = *settings.PersistentKeepalive
+			}
+			if settings.MTU != nil {
+				step["mtu"] = *settings.MTU
 			}
 		}
 		if settings.AddressFamily != "" {

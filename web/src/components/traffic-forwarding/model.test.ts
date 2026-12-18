@@ -63,8 +63,11 @@ describe('traffic forwarding model', () => {
     expect(JSON.parse(payload.config_json)).toEqual({ mtu: 1380, private_key: REDACTED, peer_public_key: REDACTED, allowed_ips: ['10.10.0.0/30'], persistent_keepalive: 10 })
   })
 
-  it('requires both WireGuard keys for a new tunnel', () => {
+  it('requires both WireGuard keys for a new tunnel and validates MTU bounds', () => {
     const draft = { ...tunnelDraftFromTunnel(tunnel), private_key: '', peer_public_key: '' }
     expect(Object.keys(tunnelFieldErrors(draft))).toEqual(['private_key', 'peer_public_key'])
+    expect(tunnelFieldErrors({ ...tunnelDraftFromTunnel(tunnel), mtu: 1200 }).mtu).toBeTruthy()
+    expect(tunnelFieldErrors({ ...tunnelDraftFromTunnel(tunnel), mtu: 1420 }).mtu).toBeUndefined()
+    expect(tunnelFieldErrors({ ...tunnelDraftFromTunnel(tunnel), mtu: 0 }).mtu).toBeUndefined()
   })
 })

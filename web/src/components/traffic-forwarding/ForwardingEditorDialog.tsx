@@ -353,8 +353,8 @@ function TunnelFields({ servers, draft, editing, errors, onChange }: { servers: 
         </div>
       </section>}
 
-      <details className="tf-advanced" open={Boolean(errors.listen_port || (!pairedEndpoints && errors.target_port) || errors.priority || errors.persistent_keepalive) || undefined}>
-        <summary>高级设置<small>地址、端口、保活、优先级</small></summary>
+      <details className="tf-advanced" open={Boolean(errors.listen_port || (!pairedEndpoints && errors.target_port) || errors.priority || errors.persistent_keepalive || errors.mtu) || undefined}>
+        <summary>高级设置<small>地址、端口、保活、MTU、优先级</small></summary>
         <div className="tf-form-grid">
           {wireguard && !draft.generate_keys && !managedKeys && <FormField label="允许 IP" full hint="多个 CIDR 用逗号分隔。">
             <input aria-label="允许 IP" value={draft.allowed_ips} onChange={event => update({ allowed_ips: event.target.value })} placeholder="例如 10.10.0.0/30" />
@@ -369,6 +369,9 @@ function TunnelFields({ servers, draft, editing, errors, onChange }: { servers: 
           {!pairedEndpoints && targetPort}
           {wireguard && <FormField label="保活间隔（秒）" hint="0 表示关闭。">
             <><input type="number" min={0} max={65535} aria-label="保活间隔" value={draft.persistent_keepalive} onChange={event => update({ persistent_keepalive: Number(event.target.value) })} /><FieldError message={errors.persistent_keepalive} /></>
+          </FormField>}
+          {wireguard && <FormField label="隧道 MTU" hint="留空默认 1420（1280–9000），不依赖网卡 Jumbo MTU。">
+            <>{numberInput(draft.mtu, mtu => update({ mtu }), { min: 1280, max: 9000, placeholder: '默认 1420', 'aria-label': '隧道 MTU', invalid: Boolean(errors.mtu) })}<FieldError message={errors.mtu} /></>
           </FormField>}
           <FormField label="优先级" hint="数值越小越先生效。">
             <>{numberInput(draft.priority, priority => update({ priority }), { min: 1, step: 1, 'aria-label': '隧道优先级', invalid: Boolean(errors.priority) })}<FieldError message={errors.priority} /></>

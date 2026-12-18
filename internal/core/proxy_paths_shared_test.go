@@ -1421,3 +1421,110 @@ func TestValidateProxyPathTransportSetRejectsAmbiguousAnyTLSInbound(t *testing.T
 		t.Fatal("expected ambiguous AnyTLS target to require inbound_id")
 	}
 }
+
+func TestProxyPathSharedWireGuardMTUPropagationAndConflictRejection(t *testing.T) {
+	source := model.Server{ID: 1, Name: "沪日", PublicIPv4: "198.51.100.10", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 30000, PortRangeEnd: 30100, ChainSecret: "secret-a"}
+	target := model.Server{ID: 2, Name: "NB TYO", PublicIPv4: "203.0.113.20", ListenIP: "0.0.0.0", IPStack: model.IPStackIPv4Only, PortRangeStart: 31000, PortRangeEnd: 31100, ChainSecret: "secret-b"}
+	root := model.Inbound{ID: 10, ServerID: source.ID, Name: "entry", Protocol: model.ProtocolVLESS, ListenIP: "0.0.0.0", Port: 443, ConfigJSON: `{}`, Enabled: true}
+	targetID := target.ID
+
+	// Default MTU (omitted) must explicitly project 1420 to both source and target.
+	pathDefault := model.ProxyPath{ID: 101, Name: "wg-default", InboundID: root.ID, Enabled: true}
+	stepDefault := model.ProxyPathStep{ID: 1001, PathID: pathDefault.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &targetID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_protocol":"oproto","persistent_keepalive":25}`}
+	derived, err := DerivedTunnelsFromProxyPaths([]model.ProxyPath{pathDefault}, []model.ProxyPathStep{stepDefault}, []model.Server{source, target}, []model.Inbound{root})
+	if err != nil || len(derived) != 1 {
+		t.Fatalf("derived default WG tunnel = %#v err=%v", derived, err)
+	}
+	srcPlan, err := BuildTunnelPlan(1, source, []model.Server{source, target}, derived)
+	if err != nil || len(srcPlan.Tunnels) != 1 {
+		t.Fatalf("source tunnel plan = %#v err=%v", srcPlan, err)
+	}
+	dstPlan, err := BuildTunnelPlan(1, target, []model.Server{source, target}, derived)
+	if err != nil || len(dstPlan.Tunnels) != 1 {
+		t.Fatalf("target tunnel plan = %#v err=%v", dstPlan, err)
+	}
+	for label, plan := range map[string]model.TunnelPlan{"source": srcPlan, "target": dstPlan} {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(plan.Tunnels[0].ConfigJSON), &cfg); err != nil {
+			t.Fatalf("%s config_json: %v", label, err)
+		}
+		if cfg["mtu"] != float64(DefaultWireGuardTunnelMTU) {
+			t.Fatalf("%s projected mtu = %#v, want %d", label, cfg["mtu"], DefaultWireGuardTunnelMTU)
+		}
+	}
+
+	// BuildTunnelVerifyTargets must pick up the OProto peer service port on source and omit targets on passive target.
+	cfgRes, err := generateFixtureConfig(source, []model.Inbound{root}, nil, nil, nil, ConfigOptions{
+		Servers:        []model.Server{source, target},
+		Inbounds:       []model.Inbound{root},
+		ProxyPaths:     []model.ProxyPath{pathDefault},
+		ProxyPathSteps: []model.ProxyPathStep{stepDefault},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcTargets := BuildTunnelVerifyTargets(srcPlan, cfgRes)
+	if len(srcTargets) != 1 || srcTargets[0].TunnelID != srcPlan.Tunnels[0].ID || srcTargets[0].Address != prefixHost(srcPlan.Tunnels[0].PeerAddress) || srcTargets[0].Network != "tcp" || srcTargets[0].Port <= 0 {
+		t.Fatalf("source verify targets = %#v", srcTargets)
+	}
+	if dstTargets := BuildTunnelVerifyTargets(dstPlan, `{}`); len(dstTargets) != 0 {
+		t.Fatalf("passive receiver should have no verify targets, got %#v", dstTargets)
+	}
+
+	// Two enabled paths sharing the same WG tunnel with DIFFERENT MTUs must be rejected.
+	pathCustom := model.ProxyPath{ID: 102, Name: "wg-custom", InboundID: root.ID, Enabled: true}
+	stepCustom := model.ProxyPathStep{ID: 1002, PathID: pathCustom.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &targetID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm","persistent_keepalive":25,"mtu":1380}`}
+	if _, err := BuildProxyPathPlans([]model.ProxyPath{pathDefault, pathCustom}, []model.ProxyPathStep{stepDefault, stepCustom}, []model.Server{source, target}, []model.Inbound{root}); err == nil || !strings.Contains(err.Error(), "MTU 冲突") {
+		t.Fatalf("conflicting shared WG MTU error = %v, want MTU conflict", err)
+	}
+
+	// Two enabled paths agreeing on explicit 1420 vs omitted default 1420 succeed.
+	stepExplicitDefault := stepCustom
+	stepExplicitDefault.ConfigJSON = `{"type":"wireguard","chain_protocol":"shadowsocks","chain_method":"2022-blake3-aes-128-gcm","persistent_keepalive":25,"mtu":1420}`
+	if _, err := BuildProxyPathPlans([]model.ProxyPath{pathDefault, pathCustom}, []model.ProxyPathStep{stepDefault, stepExplicitDefault}, []model.Server{source, target}, []model.Inbound{root}); err != nil {
+		t.Fatalf("matching explicit 1420 and default 1420 should succeed: %v", err)
+	}
+
+	// A disabled path with a different MTU must not override or conflict with an enabled path.
+	pathDisabled := model.ProxyPath{ID: 99, Name: "wg-disabled", InboundID: root.ID, Enabled: false}
+	stepDisabled := model.ProxyPathStep{ID: 999, PathID: pathDisabled.ID, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: &targetID, TransportMode: model.ProxyPathTransportTunnel, ConfigJSON: `{"type":"wireguard","chain_protocol":"oproto","persistent_keepalive":25,"mtu":1300}`}
+	derivedActive, err := DerivedTunnelsFromProxyPaths([]model.ProxyPath{pathDisabled, pathCustom}, []model.ProxyPathStep{stepDisabled, stepCustom}, []model.Server{source, target}, []model.Inbound{root})
+	if err != nil || len(derivedActive) != 1 {
+		t.Fatalf("enabled path with disabled sibling = %#v err=%v", derivedActive, err)
+	}
+	var activeCfg map[string]any
+	if err := json.Unmarshal([]byte(derivedActive[0].ConfigJSON), &activeCfg); err != nil {
+		t.Fatal(err)
+	}
+	if activeCfg["mtu"] != float64(1380) {
+		t.Fatalf("disabled path overwrote active shared WG MTU: got %#v want 1380", activeCfg["mtu"])
+	}
+}
+
+func TestGenerateWireGuardTunnelKeysPersistsMTU(t *testing.T) {
+	tunnel := model.Tunnel{
+		Name:           "pair",
+		SourceServerID: 1,
+		TargetServerID: 2,
+		Type:           model.TunnelTypeWireGuard,
+		LocalAddress:   "10.20.0.1/30",
+		PeerAddress:    "10.20.0.2/30",
+		TargetPort:     51820,
+		ConfigJSON:     `{"persistent_keepalive":15,"mtu":1380}`,
+		Enabled:        true,
+	}
+	if err := GenerateWireGuardTunnelKeys(&tunnel); err != nil {
+		t.Fatal(err)
+	}
+	src := model.Server{ID: 1, Name: "A", PublicIPv4: "198.51.100.1", IPStack: model.IPStackIPv4Only}
+	dst := model.Server{ID: 2, Name: "B", PublicIPv4: "203.0.113.2", IPStack: model.IPStackIPv4Only}
+	for _, srv := range []model.Server{src, dst} {
+		plan, err := BuildTunnelPlan(1, srv, []model.Server{src, dst}, []model.Tunnel{tunnel})
+		if err != nil || len(plan.Tunnels) != 1 {
+			t.Fatalf("server %s plan = %#v err=%v", srv.Name, plan, err)
+		}
+		if !strings.Contains(plan.Tunnels[0].ConfigJSON, `"mtu":1380`) {
+			t.Fatalf("server %s projected config missing mtu=1380: %s", srv.Name, plan.Tunnels[0].ConfigJSON)
+		}
+	}
+}

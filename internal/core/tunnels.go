@@ -86,6 +86,29 @@ func ValidateTunnelConfig(t model.Tunnel) error {
 	}
 }
 
+const (
+	DefaultWireGuardTunnelMTU = 1420
+	MinWireGuardTunnelMTU     = 1280
+	MaxWireGuardTunnelMTU     = 9000
+)
+
+func ValidateWireGuardTunnelMTU(mtu int) error {
+	if mtu == 0 {
+		return nil
+	}
+	if mtu < MinWireGuardTunnelMTU || mtu > MaxWireGuardTunnelMTU {
+		return fmt.Errorf("wireguard mtu must be between %d and %d", MinWireGuardTunnelMTU, MaxWireGuardTunnelMTU)
+	}
+	return nil
+}
+
+func EffectiveWireGuardTunnelMTU(mtu int) int {
+	if mtu > 0 {
+		return mtu
+	}
+	return DefaultWireGuardTunnelMTU
+}
+
 type wireGuardPairConfig struct {
 	ManagedPair         bool   `json:"managed_pair"`
 	SourceAddress       string `json:"source_address,omitempty"`
@@ -95,6 +118,7 @@ type wireGuardPairConfig struct {
 	TargetPrivateKey    string `json:"target_private_key"`
 	TargetPublicKey     string `json:"target_public_key"`
 	PersistentKeepalive int    `json:"persistent_keepalive"`
+	MTU                 int    `json:"mtu,omitempty"`
 	ChainMethod         string `json:"chain_method,omitempty"`
 	ManagedBy           string `json:"managed_by,omitempty"`
 	PathID              int64  `json:"path_id,omitempty"`
@@ -126,6 +150,9 @@ func validateWireGuardTunnelConfig(t model.Tunnel) error {
 		if pair.PersistentKeepalive < 0 || pair.PersistentKeepalive > 65535 {
 			return errors.New("wireguard persistent_keepalive must be between 0 and 65535")
 		}
+		if err := ValidateWireGuardTunnelMTU(pair.MTU); err != nil {
+			return err
+		}
 		return nil
 	}
 	var cfg struct {
@@ -133,6 +160,7 @@ func validateWireGuardTunnelConfig(t model.Tunnel) error {
 		PeerPublicKey       string   `json:"peer_public_key"`
 		AllowedIPs          []string `json:"allowed_ips"`
 		PersistentKeepalive int      `json:"persistent_keepalive"`
+		MTU                 int      `json:"mtu,omitempty"`
 		ManagedBy           string   `json:"managed_by"`
 		PathID              int64    `json:"path_id"`
 		StepID              int64    `json:"step_id"`
@@ -145,6 +173,9 @@ func validateWireGuardTunnelConfig(t model.Tunnel) error {
 	}
 	if cfg.PersistentKeepalive < 0 || cfg.PersistentKeepalive > 65535 {
 		return errors.New("wireguard persistent_keepalive must be between 0 and 65535")
+	}
+	if err := ValidateWireGuardTunnelMTU(cfg.MTU); err != nil {
+		return err
 	}
 	if t.LocalAddress != "" {
 		if err := validateIPPrefixList([]string{t.LocalAddress}); err != nil {
@@ -185,32 +216,36 @@ func validateWireGuardPairEndpoints(t model.Tunnel) error {
 	return nil
 }
 
-func wireGuardKeyGenerationSettings(t model.Tunnel) (int, error) {
+func wireGuardKeyGenerationSettings(t model.Tunnel) (int, int, error) {
 	if t.Type != model.TunnelTypeWireGuard {
-		return 0, errors.New("generate_keys requires a WireGuard tunnel")
+		return 0, 0, errors.New("generate_keys requires a WireGuard tunnel")
 	}
 	if err := validateWireGuardPairEndpoints(t); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	cfg := struct {
 		PersistentKeepalive int `json:"persistent_keepalive"`
+		MTU                 int `json:"mtu,omitempty"`
 	}{PersistentKeepalive: 25}
 	if err := strictJSON(t.ConfigJSON, &cfg); err != nil {
-		return 0, fmt.Errorf("generate_keys accepts only persistent_keepalive in config_json: %w", err)
+		return 0, 0, fmt.Errorf("generate_keys accepts only persistent_keepalive and mtu in config_json: %w", err)
 	}
 	if cfg.PersistentKeepalive < 0 || cfg.PersistentKeepalive > 65535 {
-		return 0, errors.New("wireguard persistent_keepalive must be between 0 and 65535")
+		return 0, 0, errors.New("wireguard persistent_keepalive must be between 0 and 65535")
 	}
-	return cfg.PersistentKeepalive, nil
+	if err := ValidateWireGuardTunnelMTU(cfg.MTU); err != nil {
+		return 0, 0, err
+	}
+	return cfg.PersistentKeepalive, EffectiveWireGuardTunnelMTU(cfg.MTU), nil
 }
 
 func ValidateWireGuardKeyGeneration(t model.Tunnel) error {
-	_, err := wireGuardKeyGenerationSettings(t)
+	_, _, err := wireGuardKeyGenerationSettings(t)
 	return err
 }
 
 func GenerateWireGuardTunnelKeys(t *model.Tunnel) error {
-	keepalive, err := wireGuardKeyGenerationSettings(*t)
+	keepalive, mtu, err := wireGuardKeyGenerationSettings(*t)
 	if err != nil {
 		return err
 	}
@@ -229,6 +264,7 @@ func GenerateWireGuardTunnelKeys(t *model.Tunnel) error {
 		TargetPrivateKey:    base64.StdEncoding.EncodeToString(target.Bytes()),
 		TargetPublicKey:     base64.StdEncoding.EncodeToString(target.PublicKey().Bytes()),
 		PersistentKeepalive: keepalive,
+		MTU:                 mtu,
 	})
 	if err != nil {
 		return err
@@ -520,6 +556,12 @@ func BuildTunnelPlan(version int64, server model.Server, servers []model.Server,
 					continue
 				}
 				t = projected
+			} else if t.SourceServerID == server.ID {
+				normalized, err := normalizeProjectedWireGuardTunnel(t)
+				if err != nil {
+					return model.TunnelPlan{}, err
+				}
+				t = normalized
 			}
 		}
 		if t.Type == model.TunnelTypeSSH {
@@ -643,7 +685,10 @@ func projectManagedWireGuardPair(t model.Tunnel, serverID int64) (model.Tunnel, 
 	} else {
 		projected.ListenPort = 0
 	}
-	cfg := map[string]any{"persistent_keepalive": pair.PersistentKeepalive}
+	cfg := map[string]any{
+		"persistent_keepalive": pair.PersistentKeepalive,
+		"mtu":                  EffectiveWireGuardTunnelMTU(pair.MTU),
+	}
 	if serverID == t.SourceServerID {
 		projected.LocalAddress = sourceAddress
 		projected.PeerAddress = sourcePeer
@@ -668,4 +713,154 @@ func projectManagedWireGuardPair(t model.Tunnel, serverID int64) (model.Tunnel, 
 	}
 	projected.ConfigJSON = string(b)
 	return projected, true, nil
+}
+
+func normalizeProjectedWireGuardTunnel(t model.Tunnel) (model.Tunnel, error) {
+	if err := validateWireGuardTunnelConfig(t); err != nil {
+		return model.Tunnel{}, err
+	}
+	var cfg struct {
+		PrivateKey          string   `json:"private_key"`
+		PeerPublicKey       string   `json:"peer_public_key"`
+		AllowedIPs          []string `json:"allowed_ips,omitempty"`
+		PersistentKeepalive int      `json:"persistent_keepalive"`
+		MTU                 int      `json:"mtu,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(firstNonEmpty(t.ConfigJSON, "{}")), &cfg); err != nil {
+		return model.Tunnel{}, err
+	}
+	rendered := map[string]any{
+		"private_key":          cfg.PrivateKey,
+		"peer_public_key":      cfg.PeerPublicKey,
+		"persistent_keepalive": cfg.PersistentKeepalive,
+		"mtu":                  EffectiveWireGuardTunnelMTU(cfg.MTU),
+	}
+	if len(cfg.AllowedIPs) > 0 {
+		rendered["allowed_ips"] = cfg.AllowedIPs
+	}
+	b, err := json.Marshal(rendered)
+	if err != nil {
+		return model.Tunnel{}, err
+	}
+	t.ConfigJSON = string(b)
+	return t, nil
+}
+
+// BuildTunnelVerifyTargets extracts the peer service endpoints this server's
+// generated sing-box configuration dials across active WireGuard tunnels so
+// Agent can verify handshake, route, and peer service reachability before
+// switching proxy traffic onto the tunnel.
+func BuildTunnelVerifyTargets(plan model.TunnelPlan, coreConfigJSON string) []model.TunnelVerifyTarget {
+	if len(plan.Tunnels) == 0 || strings.TrimSpace(coreConfigJSON) == "" {
+		return nil
+	}
+	tunnelsByPeer := map[netip.Addr][]model.Tunnel{}
+	for _, tunnel := range plan.Tunnels {
+		if !tunnel.Enabled || tunnel.Type != model.TunnelTypeWireGuard {
+			continue
+		}
+		if strings.TrimSpace(tunnel.TargetEndpoint) == "" || tunnel.TargetPort <= 0 {
+			continue
+		}
+		peerAddr, err := parseTunnelPeerAddr(tunnel.PeerAddress)
+		if err != nil {
+			continue
+		}
+		tunnelsByPeer[peerAddr] = append(tunnelsByPeer[peerAddr], tunnel)
+	}
+	if len(tunnelsByPeer) == 0 {
+		return nil
+	}
+	var root struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(coreConfigJSON), &root); err != nil || len(root.Outbounds) == 0 {
+		return nil
+	}
+	type targetKey struct {
+		tunnelID int64
+		address  string
+		port     int
+		network  string
+	}
+	seen := map[targetKey]model.TunnelVerifyTarget{}
+	for _, outbound := range root.Outbounds {
+		serverHost := strings.TrimSpace(stringValue(outbound, "server", ""))
+		if serverHost == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.Trim(serverHost, "[]"))
+		if err != nil {
+			continue
+		}
+		matched := tunnelsByPeer[addr]
+		if len(matched) == 0 {
+			continue
+		}
+		port := intValueFromMap(outbound, "server_port", 0)
+		if port <= 0 || port > 65535 {
+			continue
+		}
+		outboundType := strings.ToLower(strings.TrimSpace(stringValue(outbound, "type", "")))
+		network := tunnelVerifyNetworkForOutbound(outboundType, outbound)
+		for _, tunnel := range matched {
+			key := targetKey{tunnelID: tunnel.ID, address: addr.String(), port: port, network: network}
+			if _, exists := seen[key]; !exists {
+				seen[key] = model.TunnelVerifyTarget{
+					TunnelID: tunnel.ID,
+					Address:  addr.String(),
+					Port:     port,
+					Network:  network,
+					Protocol: outboundType,
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]model.TunnelVerifyTarget, 0, len(seen))
+	for _, item := range seen {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TunnelID != out[j].TunnelID {
+			return out[i].TunnelID < out[j].TunnelID
+		}
+		if out[i].Address != out[j].Address {
+			return out[i].Address < out[j].Address
+		}
+		if out[i].Port != out[j].Port {
+			return out[i].Port < out[j].Port
+		}
+		return out[i].Network < out[j].Network
+	})
+	return out
+}
+
+func parseTunnelPeerAddr(raw string) (netip.Addr, error) {
+	raw = strings.TrimSpace(raw)
+	if prefix, err := netip.ParsePrefix(raw); err == nil {
+		return prefix.Addr(), nil
+	}
+	return netip.ParseAddr(raw)
+}
+
+func tunnelVerifyNetworkForOutbound(outboundType string, outbound map[string]any) string {
+	switch outboundType {
+	case "hysteria2", "hy2", "tuic":
+		return "udp"
+	case "mieru":
+		if strings.EqualFold(strings.TrimSpace(stringValue(outbound, "transport", "")), "udp") {
+			return "udp"
+		}
+		return "tcp"
+	case "shadowsocks":
+		if strings.EqualFold(strings.TrimSpace(stringValue(outbound, "network", "")), "udp") {
+			return "udp"
+		}
+		return "tcp"
+	default:
+		return "tcp"
+	}
 }

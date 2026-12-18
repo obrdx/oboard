@@ -38,7 +38,7 @@ func globalProbeDescriptors(id, text, boolean map[string]any) []Descriptor {
 		"reality_handshake_server": map[string]any{"type": "string", "maxLength": 253}, "reality_handshake_port": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
 		"oproto_udp": map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}}, "oproto_quic_mode": map[string]any{"type": "string", "enum": []string{"allow", "reject_on_uot", "reject"}}, "oproto_max_links": map[string]any{"type": "integer", "minimum": 0, "maximum": 32}, "oproto_padding_mode": map[string]any{"type": "string", "enum": []string{"off", "random", "bucket"}},
 		"transport_mode": map[string]any{"type": "string", "enum": []string{"singbox", "tunnel"}}, "tunnel_type": map[string]any{"type": "string", "enum": []string{"ssh", "wireguard"}},
-		"ssh_port": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535}, "persistent_keepalive": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
+		"ssh_port": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535}, "persistent_keepalive": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535}, "mtu": map[string]any{"type": "integer", "minimum": 0, "maximum": 9000},
 		"address_family": proxyPathAddressFamilySchema(),
 	})
 	selection := map[string]any{

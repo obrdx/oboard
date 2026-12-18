@@ -291,24 +291,35 @@ describe('TransportDialog preview', () => {
     expect(rows[1].querySelector('.transport-settings-title')?.textContent).toBe('OProto 链路参数')
     expect(rows[0].textContent).toContain('目标端 UDP 监听端口由系统从目标服务器公网端口范围自动分配')
 
-    const keepaliveInput = rows[0].querySelector<HTMLInputElement>('input[type="number"]')!
+    const numberInputs = rows[0].querySelectorAll<HTMLInputElement>('input[type="number"]')
+    const keepaliveInput = numberInputs[0]
+    const mtuInput = numberInputs[1]
     expect(keepaliveInput.value).toBe('25')
+    expect(mtuInput.value).toBe('')
     expect(button('确定').disabled).toBe(false)
 
-    const setInputValue = (value: string) => {
+    const setInputValue = (input: HTMLInputElement, value: string) => {
       act(() => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-        setter.call(keepaliveInput, value)
-        keepaliveInput.dispatchEvent(new Event('input', { bubbles: true }))
+        setter.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     }
 
-    setInputValue('')
+    setInputValue(keepaliveInput, '')
     expect(keepaliveInput.getAttribute('aria-invalid')).toBe('true')
     expect(button('确定').disabled).toBe(true)
 
-    setInputValue('0')
+    setInputValue(keepaliveInput, '0')
     expect(keepaliveInput.getAttribute('aria-invalid')).toBe('false')
+    expect(button('确定').disabled).toBe(false)
+
+    setInputValue(mtuInput, '1000')
+    expect(mtuInput.getAttribute('aria-invalid')).toBe('true')
+    expect(button('确定').disabled).toBe(true)
+
+    setInputValue(mtuInput, '1420')
+    expect(mtuInput.getAttribute('aria-invalid')).toBe('false')
     expect(button('确定').disabled).toBe(false)
 
     await act(async () => button('确定').click())
@@ -316,6 +327,7 @@ describe('TransportDialog preview', () => {
       chain_protocol: 'oproto',
       type: 'wireguard',
       persistent_keepalive: 0,
+      mtu: 1420,
     })
   })
 })

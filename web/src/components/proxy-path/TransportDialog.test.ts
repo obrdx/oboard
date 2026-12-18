@@ -44,6 +44,7 @@ describe('buildProxyPathReuseRequest', () => {
       tunnelKind: 'wireguard',
       sshPort: 0,
       keepalive: 15,
+      wgMTU: 1420,
       copyMode: 'single',
       branchPathID: 42,
     })).toEqual({
@@ -54,6 +55,7 @@ describe('buildProxyPathReuseRequest', () => {
       transport_mode: 'tunnel',
       tunnel_type: 'wireguard',
       persistent_keepalive: 15,
+      mtu: 1420,
       copy_mode: 'single',
       branch_path_id: 42,
     })

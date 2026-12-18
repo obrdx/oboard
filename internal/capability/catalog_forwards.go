@@ -21,11 +21,11 @@ func forwardsDescriptors(positiveID map[string]any, stringValue, boolValue map[s
 		"protocol": stringValue, "backend": stringValue, "probe_mode": stringValue,
 		"probe_interval_seconds": map[string]any{"type": "integer"},
 		"priority":               map[string]any{"type": "integer"}, "enabled": boolValue,
-		"upload_bytes":     map[string]any{"type": "integer", "minimum": 0},
-		"download_bytes":   map[string]any{"type": "integer", "minimum": 0},
-		"total_bytes":      map[string]any{"type": "integer", "minimum": 0},
+		"upload_bytes":       map[string]any{"type": "integer", "minimum": 0},
+		"download_bytes":     map[string]any{"type": "integer", "minimum": 0},
+		"total_bytes":        map[string]any{"type": "integer", "minimum": 0},
 		"traffic_updated_at": nullableString(),
-		"created_at":       stringValue, "updated_at": stringValue,
+		"created_at":         stringValue, "updated_at": stringValue,
 	})
 	portForwardFields := closedObject(map[string]any{
 		"name":                   map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
@@ -68,7 +68,7 @@ func forwardsDescriptors(positiveID map[string]any, stringValue, boolValue map[s
 	tunnelCreateProperties := maps.Clone(tunnelProperties)
 	tunnelCreateProperties["generate_keys"] = map[string]any{
 		"type":        "boolean",
-		"description": "For WireGuard between managed servers, generate both key pairs on create. Supply local_address and peer_address as CIDRs and target_port as a UDP port. config_json may set persistent_keepalive only.",
+		"description": "For WireGuard between managed servers, generate both key pairs on create. Supply local_address and peer_address as CIDRs and target_port as a UDP port. config_json may set persistent_keepalive and mtu (1280-9000, default 1420) only.",
 	}
 	reads := []Descriptor{
 		{Name: "port_forwards.list", Description: "列出全部端口转发规则", InputSchema: schemaObject(nil), OutputSchema: rawSchema(arrayOf(portForward)), RequiredScopes: []string{"port_forwards:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},

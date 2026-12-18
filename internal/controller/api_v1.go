@@ -1445,6 +1445,7 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 		TunnelType             string                           `json:"tunnel_type,omitempty"`
 		SSHPort                int                              `json:"ssh_port,omitempty"`
 		PersistentKeepalive    *int                             `json:"persistent_keepalive,omitempty"`
+		MTU                    *int                             `json:"mtu,omitempty"`
 		VPNGatePoolID          int64                            `json:"vpngate_pool_id,omitempty"`
 		AddressFamily          string                           `json:"address_family,omitempty"`
 		ChainProtocol          string                           `json:"chain_protocol,omitempty"`
@@ -1477,6 +1478,9 @@ func decodeTopologyWriteOperation(input json.RawMessage) (topologyWriteOperation
 			}
 			if value.PersistentKeepalive != nil {
 				config["persistent_keepalive"] = *value.PersistentKeepalive
+			}
+			if value.MTU != nil {
+				config["mtu"] = *value.MTU
 			}
 			encoded, _ := json.Marshal(config)
 			step.ConfigJSON = string(encoded)

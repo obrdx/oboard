@@ -38,6 +38,7 @@ type proxyPathReuseRequest struct {
 	TunnelType             model.TunnelType                 `json:"tunnel_type,omitempty"`
 	SSHPort                int                              `json:"ssh_port,omitempty"`
 	PersistentKeepalive    int                              `json:"persistent_keepalive,omitempty"`
+	MTU                    int                              `json:"mtu,omitempty"`
 	AddressFamily          string                           `json:"address_family,omitempty"`
 	CopyMode               string                           `json:"copy_mode,omitempty"`
 	BranchPathID           int64                            `json:"branch_path_id,omitempty"`
@@ -736,6 +737,9 @@ func proxyPathReuseTargetStep(request proxyPathReuseRequest, targetInbound *mode
 			cfg["ssh_port"] = request.SSHPort
 		} else {
 			cfg["persistent_keepalive"] = request.PersistentKeepalive
+			if request.MTU > 0 {
+				cfg["mtu"] = request.MTU
+			}
 		}
 	}
 	if request.AddressFamily != "" {
