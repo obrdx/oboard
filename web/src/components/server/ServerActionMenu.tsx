@@ -3,6 +3,7 @@ import { createPopoverPortal as createPortal } from '../ui/modal-layer'
 import { Activity, ClipboardList, Gauge, Info, MoreHorizontal, Network, RefreshCw, Settings2, SlidersHorizontal, SquareTerminal, Terminal, Trash2, X } from 'lucide-react'
 import type { Server } from '../proxy-path/types'
 import { RegionFlag, serverRegionCode } from '../ui/RegionFlag'
+import { serverDeliveryStatus } from './fleet/fleet-format'
 
 type Role = 'admin' | 'operator' | 'viewer' | 'none'
 
@@ -29,7 +30,7 @@ export function serverActionGroups(server: Server, role: Role = 'viewer'): Group
   const enrolled = Boolean(String(server.agent_id || '').trim())
   const online = String(server.status || '').toLowerCase() === 'online'
   const terminalBlocked = !enrolled ? '请先安装并连接 Agent' : !online ? 'Agent 当前离线' : ''
-  const deliveryPending = enrolled && online && (server.authorization_confirmed === false || server.users_confirmed === false)
+  const deliveryPending = enrolled && online && Boolean(serverDeliveryStatus(server))
   const groups: Group[] = [
     { label: '查看', items: [
       { label: '服务器资料', type: 'about', icon: Info },

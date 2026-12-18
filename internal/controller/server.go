@@ -2299,6 +2299,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var serverSnapshot []model.Server
 	serverSnapshotLoaded := false
+	serverDeliveryAnnotated := false
 	var laneStates serverDeliveryLaneStates
 	laneStatesLoaded := false
 	loadLaneStates := func() serverDeliveryLaneStates {
@@ -2860,6 +2861,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil && serverSnapshotLoaded && len(serverSnapshot) > 0 {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
+				serverDeliveryAnnotated = true
 				states, _ := loadConfigSyncStates()
 				s.attachAgentHealthWithStates(ctx, serverSnapshot, states)
 				return nil
@@ -2940,6 +2942,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err == nil && serverSnapshotLoaded && len(serverSnapshot) > 0 {
 			err = timing.run("delivery", func() error {
 				s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, loadLaneStates())
+				serverDeliveryAnnotated = true
 				states, _ := loadConfigSyncStates()
 				s.attachAgentHealthWithStates(ctx, serverSnapshot, states)
 				return nil
@@ -3398,8 +3401,13 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 				return syncErr
 			}
 			if serverSnapshotLoaded {
+				lanes := loadLaneStates()
+				if !serverDeliveryAnnotated && len(serverSnapshot) > 0 {
+					s.annotateServerDeliveryStatusFromLaneStates(ctx, serverSnapshot, lanes)
+					serverDeliveryAnnotated = true
+				}
 				views := configurationSyncViews(configurationStates, serverSnapshot)
-				s.attachLaneFieldsFromLaneStates(ctx, views, configurationStates, loadLaneStates())
+				s.attachLaneFieldsFromLaneStates(ctx, views, configurationStates, lanes)
 				out["configuration_sync"] = views
 				return nil
 			}

@@ -66,6 +66,13 @@ it('offers agent maintenance and delivery retry only when they apply', () => {
   expect(labels()).toEqual(expect.arrayContaining(['更新 Agent', 'Agent 维护与日志', '重试授权下发']))
 })
 
+it('hides delivery retry when runtime users are on core-config fallback', () => {
+  const server = { id: 2, name: '二号', status: 'online', agent_id: 'a2', authorization_confirmed: true, users_confirmed: false, users_fallback: 'apply_core_config' } as Server
+  act(() => root.render(<ServerActionMenu server={server} role="operator" onAction={vi.fn()} />))
+  act(() => host.querySelector('button')!.click())
+  expect(labels()).not.toContain('重试授权下发')
+})
+
 it('renders as a bottom sheet with the server name on narrow screens', () => {
   sheet = true
   act(() => root.render(<ServerActionMenu server={{ id: 3, name: '三号' } as Server} role="admin" onAction={vi.fn()} />))

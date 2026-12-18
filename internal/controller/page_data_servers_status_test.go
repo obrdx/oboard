@@ -39,22 +39,36 @@ func TestPageDataServersIncludeDeliveryStatus(t *testing.T) {
 	if _, err := db.RecordAuthorizationConfirmation(ctx, server.ID, eval.State.DesiredRevision, 1, "digest-1", "boot-1"); err != nil {
 		t.Fatal(err)
 	}
+	usersEval, err := db.EvaluateRuntimeUsersDesired(ctx, server.ID, 1, "users-digest-1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordRuntimeUsersConfirmation(ctx, server.ID, usersEval.State.DesiredRevision, "users-digest-1", "boot-1"); err != nil {
+		t.Fatal(err)
+	}
 
 	list := request(t, h, http.MethodGet, "/api/v1/ui/servers", token, nil, http.StatusOK)
 	page := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=servers", token, nil, http.StatusOK)
 	dashboard := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=dashboard", token, nil, http.StatusOK)
+	proxyPaths := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=proxy-paths", token, nil, http.StatusOK)
+	tasksPage := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=tasks", token, nil, http.StatusOK)
+	settingsPage := request(t, h, http.MethodGet, "/api/v1/ui/page-data?page=settings", token, nil, http.StatusOK)
+	extended := request(t, h, http.MethodPost, "/api/v1/ui/servers/"+itoa(server.ID)+"/extend-expiry", token, map[string]any{"days": 7}, http.StatusOK)
+	resetTraffic := request(t, h, http.MethodPost, "/api/v1/ui/servers/"+itoa(server.ID)+"/reset-traffic", token, map[string]any{}, http.StatusOK)
 
-	listServer := firstNamedServer(t, list["servers"], "delivery-server")
-	pageServer := firstNamedServer(t, page["servers"], "delivery-server")
-	dashboardServer := firstNamedServer(t, dashboard["servers"], "delivery-server")
-	if listServer["authorization_confirmed"] != true {
-		t.Fatalf("GET /servers omitted confirmed delivery: %#v", listServer)
-	}
-	if pageServer["authorization_confirmed"] != true {
-		t.Fatalf("servers page-data omitted confirmed delivery: %#v", pageServer)
-	}
-	if dashboardServer["authorization_confirmed"] != true {
-		t.Fatalf("dashboard page-data omitted confirmed delivery: %#v", dashboardServer)
+	for name, candidate := range map[string]map[string]any{
+		"GET /servers":           firstNamedServer(t, list["servers"], "delivery-server"),
+		"page=servers":           firstNamedServer(t, page["servers"], "delivery-server"),
+		"page=dashboard":         firstNamedServer(t, dashboard["servers"], "delivery-server"),
+		"page=proxy-paths":       firstNamedServer(t, proxyPaths["servers"], "delivery-server"),
+		"page=tasks":             firstNamedServer(t, tasksPage["servers"], "delivery-server"),
+		"page=settings":          firstNamedServer(t, settingsPage["servers"], "delivery-server"),
+		"POST /extend-expiry":    extended["server"].(map[string]any),
+		"POST /reset-traffic":    resetTraffic["server"].(map[string]any),
+	} {
+		if candidate["authorization_confirmed"] != true || candidate["users_confirmed"] != true {
+			t.Fatalf("%s omitted confirmed delivery: %#v", name, candidate)
+		}
 	}
 }
 

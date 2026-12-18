@@ -236,7 +236,7 @@ const AuditRetirement = lazySurface(() => import('./audit-retirement').then(modu
 const AuditPolicySettings = lazySurface(() => import('./audit-policy-settings').then(module => ({ default: module.AuditPolicySettings })))
 import { useServerMonitorQuery } from './use-server-monitor-query'
 import { clearLatencyWindowCache } from './latency-window-cache'
-import { usePollingEvents, useServerTelemetry, type RealtimeEvent, type RealtimeStatus, type ServerTelemetrySnapshot } from './realtime'
+import { applyServerTelemetryPatches, extractServerTelemetrySnapshots, mergeServerTelemetryData, usePollingEvents, useServerTelemetry, type RealtimeEvent, type RealtimeStatus, type ServerTelemetrySnapshot } from './realtime'
 import { usePausedInterval } from './visibility'
 import { ConfigurationSyncStatus } from './configuration-sync-ui'
 import { ConfigHealthCard } from './components/config-health/ConfigHealthCard'
@@ -1609,10 +1609,10 @@ export function App() {
       const response = await requestPageData(page, Boolean(opts?.forceFresh), background ? 'background' : 'foreground')
       if (!pageRequestsRef.current.isCurrent(page, response)) return
       const next = { ...response.data }
-      if (Array.isArray(next.servers) && next.servers.length) {
-        latestTelemetryRef.current = next.servers
-      }
       if (requestToken !== activeTokenRef.current) return
+      if (Array.isArray(next.servers) && next.servers.length) {
+        latestTelemetryRef.current = extractServerTelemetrySnapshots(next.servers)
+      }
       if (next.current_user && seq === loadSeq.current) {
         setSessionUser(next.current_user)
         writeSessionValue('oboard.user', JSON.stringify(next.current_user))
@@ -1714,20 +1714,21 @@ export function App() {
   }
 
   const handleServerTelemetry = React.useCallback((event: RealtimeEvent) => {
-    let snapshots = event.server_snapshots || []
     if (event.type === 'server_patch') {
-      const known = new Map(latestTelemetryRef.current.map(snapshot => [Number(snapshot.id), snapshot]))
-      snapshots = (event.server_patches || []).map(patch => {
-        const serverID = Number(patch.server_id)
-        const next = { ...(known.get(serverID) || { id: serverID }), ...patch.fields, id: serverID } as ServerTelemetrySnapshot
-        known.set(serverID, next)
-        return next
+      const { nextTelemetry, updates } = applyServerTelemetryPatches(latestTelemetryRef.current, event.server_patches || [])
+      latestTelemetryRef.current = nextTelemetry
+      if (!updates.length) return
+      Object.keys(pageCacheRef.current).forEach(cachedPage => {
+        const entry = pageCacheRef.current[cachedPage]
+        const updated = mergeServerTelemetryData(entry.data, updates, { allowPatchExtras: true })
+        if (updated !== entry.data) pageCacheRef.current[cachedPage] = { ...entry, data: updated }
       })
-      latestTelemetryRef.current = Array.from(known.values())
-    } else if (snapshots.length) {
-      latestTelemetryRef.current = snapshots
+      setData((current: any) => mergeServerTelemetryData(current, updates, { allowPatchExtras: true }))
+      return
     }
+    const snapshots = extractServerTelemetrySnapshots(event.server_snapshots)
     if (!snapshots.length) return
+    latestTelemetryRef.current = snapshots
     const activeEntry = pageCacheRef.current[activeTabRef.current]
     if (activeEntry) {
       pageCacheRef.current[activeTabRef.current] = { ...activeEntry, data: mergeServerTelemetryData(activeEntry.data, snapshots) }
@@ -1922,7 +1923,7 @@ export function App() {
     // entering MotionPage paints with content rather than an empty shell.
     const cached = pageCacheRef.current[next]
     if (cached) {
-      setData((old: any) => ({ ...old, ...cached.data, load_errors: [] }))
+      setData((old: any) => ({ ...old, ...mergeServerTelemetryData(cached.data, latestTelemetryRef.current), load_errors: [] }))
       setLoading(false)
       prefetchSchedulerRef.current?.resumeIdle()
     } else {
@@ -6832,19 +6833,6 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     <AnimatePresence>{deleteServerDraft && <DeleteServerDialog server={deleteServerDraft} client={client} busy={deleteServerBusy} error={deleteServerError} onCancel={() => { if (!deleteServerBusy) setDeleteServerDraft(null) }} onSubmit={uninstall => void deleteServer(deleteServerDraft, uninstall)} />}</AnimatePresence>
     </div>
   </section>
-}
-
-function mergeServerTelemetryData(current: any, snapshots: ServerTelemetrySnapshot[]) {
-  if (!Array.isArray(current?.servers) || !snapshots.length) return current
-  const updates = new Map(snapshots.map(snapshot => [Number(snapshot.id), snapshot]))
-  let changed = false
-  const servers = (current.servers as Server[]).map(server => {
-    const snapshot = updates.get(Number(server.id))
-    if (!snapshot) return server
-    changed = true
-    return { ...server, ...snapshot }
-  })
-  return changed ? { ...current, servers } : current
 }
 
 function effectiveControllerURL(data: any) {

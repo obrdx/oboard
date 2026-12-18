@@ -338,6 +338,11 @@ func (s *Server) extendServerExpiryHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	auditReq(s, r, "extend_expiry", "server", fmt.Sprint(serverID))
+	items := []model.Server{*updated}
+	_ = s.store.AttachServerMonitoringDisplays(r.Context(), items)
+	s.annotateOneServerDeliveryStatus(r.Context(), &items[0])
+	s.attachAgentHealth(r.Context(), items)
+	updated = &items[0]
 	response := request.result(serverID, next)
 	response["server"] = updated
 	write(w, http.StatusOK, response)

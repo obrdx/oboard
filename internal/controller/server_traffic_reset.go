@@ -85,6 +85,11 @@ func (s *Server) resetServerTrafficHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	auditReq(s, r, "reset_traffic", "server", fmt.Sprint(serverID))
+	items := []model.Server{*updated}
+	_ = s.store.AttachServerMonitoringDisplays(r.Context(), items)
+	s.annotateOneServerDeliveryStatus(r.Context(), &items[0])
+	s.attachAgentHealth(r.Context(), items)
+	updated = &items[0]
 	body := serverTrafficResetResult(updated)
 	body["server"] = updated
 	write(w, http.StatusOK, body)
