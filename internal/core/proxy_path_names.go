@@ -9,7 +9,11 @@ import (
 	"github.com/OboardProject/oboard/internal/model"
 )
 
-const proxyPathNameSeparator = "｜"
+const (
+	proxyPathNameSeparator        = "｜"
+	DefaultProxyPathNameSeparator = proxyPathNameSeparator
+	maxProxyPathNameSeparatorLen  = 16
+)
 
 type proxyPathNameState struct {
 	path         model.ProxyPath
@@ -204,6 +208,18 @@ func NormalizeProxyPathName(path *model.ProxyPath, steps []model.ProxyPathStep, 
 				continue
 			}
 			normalized = append(normalized, model.ProxyPathNamePart{Kind: model.ProxyPathNameLiteral, Value: part.Value})
+		case model.ProxyPathNameSeparator:
+			if part.ServerID != 0 || part.ExternalOutboundID != 0 {
+				return errors.New("separator name part cannot reference a resource")
+			}
+			value := part.Value
+			if value == "" {
+				value = proxyPathNameSeparator
+			}
+			if len([]rune(value)) > maxProxyPathNameSeparatorLen {
+				return fmt.Errorf("separator name part must not exceed %d characters", maxProxyPathNameSeparatorLen)
+			}
+			normalized = append(normalized, model.ProxyPathNamePart{Kind: model.ProxyPathNameSeparator, Value: value})
 		case model.ProxyPathNameServer:
 			if part.ServerID == 0 || !allowedServers[part.ServerID] {
 				return fmt.Errorf("server %d is not part of this proxy path", part.ServerID)
@@ -237,6 +253,113 @@ func NormalizeProxyPathName(path *model.ProxyPath, steps []model.ProxyPathStep, 
 
 func ProxyPathNameTemplateIsValid(path model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, externals []model.ExternalOutbound) bool {
 	return NormalizeProxyPathName(&path, steps, servers, inbounds, externals) == nil
+}
+
+type ProxyPathNameReference struct {
+	Kind               model.ProxyPathNamePartKind `json:"kind"`
+	Role               string                      `json:"role"`
+	Label              string                      `json:"label"`
+	ServerID           int64                       `json:"server_id,omitempty"`
+	ExternalOutboundID int64                       `json:"external_outbound_id,omitempty"`
+}
+
+func ProxyPathAvailableNameReferences(path model.ProxyPath, steps []model.ProxyPathStep, servers []model.Server, inbounds []model.Inbound, externals []model.ExternalOutbound) []ProxyPathNameReference {
+	serverByID := make(map[int64]model.Server, len(servers))
+	for _, server := range servers {
+		serverByID[server.ID] = server
+	}
+	inboundByID := make(map[int64]model.Inbound, len(inbounds))
+	for _, inbound := range inbounds {
+		inboundByID[inbound.ID] = inbound
+	}
+	externalByID := make(map[int64]model.ExternalOutbound, len(externals))
+	for _, external := range externals {
+		externalByID[external.ID] = external
+	}
+	pathSteps := proxyPathNameStepsByPath(steps)[path.ID]
+	references := make([]ProxyPathNameReference, 0, len(pathSteps)+1)
+	seenServers := map[int64]bool{}
+	seenExternals := map[int64]bool{}
+	if root, ok := inboundByID[path.InboundID]; ok && root.ServerID > 0 {
+		if server, exists := serverByID[root.ServerID]; exists {
+			seenServers[server.ID] = true
+			references = append(references, ProxyPathNameReference{
+				Kind:     model.ProxyPathNameServer,
+				Role:     "entry",
+				Label:    proxyPathServerLabel(server, server.ID),
+				ServerID: server.ID,
+			})
+		}
+	}
+	for index, step := range pathSteps {
+		role := fmt.Sprintf("hop_%d", step.Position)
+		if index == len(pathSteps)-1 {
+			role = "exit"
+		}
+		if step.ExternalOutboundID != nil && *step.ExternalOutboundID > 0 {
+			extID := *step.ExternalOutboundID
+			if seenExternals[extID] {
+				continue
+			}
+			if external, exists := externalByID[extID]; exists {
+				seenExternals[extID] = true
+				references = append(references, ProxyPathNameReference{
+					Kind:               model.ProxyPathNameExternalOutbound,
+					Role:               role,
+					Label:              firstNonEmpty(strings.TrimSpace(external.Name), fmt.Sprintf("导入节点 #%d", extID)),
+					ExternalOutboundID: extID,
+				})
+			}
+			continue
+		}
+		serverID := int64(0)
+		if step.ServerID != nil && *step.ServerID > 0 {
+			serverID = *step.ServerID
+		} else if step.InboundID != nil && *step.InboundID > 0 {
+			serverID = inboundByID[*step.InboundID].ServerID
+		}
+		if serverID <= 0 || seenServers[serverID] {
+			continue
+		}
+		if server, exists := serverByID[serverID]; exists {
+			seenServers[serverID] = true
+			references = append(references, ProxyPathNameReference{
+				Kind:     model.ProxyPathNameServer,
+				Role:     role,
+				Label:    proxyPathServerLabel(server, server.ID),
+				ServerID: server.ID,
+			})
+		}
+	}
+	return references
+}
+
+func ExpandProxyPathNameTemplateWithSeparator(parts []model.ProxyPathNamePart, separator string) ([]model.ProxyPathNamePart, error) {
+	if separator == "" {
+		return parts, nil
+	}
+	if len([]rune(separator)) > maxProxyPathNameSeparatorLen {
+		return nil, fmt.Errorf("separator must not exceed %d characters", maxProxyPathNameSeparatorLen)
+	}
+	expanded := make([]model.ProxyPathNamePart, 0, len(parts)*2)
+	for _, part := range parts {
+		if part.Kind == model.ProxyPathNameLiteral && part.Value == "" {
+			continue
+		}
+		if part.Kind == model.ProxyPathNameSeparator {
+			value := part.Value
+			if value == "" {
+				value = separator
+			}
+			expanded = append(expanded, model.ProxyPathNamePart{Kind: model.ProxyPathNameSeparator, Value: value})
+			continue
+		}
+		if len(expanded) > 0 && expanded[len(expanded)-1].Kind != model.ProxyPathNameSeparator {
+			expanded = append(expanded, model.ProxyPathNamePart{Kind: model.ProxyPathNameSeparator, Value: separator})
+		}
+		expanded = append(expanded, part)
+	}
+	return expanded, nil
 }
 
 func proxyPathNameStepsByPath(steps []model.ProxyPathStep) map[int64][]model.ProxyPathStep {
@@ -523,6 +646,12 @@ func renderProxyPathNameTemplate(parts []model.ProxyPathNamePart, servers map[in
 		switch part.Kind {
 		case model.ProxyPathNameLiteral:
 			builder.WriteString(part.Value)
+		case model.ProxyPathNameSeparator:
+			if part.Value == "" {
+				builder.WriteString(proxyPathNameSeparator)
+			} else {
+				builder.WriteString(part.Value)
+			}
 		case model.ProxyPathNameServer:
 			server, ok := servers[part.ServerID]
 			if !ok {

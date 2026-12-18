@@ -198,6 +198,10 @@ func proxyPathDeleteRefs(ctx context.Context, input any) ([]mcpauth.ResourceRef,
 	return refsFromSingleID(ctx, input, "path_id", "proxy_path")
 }
 
+func proxyPathRefFromPathID(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
+	return refsFromSingleID(ctx, input, "path_id", "proxy_path")
+}
+
 func proxyPathStepTruncateRefs(ctx context.Context, input any) ([]mcpauth.ResourceRef, error) {
 	return refsFromSingleID(ctx, input, "path_id", "proxy_path")
 }

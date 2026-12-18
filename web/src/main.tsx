@@ -132,6 +132,7 @@ import {
 import { relatedProxyPaths, type GraphRelationTarget, type RelatedProxyPath } from './components/proxy-path/graph-relations'
 import { proxyPathGeneratedReuseCountKey } from './components/proxy-path/reuse-target-options'
 import { detachedPathSuffix, detachedStepCreateRequest, disconnectPathCandidates, proxyPathStepDeleteRemovals, type CanvasDetachedChain } from './components/proxy-path/detached-chain'
+import { DEFAULT_PROXY_PATH_SEPARATOR, ProxyPathNamePartsEditor, reorderDraftNameParts, type DraftProxyPathNamePart, type ProxyPathNameReferenceOption } from './components/proxy-path/ProxyPathNamePartsEditor'
 import { mergeTopologyMutation, removeTopologyRows } from './components/proxy-path/mutation-data'
 import { TELEGRAM_BINDING_PROMPT, telegramBindingCommand } from './telegram-binding'
 import { localizeManagedPublicPortExhaustion, localizeRelayUpdateFailure } from './error-localization'
@@ -11474,14 +11475,33 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
 	  </div>
 }
 
-type ProxyPathNameReference = { key: string; label: string; part: ProxyPathNamePart }
+type ProxyPathNameReference = ProxyPathNameReferenceOption
+
+function isProxyPathSeparatorPart(part: ProxyPathNamePart): boolean {
+  if (part.kind === 'separator') return true
+  return part.kind === 'literal' && (part.value === '｜' || part.value === '|' || part.value.includes('→'))
+}
+
+function endsWithProxyPathSeparator(part?: ProxyPathNamePart): boolean {
+  if (!part) return false
+  if (part.kind === 'separator') return true
+  return part.kind === 'literal' && (part.value.endsWith('｜') || part.value.endsWith('|') || part.value.endsWith('→') || part.value.endsWith('→ '))
+}
 
 export function ProxyPathNameDialog({ path, data, client, load, onClose }: { path: ProxyPath; data: any; client: ReturnType<typeof api>; load: () => Promise<void>; onClose: () => void }) {
   const dialogs = useDialogs()
   const references = useMemo(() => proxyPathNameReferences(data, path), [data.servers, data.inbounds, data.external_outbounds, data.proxy_path_steps, path.id])
-  const initialTemplate = path.name_template?.length ? path.name_template : defaultProxyPathNameTemplate(references)
+  const nextPartIDRef = useRef(1)
+  const makeDraftPart = useCallback((part: ProxyPathNamePart): DraftProxyPathNamePart => ({
+    id: `name-part-${nextPartIDRef.current++}`,
+    part,
+  }), [])
   const [mode, setMode] = useState<'auto' | 'custom'>(path.name_mode === 'custom' ? 'custom' : 'auto')
-  const [parts, setParts] = useState<ProxyPathNamePart[]>(initialTemplate)
+  const [draftParts, setDraftParts] = useState<DraftProxyPathNamePart[]>(() => {
+    const initialTemplate = path.name_template?.length ? path.name_template : defaultProxyPathNameTemplate(references)
+    return initialTemplate.map(part => ({ id: `name-part-${nextPartIDRef.current++}`, part }))
+  })
+  const parts = useMemo(() => draftParts.map(item => item.part), [draftParts])
 	const [exitRegionMode, setExitRegionMode] = useState<RegionMode>(path.exit_region_mode === 'manual' ? 'manual' : 'auto')
 	const [exitRegionCode, setExitRegionCode] = useState(path.exit_region_code || path.effective_exit_region_code || 'CN')
   const [saving, setSaving] = useState(false)
@@ -11496,23 +11516,23 @@ export function ProxyPathNameDialog({ path, data, client, load, onClose }: { pat
 
   const switchMode = (next: 'auto' | 'custom') => {
     setMode(next)
-    if (next === 'custom' && !parts.length) setParts(defaultProxyPathNameTemplate(references))
+    if (next === 'custom' && !draftParts.length) setDraftParts(defaultProxyPathNameTemplate(references).map(makeDraftPart))
   }
   const addReference = (key: string) => {
     const reference = references.find(item => item.key === key)
     if (!reference) return
     const targetIndex = references.findIndex(item => item.key === key)
 
-    setParts(current => {
-      const alreadyPresent = current.some(part => {
+    setDraftParts(current => {
+      const alreadyPresent = current.some(({ part }) => {
         if (part.kind === 'server' && reference.part.kind === 'server') return part.server_id === reference.part.server_id
         if (part.kind === 'external_outbound' && reference.part.kind === 'external_outbound') return part.external_outbound_id === reference.part.external_outbound_id
         return false
       })
       if (alreadyPresent) return current
 
-      const currentRefPositions = current.map((part, index) => {
-        if (part.kind === 'literal') return null
+      const currentRefPositions = current.map(({ part }, index) => {
+        if (part.kind === 'literal' || part.kind === 'separator') return null
         const refIdx = references.findIndex(ref => {
           if (ref.part.kind === 'server' && part.kind === 'server') return ref.part.server_id === part.server_id
           if (ref.part.kind === 'external_outbound' && part.kind === 'external_outbound') return ref.part.external_outbound_id === part.external_outbound_id
@@ -11523,55 +11543,60 @@ export function ProxyPathNameDialog({ path, data, client, load, onClose }: { pat
 
       const preceding = currentRefPositions.filter(item => item.refIdx < targetIndex).pop()
       const succeeding = currentRefPositions.find(item => item.refIdx > targetIndex)
+      const separatorItem = () => makeDraftPart({ kind: 'separator', value: DEFAULT_PROXY_PATH_SEPARATOR })
 
       if (preceding !== undefined) {
         let insertAt = preceding.partIndex + 1
-        const targetPart = current[insertAt]
-        if (targetPart && targetPart.kind === 'literal' && (targetPart.value === '｜' || targetPart.value === '|' || targetPart.value.includes('→'))) {
+        const targetItem = current[insertAt]
+        if (targetItem && isProxyPathSeparatorPart(targetItem.part)) {
           insertAt += 1
           const next = current.slice()
-          next.splice(insertAt, 0, reference.part, { kind: 'literal', value: '｜' })
+          next.splice(insertAt, 0, makeDraftPart(reference.part), separatorItem())
           return next
         }
         const next = current.slice()
         if (insertAt >= current.length) {
-          next.splice(insertAt, 0, { kind: 'literal', value: '｜' }, reference.part)
+          next.splice(insertAt, 0, separatorItem(), makeDraftPart(reference.part))
         } else {
-          next.splice(insertAt, 0, reference.part, { kind: 'literal', value: '｜' })
+          next.splice(insertAt, 0, makeDraftPart(reference.part), separatorItem())
         }
         return next
       } else if (succeeding !== undefined) {
-        let insertAt = succeeding.partIndex
+        const insertAt = succeeding.partIndex
         const next = current.slice()
-        next.splice(insertAt, 0, reference.part, { kind: 'literal', value: '｜' })
+        next.splice(insertAt, 0, makeDraftPart(reference.part), separatorItem())
         return next
       } else {
-        if (!current.length) return [reference.part]
-        const last = current[current.length - 1]
-        if (last?.kind === 'literal' && (last.value.endsWith('｜') || last.value.endsWith('|') || last.value.endsWith('→') || last.value.endsWith('→ '))) {
-          return [...current, reference.part]
+        if (!current.length) return [makeDraftPart(reference.part)]
+        const last = current[current.length - 1]?.part
+        if (endsWithProxyPathSeparator(last)) {
+          return [...current, makeDraftPart(reference.part)]
         }
-        return [...current, { kind: 'literal', value: '｜' }, reference.part]
+        return [...current, separatorItem(), makeDraftPart(reference.part)]
       }
     })
   }
-  const addLiteral = () => setParts(current => [...current, { kind: 'literal', value: '' }])
-  const updateLiteral = (index: number, value: string) => setParts(current => current.map((part, partIndex) => partIndex === index ? { kind: 'literal', value } : part))
-  const removePart = (index: number) => setParts(current => current.filter((_, partIndex) => partIndex !== index))
-  const movePart = (index: number, offset: number) => setParts(current => {
+  const addSeparator = () => setDraftParts(current => [...current, makeDraftPart({ kind: 'separator', value: DEFAULT_PROXY_PATH_SEPARATOR })])
+  const addLiteral = () => setDraftParts(current => [...current, makeDraftPart({ kind: 'literal', value: '' })])
+  const updateLiteral = (index: number, value: string) => setDraftParts(current => current.map((item, partIndex) => partIndex === index ? { ...item, part: { kind: 'literal', value } } : item))
+  const updateSeparator = (index: number, value: string) => setDraftParts(current => current.map((item, partIndex) => partIndex === index ? { ...item, part: { kind: 'separator', value } } : item))
+  const removePart = (index: number) => setDraftParts(current => current.filter((_, partIndex) => partIndex !== index))
+  const movePart = (index: number, offset: number) => setDraftParts(current => {
     const target = index + offset
     if (target < 0 || target >= current.length) return current
     const next = current.slice()
     ;[next[index], next[target]] = [next[target], next[index]]
     return next
   })
+  const reorderParts = (activeID: string, overID: string) => setDraftParts(current => reorderDraftNameParts(current, activeID, overID))
   const save = async () => {
     if (mode === 'custom' && !preview.trim()) return
     setSaving(true)
     try {
+      const normalizedParts = parts.map(part => part.kind === 'separator' ? { kind: 'separator' as const, value: part.value || DEFAULT_PROXY_PATH_SEPARATOR } : part)
 	  await client.request(`/proxy-paths/${path.id}`, { method: 'PATCH', body: JSON.stringify({
 		name_mode: mode,
-		name_template: mode === 'custom' ? parts : [],
+		name_template: mode === 'custom' ? normalizedParts : [],
 		exit_region_mode: exitRegionMode,
 		exit_region_code: exitRegionMode === 'manual' ? exitRegionCode : '',
 	  }) })
@@ -11616,28 +11641,21 @@ export function ProxyPathNameDialog({ path, data, client, load, onClose }: { pat
         <option value="custom">自定义模板</option>
       </Select>
       <div className="proxy-path-name-preview"><span>名称预览</span><strong>{preview || '链路名称'}</strong></div>
-      {mode === 'custom' && <>
-        <div className="proxy-path-name-insert">
-          <Select value="" onChange={event => addReference(event.target.value)} aria-label="添加节点名">
-            <option value="">添加节点名...</option>
-            {references.map(reference => <option key={reference.key} value={reference.key}>{reference.label}</option>)}
-          </Select>
-          <button type="button" className="ghost" onClick={addLiteral}><Plus size={14} />添加</button>
-        </div>
-        <div className="proxy-path-name-parts">
-          {parts.map((part, index) => <div className="proxy-path-name-part" key={`${proxyPathNamePartKey(part)}-${index}`}>
-            <span className={`proxy-path-name-part-kind ${part.kind}`}>{part.kind === 'literal' ? '文字' : '动态'}</span>
-            {part.kind === 'literal'
-              ? <input value={part.value} onChange={event => updateLiteral(index, event.target.value)} placeholder="输入名称文字" autoFocus={parts.length === 1} />
-              : <strong>{proxyPathNameReferenceLabel(part, data)}</strong>}
-            <div className="proxy-path-name-part-actions">
-              <button type="button" className="ghost icon-button" onClick={() => movePart(index, -1)} disabled={index === 0} aria-label="向前移动" title="向前移动"><ArrowUp size={14} /></button>
-              <button type="button" className="ghost icon-button" onClick={() => movePart(index, 1)} disabled={index === parts.length - 1} aria-label="向后移动" title="向后移动"><ArrowDown size={14} /></button>
-              <button type="button" className="ghost icon-button danger-text" onClick={() => removePart(index)} aria-label="删除片段" title="删除片段"><Trash2 size={14} /></button>
-            </div>
-          </div>)}
-        </div>
-      </>}
+      {mode === 'custom' && (
+        <ProxyPathNamePartsEditor
+          items={draftParts}
+          references={references}
+          resolveReferenceLabel={part => proxyPathNameReferenceLabel(part, data)}
+          onAddReference={addReference}
+          onAddSeparator={addSeparator}
+          onAddLiteral={addLiteral}
+          onUpdateLiteral={updateLiteral}
+          onUpdateSeparator={updateSeparator}
+          onRemove={removePart}
+          onMove={movePart}
+          onReorder={reorderParts}
+        />
+      )}
 	  </section>
 	  <section className="proxy-path-setting-section">
 		<div className="proxy-path-setting-heading"><div><h3>出口地区</h3><p className="muted">订阅节点会使用这里的国旗；自动模式按最后一级出口识别，第三方出口复用主控检测结果。</p></div>{probing ? <span className="status-pill warning">主控检测中</span> : null}</div>
@@ -11693,26 +11711,25 @@ function defaultProxyPathNameTemplate(references: ProxyPathNameReference[]): Pro
   if (!references.length) return []
   const parts: ProxyPathNamePart[] = []
   references.forEach((ref, index) => {
-    if (index > 0) parts.push({ kind: 'literal', value: '｜' })
+    if (index > 0) parts.push({ kind: 'separator', value: DEFAULT_PROXY_PATH_SEPARATOR })
     parts.push(ref.part)
   })
   return parts
 }
 
 function renderProxyPathNameTemplate(parts: ProxyPathNamePart[], data: any) {
-  return parts.map(part => part.kind === 'literal' ? part.value : proxyPathNameReferenceLabel(part, data)).join('').trim()
+  return parts.map(part => {
+    if (part.kind === 'literal') return part.value
+    if (part.kind === 'separator') return part.value || DEFAULT_PROXY_PATH_SEPARATOR
+    return proxyPathNameReferenceLabel(part, data)
+  }).join('').trim()
 }
 
 function proxyPathNameReferenceLabel(part: ProxyPathNamePart, data: any) {
   if (part.kind === 'server') return ((data.servers || []) as Server[]).find(server => server.id === part.server_id)?.name || `服务器 #${part.server_id}`
   if (part.kind === 'external_outbound') return ((data.external_outbounds || []) as ExternalOutbound[]).find(node => node.id === part.external_outbound_id)?.name || `导入节点 #${part.external_outbound_id}`
+  if (part.kind === 'separator') return part.value || DEFAULT_PROXY_PATH_SEPARATOR
   return part.value
-}
-
-function proxyPathNamePartKey(part: ProxyPathNamePart) {
-  if (part.kind === 'server') return `server-${part.server_id}`
-  if (part.kind === 'external_outbound') return `external-${part.external_outbound_id}`
-  return 'literal'
 }
 
 

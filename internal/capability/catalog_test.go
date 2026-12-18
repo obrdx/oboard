@@ -532,4 +532,52 @@ func TestCatalogResolverAndMetadataAuditFixes(t *testing.T) {
 			t.Fatalf("%s missing auto_sni field", name)
 		}
 	}
+
+	// 9. Proxy path naming capabilities and separator/dynamic-reference template schema.
+	for _, name := range []string{"proxy_paths.naming.get", "proxy_paths.naming.update"} {
+		desc, ok := catalog.Get(name)
+		if !ok || !desc.MCPEnabled {
+			t.Fatalf("%s missing or disabled: %#v", name, desc)
+		}
+		refs, err := desc.ResolveResourceRefs(ctx, map[string]any{"path_id": 12})
+		if err != nil || len(refs) != 1 || refs[0].Type != "proxy_path" || refs[0].ID != "12" {
+			t.Fatalf("%s refs = %#v err=%v", name, refs, err)
+		}
+	}
+	for _, name := range []string{"proxy_paths.naming.update", "proxy_paths.update", "topology.write"} {
+		desc, ok := catalog.Get(name)
+		if !ok {
+			t.Fatalf("%s missing", name)
+		}
+		raw := string(desc.InputSchema)
+		for _, fragment := range []string{`"separator"`, `"server_id"`, `"external_outbound_id"`} {
+			if !strings.Contains(raw, fragment) {
+				t.Fatalf("%s input schema lacks %s: %s", name, fragment, raw)
+			}
+		}
+	}
+
+	// 10. Subscription plan ordering capabilities.
+	for _, name := range []string{
+		"subscription_plans.ordering.get",
+		"subscription_plans.ordering.preview",
+		"subscription_plans.ordering.update",
+		"subscription_plans.ordering.copy",
+	} {
+		desc, ok := catalog.Get(name)
+		if !ok || !desc.MCPEnabled || desc.RBACPermission != "admin.settings" {
+			t.Fatalf("%s invalid metadata: %#v ok=%v", name, desc, ok)
+		}
+		if name == "subscription_plans.ordering.copy" {
+			refs, err := desc.ResolveResourceRefs(ctx, map[string]any{"plan_id": 2, "source_plan_id": 5})
+			if err != nil || len(refs) != 2 || refs[0].ID != "2" || refs[1].ID != "5" {
+				t.Fatalf("%s refs = %#v err=%v", name, refs, err)
+			}
+		} else {
+			refs, err := desc.ResolveResourceRefs(ctx, map[string]any{"plan_id": 2})
+			if err != nil || len(refs) != 1 || refs[0].Type != "subscription_plan" || refs[0].ID != "2" {
+				t.Fatalf("%s refs = %#v err=%v", name, refs, err)
+			}
+		}
+	}
 }

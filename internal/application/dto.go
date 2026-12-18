@@ -121,14 +121,16 @@ type InboundDTO struct {
 }
 
 type ProxyPathDTO struct {
-	ID                      int64               `json:"id"`
-	Revision                string              `json:"revision"`
-	Kind                    model.ProxyPathKind `json:"kind"`
-	Name                    string              `json:"name"`
-	InboundID               int64               `json:"inbound_id"`
-	EffectiveExitRegionCode string              `json:"effective_exit_region_code"`
-	ExitRegionStatus        string              `json:"exit_region_status"`
-	Enabled                 bool                `json:"enabled"`
+	ID                      int64                     `json:"id"`
+	Revision                string                    `json:"revision"`
+	Kind                    model.ProxyPathKind       `json:"kind"`
+	Name                    string                    `json:"name"`
+	NameMode                model.ProxyPathNameMode   `json:"name_mode"`
+	NameTemplate            []model.ProxyPathNamePart `json:"name_template"`
+	InboundID               int64                     `json:"inbound_id"`
+	EffectiveExitRegionCode string                    `json:"effective_exit_region_code"`
+	ExitRegionStatus        string                    `json:"exit_region_status"`
+	Enabled                 bool                      `json:"enabled"`
 }
 
 type ProxyPathStepDTO struct {

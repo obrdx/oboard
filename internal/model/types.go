@@ -1732,6 +1732,7 @@ type ProxyPathNamePartKind string
 
 const (
 	ProxyPathNameLiteral          ProxyPathNamePartKind = "literal"
+	ProxyPathNameSeparator        ProxyPathNamePartKind = "separator"
 	ProxyPathNameServer           ProxyPathNamePartKind = "server"
 	ProxyPathNameExternalOutbound ProxyPathNamePartKind = "external_outbound"
 )

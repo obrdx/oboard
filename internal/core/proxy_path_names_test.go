@@ -185,4 +185,76 @@ func TestNormalizeProxyPathNameRejectsReferencesOutsidePath(t *testing.T) {
 	}
 }
 
+func TestNormalizeProxyPathNameSupportsSeparatorsWithoutMergingLiterals(t *testing.T) {
+	servers := []model.Server{{ID: 1, Name: "香港"}, {ID: 2, Name: "日本"}}
+	inbounds := []model.Inbound{{ID: 10, ServerID: 1, Protocol: model.ProtocolVLESS, Enabled: true}}
+	steps := []model.ProxyPathStep{{ID: 1, PathID: 1, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: int64Ptr(2)}}
+	path := model.ProxyPath{
+		ID:        1,
+		InboundID: 10,
+		NameMode:  model.ProxyPathNameCustom,
+		Enabled:   true,
+		NameTemplate: []model.ProxyPathNamePart{
+			{Kind: model.ProxyPathNameServer, ServerID: 1},
+			{Kind: model.ProxyPathNameSeparator},
+			{Kind: model.ProxyPathNameLiteral, Value: "IEPL"},
+			{Kind: model.ProxyPathNameSeparator, Value: " - "},
+			{Kind: model.ProxyPathNameServer, ServerID: 2},
+		},
+	}
+	if err := NormalizeProxyPathName(&path, steps, servers, inbounds, nil); err != nil {
+		t.Fatalf("NormalizeProxyPathName failed: %v", err)
+	}
+	if len(path.NameTemplate) != 5 {
+		t.Fatalf("expected 5 distinct parts, got %#v", path.NameTemplate)
+	}
+	if path.NameTemplate[1].Kind != model.ProxyPathNameSeparator || path.NameTemplate[1].Value != DefaultProxyPathNameSeparator {
+		t.Fatalf("default separator = %#v", path.NameTemplate[1])
+	}
+	if path.NameTemplate[3].Kind != model.ProxyPathNameSeparator || path.NameTemplate[3].Value != " - " {
+		t.Fatalf("custom separator = %#v", path.NameTemplate[3])
+	}
+	resolved := ResolveProxyPathNames([]model.ProxyPath{path}, steps, servers, inbounds, nil)
+	if resolved[0].Name != "香港｜IEPL - 日本" {
+		t.Fatalf("resolved name = %q", resolved[0].Name)
+	}
+
+	// Reject separator referencing a resource or exceeding max length.
+	badRef := path
+	badRef.NameTemplate = []model.ProxyPathNamePart{{Kind: model.ProxyPathNameSeparator, ServerID: 1}}
+	if err := NormalizeProxyPathName(&badRef, steps, servers, inbounds, nil); err == nil {
+		t.Fatal("expected separator with server_id to fail")
+	}
+	tooLong := path
+	tooLong.NameTemplate = []model.ProxyPathNamePart{{Kind: model.ProxyPathNameSeparator, Value: strings.Repeat("-", 17)}}
+	if err := NormalizeProxyPathName(&tooLong, steps, servers, inbounds, nil); err == nil {
+		t.Fatal("expected overlong separator to fail")
+	}
+}
+
+func TestExpandProxyPathNameTemplateWithSeparatorAndReferences(t *testing.T) {
+	servers := []model.Server{{ID: 1, Name: "香港"}, {ID: 2, Name: "东京"}}
+	inbounds := []model.Inbound{{ID: 10, ServerID: 1}}
+	externals := []model.ExternalOutbound{{ID: 5, Name: "NTT"}}
+	steps := []model.ProxyPathStep{
+		{ID: 1, PathID: 1, Position: 1, NodeType: model.ProxyPathStepServerInbound, ServerID: int64Ptr(2)},
+		{ID: 2, PathID: 1, Position: 2, NodeType: model.ProxyPathStepImported, ExternalOutboundID: int64Ptr(5)},
+	}
+	refs := ProxyPathAvailableNameReferences(model.ProxyPath{ID: 1, InboundID: 10}, steps, servers, inbounds, externals)
+	if len(refs) != 3 || refs[0].Role != "entry" || refs[0].ServerID != 1 || refs[1].Role != "hop_1" || refs[1].ServerID != 2 || refs[2].Role != "exit" || refs[2].ExternalOutboundID != 5 {
+		t.Fatalf("references = %#v", refs)
+	}
+	expanded, err := ExpandProxyPathNameTemplateWithSeparator([]model.ProxyPathNamePart{
+		{Kind: model.ProxyPathNameServer, ServerID: 1},
+		{Kind: model.ProxyPathNameLiteral, Value: "专线"},
+		{Kind: model.ProxyPathNameExternalOutbound, ExternalOutboundID: 5},
+	}, "｜")
+	if err != nil {
+		t.Fatalf("expand failed: %v", err)
+	}
+	if len(expanded) != 5 || expanded[1].Kind != model.ProxyPathNameSeparator || expanded[1].Value != "｜" || expanded[3].Kind != model.ProxyPathNameSeparator {
+		t.Fatalf("expanded = %#v", expanded)
+	}
+}
+
 func int64Ptr(value int64) *int64 { return &value }

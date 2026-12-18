@@ -221,6 +221,7 @@ export type ExternalOutbound = {
 
 export type ProxyPathNamePart =
   | { kind: 'literal'; value: string }
+  | { kind: 'separator'; value: string }
   | { kind: 'server'; server_id: number }
   | { kind: 'external_outbound'; external_outbound_id: number }
 

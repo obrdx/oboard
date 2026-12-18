@@ -311,7 +311,8 @@ func defaultDescriptors() []Descriptor {
 		"traffic_reset_mode": stringValue, "traffic_reset_day": map[string]any{"type": "integer"},
 		"nodes": arrayOf(planNode), "current_nodes": arrayOf(planNode),
 	})
-	path := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "inbound_id": positiveID, "effective_exit_region_code": stringValue, "exit_region_status": stringValue, "enabled": boolValue})
+	namePart := proxyPathNamePartSchema()
+	path := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "items": namePart}, "inbound_id": positiveID, "effective_exit_region_code": stringValue, "exit_region_status": stringValue, "enabled": boolValue})
 	step := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "path_id": positiveID, "position": map[string]any{"type": "integer", "minimum": 1}, "node_type": stringValue, "transport_mode": stringValue, "processing_role": boolValue, "server_id": nullableInteger(), "inbound_id": nullableInteger(), "external_outbound_id": nullableInteger(), "advanced_configured": boolValue})
 	userGroup := closedObject(map[string]any{
 		"id": positiveID, "revision": stringValue, "name": stringValue, "description": stringValue,
@@ -391,6 +392,7 @@ func defaultDescriptors() []Descriptor {
 		{Name: "subscription_plans.list", Description: "列出订阅套餐及其当前版本状态", InputSchema: emptyInput, OutputSchema: rawSchema(arrayOf(plan)), RequiredScopes: []string{"subscription_plans:read"}, ResourceTypes: []string{"subscription_plan"}, ResourceEvaluator: "subscription_plan_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, RBACPermission: "admin.settings", ResolveResourceRefs: noRefs},
 		{Name: "subscription_plans.get", Description: "读取订阅套餐的最新与当前节点快照", InputSchema: schemaObject(map[string]any{"id": positiveID}, "id"), OutputSchema: rawSchema(plan), RequiredScopes: []string{"subscription_plans:read"}, ResourceTypes: []string{"subscription_plan"}, ResourceEvaluator: "subscription_plan_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, RBACPermission: "admin.settings", ResolveResourceRefs: subscriptionPlanRefFromID},
 		{Name: "topology.read", Description: "读取脱敏后的当前代理拓扑", InputSchema: emptyInput, OutputSchema: schemaObject(map[string]any{"servers": arrayOf(server), "inbounds": arrayOf(inbound), "proxy_paths": arrayOf(path), "proxy_path_steps": arrayOf(step)}, "servers", "inbounds", "proxy_paths", "proxy_path_steps"), RequiredScopes: []string{"topology:read"}, ResourceTypes: []string{"server", "inbound", "proxy_path"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
+		{Name: "proxy_paths.naming.get", Description: "读取单条代理链路的当前命名模式、命名模板、生效名称、自动名称、默认分隔符及可引用的动态节点列表", InputSchema: schemaObject(map[string]any{"path_id": positiveID}, "path_id"), OutputSchema: schemaObject(map[string]any{"path_id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "auto_name": stringValue, "name_mode": map[string]any{"type": "string", "enum": []string{"auto", "custom"}}, "name_template": map[string]any{"type": "array", "maxItems": 32, "items": namePart}, "default_separator": stringValue, "available_references": arrayOf(proxyPathNameReferenceSchema())}, "path_id", "name", "auto_name", "name_mode", "name_template", "default_separator", "available_references"), RequiredScopes: []string{"topology:read"}, ResourceTypes: []string{"proxy_path", "server"}, ResourceEvaluator: "proxy_path_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: proxyPathRefFromPathID},
 		{Name: "inbounds.auto_sni.preview", Description: "按全局自动 SNI 设置或草稿参数预览生成的 TLS SNI 域名、证书覆盖状态与 DNS 凭据匹配情况；不保存配置，也不创建 DNS 解析记录", InputSchema: schemaObject(map[string]any{
 			"server_id":          map[string]any{"type": "integer", "minimum": 0, "description": "可选；传 0 或省略时使用示例服务器预览"},
 			"port":               map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
@@ -429,6 +431,7 @@ func defaultDescriptors() []Descriptor {
 		{"topology.write", "topology:write", 3, true, DataInternal, nil},
 		{"proxy_paths.create_direct", "topology:write", 3, true, DataInternal, nil},
 		{"proxy_paths.update", "topology:write", 3, true, DataInternal, nil},
+		{"proxy_paths.naming.update", "topology:write", 2, true, DataInternal, nil},
 		{"proxy_path_steps.create", "topology:write", 3, true, DataInternal, nil},
 		{"proxy_path_steps.update", "topology:write", 3, true, DataInternal, nil},
 		{"topology.reuse_inbound", "topology:write", 3, true, DataInternal, nil},
@@ -447,6 +450,8 @@ func defaultDescriptors() []Descriptor {
 			description = "显式更换、重新生成或自定义 AnyTLS PaddingScheme；会改变流量形态并需要重新部署"
 		} else if domain.name == "subscriptions.rotate" {
 			description = "更换用户订阅地址：签发新的持久订阅令牌，旧链接立即失效。不返回明文令牌，也不把订阅吊销到空。客户端需重新复制链接。"
+		} else if domain.name == "proxy_paths.naming.update" {
+			description = "配置单条代理链路的订阅命名方式：切换为 auto 自动命名，或 custom 自定义模板（支持动态服务器/导入节点引用、固定文字以及 separator 分隔符，也可传 separator 自动在相邻非分隔符片段间插入分隔符）；纯订阅展示变更，不触发 Agent 部署"
 		}
 		descriptors = append(descriptors, Descriptor{Name: domain.name, Description: description, InputSchema: input, OutputSchema: output, RequiredScopes: []string{domain.scope}, ResourceEvaluator: evaluator, RiskClass: domain.risk, ApprovalPolicy: "required", Idempotent: true, DataClassification: domain.classification, SensitiveFields: domain.sensitive, SensitiveInput: domain.sensitive, MCPEnabled: true, Executable: domain.executable, MinimumAccess: mcpauth.AccessOperate, ResolveResourceRefs: writeResolver(domain.name)})
 		if domain.name == "servers.onboard" {
@@ -533,6 +538,7 @@ func defaultDescriptors() []Descriptor {
 			ResolveResourceRefs: writeResolver(name),
 		})
 	}
+	descriptors = append(descriptors, subscriptionPlanOrderingDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, usersAccessDescriptors(user, userGroup, userDevice, userGroupMember, positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, userNodeAuthorizationDescriptors(positiveID, stringValue, boolValue, nullableString)...)
 	descriptors = append(descriptors, trafficLedgerDescriptors(positiveID, stringValue)...)
@@ -701,6 +707,8 @@ func writeResolver(name string) func(context.Context, any) ([]mcpauth.ResourceRe
 		return inboundUpdateRefs
 	case "proxy_paths.update":
 		return proxyPathUpdateRefs
+	case "proxy_paths.naming.update":
+		return proxyPathRefFromPathID
 	case "proxy_paths.create_direct":
 		return proxyPathDirectRefs
 	case "proxy_path_steps.create", "proxy_path_steps.update":
@@ -983,8 +991,8 @@ func executableSchemas(name string) (json.RawMessage, json.RawMessage, string) {
 		source := closedObject(map[string]any{"inbound_id": positiveID, "step_id": positiveID})
 		return schemaObject(map[string]any{"sources": map[string]any{"type": "array", "minItems": 1, "maxItems": 64, "items": source}, "target_server_id": positiveID, "target_kind": stringValue, "target_inbound_id": positiveID, "chain_protocol": map[string]any{"type": "string", "enum": []string{"oproto", "shadowsocks", "vless", "mieru", "socks"}, "default": "oproto"}, "chain_method": stringValue, "reality_handshake_server": stringValue, "reality_handshake_port": map[string]any{"type": "integer"}, "oproto_udp": map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}}, "oproto_quic_mode": map[string]any{"type": "string", "enum": []string{"allow", "reject_on_uot", "reject"}}, "oproto_max_links": map[string]any{"type": "integer", "minimum": 0, "maximum": 32}, "oproto_padding_mode": map[string]any{"type": "string", "enum": []string{"off", "random", "bucket"}}, "transport_mode": stringValue, "tunnel_type": stringValue, "ssh_port": map[string]any{"type": "integer"}, "persistent_keepalive": map[string]any{"type": "integer"}, "address_family": proxyPathAddressFamilySchema(), "copy_mode": stringValue, "branch_path_id": positiveID}, "sources", "target_server_id", "target_kind"), simpleOutput(map[string]any{"result_path_count": map[string]any{"type": "integer"}, "affected_server_ids": idArray(0, 100), "requires_deployment": boolValue}), "server_ids"
 	case "topology.write":
-		namePart := closedObject(map[string]any{"kind": stringValue, "value": stringValue}, "kind")
-		path := closedObject(map[string]any{"kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "maxItems": 16, "items": namePart}, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "enabled": boolValue})
+		namePart := proxyPathNamePartSchema()
+		path := closedObject(map[string]any{"kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "maxItems": 32, "items": namePart}, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "enabled": boolValue})
 		step := closedObject(map[string]any{"node_type": stringValue, "transport_mode": stringValue, "processing_role": boolValue, "server_id": positiveID, "inbound_id": positiveID, "external_outbound_id": positiveID, "tunnel_type": stringValue, "ssh_port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}, "persistent_keepalive": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535}, "vpngate_pool_id": positiveID, "address_family": proxyPathAddressFamilySchema(), "chain_protocol": map[string]any{"type": "string", "enum": []string{"oproto", "shadowsocks", "vless", "mieru", "socks"}, "default": "oproto"}, "chain_method": map[string]any{"type": "string", "maxLength": 64}, "reality_handshake_server": map[string]any{"type": "string", "maxLength": 253}, "reality_handshake_port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}, "oproto_udp": map[string]any{"type": "string", "enum": []string{"auto", "native", "uot", "off"}}, "oproto_quic_mode": map[string]any{"type": "string", "enum": []string{"allow", "reject_on_uot", "reject"}}, "oproto_max_links": map[string]any{"type": "integer", "minimum": 0, "maximum": 32}, "oproto_padding_mode": map[string]any{"type": "string", "enum": []string{"off", "random", "bucket"}}})
 		routingRule := closedObject(map[string]any{"name": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "priority": map[string]any{"type": "integer"}, "sort_position": map[string]any{"type": "integer", "minimum": 0}, "match_source": map[string]any{"type": "string", "enum": []string{"inline", "rule_set"}}, "rule_set_id": positiveID, "match_json": map[string]any{"type": "string", "maxLength": 8192}, "action": map[string]any{"type": "string", "enum": []string{"direct", "block", "outbound", "external", "interface", "source_prefix"}}, "outbound_id": positiveID, "external_outbound_id": positiveID, "interface_name": stringValue, "source_prefix": stringValue, "sync_source_rule_id": positiveID, "sync_enabled": boolValue, "enabled": boolValue}, "name", "action")
 		pathOutput := closedObject(map[string]any{"id": positiveID, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "items": namePart}, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "exit_region_status": stringValue, "exit_region_source": stringValue, "enabled": boolValue, "created_at": stringValue, "updated_at": stringValue})
@@ -992,15 +1000,24 @@ func executableSchemas(name string) (json.RawMessage, json.RawMessage, string) {
 		routingRuleOutput := closedObject(map[string]any{"id": positiveID, "server_id": positiveID, "scope": stringValue, "proxy_path_id": nullableInteger(), "stage_step_id": nullableInteger(), "sort_position": map[string]any{"type": "integer"}, "match_source": stringValue, "rule_set_id": nullableInteger(), "name": stringValue, "priority": map[string]any{"type": "integer"}, "match_json": stringValue, "action": stringValue, "outbound_id": nullableInteger(), "external_outbound_id": nullableInteger(), "target_proxy_path_id": nullableInteger(), "target_server_id": nullableInteger(), "outbound_tag": stringValue, "sync_group_id": stringValue, "enabled": boolValue, "created_at": stringValue, "updated_at": stringValue})
 		return schemaObject(map[string]any{"path": path, "steps": map[string]any{"type": "array", "minItems": 0, "maxItems": 5, "items": step}, "routing_rule": routingRule}, "path", "steps"), simpleOutput(map[string]any{"proxy_path": pathOutput, "proxy_path_steps": map[string]any{"type": "array", "items": stepOutput}, "routing_rule": routingRuleOutput, "requires_deployment": boolValue}), "server_ids"
 	case "proxy_paths.update":
-		namePart := closedObject(map[string]any{"kind": stringValue, "value": stringValue}, "kind")
+		namePart := proxyPathNamePartSchema()
 		changes := closedObject(map[string]any{
 			"name_mode":     map[string]any{"type": "string", "enum": []string{"auto", "custom"}},
-			"name_template": map[string]any{"type": "array", "maxItems": 16, "items": namePart},
+			"name_template": map[string]any{"type": "array", "maxItems": 32, "items": namePart},
 			"inbound_id":    positiveID, "exit_region_mode": map[string]any{"type": "string", "enum": []string{"auto", "manual"}},
 			"exit_region_code": map[string]any{"type": "string", "maxLength": 2}, "enabled": boolValue,
 		})
-		pathOutput := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "enabled": boolValue})
+		pathOutput := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "items": namePart}, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "enabled": boolValue})
 		return schemaObject(map[string]any{"path_id": positiveID, "changes": changes}, "path_id", "changes"), simpleOutput(map[string]any{"proxy_path": pathOutput, "requires_deployment": boolValue}), "proxy_path_ids"
+	case "proxy_paths.naming.update":
+		namePart := proxyPathNamePartSchema()
+		pathOutput := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "name_template": map[string]any{"type": "array", "items": namePart}, "inbound_id": positiveID, "exit_region_mode": stringValue, "exit_region_code": stringValue, "enabled": boolValue})
+		return schemaObject(map[string]any{
+			"path_id":       positiveID,
+			"name_mode":     map[string]any{"type": "string", "enum": []string{"auto", "custom"}, "description": "auto 自动命名；custom 使用 name_template"},
+			"name_template": map[string]any{"type": "array", "maxItems": 32, "items": namePart, "description": "name_mode=custom 时必填；支持 literal、separator、server、external_outbound"},
+			"separator":     map[string]any{"type": "string", "maxLength": 16, "description": "可选快捷分隔符（如 ｜、-、·）；填写后会自动插入到相邻非分隔符片段之间，并补全未填 value 的 separator 片段"},
+		}, "path_id", "name_mode"), simpleOutput(map[string]any{"proxy_path": pathOutput, "resolved_name": stringValue, "requires_deployment": boolValue}), "proxy_path_ids"
 	case "proxy_paths.create_direct":
 		pathOutput := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "kind": stringValue, "name": stringValue, "name_mode": stringValue, "inbound_id": positiveID, "enabled": boolValue})
 		stepOutput := closedObject(map[string]any{"id": positiveID, "revision": stringValue, "path_id": positiveID, "position": map[string]any{"type": "integer"}, "node_type": stringValue, "transport_mode": stringValue, "server_id": nullableInteger(), "inbound_id": nullableInteger(), "external_outbound_id": nullableInteger()})
@@ -1132,4 +1149,27 @@ func suggestedChangesetSchema() map[string]any {
 // follows the server entry policy; the others pick one family for this hop.
 func proxyPathAddressFamilySchema() map[string]any {
 	return map[string]any{"type": "string", "enum": []string{"auto", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"}, "description": "How the previous hop dials this node: auto (default), prefer_ipv4, prefer_ipv6, ipv4_only, ipv6_only."}
+}
+
+func proxyPathNamePartSchema() map[string]any {
+	return closedObject(map[string]any{
+		"kind": map[string]any{
+			"type":        "string",
+			"enum":        []string{"literal", "separator", "server", "external_outbound"},
+			"description": "片段类型：literal 固定文字、separator 分隔符（省略 value 默认 ｜）、server 动态引用链路中的服务器名称、external_outbound 动态引用链路中的导入节点名称",
+		},
+		"value":                map[string]any{"type": "string", "maxLength": 128, "description": "用于 literal 或 separator；separator 省略时默认 ｜"},
+		"server_id":            map[string]any{"type": "integer", "minimum": 1, "description": "仅用于 kind=server，必须是该链路经过的服务器 ID"},
+		"external_outbound_id": map[string]any{"type": "integer", "minimum": 1, "description": "仅用于 kind=external_outbound，必须是该链路使用的导入节点 ID"},
+	}, "kind")
+}
+
+func proxyPathNameReferenceSchema() map[string]any {
+	return closedObject(map[string]any{
+		"kind":                 map[string]any{"type": "string", "enum": []string{"server", "external_outbound"}},
+		"role":                 map[string]any{"type": "string"},
+		"label":                map[string]any{"type": "string"},
+		"server_id":            map[string]any{"type": "integer", "minimum": 1},
+		"external_outbound_id": map[string]any{"type": "integer", "minimum": 1},
+	}, "kind", "role", "label")
 }

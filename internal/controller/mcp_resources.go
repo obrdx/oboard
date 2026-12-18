@@ -123,7 +123,9 @@ func (s *Server) mcpResourceTemplateDefs() []mcpResourceDef {
 		{uri: "oboard://access-changes/{id}", title: "Access Change by ID", name: "Access change by ID", description: "Return one 套餐发布 (access change) with status, error text, and timeline for diagnosing failed releases.", capability: "access_changes.get", template: true, kind: "query_access_change"},
 		{uri: "oboard://subscriptions/{id}", title: "Subscription by ID", name: "Subscription by ID", description: "Return one authorized subscription with its revision, state, related resources, and non-secret policy summary.", capability: "users.list", template: true, kind: "query_id"},
 		{uri: "oboard://subscription-plans/{id}", title: "Subscription Plan by ID", name: "Subscription plan by ID", description: "Return one subscription plan with its latest and current node snapshots and optimistic-lock revision.", capability: "subscription_plans.get", template: true, kind: "query_id"},
+		{uri: "oboard://subscription-plans/{id}/ordering", title: "Subscription Plan Ordering", name: "Subscription plan ordering", description: "Return one subscription plan's node ordering policy, effective ordered nodes, node keys, and unplaced count.", capability: "subscription_plans.ordering.get", template: true, kind: "query_plan_ordering"},
 		{uri: "oboard://proxy-paths/{id}", title: "Proxy Path by ID", name: "Proxy path by ID", description: "Return one authorized proxy path with its revision, related servers, route structure, and non-secret configuration.", capability: "topology.read", template: true, kind: "query_path"},
+		{uri: "oboard://proxy-paths/{id}/naming", title: "Proxy Path Naming", name: "Proxy path naming", description: "Return one authorized proxy path's naming mode, template parts, resolved name, auto name, default separator, and available dynamic references.", capability: "proxy_paths.naming.get", template: true, kind: "query_path_naming"},
 		{uri: "oboard://deployments/{id}", title: "Deployment by ID", name: "Deployment by ID", description: "Return one authorized deployment with its state, target servers, Changeset and Workflow references, timestamps, and redacted result summary.", kind: "deployment", template: true},
 		{uri: "oboard://audit/incidents/{id}", title: "Audit Incident by ID", name: "Audit incident by ID", description: "Return one authorized structured audit incident with observations, classifications, timestamps, and evidence references, excluding secret material.", capability: "audit.incidents.get", template: true, kind: "query_incident"},
 		{uri: "oboard://changesets/{id}", title: "Changeset by ID", name: "Changeset by ID", description: "Return one authorized Changeset, including validation state, blast radius, operations, expected revisions, approvals, and redacted results.", kind: "changeset", template: true},
@@ -405,6 +407,26 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 			return nil, err
 		}
 		return s.proxyPathPayload(ctx, principal, id)
+	case "query_path_naming":
+		id, err := mcpTemplateID(uri, "oboard://proxy-paths/", "/naming")
+		if err != nil {
+			return nil, err
+		}
+		value, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr != nil || value <= 0 {
+			return nil, errors.New("invalid proxy path id")
+		}
+		return s.queryMCPResource(ctx, "proxy_paths.naming.get", json.RawMessage(`{"path_id":`+strconv.FormatInt(value, 10)+`}`))
+	case "query_plan_ordering":
+		id, err := mcpTemplateID(uri, "oboard://subscription-plans/", "/ordering")
+		if err != nil {
+			return nil, err
+		}
+		value, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr != nil || value <= 0 {
+			return nil, errors.New("invalid subscription plan id")
+		}
+		return s.queryMCPResource(ctx, "subscription_plans.ordering.get", json.RawMessage(`{"plan_id":`+strconv.FormatInt(value, 10)+`}`))
 	case "query_incident":
 		id, err := mcpTemplateID(uri, "oboard://audit/incidents/")
 		if err != nil {
@@ -928,6 +950,26 @@ func (s *Server) authorizeResourceRead(ctx context.Context, capabilityName, uri 
 			return errors.New("invalid subscription plan id")
 		}
 		input = map[string]any{"id": value}
+	case "subscription_plans.ordering.get":
+		id, parseErr := mcpTemplateID(uri, "oboard://subscription-plans/", "/ordering")
+		if parseErr != nil {
+			return parseErr
+		}
+		value, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr != nil || value <= 0 {
+			return errors.New("invalid subscription plan id")
+		}
+		input = map[string]any{"plan_id": value}
+	case "proxy_paths.naming.get":
+		id, parseErr := mcpTemplateID(uri, "oboard://proxy-paths/", "/naming")
+		if parseErr != nil {
+			return parseErr
+		}
+		value, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr != nil || value <= 0 {
+			return errors.New("invalid proxy path id")
+		}
+		input = map[string]any{"path_id": value}
 	case "audit.incidents.get":
 		id, parseErr := mcpTemplateID(uri, "oboard://audit/incidents/")
 		if parseErr != nil {

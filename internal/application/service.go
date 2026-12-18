@@ -177,7 +177,11 @@ func (s *Service) Topology(ctx context.Context, principal Principal) (TopologyDT
 			continue
 		}
 		allowedPaths[item.ID] = true
-		out.Paths = append(out.Paths, ProxyPathDTO{ID: item.ID, Revision: revision(item.UpdatedAt), Kind: item.Kind, Name: item.Name, InboundID: item.InboundID, EffectiveExitRegionCode: item.EffectiveExitRegionCode, ExitRegionStatus: item.ExitRegionStatus, Enabled: item.Enabled})
+		template := item.NameTemplate
+		if template == nil {
+			template = []model.ProxyPathNamePart{}
+		}
+		out.Paths = append(out.Paths, ProxyPathDTO{ID: item.ID, Revision: revision(item.UpdatedAt), Kind: item.Kind, Name: item.Name, NameMode: item.NameMode, NameTemplate: template, InboundID: item.InboundID, EffectiveExitRegionCode: item.EffectiveExitRegionCode, ExitRegionStatus: item.ExitRegionStatus, Enabled: item.Enabled})
 	}
 	for _, item := range steps {
 		if !allowedPaths[item.PathID] || item.ServerID != nil && !principal.AllowsInt64("server_ids", *item.ServerID) {

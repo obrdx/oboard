@@ -47,6 +47,10 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 		return s.queryVPNGate(ctx, principal, capabilityName, input)
 	case "interconnect.networks.list", "servers.mesh.list", "servers.mesh.get", "interconnect.operations.list", "proxy_paths.steps.interconnect.preflight":
 		return s.queryInterconnect(ctx, principal, capabilityName, input)
+	case "proxy_paths.naming.get":
+		return s.queryProxyPathNaming(ctx, principal, input)
+	case "subscription_plans.ordering.get", "subscription_plans.ordering.preview":
+		return s.querySubscriptionPlanOrdering(ctx, principal, capabilityName, input)
 	case "device_retirement.read":
 		return s.queryDeviceRetirement(ctx, principal, input)
 	case "audit.policy.get":

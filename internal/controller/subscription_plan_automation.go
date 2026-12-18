@@ -118,6 +118,7 @@ func (s *Server) registerSubscriptionPlanAutomationOperations() {
 		}
 		return s.deleteSubscriptionPlan(ctx, plan.ID, principal.UserID, nil)
 	})
+	s.registerSubscriptionPlanOrderingAutomationOperations()
 }
 
 const revisionTimeFormat = "2006-01-02T15:04:05.999999999Z07:00"

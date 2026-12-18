@@ -109,13 +109,25 @@ func (s *Server) matchMCPRecipe(input mcpTaskInput) (mcpRecipe, []MCPResourceRef
 	}
 	if refTypes["inbound"] || refTypes["proxy_path"] || refTypes["external_outbound"] {
 		if refTypes["subscription_plan"] || hasSubscriptionPlanParams(input.Params) || containsAnyFold(input.Goal, "套餐", "subscription plan", "plan node") {
+			if hasSubscriptionPlanOrderingParams(input.Params) || containsAnyFold(input.Goal, "排序", "顺序", "重排", "置顶", "order", "reorder", "sort") {
+				recipe, _ := s.mcpRecipeByID("subscription_plan.ordering.manage")
+				return recipe, nil, true
+			}
 			recipe, _ := s.mcpRecipeByID("subscription_plan.nodes.manage")
+			return recipe, nil, true
+		}
+		if refTypes["proxy_path"] && (hasProxyPathNamingParams(input.Params) || containsAnyFold(input.Goal, "命名", "重命名", "名称", "改名", "分隔符", "name_mode", "name_template", "rename", "naming")) {
+			recipe, _ := s.mcpRecipeByID("proxy_path.naming.manage")
 			return recipe, nil, true
 		}
 		recipe, _ := s.mcpRecipeByID("proxy_path.manage")
 		return recipe, nil, true
 	}
 	if refTypes["subscription_plan"] {
+		if hasSubscriptionPlanOrderingParams(input.Params) || containsAnyFold(input.Goal, "排序", "顺序", "重排", "置顶", "order", "reorder", "sort") {
+			recipe, _ := s.mcpRecipeByID("subscription_plan.ordering.manage")
+			return recipe, nil, true
+		}
 		recipe, _ := s.mcpRecipeByID("subscription_plan.nodes.manage")
 		return recipe, nil, true
 	}
@@ -218,6 +230,8 @@ func (s *Server) matchDistinctiveRecipeGoal(goal string) (mcpRecipe, bool) {
 		{"controller_update.manage", []string{"主控更新", "主控升级", "主控更新通道", "controller update", "controller channel"}},
 		{"host_ops.manage", []string{"诊断", "diagnose", "日志", "logs", "升级 agent", "卸载 agent", "uninstall agent", "拉取", "网卡", "网络接口", "network interface"}},
 		{"outbound.manage", []string{"出口", "outbound"}},
+		{"subscription_plan.ordering.manage", []string{"套餐节点排序", "套餐排序", "节点排序", "节点顺序", "调整节点顺序", "调整套餐节点顺序", "复制套餐排序", "plan ordering", "node ordering", "node order", "reorder plan"}},
+		{"proxy_path.naming.manage", []string{"链路命名", "修改链路名称", "重命名链路", "链路名称", "代理链命名", "路径命名", "命名模板", "proxy path naming", "rename proxy path", "chain naming"}},
 		{"subscription_plan.nodes.manage", []string{"套餐节点", "订阅套餐节点", "plan node", "plan nodes"}},
 		{"user_node_authorization.manage", []string{"节点用户授权", "用户节点授权", "授权用户", "用户授权", "node user authorization", "node authorization"}},
 	}

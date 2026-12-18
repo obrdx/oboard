@@ -292,6 +292,7 @@ func (s *Server) registerProxyPathAutomationOperations() {
 			return map[string]any{"proxy_path_step": automationProxyPathStepView(step), "requires_deployment": true}, nil
 		})
 	}
+	s.registerProxyPathNamingAutomationOperations()
 }
 
 func (s *Server) proxyPathDeleteAutomationCandidate(ctx context.Context, principal application.Principal, input json.RawMessage) (model.ProxyPath, error) {
@@ -797,7 +798,7 @@ func hasAnyAutomationField(fields map[string]json.RawMessage, names ...string) b
 func automationProxyPathView(path model.ProxyPath) map[string]any {
 	return map[string]any{
 		"id": path.ID, "revision": path.UpdatedAt.UTC().Format(time.RFC3339Nano), "kind": path.Kind,
-		"name": path.Name, "name_mode": path.NameMode, "inbound_id": path.InboundID,
+		"name": path.Name, "name_mode": path.NameMode, "name_template": nonNilProxyPathNameTemplate(path.NameTemplate), "inbound_id": path.InboundID,
 		"exit_region_mode": path.ExitRegionMode, "exit_region_code": path.ExitRegionCode, "enabled": path.Enabled,
 	}
 }

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,14 +45,14 @@ func validatePlanOrderingCopyMode(mode string) error {
 	}
 }
 
-func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, req planOrderingCopyRequest) (*planOrderingCopyResult, error) {
+func (s *Server) computePlanOrderingCopy(ctx context.Context, targetPlanID int64, req planOrderingCopyRequest) (*planOrderingCopyResult, error) {
 	if req.SourcePlanID <= 0 || req.SourcePlanID == targetPlanID {
 		return nil, errors.New("source_plan_id must identify another plan")
 	}
 	if err := validatePlanOrderingCopyMode(req.Mode); err != nil {
 		return nil, err
 	}
-	targetPlan, err := s.store.GetSubscriptionPlan(r.Context(), targetPlanID)
+	targetPlan, err := s.store.GetSubscriptionPlan(ctx, targetPlanID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +63,7 @@ func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, re
 	if baseID != targetPlan.LatestRevisionID {
 		return nil, store.ErrPlanRevisionConflict
 	}
-	sourcePlan, err := s.store.GetSubscriptionPlan(r.Context(), req.SourcePlanID)
+	sourcePlan, err := s.store.GetSubscriptionPlan(ctx, req.SourcePlanID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +71,11 @@ func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, re
 	if sourceRevisionID == 0 {
 		sourceRevisionID = sourcePlan.LatestRevisionID
 	}
-	sourceRevision, sourceNodes, err := s.store.GetPlanRevisionOrdering(r.Context(), req.SourcePlanID, sourceRevisionID)
+	sourceRevision, sourceNodes, err := s.store.GetPlanRevisionOrdering(ctx, req.SourcePlanID, sourceRevisionID)
 	if err != nil {
 		return nil, err
 	}
-	_, targetNodes, err := s.store.GetPlanRevisionOrdering(r.Context(), targetPlanID, baseID)
+	_, targetNodes, err := s.store.GetPlanRevisionOrdering(ctx, targetPlanID, baseID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +89,11 @@ func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, re
 			policy.Mode = model.SubscriptionNodeOrderExitRegion
 		}
 	}
-	config, err := s.store.FullRoutingConfigData(r.Context())
+	config, err := s.store.FullRoutingConfigData(ctx)
 	if err != nil {
 		return nil, err
 	}
-	nameOptions, err := s.orderingNameOptions(r.Context())
+	nameOptions, err := s.orderingNameOptions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +101,7 @@ func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, re
 	if err != nil {
 		return nil, err
 	}
-	targetCurrentRevision, targetCurrentNodes, err := s.store.GetPlanRevisionOrdering(r.Context(), targetPlanID, baseID)
+	targetCurrentRevision, targetCurrentNodes, err := s.store.GetPlanRevisionOrdering(ctx, targetPlanID, baseID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ func (s *Server) computePlanOrderingCopy(r *http.Request, targetPlanID int64, re
 	if err != nil {
 		return nil, err
 	}
-	views, _, viewWarnings := s.orderingNodeViews(r.Context(), config, previewOrder, policy.Mode == model.SubscriptionNodeOrderManual)
+	views, _, viewWarnings := s.orderingNodeViews(ctx, config, previewOrder, policy.Mode == model.SubscriptionNodeOrderManual)
 	warnings = append(warnings, viewWarnings...)
 	return &planOrderingCopyResult{SourceRevision: sourceRevision, Policy: policy, ManualOrder: manualOrder, TargetNodes: previewNodes, Views: views, Warnings: warnings}, nil
 }
@@ -176,7 +177,7 @@ func (s *Server) planOrderingCopyPreview(w http.ResponseWriter, r *http.Request,
 	if !decode(w, r, &req) {
 		return
 	}
-	result, err := s.computePlanOrderingCopy(r, targetPlanID, req)
+	result, err := s.computePlanOrderingCopy(r.Context(), targetPlanID, req)
 	if err != nil {
 		status := 400
 		if errors.Is(err, store.ErrPlanRevisionConflict) {
@@ -197,7 +198,7 @@ func (s *Server) planOrderingCopyFromPlan(w http.ResponseWriter, r *http.Request
 		fail(w, errors.New("base_revision_id and expected_lock_version are required"), 400)
 		return
 	}
-	computed, err := s.computePlanOrderingCopy(r, targetPlanID, req)
+	computed, err := s.computePlanOrderingCopy(r.Context(), targetPlanID, req)
 	if err != nil {
 		s.planVersionConflict(w, err, targetPlanID)
 		return
