@@ -43,7 +43,7 @@ func networkDescriptors(positiveID map[string]any, stringValue, boolValue map[st
 	dnsRecord := closedObject(map[string]any{
 		"id": stringValue, "dns_zone_id": positiveID, "zone_name": stringValue,
 		"type": stringValue, "name": stringValue, "content": stringValue,
-		"line":    map[string]any{"type": "string", "description": "解析线路 ID（华为云 DNS 返回，如 default_view、Dianxin、Liantong、Yidong 等）"},
+		"line":    map[string]any{"type": "string", "description": "解析线路 ID 或名称（华为云 DNS、阿里云 DNS、腾讯云 DNSPod 返回，如 default_view/Dianxin、default/telecom、默认/电信）"},
 		"proxied": boolValue, "ttl": map[string]any{"type": "integer"}, "enabled": boolValue,
 		"comment": stringValue, "server_id": nullableInteger(), "inbound_id": nullableInteger(),
 	})
@@ -52,7 +52,7 @@ func networkDescriptors(positiveID map[string]any, stringValue, boolValue map[st
 		"type":        map[string]any{"type": "string", "enum": []string{"A", "AAAA", "CNAME", "TXT"}},
 		"name":        map[string]any{"type": "string", "minLength": 1, "maxLength": 253},
 		"content":     map[string]any{"type": "string", "minLength": 1, "maxLength": 4096},
-		"line":        map[string]any{"type": "string", "maxLength": 128, "description": "可选，解析线路 ID，仅华为云 DNS 支持；创建留空默认 default_view，更新留空保持原线路。可用 dns_lines.list 查询可用线路"},
+		"line":        map[string]any{"type": "string", "maxLength": 128, "description": "可选，解析线路 ID 或名称，支持华为云 DNS、阿里云 DNS 与腾讯云 DNSPod；创建留空使用默认线路，更新留空保持原线路。可用 dns_lines.list 查询可用线路"},
 		"proxied":     boolValue,
 		"ttl":         map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 		"comment":     map[string]any{"type": "string", "maxLength": 100},
@@ -139,7 +139,7 @@ func networkDescriptors(positiveID map[string]any, stringValue, boolValue map[st
 		{Name: "dns_lists.list", Description: "列出全部加密与引导 DNS 解析列表", InputSchema: schemaObject(nil), OutputSchema: rawSchema(arrayOf(dnsList)), RequiredScopes: []string{"dns_lists:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, AdminOnly: true, MinimumAccess: mcpauth.AccessRead, RBACPermission: "admin.settings", ResolveResourceRefs: noRefs},
 		{Name: "dns_credentials.list", Description: "列出 DNS 服务商账号元数据与绑定区域，不含任何凭据", InputSchema: schemaObject(nil), OutputSchema: rawSchema(arrayOf(dnsCredential)), RequiredScopes: []string{"dns_credentials:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataSensitive, SensitiveFields: []string{"dns_credential"}, MCPEnabled: true, AdminOnly: true, MinimumAccess: mcpauth.AccessRead, RBACPermission: "admin.settings", ResolveResourceRefs: noRefs},
 		{Name: "dns_records.list", Description: "列出指定 DNS 区域的全部解析记录（实时读取服务商）", InputSchema: schemaObject(map[string]any{"dns_zone_id": positiveID}, "dns_zone_id"), OutputSchema: rawSchema(arrayOf(dnsRecord)), RequiredScopes: []string{"dns_records:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: false, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
-		{Name: "dns_lines.list", Description: "列出指定 DNS 区域或凭据支持的解析线路（华为云 DNS 优先实时读取系统/自定义线路，失败回退常用运营商预设）", InputSchema: schemaObject(map[string]any{"dns_zone_id": positiveID, "dns_credential_id": positiveID, "refresh": boolValue}), OutputSchema: schemaObject(map[string]any{"provider": stringValue, "supported": boolValue, "source": stringValue, "warning": stringValue, "lines": arrayOf(dnsLineOption)}, "provider", "supported", "source", "lines"), RequiredScopes: []string{"dns_records:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
+		{Name: "dns_lines.list", Description: "列出指定 DNS 区域或凭据支持的解析线路（华为云 DNS、阿里云 DNS、腾讯云 DNSPod 优先实时读取服务商线路，失败回退常用运营商预设）", InputSchema: schemaObject(map[string]any{"dns_zone_id": positiveID, "dns_credential_id": positiveID, "domain": map[string]any{"type": "string", "maxLength": 253}, "refresh": boolValue}), OutputSchema: schemaObject(map[string]any{"provider": stringValue, "supported": boolValue, "source": stringValue, "warning": stringValue, "lines": arrayOf(dnsLineOption)}, "provider", "supported", "source", "lines"), RequiredScopes: []string{"dns_records:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: noRefs},
 		{Name: "servers.dns_policy.get", Description: "读取指定服务器的 DNS 策略与最近检查状态", InputSchema: schemaObject(map[string]any{"server_id": positiveID}, "server_id"), OutputSchema: rawSchema(dnsPolicy), RequiredScopes: []string{"dns:read"}, ResourceTypes: []string{"server"}, ResourceEvaluator: "server_ids", ReadOnly: true, Idempotent: true, DataClassification: DataInternal, MCPEnabled: true, MinimumAccess: mcpauth.AccessRead, ResolveResourceRefs: serverRefFromServerID},
 	}
 	writes := []struct {

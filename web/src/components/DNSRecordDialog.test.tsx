@@ -179,4 +179,83 @@ describe('DNSRecordDialog', () => {
     expect(latestDraft.current?.line).toBe('')
     expect(container.querySelector('[aria-label="解析线路"]')).toBeNull()
   })
+
+  it('supports AliDNS and Tencent DNSPod lines, resets line across providers, and hides line picker on Tencent ESA', async () => {
+    const latestDraft = { current: null as DNSRecordDraft | null }
+    const request = vi.fn(async (path: string) => {
+      if (path.startsWith('/dns-lines?dns_zone_id=10')) {
+        return {
+          provider: 'alidns',
+          supported: true,
+          source: 'live',
+          lines: [
+            { id: 'default', name: '默认', category: 'default' },
+            { id: 'telecom', name: '中国电信', category: 'isp' },
+            { id: 'unicom', name: '中国联通', category: 'isp' },
+          ],
+        }
+      }
+      if (path.startsWith('/dns-lines?dns_zone_id=11')) {
+        return {
+          provider: 'tencent_dns',
+          supported: true,
+          source: 'live',
+          lines: [
+            { id: '默认', name: '默认', category: 'default' },
+            { id: '电信', name: '电信', category: 'isp' },
+            { id: '10=0-1', name: '广东', category: 'isp', parent_id: '电信' },
+          ],
+        }
+      }
+      return { provider: 'tencent_esa', supported: false, source: 'unsupported', lines: [] }
+    })
+    function Harness() {
+      const [zoneID, setZoneID] = useState(10)
+      const [draft, setDraft] = useState<DNSRecordDraft>(() =>
+        dnsRecordDraftFromRecord({ type: 'A', name: 'edge.ali.example', content: '203.0.113.10', ttl: 300, line: 'telecom' }),
+      )
+      latestDraft.current = draft
+      return <>
+        <button type="button" data-testid="switch-to-pod" onClick={() => setZoneID(11)}>pod</button>
+        <button type="button" data-testid="switch-to-esa" onClick={() => setZoneID(12)}>esa</button>
+        <DNSRecordDialog
+          zoneOptions={[
+            { credential: { name: '阿里云', provider: 'alidns' }, zone: { id: 10, zone_name: 'ali.example' } },
+            { credential: { name: 'DNSPod', provider: 'tencent_dns' }, zone: { id: 11, zone_name: 'pod.example' } },
+            { credential: { name: 'ESA', provider: 'tencent_esa' }, zone: { id: 12, zone_name: 'esa.example' } },
+          ]}
+          zoneID={zoneID}
+          setZoneID={setZoneID}
+          draft={draft}
+          setDraft={setDraft}
+          serverName={() => ''}
+          editing={false}
+          saving={false}
+          onCancel={() => {}}
+          onSubmit={async () => {}}
+          client={{ request }}
+        />
+      </>
+    }
+
+    await act(async () => root.render(<Harness />))
+    expect(request).toHaveBeenCalledWith('/dns-lines?dns_zone_id=10')
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="解析线路"]')?.textContent).toContain('中国电信')
+
+    // Switching from AliDNS -> Tencent DNSPod resets line to '默认' instead of carrying 'telecom'
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="switch-to-pod"]')?.click())
+    expect(request).toHaveBeenCalledWith('/dns-lines?dns_zone_id=11')
+    expect(latestDraft.current?.line).toBe('默认')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="解析线路"]')!.click())
+    const gdOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes('电信 · 广东'))
+    expect(gdOption).not.toBeUndefined()
+    await act(async () => gdOption!.click())
+    expect(latestDraft.current?.line).toBe('10=0-1')
+
+    // Switching to Tencent ESA hides the line picker and clears line
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="switch-to-esa"]')?.click())
+    expect(latestDraft.current?.line).toBe('')
+    expect(container.querySelector('[aria-label="解析线路"]')).toBeNull()
+  })
 })

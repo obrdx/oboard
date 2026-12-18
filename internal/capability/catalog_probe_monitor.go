@@ -63,7 +63,7 @@ func probeDDNSDescriptors(id, text, boolean map[string]any) []Descriptor {
 		"name":              map[string]any{"type": "string", "maxLength": 60},
 		"dns_credential_id": id,
 		"domain":            map[string]any{"type": "string", "maxLength": 253},
-		"line":              map[string]any{"type": "string", "maxLength": 128, "description": "可选：解析线路 ID，仅华为云 DNS 支持；留空或 default_view 表示全网默认，如 Dianxin、Liantong、Yidong 等，可用 dns_lines.list 查询"},
+		"line":              map[string]any{"type": "string", "maxLength": 128, "description": "可选：解析线路 ID 或名称，支持华为云 DNS、阿里云 DNS 与腾讯云 DNSPod；留空表示默认线路（如 Dianxin、telecom、电信等），可用 dns_lines.list 查询"},
 		"record_types":      map[string]any{"type": "string", "enum": []string{"a", "aaaa", "both"}},
 		"proxy_enabled":     boolean,
 		"interval_seconds":  map[string]any{"type": "integer", "minimum": 300, "maximum": 86400},

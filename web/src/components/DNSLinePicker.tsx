@@ -4,10 +4,10 @@ import { RefreshCw, Search, X } from 'lucide-react'
 import {
   dnsLineCategoryLabel,
   dnsLineOptionLabel,
-  HUAWEI_DNS_DEFAULT_LINE,
-  HUAWEI_DNS_LINE_PRESETS,
+  dnsLinePresetsForProvider,
+  isDefaultDNSLine,
   mergeDNSLineOptions,
-  normalizeHuaweiDNSLine,
+  normalizeDNSLineForProvider,
   type DNSLineListResponse,
   type DNSLineOption,
 } from '../dns-lines'
@@ -21,9 +21,11 @@ const categoryRank = new Map(categoryOrder.map((key, index) => [key, index]))
 export function DNSLinePicker({
   value,
   onChange,
+  provider,
   client,
   zoneID,
   credentialID,
+  domain,
   lines: externalLines,
   source: externalSource,
   warning: externalWarning,
@@ -34,9 +36,11 @@ export function DNSLinePicker({
 }: {
   value: string
   onChange: (lineID: string) => void
+  provider?: string
   client?: LineClient
   zoneID?: number
   credentialID?: number
+  domain?: string
   lines?: DNSLineOption[]
   source?: 'live' | 'preset' | 'unsupported'
   warning?: string
@@ -46,7 +50,8 @@ export function DNSLinePicker({
   ariaLabel?: string
 }) {
   const controlled = externalLines !== undefined
-  const [loadedLines, setLoadedLines] = useState<DNSLineOption[]>(HUAWEI_DNS_LINE_PRESETS)
+  const presets = useMemo(() => dnsLinePresetsForProvider(provider), [provider])
+  const [loadedLines, setLoadedLines] = useState<DNSLineOption[]>(presets)
   const [loadedSource, setLoadedSource] = useState<'live' | 'preset' | 'unsupported'>('preset')
   const [loadedWarning, setLoadedWarning] = useState('')
   const [fetching, setFetching] = useState(false)
@@ -56,9 +61,14 @@ export function DNSLinePicker({
 
   const targetQuery = useMemo(() => {
     if (zoneID && zoneID > 0) return `dns_zone_id=${zoneID}`
-    if (credentialID && credentialID > 0) return `dns_credential_id=${credentialID}`
+    if (credentialID && credentialID > 0) {
+      const normalizedDomain = String(domain || '').trim()
+      return normalizedDomain
+        ? `dns_credential_id=${credentialID}&domain=${encodeURIComponent(normalizedDomain)}`
+        : `dns_credential_id=${credentialID}`
+    }
     return ''
-  }, [credentialID, zoneID])
+  }, [credentialID, domain, zoneID])
 
   const fetchLines = useCallback(async (refresh = false) => {
     if (controlled || !client || !targetQuery) return
@@ -73,24 +83,24 @@ export function DNSLinePicker({
         setLoadedSource(result.source === 'live' ? 'live' : 'preset')
         setLoadedWarning(String(result.warning || ''))
       } else {
-        setLoadedLines(HUAWEI_DNS_LINE_PRESETS)
+        setLoadedLines(presets)
         setLoadedSource('preset')
         setLoadedWarning(String(result?.warning || ''))
       }
     } catch {
       if (seq !== seqRef.current) return
-      setLoadedLines(HUAWEI_DNS_LINE_PRESETS)
+      setLoadedLines(presets)
       setLoadedSource('preset')
-      setLoadedWarning('未能读取华为云完整线路列表，当前仅显示常用预设线路')
+      setLoadedWarning('未能读取服务商完整线路列表，当前仅显示常用预设线路')
     } finally {
       if (seq === seqRef.current) setFetching(false)
     }
-  }, [client, controlled, targetQuery])
+  }, [client, controlled, presets, targetQuery])
 
   useEffect(() => {
     if (controlled) return
+    setLoadedLines(presets)
     if (!client || !targetQuery) {
-      setLoadedLines(HUAWEI_DNS_LINE_PRESETS)
       setLoadedSource('preset')
       setLoadedWarning('')
       setFetching(false)
@@ -98,16 +108,16 @@ export function DNSLinePicker({
     }
     void fetchLines(false)
     return () => { seqRef.current += 1 }
-  }, [client, controlled, fetchLines, targetQuery])
+  }, [client, controlled, fetchLines, presets, targetQuery])
 
   const effectiveSource = controlled ? (externalSource || 'preset') : loadedSource
   const effectiveWarning = controlled ? (externalWarning || '') : loadedWarning
   const effectiveLoading = controlled ? Boolean(externalLoading) : fetching
-  const normalizedValue = normalizeHuaweiDNSLine(value)
+  const normalizedValue = normalizeDNSLineForProvider(provider || 'huawei_cloud', value)
 
   const merged = useMemo(
-    () => mergeDNSLineOptions(controlled ? externalLines : loadedLines, normalizedValue),
-    [controlled, externalLines, loadedLines, normalizedValue],
+    () => mergeDNSLineOptions(controlled ? externalLines : loadedLines, normalizedValue, provider),
+    [controlled, externalLines, loadedLines, normalizedValue, provider],
   )
   const byID = useMemo(() => new Map(merged.map(item => [item.id, item])), [merged])
 
@@ -136,7 +146,7 @@ export function DNSLinePicker({
 
   const renderOptionLabel = (item: DNSLineOption) => {
     const label = dnsLineOptionLabel(item, byID)
-    const showCode = item.id !== HUAWEI_DNS_DEFAULT_LINE && item.id !== label
+    const showCode = !isDefaultDNSLine(provider, item.id) && item.id !== label
     return <span className="dns-line-option">
       <span className="dns-line-option-name">{label}</span>
       {showCode && <span className="dns-line-option-code">{item.id}</span>}
@@ -153,7 +163,7 @@ export function DNSLinePicker({
         <span className="server-picker-group-name">{dnsLineCategoryLabel(cat)}</span>
       </span>,
     }
-  }), [byID, filtered])
+  }), [byID, filtered, provider])
 
   const selected = byID.get(normalizedValue)
   const canRefresh = Boolean((controlled && externalRefresh) || (!controlled && client && targetQuery))
@@ -223,13 +233,13 @@ export function DNSLinePicker({
         className="ghost icon-button dns-line-picker-refresh"
         disabled={disabled || effectiveLoading}
         onClick={triggerRefresh}
-        title="刷新华为云线路列表"
-        aria-label="刷新华为云线路列表"
+        title="刷新解析线路列表"
+        aria-label="刷新解析线路列表"
       >
         <RefreshCw size={14} className={effectiveLoading ? 'spin' : ''} aria-hidden="true" />
       </button>}
     </div>
-    {effectiveLoading && <p className="field-hint dns-line-picker-status" role="status">正在读取华为云线路列表…</p>}
+    {effectiveLoading && <p className="field-hint dns-line-picker-status" role="status">正在读取解析线路列表…</p>}
     {!effectiveLoading && effectiveSource === 'preset' && effectiveWarning && <p className="field-hint dns-line-picker-status">{effectiveWarning}</p>}
   </div>
 }

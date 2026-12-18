@@ -159,3 +159,70 @@ it("supports selecting Huawei Cloud ISP lines in ProbeDDNSForm and shows line ba
   await act(async () => root.render(<ProbeDDNS client={{ request: vi.fn(), requestV2 }} servers={servers} credentials={credentials} canManage />))
   expect(document.body.querySelector(".probe-ddns-row")?.textContent).toContain("电信")
 })
+
+it("supports AliDNS and Tencent DNSPod ISP lines in ProbeDDNSForm with domain-scoped discovery", async () => {
+  const submit = vi.fn(async () => {})
+  const request = vi.fn(async (path: string) => {
+    if (path.startsWith("/dns-lines?dns_credential_id=3")) {
+      return {
+        provider: "alidns",
+        supported: true,
+        source: "live",
+        lines: [
+          { id: "default", name: "默认", category: "default" },
+          { id: "telecom", name: "中国电信", category: "isp" },
+          { id: "unicom", name: "中国联通", category: "isp" },
+        ],
+      }
+    }
+    if (path.startsWith("/dns-lines?dns_credential_id=4")) {
+      return {
+        provider: "tencent_dns",
+        supported: true,
+        source: "live",
+        lines: [
+          { id: "默认", name: "默认", category: "default" },
+          { id: "电信", name: "电信", category: "isp" },
+          { id: "移动", name: "移动", category: "isp" },
+        ],
+      }
+    }
+    return {}
+  })
+  const credentials = [
+    { id: 3, name: "ali-main", provider: "alidns", enabled: true, verified_at: "2026-01-01T00:00:00Z", zones: [{ zone_name: "ali.example" }] },
+    { id: 4, name: "pod-main", provider: "tencent_dns", enabled: true, verified_at: "2026-01-01T00:00:00Z", zones: [{ zone_name: "pod.example" }] },
+  ]
+  await act(async () => root.render(
+    <ProbeDDNSForm
+      record={{ ...record(0, 1, "阿里电信"), dns_credential_id: 3, domain: "edge.ali.example" } as any}
+      servers={servers}
+      credentials={credentials}
+      client={{ request }}
+      busy={false}
+      canManage
+      onCancel={vi.fn()}
+      onSubmit={submit}
+    />,
+  ))
+  expect(request).toHaveBeenCalledWith("/dns-lines?dns_credential_id=3&domain=ali.example")
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="DDNS 解析线路"]')!.click())
+  const aliTelecom = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes("中国电信"))
+  await act(async () => aliTelecom!.click())
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ line: "telecom" }))
+
+  // Render list with AliDNS and DNSPod badges
+  act(() => root.unmount())
+  root = createRoot(host)
+  const requestV2 = vi.fn(async () => ({
+    records: [
+      { ...record(1, 1, "阿里节点"), dns_credential_id: 3, line: "telecom" },
+      { ...record(2, 1, "腾讯节点"), dns_credential_id: 4, line: "移动" },
+    ],
+  }))
+  await act(async () => root.render(<ProbeDDNS client={{ request: vi.fn(), requestV2 }} servers={servers} credentials={credentials} canManage />))
+  const rows = [...document.body.querySelectorAll(".probe-ddns-row")]
+  expect(rows[0].textContent).toContain("中国电信")
+  expect(rows[1].textContent).toContain("移动")
+})

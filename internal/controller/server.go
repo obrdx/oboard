@@ -157,7 +157,7 @@ type Server struct {
 	dnsDDNSMu                     sync.Mutex
 	dnsDDNSNext                   map[int64]time.Time
 	dnsLineCacheMu                sync.Mutex
-	dnsLineCache                  map[int64]dnsLineCacheEntry
+	dnsLineCache                  map[dnsLineCacheKey]dnsLineCacheEntry
 	acmeCommand                   string
 	acmeHome                      string
 	logs                          *oboardlog.Manager

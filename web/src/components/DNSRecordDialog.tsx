@@ -1,7 +1,7 @@
-import React, { useEffect, useId, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 
-import { HUAWEI_DNS_DEFAULT_LINE, type DNSLineOption } from '../dns-lines'
+import { defaultDNSLineForProvider, dnsProviderSupportsLines, type DNSLineOption } from '../dns-lines'
 import { DNSLinePicker } from './DNSLinePicker'
 import { FormField } from './ui/form-field'
 import { MotionDialogPanel } from './ui/motion'
@@ -142,11 +142,18 @@ export function DNSRecordDialog({
     setZoneID(nextZoneID)
     const nextOption = zoneOptions.find(item => item.zone.id === nextZoneID)
     const nextZoneName = nextOption?.zone.zone_name?.trim() || ''
-    const nextCloudflare = nextOption?.credential.provider === 'cloudflare'
-    const nextHuawei = nextOption?.credential.provider === 'huawei_cloud'
+    const nextProvider = nextOption?.credential.provider
+    const prevProvider = selectedOption?.credential.provider
+    const nextCloudflare = nextProvider === 'cloudflare'
+    const nextSupportsLines = dnsProviderSupportsLines(nextProvider)
+    const nextLine = !nextSupportsLines
+      ? ''
+      : nextProvider === prevProvider
+        ? (draft.line || defaultDNSLineForProvider(nextProvider))
+        : defaultDNSLineForProvider(nextProvider)
     update({
       name: hostPrefix === '@' || !hostPrefix ? nextZoneName : `${hostPrefix}.${nextZoneName}`,
-      line: nextHuawei ? (draft.line || HUAWEI_DNS_DEFAULT_LINE) : '',
+      line: nextLine,
       ...(!nextCloudflare && draft.proxied
         ? { proxied: false, ttl: Number(draft.ttl) <= 1 ? 300 : draft.ttl }
         : !nextCloudflare
@@ -155,8 +162,10 @@ export function DNSRecordDialog({
     })
   }
 
-  const cloudflare = selectedOption?.credential.provider === 'cloudflare'
-  const huaweiCloud = selectedOption?.credential.provider === 'huawei_cloud'
+  const provider = selectedOption?.credential.provider
+  const cloudflare = provider === 'cloudflare'
+  const supportsLines = dnsProviderSupportsLines(provider)
+  const prevProviderRef = useRef(provider)
   useEffect(() => {
     if (!cloudflare && draft.proxied) {
       setDraft(current => current.proxied
@@ -165,13 +174,18 @@ export function DNSRecordDialog({
     }
   }, [cloudflare, draft.proxied, setDraft])
   useEffect(() => {
-    if (huaweiCloud && !draft.line) {
-      setDraft(current => current.line ? current : { ...current, line: HUAWEI_DNS_DEFAULT_LINE })
-    } else if (!huaweiCloud && draft.line) {
+    const providerChanged = prevProviderRef.current !== provider
+    prevProviderRef.current = provider
+    if (supportsLines) {
+      const defaultLine = defaultDNSLineForProvider(provider)
+      if (providerChanged || !draft.line) {
+        setDraft(current => current.line === defaultLine && !providerChanged ? current : { ...current, line: providerChanged ? defaultLine : (current.line || defaultLine) })
+      }
+    } else if (draft.line) {
       setDraft(current => current.line ? { ...current, line: '' } : current)
     }
-  }, [huaweiCloud, draft.line, setDraft])
-  const useExternalLines = huaweiCloud && dnsLines !== undefined && (dnsLinesZoneID === undefined || dnsLinesZoneID === zoneID)
+  }, [provider, supportsLines, draft.line, setDraft])
+  const useExternalLines = supportsLines && dnsLines !== undefined && (dnsLinesZoneID === undefined || dnsLinesZoneID === zoneID)
   const canSubmit = Boolean(zoneID && hostPrefix.trim() && draft.content.trim())
   const submitHint = canSubmit ? undefined : '请填写域名、主机记录和记录值'
 
@@ -196,10 +210,11 @@ export function DNSRecordDialog({
           </div>
         </FormField>
         <FormField label="记录值" required><input aria-label="记录值" required value={draft.content} onChange={event => update({ content: event.target.value })} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder={draft.type === 'AAAA' ? '例如：2001:db8::1' : draft.type === 'CNAME' ? '例如：target.example.com' : draft.type === 'TXT' ? '例如：v=spf1...' : '例如：1.2.3.4'} /></FormField>
-        {huaweiCloud && <FormField label="解析线路" hint={editing ? '按运营商、地域或自定义线路返回解析结果；修改线路时会自动重建记录。' : '按运营商、地域或自定义线路返回解析结果；默认使用全网默认线路。'}>
+        {supportsLines && <FormField label="解析线路" hint={editing && provider === 'huawei_cloud' ? '按运营商、地域或自定义线路返回解析结果；修改线路时会自动重建记录。' : '按运营商、地域或自定义线路返回不同解析结果；默认使用默认线路。'}>
           <DNSLinePicker
             ariaLabel="解析线路"
-            value={draft.line || HUAWEI_DNS_DEFAULT_LINE}
+            provider={provider}
+            value={draft.line || defaultDNSLineForProvider(provider)}
             onChange={line => update({ line })}
             client={client}
             zoneID={zoneID}

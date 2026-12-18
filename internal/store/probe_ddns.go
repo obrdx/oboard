@@ -364,7 +364,7 @@ func ValidateProbeDDNS(v *model.ProbeDDNSRecord) error {
 	v.Name = strings.TrimSpace(v.Name)
 	v.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v.Domain)), ".")
 	v.Line = strings.TrimSpace(v.Line)
-	if v.Line == model.HuaweiDNSDefaultLine {
+	if v.Line == model.HuaweiDNSDefaultLine || v.Line == model.AliDNSDefaultLine || v.Line == model.TencentDNSDefaultLine {
 		v.Line = ""
 	}
 	v.RecordTypes = strings.ToLower(strings.TrimSpace(v.RecordTypes))

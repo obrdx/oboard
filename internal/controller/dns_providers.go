@@ -236,6 +236,7 @@ type aliDNSResponse struct {
 			RR     string `json:"RR"`
 			Type   string `json:"Type"`
 			Value  string `json:"Value"`
+			Line   string `json:"Line"`
 			TTL    int    `json:"TTL"`
 			Status string `json:"Status"`
 			Remark string `json:"Remark"`
@@ -243,7 +244,7 @@ type aliDNSResponse struct {
 	} `json:"DomainRecords"`
 }
 
-func (p *aliDNSProvider) call(ctx context.Context, action string, params map[string]string) (aliDNSResponse, error) {
+func (p *aliDNSProvider) callJSON(ctx context.Context, action string, params map[string]string, out any) error {
 	common := map[string]string{
 		"AccessKeyId":      p.accessKeyID,
 		"Action":           action,
@@ -269,21 +270,37 @@ func (p *aliDNSProvider) call(ctx context.Context, action string, params map[str
 	endpoint := strings.TrimRight(apiBase, "?") + "?Signature=" + signature + "&" + canonical
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return aliDNSResponse{}, err
+		return err
 	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return aliDNSResponse{}, err
+		return err
 	}
 	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	var status struct {
+		Code    string `json:"Code"`
+		Message string `json:"Message"`
+	}
+	if err := json.Unmarshal(data, &status); err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || status.Code != "" {
+		return fmt.Errorf("AliDNS API %s failed: %s %s", action, status.Code, status.Message)
+	}
+	if out != nil {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+func (p *aliDNSProvider) call(ctx context.Context, action string, params map[string]string) (aliDNSResponse, error) {
 	var out aliDNSResponse
-	if err := decodeLimitedJSON(resp.Body, &out); err != nil {
-		return out, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || out.Code != "" {
-		return out, fmt.Errorf("AliDNS API %s failed: %s %s", action, out.Code, out.Message)
-	}
-	return out, nil
+	err := p.callJSON(ctx, action, params, &out)
+	return out, err
 }
 
 func (p *aliDNSProvider) Verify(ctx context.Context) error {
@@ -306,6 +323,7 @@ func (p *aliDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord, er
 		for _, item := range response.DomainRecords.Records {
 			record := p.record(item.ID, item.Type, absoluteDNSName(item.RR, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
 			record.Comment = item.Remark
+			record.Line = model.NormalizeDNSLine(model.DNSProviderAliDNS, item.Line)
 			out = append(out, record)
 		}
 		if len(response.DomainRecords.Records) == 0 {
@@ -328,7 +346,17 @@ func (p *aliDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRecor
 		return model.DNSRecord{}, err
 	}
 	created := record.ID == ""
-	params := map[string]string{"RR": rr, "Type": strings.ToUpper(record.Type), "Value": record.Content, "TTL": strconv.Itoa(normalizeDNSTTL(record.TTL))}
+	line := model.NormalizeDNSLine(model.DNSProviderAliDNS, record.Line)
+	if !created && strings.TrimSpace(record.Line) == "" {
+		var current struct {
+			Line string `json:"Line"`
+		}
+		if err := p.callJSON(ctx, "DescribeDomainRecordInfo", map[string]string{"RecordId": record.ID}, &current); err != nil {
+			return model.DNSRecord{}, err
+		}
+		line = model.NormalizeDNSLine(model.DNSProviderAliDNS, current.Line)
+	}
+	params := map[string]string{"RR": rr, "Type": strings.ToUpper(record.Type), "Value": record.Content, "TTL": strconv.Itoa(normalizeDNSTTL(record.TTL)), "Line": line}
 	action := "AddDomainRecord"
 	params["DomainName"] = p.credential.ZoneName
 	if !created {
@@ -344,7 +372,7 @@ func (p *aliDNSProvider) UpsertRecord(ctx context.Context, record model.DNSRecor
 		record.ID = response.RecordID
 	}
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, p.credential.ZoneID
-	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	record.Name, record.Type, record.Line, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), line, normalizeDNSTTL(record.TTL), true
 	if !created || record.Comment != "" {
 		if _, err := p.call(ctx, "UpdateDomainRecordRemark", map[string]string{"RecordId": record.ID, "Remark": record.Comment}); err != nil {
 			record.Comment = ""
@@ -409,6 +437,8 @@ func (p *tencentDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord
 					Name   string `json:"Name"`
 					Type   string `json:"Type"`
 					Value  string `json:"Value"`
+					Line   string `json:"Line"`
+					LineID string `json:"LineId"`
 					TTL    int    `json:"TTL"`
 					Status string `json:"Status"`
 					Remark string `json:"Remark"`
@@ -425,6 +455,8 @@ func (p *tencentDNSProvider) ListRecords(ctx context.Context) ([]model.DNSRecord
 		for _, item := range response.Response.Records {
 			record := p.record(strconv.FormatInt(item.ID, 10), item.Type, absoluteDNSName(item.Name, p.credential.ZoneName), item.Value, item.TTL, false, strings.EqualFold(item.Status, "ENABLE"))
 			record.Comment = item.Remark
+			record.Line = normalizeTencentDNSRecordLine(item.Line, item.LineID)
+			record.LineID = strings.TrimSpace(item.LineID)
 			out = append(out, record)
 		}
 		if len(response.Response.Records) == 0 {
@@ -447,7 +479,41 @@ func (p *tencentDNSProvider) UpsertRecord(ctx context.Context, record model.DNSR
 		return model.DNSRecord{}, err
 	}
 	created := record.ID == ""
-	payload := map[string]any{"Domain": p.credential.ZoneName, "SubDomain": relative, "RecordType": strings.ToUpper(record.Type), "RecordLine": "默认", "Value": record.Content, "TTL": normalizeDNSTTL(record.TTL)}
+	var recordID int64
+	if !created {
+		recordID, err = strconv.ParseInt(record.ID, 10, 64)
+		if err != nil {
+			return model.DNSRecord{}, errors.New("invalid DNSPod record id")
+		}
+	}
+	targetLine := model.NormalizeDNSLine(model.DNSProviderTencentDNS, record.Line)
+	recordLine, recordLineID := tencentDNSLineParams(targetLine)
+	if !created && strings.TrimSpace(record.Line) == "" {
+		var current struct {
+			Response struct {
+				RecordInfo struct {
+					RecordLine   string `json:"RecordLine"`
+					RecordLineID string `json:"RecordLineId"`
+				} `json:"RecordInfo"`
+			} `json:"Response"`
+		}
+		if err := p.call(ctx, "DescribeRecord", map[string]any{"Domain": p.credential.ZoneName, "RecordId": recordID}, &current); err != nil {
+			return model.DNSRecord{}, err
+		}
+		info := current.Response.RecordInfo
+		targetLine = normalizeTencentDNSRecordLine(info.RecordLine, info.RecordLineID)
+		recordLine, recordLineID = tencentDNSLineParams(targetLine)
+		if id := strings.TrimSpace(info.RecordLineID); id != "" {
+			recordLineID = id
+			if name := strings.TrimSpace(info.RecordLine); name != "" {
+				recordLine = name
+			}
+		}
+	}
+	payload := map[string]any{"Domain": p.credential.ZoneName, "SubDomain": relative, "RecordType": strings.ToUpper(record.Type), "RecordLine": recordLine, "Value": record.Content, "TTL": normalizeDNSTTL(record.TTL)}
+	if recordLineID != "" {
+		payload["RecordLineId"] = recordLineID
+	}
 	var response map[string]any
 	if created {
 		if err := p.call(ctx, "CreateRecord", payload, &response); err != nil {
@@ -455,19 +521,15 @@ func (p *tencentDNSProvider) UpsertRecord(ctx context.Context, record model.DNSR
 		}
 		record.ID = jsonNumberString(nestedValue(response, "Response", "RecordId"))
 	} else {
-		recordID, err := strconv.ParseInt(record.ID, 10, 64)
-		if err != nil {
-			return model.DNSRecord{}, errors.New("invalid DNSPod record id")
-		}
 		payload["RecordId"] = recordID
 		if err := p.call(ctx, "ModifyRecord", payload, &response); err != nil {
 			return model.DNSRecord{}, err
 		}
 	}
 	record.CredentialID, record.ZoneName, record.ZoneID = p.credential.ID, p.credential.ZoneName, p.credential.ZoneID
-	record.Name, record.Type, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), normalizeDNSTTL(record.TTL), true
+	record.Name, record.Type, record.Line, record.TTL, record.Enabled = normalizeDomainName(record.Name), strings.ToUpper(record.Type), targetLine, normalizeDNSTTL(record.TTL), true
 	if !created || record.Comment != "" {
-		recordID, _ := strconv.ParseInt(record.ID, 10, 64)
+		recordID, _ = strconv.ParseInt(record.ID, 10, 64)
 		if err := p.call(ctx, "ModifyRecordRemark", map[string]any{"Domain": p.credential.ZoneName, "RecordId": recordID, "Remark": record.Comment}, &response); err != nil {
 			record.Comment = ""
 			return record, err

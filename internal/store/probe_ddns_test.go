@@ -240,6 +240,23 @@ func TestProbeDDNSLineColumnPreviousSchema(t *testing.T) {
 	if defaultAlias.Line != "" {
 		t.Fatalf("default_view did not normalize to empty: %q", defaultAlias.Line)
 	}
+	for _, alias := range []string{model.AliDNSDefaultLine, model.TencentDNSDefaultLine} {
+		rec := model.ProbeDDNSRecord{ServerID: node.ID, Name: "alias-" + alias, DNSCredentialID: &cred.ID, Domain: "a.example.com", Line: alias, RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+		if err = db.SaveProbeDDNS(ctx, *node, &rec); err != nil {
+			t.Fatalf("alias %q failed: %v", alias, err)
+		}
+		if rec.Line != "" {
+			t.Fatalf("alias %q did not normalize to empty: %q", alias, rec.Line)
+		}
+	}
+	dnspodLine := model.ProbeDDNSRecord{ServerID: node.ID, Name: "dnspod-dx", DNSCredentialID: &cred.ID, Domain: "a.example.com", Line: "电信", RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+	if err = db.SaveProbeDDNS(ctx, *node, &dnspodLine); err != nil {
+		t.Fatalf("dnspod line failed: %v", err)
+	}
+	dnspodLineID := model.ProbeDDNSRecord{ServerID: node.ID, Name: "dnspod-sub", DNSCredentialID: &cred.ID, Domain: "a.example.com", Line: "10=0-1", RecordTypes: "a", IntervalSeconds: 300, Enabled: true}
+	if err = db.SaveProbeDDNS(ctx, *node, &dnspodLineID); err != nil {
+		t.Fatalf("dnspod line id failed: %v", err)
+	}
 	invalid := telecom
 	invalid.ID = 0
 	invalid.Line = "Dianxin bad/line"
@@ -257,5 +274,13 @@ func TestProbeDDNSLineColumnPreviousSchema(t *testing.T) {
 	gotTelecom, err := db.GetProbeDDNS(ctx, telecom.ID)
 	if err != nil || gotTelecom.Line != "Dianxin" {
 		t.Fatalf("reopened telecom=%+v err=%v", gotTelecom, err)
+	}
+	gotPod, err := db.GetProbeDDNS(ctx, dnspodLine.ID)
+	if err != nil || gotPod.Line != "电信" {
+		t.Fatalf("reopened dnspod=%+v err=%v", gotPod, err)
+	}
+	gotPodID, err := db.GetProbeDDNS(ctx, dnspodLineID.ID)
+	if err != nil || gotPodID.Line != "10=0-1" {
+		t.Fatalf("reopened dnspod id=%+v err=%v", gotPodID, err)
 	}
 }

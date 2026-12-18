@@ -157,11 +157,11 @@ func mergeHuaweiDNSLines(systemLines []huaweiSystemLine, customLines []huaweiCus
 	}
 	for _, item := range systemLines {
 		id := strings.TrimSpace(item.ID)
-		if id == "" || !model.ValidDNSLineID(id) {
+		if id == "" || !model.ValidASCIIDNSLineID(id) {
 			continue
 		}
 		fatherID := strings.TrimSpace(item.FatherID)
-		if !model.ValidDNSLineID(fatherID) {
+		if !model.ValidASCIIDNSLineID(fatherID) {
 			fatherID = ""
 		}
 		name := strings.TrimSpace(item.Name)
@@ -184,7 +184,7 @@ func mergeHuaweiDNSLines(systemLines []huaweiSystemLine, customLines []huaweiCus
 	}
 	for _, item := range customLines {
 		id := strings.TrimSpace(item.LineID)
-		if id == "" || !model.ValidDNSLineID(id) {
+		if id == "" || !model.ValidASCIIDNSLineID(id) {
 			continue
 		}
 		if status := strings.TrimSpace(item.Status); status != "" && !strings.EqualFold(status, "ACTIVE") {
@@ -202,7 +202,7 @@ func mergeHuaweiDNSLines(systemLines []huaweiSystemLine, customLines []huaweiCus
 	}
 	for _, item := range lineGroups {
 		id := strings.TrimSpace(item.LineID)
-		if id == "" || !model.ValidDNSLineID(id) {
+		if id == "" || !model.ValidASCIIDNSLineID(id) {
 			continue
 		}
 		if status := strings.TrimSpace(item.Status); status != "" && !strings.EqualFold(status, "ACTIVE") {

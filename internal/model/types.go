@@ -2,7 +2,10 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Role string
@@ -1239,7 +1242,9 @@ const (
 	DNSProviderTencentESA  DNSProvider = "tencent_esa"
 	DNSProviderHuaweiCloud DNSProvider = "huawei_cloud"
 
-	HuaweiDNSDefaultLine = "default_view"
+	HuaweiDNSDefaultLine  = "default_view"
+	AliDNSDefaultLine     = "default"
+	TencentDNSDefaultLine = "默认"
 )
 
 type DNSLineOption struct {
@@ -1249,9 +1254,62 @@ type DNSLineOption struct {
 	ParentID string `json:"parent_id,omitempty"`
 }
 
-// ValidDNSLineID reports whether line is a syntactically safe provider line ID.
-// Empty values are accepted and represent the provider's default line.
-func ValidDNSLineID(line string) bool {
+// DNSProviderSupportsLines reports whether the provider supports ISP/line-based resolution.
+func DNSProviderSupportsLines(provider DNSProvider) bool {
+	switch provider {
+	case DNSProviderHuaweiCloud, DNSProviderAliDNS, DNSProviderTencentDNS:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultDNSLineForProvider returns the provider's canonical default line ID.
+func DefaultDNSLineForProvider(provider DNSProvider) string {
+	switch provider {
+	case DNSProviderHuaweiCloud:
+		return HuaweiDNSDefaultLine
+	case DNSProviderAliDNS:
+		return AliDNSDefaultLine
+	case DNSProviderTencentDNS:
+		return TencentDNSDefaultLine
+	default:
+		return ""
+	}
+}
+
+// IsDefaultDNSLine reports whether line represents the provider's default resolution line.
+func IsDefaultDNSLine(provider DNSProvider, line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return true
+	}
+	switch provider {
+	case DNSProviderHuaweiCloud:
+		return line == HuaweiDNSDefaultLine
+	case DNSProviderAliDNS:
+		return line == AliDNSDefaultLine
+	case DNSProviderTencentDNS:
+		return line == TencentDNSDefaultLine || line == "0"
+	default:
+		return false
+	}
+}
+
+// NormalizeDNSLine normalizes a line identifier for providers that support line routing.
+func NormalizeDNSLine(provider DNSProvider, line string) string {
+	line = strings.TrimSpace(line)
+	if !DNSProviderSupportsLines(provider) {
+		return ""
+	}
+	if IsDefaultDNSLine(provider, line) {
+		return DefaultDNSLineForProvider(provider)
+	}
+	return line
+}
+
+// ValidASCIIDNSLineID reports whether line matches ASCII provider line codes (Huawei Cloud / AliDNS).
+func ValidASCIIDNSLineID(line string) bool {
 	if line == "" {
 		return true
 	}
@@ -1263,6 +1321,27 @@ func ValidDNSLineID(line string) bool {
 			continue
 		}
 		return false
+	}
+	return true
+}
+
+// ValidDNSLineID reports whether line is a syntactically safe provider line ID or name.
+// Empty values are accepted and represent the provider's default line.
+func ValidDNSLineID(line string) bool {
+	if line == "" {
+		return true
+	}
+	if strings.TrimSpace(line) != line || utf8.RuneCountInString(line) > 128 || len(line) > 256 {
+		return false
+	}
+	for _, r := range line {
+		if unicode.IsControl(r) {
+			return false
+		}
+		switch r {
+		case '/', '\\', '?', '#', '<', '>', '"', '\'', ';', '\t', '\r', '\n':
+			return false
+		}
 	}
 	return true
 }
@@ -1304,6 +1383,7 @@ type DNSRecord struct {
 	Name             string `json:"name"`
 	Content          string `json:"content"`
 	Line             string `json:"line,omitempty"`
+	LineID           string `json:"-"`
 	Comment          string `json:"comment,omitempty"`
 	ServerID         *int64 `json:"server_id,omitempty"`
 	InboundID        *int64 `json:"inbound_id,omitempty"`

@@ -210,8 +210,11 @@ func (s *Server) prepareProbeDDNS(ctx context.Context, server model.Server, reco
 	if record.ProxyEnabled && credential.Provider != model.DNSProviderCloudflare {
 		return errors.New("代理访问只适用于 Cloudflare")
 	}
-	if record.Line != "" && credential.Provider != model.DNSProviderHuaweiCloud {
-		return errors.New("解析线路目前仅支持华为云 DNS")
+	if err := validateProviderDNSLine(credential.Provider, record.Line); err != nil {
+		return err
+	}
+	if model.DNSProviderSupportsLines(credential.Provider) && model.IsDefaultDNSLine(credential.Provider, record.Line) {
+		record.Line = ""
 	}
 	if !record.InterfaceBound() {
 		return nil
