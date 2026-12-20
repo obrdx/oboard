@@ -263,7 +263,7 @@ func TestSubscriptionTargetCapabilityMatrix(t *testing.T) {
 		{format: model.SubscriptionFormatMihomo, proxyCount: 6, contains: []string{"reality-opts:", "udp-over-tcp: true", "udp-over-tcp-version: 2", "type: mieru", "port-range: 25250-25252", "traffic-pattern: AA=="}, excludes: []string{"udp-over-tcp-version: 1", "snell-v4-psk", "snell-v6-psk", "type: snell"}},
 		{format: model.SubscriptionFormatStash, proxyCount: 5, contains: []string{"auth: hy2-pass", "up-speed: 100", "down-speed: 200"}, excludes: []string{"type: mieru", "type: snell"}},
 		{format: model.SubscriptionFormatShadowrocket, proxyCount: 8, contains: []string{"vless://", "hysteria2://", "mierus://", "snell://", "version=4", "version=6"}, excludes: []string{"proxies:", "proxy-groups:", "rules:"}},
-		{format: model.SubscriptionFormatEgern, proxyCount: 6, contains: []string{"shadowsocks:", "method: chacha20-poly1305", "bandwidth: 100", "user_id:", "snell:", "psk: snell-v4-psk"}, excludes: []string{"mieru:", "snell-v6-psk"}},
+		{format: model.SubscriptionFormatEgern, proxyCount: 7, contains: []string{"shadowsocks:", "method: chacha20-poly1305", "bandwidth: 100", "user_id:", "snell:", "psk: snell-v4-psk", "psk: snell-v6-psk", "version: 6", "mode: unshaped"}, excludes: []string{"mieru:"}},
 		{format: model.SubscriptionFormatLoon, proxyCount: 5, contains: []string{"=vless,", "=Hysteria2,", "udp-over-tcp=true", `tls-name="edge.example.com"`}, excludes: []string{"mieru", "snell"}},
 		{format: model.SubscriptionFormatQX, proxyCount: 4, contains: []string{"[general]", "[server_local]", "[policy]", "[filter_local]", "static=自动选择,", "final, 自动选择", "vless=", "anytls=", "udp-over-tcp=sp.v2"}, excludes: []string{"[Proxy]", "[Proxy Group]", "[Rule]", "udp-over-tcp=sp.v1", "hysteria2=", "mieru", "snell"}},
 		{format: model.SubscriptionFormatSurge, proxyCount: 7, contains: []string{"=vless,", "=hysteria2,", "=anytls,", "download-bandwidth=200", "udp-relay=true", "=snell,", "psk=\"snell-v4-psk\"", "version=4", "obfs=http", "obfs-host=\"bing.com\"", "version=6", "mode=unshaped"}, excludes: []string{"mieru"}},
@@ -824,6 +824,62 @@ func TestMihomoSnellV6SubscriptionEncoding(t *testing.T) {
 	}
 	second := doc.Proxies[1]
 	if second["name"] != "Snell v6 Unshaped TCP" || second["type"] != "snell" || second["version"] != 6 || second["psk"] != "snell-v6-unshaped-psk" || second["mode"] != "unshaped" || second["udp"] != false {
+		t.Fatalf("unexpected unshaped Snell v6 proxy: %#v", second)
+	}
+	if _, hasReuse := second["reuse"]; hasReuse {
+		t.Fatalf("reuse=false should be omitted: %#v", second)
+	}
+	if _, hasTFO := second["tfo"]; hasTFO {
+		t.Fatalf("tfo=false should be omitted: %#v", second)
+	}
+}
+
+func TestEgernSnellV6SubscriptionEncoding(t *testing.T) {
+	nodes := []SubscriptionNode{
+		{
+			Name: "Snell v6 Default", Group: "Snell", Raw: map[string]any{
+				"type": "snell", "server": "snell6-default.example.com", "server_port": 7177,
+				"version": 6, "psk": "snell-v6-default-psk", "mode": "default", "reuse": true, "tcp_fast_open": true,
+			},
+		},
+		{
+			Name: "Snell v6 Unshaped TCP", Group: "Snell", UDPDisabled: true, Raw: map[string]any{
+				"type": "snell", "server": "snell6-unshaped.example.com", "server_port": 7178,
+				"version": 6, "psk": "snell-v6-unshaped-psk", "mode": "unshaped",
+			},
+		},
+	}
+	output, err := renderSubscriptionTarget(nodes, model.SubscriptionFormatEgern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Proxies []map[string]map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(output), &doc); err != nil {
+		t.Fatalf("invalid Egern YAML: %v\n%s", err, output)
+	}
+	if len(doc.Proxies) != 2 {
+		t.Fatalf("expected 2 Snell v6 proxies in Egern output, got %d:\n%s", len(doc.Proxies), output)
+	}
+	first := doc.Proxies[0]["snell"]
+	if first["name"] != "Snell v6 Default" || first["version"] != 6 || first["psk"] != "snell-v6-default-psk" || first["udp_relay"] != true || first["reuse"] != true || first["tfo"] != true {
+		t.Fatalf("unexpected default Snell v6 proxy: %#v", first)
+	}
+	if _, hasMode := first["mode"]; hasMode {
+		t.Fatalf("default mode should be omitted: %#v", first)
+	}
+	if _, hasObfs := first["obfs"]; hasObfs {
+		t.Fatalf("v6 must not emit obfs: %#v", first)
+	}
+	if _, hasObfsHost := first["obfs_host"]; hasObfsHost {
+		t.Fatalf("v6 must not emit obfs_host: %#v", first)
+	}
+	if _, hasUserKey := first["userkey"]; hasUserKey {
+		t.Fatalf("standard node must not emit userkey: %#v", first)
+	}
+	second := doc.Proxies[1]["snell"]
+	if second["name"] != "Snell v6 Unshaped TCP" || second["version"] != 6 || second["psk"] != "snell-v6-unshaped-psk" || second["mode"] != "unshaped" || second["udp_relay"] != false {
 		t.Fatalf("unexpected unshaped Snell v6 proxy: %#v", second)
 	}
 	if _, hasReuse := second["reuse"]; hasReuse {

@@ -66,8 +66,14 @@ func egernProxyMap(proxy subscriptionProxy) map[string]any {
 		if proxy.Reuse {
 			out["reuse"] = true
 		}
-		setNonEmpty(out, "obfs", proxy.ObfsType)
-		setNonEmpty(out, "obfs_host", proxy.ObfsHost)
+		if proxy.Version == SnellVersionV6 {
+			if proxy.Mode != "" && proxy.Mode != "default" {
+				out["mode"] = proxy.Mode
+			}
+		} else {
+			setNonEmpty(out, "obfs", proxy.ObfsType)
+			setNonEmpty(out, "obfs_host", proxy.ObfsHost)
+		}
 	}
 	if subscriptionProxyAdvertisesTFO(proxy) {
 		out["tfo"] = true

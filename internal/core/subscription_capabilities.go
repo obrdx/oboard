@@ -209,7 +209,7 @@ func qxSupports(proxy subscriptionProxy) bool {
 //   - Mihomo: Snell v1-v6 (v6 since Mihomo v1.19.34), both v4 and v6 nodes.
 //   - sing-box: v4 and v6 outbounds, both rendered.
 //   - Stash: all Snell nodes are filtered.
-//   - Egern: Snell v1-v5, v6 filtered.
+//   - Egern: Snell v1-v6 (v6 since Egern 2.22.0), both v4 and v6 nodes.
 //   - Shadowrocket: native snell:// share URIs support both v4 and v6.
 //   - Loon, Quantumult X, and V2Ray URI formats: no Snell.
 func snellFormatSupports(format model.SubscriptionFormat, proxy subscriptionProxy) bool {
@@ -229,7 +229,7 @@ func snellFormatSupports(format model.SubscriptionFormat, proxy subscriptionProx
 	case model.SubscriptionFormatSingBox:
 		return true
 	case model.SubscriptionFormatEgern:
-		return proxy.Version == SnellVersionV4
+		return true
 	case model.SubscriptionFormatShadowrocket:
 		return true
 	case model.SubscriptionFormatLoon, model.SubscriptionFormatQX,

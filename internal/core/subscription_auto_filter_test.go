@@ -15,6 +15,7 @@ func TestAutoResolutionFiltersByResolvedFormat(t *testing.T) {
 	}{
 		{ua: "mihomo/1.19.34", want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 		{ua: "Surge iOS/5.8.0", want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
+		{ua: "egern/2.22.0 (iOS 26.1; Build/802)", want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
 		{ua: "Shadowrocket/2.2", want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 	}
 	for _, test := range tests {

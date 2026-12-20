@@ -160,6 +160,44 @@ func TestProtocolFragmentGoldenSSHSnellMieru(t *testing.T) {
 		t.Fatalf("mihomo Snell v6 default mode should omit mode:\n%s", mihomoSnellV6Default)
 	}
 
+	egernSnellV4, err := encodeProtocolFragment(snellV4, model.SubscriptionFormatEgern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(egernSnellV4, "snell:") || !strings.Contains(egernSnellV4, "version: 4") || !strings.Contains(egernSnellV4, "psk: snell-v4-psk") || !strings.Contains(egernSnellV4, "obfs: http") || !strings.Contains(egernSnellV4, "obfs_host: bing.com") || strings.Contains(egernSnellV4, "mode:") || strings.Contains(egernSnellV4, "userkey:") {
+		t.Fatalf("egern Snell v4 fragment = %s", egernSnellV4)
+	}
+
+	egernSnellV6, err := encodeProtocolFragment(snellV6, model.SubscriptionFormatEgern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var egernV6Wrapper map[string]map[string]any
+	if err := yaml.Unmarshal([]byte(egernSnellV6), &egernV6Wrapper); err != nil {
+		t.Fatal(err)
+	}
+	egernV6Map := egernV6Wrapper["snell"]
+	if egernV6Map["version"] != 6 || egernV6Map["psk"] != "snell-v6-psk" || egernV6Map["mode"] != "unshaped" || egernV6Map["reuse"] != true || egernV6Map["udp_relay"] != true || egernV6Map["tfo"] != true {
+		t.Fatalf("egern Snell v6 fragment = %#v\n%s", egernV6Map, egernSnellV6)
+	}
+	if _, hasObfs := egernV6Map["obfs"]; hasObfs {
+		t.Fatalf("egern Snell v6 unexpectedly emitted obfs: %#v", egernV6Map)
+	}
+	if _, hasObfsHost := egernV6Map["obfs_host"]; hasObfsHost {
+		t.Fatalf("egern Snell v6 unexpectedly emitted obfs_host: %#v", egernV6Map)
+	}
+	if _, hasUserKey := egernV6Map["userkey"]; hasUserKey {
+		t.Fatalf("egern Snell v6 unexpectedly emitted userkey: %#v", egernV6Map)
+	}
+
+	egernSnellV6Default, err := encodeProtocolFragment(snellV6Default, model.SubscriptionFormatEgern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(egernSnellV6Default, "mode:") {
+		t.Fatalf("egern Snell v6 default mode should omit mode:\n%s", egernSnellV6Default)
+	}
+
 	surgeV4, err := encodeProtocolFragment(snellV4, model.SubscriptionFormatSurge)
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +264,7 @@ func TestSpecialProtocolCapabilityMatrixIsFrozen(t *testing.T) {
 	}{
 		{format: model.SubscriptionFormatMihomo, want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 		{format: model.SubscriptionFormatSurge, want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
+		{format: model.SubscriptionFormatEgern, want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
 		{format: model.SubscriptionFormatShadowrocket, want: []string{"SSH Managed", "Snell v4", "Snell v6", "Mieru Multiport"}},
 		{format: model.SubscriptionFormatSingBox, want: []string{"SSH Managed", "Snell v4", "Snell v6"}, deny: []string{"Mieru Multiport"}},
 	}

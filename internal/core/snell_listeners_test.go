@@ -130,7 +130,7 @@ func TestSnellV6NodesRenderAcrossSupportedClients(t *testing.T) {
 	}
 	for _, format := range []model.SubscriptionFormat{
 		model.SubscriptionFormatSingBox, model.SubscriptionFormatSurge, model.SubscriptionFormatSurgeMac,
-		model.SubscriptionFormatMihomo, model.SubscriptionFormatShadowrocket,
+		model.SubscriptionFormatMihomo, model.SubscriptionFormatEgern, model.SubscriptionFormatShadowrocket,
 	} {
 		preview, err := PreviewSubscriptionNodes(nodes, format)
 		if err != nil {
@@ -164,9 +164,33 @@ func TestSnellV6NodesRenderAcrossSupportedClients(t *testing.T) {
 				t.Fatalf("mihomo snell v6 emitted obfs-opts: %#v", p)
 			}
 		}
+		if format == model.SubscriptionFormatEgern {
+			var doc struct {
+				Proxies []map[string]map[string]any `yaml:"proxies"`
+			}
+			if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+				t.Fatalf("egern yaml unmarshal: %v\n%s", err, rendered)
+			}
+			if len(doc.Proxies) != 1 {
+				t.Fatalf("egern proxies = %#v", doc.Proxies)
+			}
+			p, ok := doc.Proxies[0]["snell"]
+			if !ok {
+				t.Fatalf("egern snell wrapper missing: %#v", doc.Proxies[0])
+			}
+			if p["version"] != 6 || p["mode"] != "unshaped" || p["reuse"] != true || p["udp_relay"] != true || p["tfo"] != true {
+				t.Fatalf("unexpected egern snell v6 proxy: %#v", p)
+			}
+			if _, hasObfs := p["obfs"]; hasObfs {
+				t.Fatalf("egern snell v6 emitted obfs: %#v", p)
+			}
+			if _, hasObfsHost := p["obfs_host"]; hasObfsHost {
+				t.Fatalf("egern snell v6 emitted obfs_host: %#v", p)
+			}
+		}
 	}
 	for _, format := range []model.SubscriptionFormat{
-		model.SubscriptionFormatEgern, model.SubscriptionFormatSurfboard, model.SubscriptionFormatStash,
+		model.SubscriptionFormatSurfboard, model.SubscriptionFormatStash,
 		model.SubscriptionFormatLoon, model.SubscriptionFormatQX, model.SubscriptionFormatV2Ray, model.SubscriptionFormatV2RayURI,
 	} {
 		preview, err := PreviewSubscriptionNodes(nodes, format)
