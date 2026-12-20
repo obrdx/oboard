@@ -80,8 +80,8 @@ func networkDescriptors(positiveID map[string]any, stringValue, boolValue map[st
 		"encrypted_candidates":  customCandidates,
 		"bootstrap_candidates":  customCandidates,
 		"strategy":              map[string]any{"type": "string", "enum": []string{"auto", "ipv4_only", "ipv6_only", "prefer_ipv4", "prefer_ipv6"}},
-		"auto_test":             map[string]any{"type": "string", "enum": []string{"never", "first_apply", "periodic"}},
-		"test_interval_seconds": map[string]any{"type": "integer", "minimum": 60},
+		"auto_test":             map[string]any{"type": "string", "enum": []string{"never", "first_apply", "periodic"}, "description": "DNS 自动测试模式，新建服务器默认为 periodic"},
+		"test_interval_seconds": map[string]any{"type": "integer", "minimum": 60, "description": "定时自动检测间隔（秒），新建服务器默认为 86400（24 小时）；periodic 模式下至少 300 秒"},
 	})
 	snellShaping := closedObject(map[string]any{
 		"padding_style": map[string]any{"type": "string", "enum": []string{"bit_biased", "utf8_like", "bcd_like", "motif"}, "description": "填充字节风格；对应 v6 由 PSK 派生的填充生成器"},

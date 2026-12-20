@@ -6723,7 +6723,7 @@ func (s *Server) serverDNSPolicy(w http.ResponseWriter, r *http.Request, id int6
 			return
 		}
 		if policy.AutoTest == "" {
-			policy.AutoTest = model.DNSAutoTestFirstApply
+			policy.AutoTest = model.DefaultDNSAutoTest
 		}
 		if err := core.ValidateDNSAutoTest(policy.AutoTest); err != nil || policy.AutoTest == model.DNSAutoTestAlways {
 			fail(w, errors.New("auto_test must be never, first_apply, or periodic"), 400)

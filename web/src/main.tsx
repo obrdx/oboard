@@ -283,7 +283,7 @@ import { subscriptionBaseURL, subscriptionRelayCommand, subscriptionRelayDomain,
 import { filterDNSBenchmarkGroups, groupDNSBenchmarkResults } from './dns-benchmark-history'
 import { dnsCandidateInput, parseDNSCandidate } from './dns-candidate'
 import { localizeDNSError } from './dns-errors'
-import { DNSResolverFields, dnsResolverDraft, dnsResolverPayload, isSharedDNSList } from './components/server/network/DNSResolverFields'
+import { DEFAULT_DNS_TEST_INTERVAL_SECONDS, DNSResolverFields, dnsResolverDraft, dnsResolverPayload, formatDNSAutoTestLabel, isSharedDNSList } from './components/server/network/DNSResolverFields'
 import { latencyChartRequestPath, type LatencyChartResponse, type ConnectivityWindowKey } from './connectivity-sla'
 import { dnsRecordDetail, dnsSelectionLabel, dnsTagListLabel } from './dns-display'
 import {
@@ -17882,8 +17882,6 @@ function DNSSettingsDialog({ server, policy, lists, benchmarks, client, onClose,
   const [draft, setDraft] = useState(() => dnsPolicyDraft(policy, lists))
   const [working, setWorking] = useState('')
   const latest = benchmarks[0]
-  const encryptedList = lists.find(list => list.id === draft.encryptedListID)
-  const bootstrapList = lists.find(list => list.id === draft.bootstrapListID)
   const status = dnsPolicyStatus(policy, lists)
   const stale = status === 'stale'
   useEffect(() => setDraft(dnsPolicyDraft(policy, lists)), [policy?.revision, lists.length])
@@ -17910,19 +17908,19 @@ function DNSSettingsDialog({ server, policy, lists, benchmarks, client, onClose,
       if (action !== 'test') onClose()
     } catch (error: any) { notify?.(localizeErrorMessage(error?.message || error), 'error') } finally { setWorking('') }
   }
+  const periodicLabel = formatDNSAutoTestLabel('periodic', draft.periodicTest ? draft.testIntervalSeconds : DEFAULT_DNS_TEST_INTERVAL_SECONDS)
   const body = <>
     {!embedded && <header className="dialog-head"><div><h2>{server.name}</h2><p className="muted">DNS 策略</p></div><button className="ghost dialog-close icon-button" onClick={onClose} aria-label="关闭" title="关闭"><XIcon /></button></header>}
     <div className="dialog-body dns-settings-body">
-      <div className="dns-status-strip"><span><strong>{dnsPolicyStatusLabel(status)}</strong><small>{policy?.last_success_at ? `最后成功 ${formatTableTime(policy.last_success_at)}` : '保存后会按列表顺序使用'}</small></span><span><strong>{draft.hourlyTest ? '每小时自动测试' : '关闭自动测试'}</strong><small>自动测试只更新测试结果，不会修改服务器配置</small></span><span className={policy?.last_error ? 'has-error' : ''}><strong>{policy?.last_error ? '最近一次测试失败' : latest?.status === 'stale' ? '测试结果已过期' : '无异常'}</strong><small>{dnsPolicyErrorText(policy?.last_error, policy) || dnsPolicyErrorText(latest?.error, policy) || (policy?.last_attempt_at ? `最后尝试 ${formatTableTime(policy.last_attempt_at)}` : '—')}</small></span></div>
+      <div className="dns-status-strip"><span><strong>{dnsPolicyStatusLabel(status)}</strong><small>{policy?.last_success_at ? `最后成功 ${formatTableTime(policy.last_success_at)}` : '保存后会按列表顺序使用'}</small></span><span><strong>{draft.periodicTest ? periodicLabel : '关闭自动测试'}</strong><small>自动测试只更新测试结果，不会修改服务器配置</small></span><span className={policy?.last_error ? 'has-error' : ''}><strong>{policy?.last_error ? '最近一次测试失败' : latest?.status === 'stale' ? '测试结果已过期' : '无异常'}</strong><small>{dnsPolicyErrorText(policy?.last_error, policy) || dnsPolicyErrorText(latest?.error, policy) || (policy?.last_attempt_at ? `最后尝试 ${formatTableTime(policy.last_attempt_at)}` : '—')}</small></span></div>
       {stale && <div className="access-note warning"><strong>解析服务列表已更新，需要重新测试</strong><span>旧的测试结果已停止使用。</span></div>}
       <div className="dns-group-grid">{policy?.encrypted_list_id ? <DNSGroupStatus title={policy.encrypted_source === 'custom' ? '加密解析（自定义）' : '加密解析'} selected={policy?.encrypted_selected || []} group={latest?.encrypted} /> : <div className="dns-group-status"><header><strong>加密解析</strong><span>未启用</span></header><div><small>说明</small><strong>仅普通解析</strong><span /></div></div>}<DNSGroupStatus title={policy?.bootstrap_source === 'custom' ? '基础解析（自定义）' : '基础解析'} selected={policy?.bootstrap_selected || []} group={latest?.bootstrap} /></div>
       <div className="form dns-settings-form labeled-form">
         <DNSResolverFields draft={draft} setDraft={setDraft} lists={lists} policy={policy} />
         <FormField label="IP 类型"><Select value={draft.strategy} onChange={event => setDraft({ ...draft, strategy: event.target.value })}><option value="auto">跟随服务器</option><option value="prefer_ipv4">优先 IPv4</option><option value="prefer_ipv6">优先 IPv6</option><option value="ipv4_only">仅 IPv4</option><option value="ipv6_only">仅 IPv6</option></Select></FormField>
-        <FormField label="每小时自动测试">
-          <Switch checked={draft.hourlyTest} onChange={checked => setDraft({ ...draft, hourlyTest: checked })} ariaLabel="启用每小时自动测试" />
+        <FormField label={periodicLabel}>
+          <Switch checked={draft.periodicTest} onChange={checked => setDraft({ ...draft, periodicTest: checked, testIntervalSeconds: checked ? DEFAULT_DNS_TEST_INTERVAL_SECONDS : draft.testIntervalSeconds })} ariaLabel={`启用${periodicLabel}`} />
         </FormField>
-        <div className="dns-list-preview"><span>{encryptedList?.candidates.map(candidate => dnsTransportLabel(candidate.transport)).join(' · ')}</span><span>{bootstrapList?.candidates.map(candidate => dnsTransportLabel(candidate.transport)).join(' · ')}</span></div>
       </div>
     </div>
     <footer className="dialog-actions dns-dialog-actions"><button className="ghost" disabled={Boolean(working)} onClick={() => void run('save')}>{working === 'save' ? '保存中...' : '仅保存'}</button><button className="ghost" disabled={Boolean(working)} onClick={() => void run('test')}><Gauge size={15} />{working === 'test' ? '测试中...' : '重新测试'}</button><button disabled={Boolean(working)} onClick={() => void run('test_and_apply')}><RefreshCw size={15} />{working === 'test_and_apply' ? '测试中...' : '测试并应用'}</button></footer>
@@ -17950,7 +17948,7 @@ function dnsBulkPatch(draft: DNSBulkDraft): DNSBulkPatch {
   if (draft.encryptedListID) patch.encryptedListID = Number(draft.encryptedListID)
   if (draft.bootstrapListID) patch.bootstrapListID = Number(draft.bootstrapListID)
   if (draft.strategy) patch.strategy = draft.strategy
-  if (draft.autoTest) patch.hourlyTest = draft.autoTest === 'periodic'
+  if (draft.autoTest) patch.periodicTest = draft.autoTest === 'periodic'
   return patch
 }
 
@@ -18046,7 +18044,7 @@ function DNSBulkSettingsDialog({ policies, servers, lists, client, onClose, onSe
         <FormField label="加密解析服务列表" full><Select value={draft.encryptedListID} onChange={event => updateDraft({ encryptedListID: event.target.value })}><option value="">保持各服务器当前设置</option><option value="0">不使用加密解析（仅普通解析）</option>{lists.filter(list => list.kind === 'encrypted' && list.enabled && isSharedDNSList(list)).map(list => <option key={list.id} value={list.id}>{list.name} · {list.candidates.length} 项</option>)}</Select></FormField>
         <FormField label="基础解析服务列表" full><Select value={draft.bootstrapListID} onChange={event => updateDraft({ bootstrapListID: event.target.value })}><option value="">保持各服务器当前设置</option>{lists.filter(list => list.kind === 'bootstrap' && list.enabled && isSharedDNSList(list)).map(list => <option key={list.id} value={list.id}>{list.name} · {list.candidates.length} 项</option>)}</Select></FormField>
         <FormField label="IP 类型"><Select value={draft.strategy} onChange={event => updateDraft({ strategy: event.target.value })}><option value="">保持各服务器当前设置</option><option value="auto">跟随服务器</option><option value="prefer_ipv4">优先 IPv4</option><option value="prefer_ipv6">优先 IPv6</option><option value="ipv4_only">仅 IPv4</option><option value="ipv6_only">仅 IPv6</option></Select></FormField>
-        <FormField label="自动测试"><Select value={draft.autoTest} onChange={event => updateDraft({ autoTest: event.target.value })}><option value="">保持各服务器当前设置</option><option value="periodic">每小时自动测试</option><option value="first_apply">关闭自动测试</option></Select></FormField>
+        <FormField label="自动测试"><Select value={draft.autoTest} onChange={event => updateDraft({ autoTest: event.target.value })}><option value="">保持各服务器当前设置</option><option value="periodic">每 24 小时自动测试</option><option value="first_apply">关闭自动测试</option></Select></FormField>
       </div>
     </div>
     <footer className="dialog-actions dns-dialog-actions">
@@ -18172,7 +18170,7 @@ function dnsPolicyAttentionReason(row: DNSPolicyRow) {
 }
 
 function dnsAutoTestLabel(policy: ServerDNSPolicy) {
-  return policy.auto_test === 'periodic' ? '每小时自动测试' : '仅首次应用时测试'
+  return formatDNSAutoTestLabel(policy.auto_test, policy.test_interval_seconds)
 }
 
 function DNSAttentionCard({ row, busy, onTest, onOpen }: { row: DNSPolicyRow; busy: boolean; onTest: () => void; onOpen: () => void }) {
@@ -18361,6 +18359,7 @@ function DNS({ data, client, load, notify, patchPageData }: any) {
         <span>默认策略</span>
         <strong>加密解析 · {defaultEncrypted?.name || '未设置'}</strong>
         <strong>基础解析 · {defaultBootstrap?.name || '未设置'}</strong>
+        <strong>自动测试 · 每 24 小时</strong>
       </div>
       {!rows.length ? <div className="dns-overview-empty">还没有服务器配置 DNS 策略。新建服务器会自动使用默认解析列表。</div>
         : attention.length > 0 ? <section className="dns-attention" aria-label="需要处理的服务器">

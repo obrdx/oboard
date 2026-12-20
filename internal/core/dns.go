@@ -265,7 +265,7 @@ func DNSBenchmarkPlanForPolicy(version int64, policy model.ServerDNSPolicy, encr
 	}
 	interval := policy.TestIntervalSeconds
 	if interval == 0 {
-		interval = 3600
+		interval = model.DefaultDNSTestIntervalSeconds
 	}
 	return &model.DNSBenchmarkPlan{
 		Version:               version,

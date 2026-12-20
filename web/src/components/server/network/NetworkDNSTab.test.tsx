@@ -116,3 +116,27 @@ it('rejects a custom encrypted resolver that is not encrypted', async () => {
   expect(client.request).not.toHaveBeenCalled()
   expect(host.textContent).toContain('加密解析服务只支持 DoH、DoT 或 DoQ')
 })
+
+it('enables 24h periodic testing by default when toggling auto-test on and preserves custom periodic intervals', async () => {
+  const client = { request: vi.fn(async (_path: string, init: RequestInit) => ({ dns_policy: { ...policy, ...JSON.parse(String(init.body)), revision: 2 } })) }
+  act(() => root.render(<NetworkDNSTab server={server} policy={policy} lists={lists} benchmarks={[]} client={client} />))
+  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!
+  expect(host.textContent).toContain('每 24 小时自动测试')
+  act(() => toggle.click())
+  await act(async () => button('仅保存').click())
+  const body = JSON.parse(String(client.request.mock.calls[0][1].body))
+  expect(body.auto_test).toBe('periodic')
+  expect(body.test_interval_seconds).toBe(86400)
+
+  act(() => root.unmount())
+  root = createRoot(host)
+  client.request.mockClear()
+  const hourlyPolicy = { ...policy, revision: 3, auto_test: 'periodic', test_interval_seconds: 3600 }
+  act(() => root.render(<NetworkDNSTab server={server} policy={hourlyPolicy} lists={lists} benchmarks={[]} client={client} />))
+  expect(host.textContent).toContain('每小时自动测试')
+  changeStrategy('prefer_ipv4')
+  await act(async () => button('仅保存').click())
+  const preserved = JSON.parse(String(client.request.mock.calls[0][1].body))
+  expect(preserved.auto_test).toBe('periodic')
+  expect(preserved.test_interval_seconds).toBe(3600)
+})

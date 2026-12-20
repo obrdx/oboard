@@ -154,10 +154,12 @@ const (
 type DNSAutoTestMode string
 
 const (
-	DNSAutoTestNever      DNSAutoTestMode = "never"
-	DNSAutoTestFirstApply DNSAutoTestMode = "first_apply"
-	DNSAutoTestPeriodic   DNSAutoTestMode = "periodic"
-	DNSAutoTestAlways     DNSAutoTestMode = "always"
+	DNSAutoTestNever              DNSAutoTestMode = "never"
+	DNSAutoTestFirstApply         DNSAutoTestMode = "first_apply"
+	DNSAutoTestPeriodic           DNSAutoTestMode = "periodic"
+	DNSAutoTestAlways             DNSAutoTestMode = "always"
+	DefaultDNSAutoTest            DNSAutoTestMode = DNSAutoTestPeriodic
+	DefaultDNSTestIntervalSeconds int             = 86400
 )
 
 type MTUMode string

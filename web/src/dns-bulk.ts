@@ -1,10 +1,12 @@
+export const DEFAULT_DNS_BULK_TEST_INTERVAL_SECONDS = 86400
+
 export type DNSBulkAction = 'save' | 'test' | 'test_and_apply'
 
 export type DNSBulkPatch = {
   encryptedListID?: number
   bootstrapListID?: number
   strategy?: string
-  hourlyTest?: boolean
+  periodicTest?: boolean
 }
 
 export type DNSBulkPolicy = {
@@ -40,7 +42,7 @@ export function hasDNSBulkPatch(patch: DNSBulkPatch) {
   return patch.encryptedListID !== undefined
     || patch.bootstrapListID !== undefined
     || patch.strategy !== undefined
-    || patch.hourlyTest !== undefined
+    || patch.periodicTest !== undefined
 }
 
 export function mergeDNSBulkPolicy(policy: DNSBulkPolicy, patch: DNSBulkPatch): DNSPolicyUpdatePayload {
@@ -48,8 +50,8 @@ export function mergeDNSBulkPolicy(policy: DNSBulkPolicy, patch: DNSBulkPatch): 
     encrypted_list_id: patch.encryptedListID ?? policy.encrypted_list_id,
     bootstrap_list_id: patch.bootstrapListID ?? policy.bootstrap_list_id,
     strategy: patch.strategy ?? policy.strategy,
-    auto_test: patch.hourlyTest === undefined ? policy.auto_test : patch.hourlyTest ? 'periodic' : 'first_apply',
-    test_interval_seconds: patch.hourlyTest === undefined ? policy.test_interval_seconds : 3600,
+    auto_test: patch.periodicTest === undefined ? policy.auto_test : patch.periodicTest ? 'periodic' : 'first_apply',
+    test_interval_seconds: patch.periodicTest === undefined ? policy.test_interval_seconds : DEFAULT_DNS_BULK_TEST_INTERVAL_SECONDS,
   }
 }
 

@@ -1814,6 +1814,7 @@ table probe_ddns_records
     name TEXT notnull=1 default=- pk=0
     dns_credential_id INTEGER notnull=0 default=- pk=0
     domain TEXT notnull=1 default=- pk=0
+    line TEXT notnull=1 default='' pk=0
     record_types TEXT notnull=1 default='a' pk=0
     proxy_enabled INTEGER notnull=1 default=0 pk=0
     interval_seconds INTEGER notnull=1 default=300 pk=0
@@ -2046,8 +2047,8 @@ table server_dns_policies
     bootstrap_list_id INTEGER notnull=1 default=- pk=0
     revision INTEGER notnull=1 default=1 pk=0
     strategy TEXT notnull=1 default='auto' pk=0
-    auto_test TEXT notnull=1 default='first_apply' pk=0
-    test_interval_seconds INTEGER notnull=1 default=3600 pk=0
+    auto_test TEXT notnull=1 default='periodic' pk=0
+    test_interval_seconds INTEGER notnull=1 default=86400 pk=0
     encrypted_selected_json TEXT notnull=1 default='[]' pk=0
     bootstrap_selected_json TEXT notnull=1 default='[]' pk=0
     encrypted_selection_revision INTEGER notnull=1 default=0 pk=0

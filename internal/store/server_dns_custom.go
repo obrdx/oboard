@@ -34,10 +34,10 @@ func (s *Store) UpdateServerDNSPolicy(ctx context.Context, v *model.ServerDNSPol
 		v.Strategy = "auto"
 	}
 	if v.AutoTest == "" {
-		v.AutoTest = model.DNSAutoTestFirstApply
+		v.AutoTest = model.DefaultDNSAutoTest
 	}
 	if v.TestIntervalSeconds == 0 {
-		v.TestIntervalSeconds = 3600
+		v.TestIntervalSeconds = model.DefaultDNSTestIntervalSeconds
 	}
 	if v.AutoTest == model.DNSAutoTestPeriodic && v.TestIntervalSeconds < 300 {
 		return errors.New("periodic dns test interval must be at least 300 seconds")

@@ -6,6 +6,21 @@ import { customDNSCandidatesText, parseCustomDNSCandidates, type DNSCandidate, t
 // CUSTOM_DNS_LIST marks a resolver group that uses this server's own
 // resolvers instead of a shared list.
 export const CUSTOM_DNS_LIST = -1
+export const DEFAULT_DNS_TEST_INTERVAL_SECONDS = 86400
+
+export function formatDNSAutoTestInterval(seconds?: number) {
+  const interval = seconds && seconds >= 300 ? seconds : DEFAULT_DNS_TEST_INTERVAL_SECONDS
+  if (interval === 3600) return '每小时'
+  if (interval % 3600 === 0) return `每 ${interval / 3600} 小时`
+  if (interval % 60 === 0) return `每 ${interval / 60} 分钟`
+  return `每 ${interval} 秒`
+}
+
+export function formatDNSAutoTestLabel(autoTest?: string, intervalSeconds?: number) {
+  if (autoTest === 'periodic') return `${formatDNSAutoTestInterval(intervalSeconds)}自动测试`
+  if (autoTest === 'never') return '关闭自动测试'
+  return '仅首次应用时测试'
+}
 
 type ResolverList = { id: number; name: string; kind: string; candidates: unknown[]; enabled: boolean; protected?: boolean; owner_server_id?: number }
 type ResolverPolicy = {
@@ -17,6 +32,7 @@ type ResolverPolicy = {
   bootstrap_candidates?: DNSCandidate[] | null
   strategy?: string
   auto_test?: string
+  test_interval_seconds?: number
 }
 
 export type DNSResolverDraft = {
@@ -25,7 +41,8 @@ export type DNSResolverDraft = {
   encryptedCustom: string
   bootstrapCustom: string
   strategy: string
-  hourlyTest: boolean
+  periodicTest: boolean
+  testIntervalSeconds: number
 }
 
 export function isSharedDNSList(list: ResolverList) {
@@ -39,6 +56,10 @@ export function dnsResolverDraft(policy: ResolverPolicy | undefined, lists: read
   }
   const encryptedCustom = policy?.encrypted_source === 'custom'
   const bootstrapCustom = policy?.bootstrap_source === 'custom'
+  const periodicTest = policy ? policy.auto_test === 'periodic' : true
+  const testIntervalSeconds = periodicTest && policy?.test_interval_seconds && policy.test_interval_seconds >= 300
+    ? Number(policy.test_interval_seconds)
+    : DEFAULT_DNS_TEST_INTERVAL_SECONDS
   return {
     // 0 是「不使用加密解析」，已保存的策略不能回落到默认列表。
     encryptedListID: encryptedCustom ? CUSTOM_DNS_LIST : policy ? Number(policy.encrypted_list_id) : fallbackListID('encrypted'),
@@ -46,7 +67,8 @@ export function dnsResolverDraft(policy: ResolverPolicy | undefined, lists: read
     encryptedCustom: encryptedCustom ? customDNSCandidatesText(policy?.encrypted_candidates) : '',
     bootstrapCustom: bootstrapCustom ? customDNSCandidatesText(policy?.bootstrap_candidates) : '',
     strategy: policy?.strategy || 'auto',
-    hourlyTest: policy?.auto_test === 'periodic',
+    periodicTest,
+    testIntervalSeconds,
   }
 }
 
@@ -61,8 +83,8 @@ export function dnsResolverPayload(draft: DNSResolverDraft) {
     ...(encryptedCustom ? { encrypted_candidates: parseCustomDNSCandidates(draft.encryptedCustom, 'encrypted') } : {}),
     ...(bootstrapCustom ? { bootstrap_candidates: parseCustomDNSCandidates(draft.bootstrapCustom, 'bootstrap') } : {}),
     strategy: draft.strategy,
-    auto_test: draft.hourlyTest ? 'periodic' : 'first_apply',
-    test_interval_seconds: 3600,
+    auto_test: draft.periodicTest ? 'periodic' : 'first_apply',
+    test_interval_seconds: draft.testIntervalSeconds >= 300 ? draft.testIntervalSeconds : DEFAULT_DNS_TEST_INTERVAL_SECONDS,
   }
 }
 

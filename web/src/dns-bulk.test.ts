@@ -26,16 +26,16 @@ describe('DNS bulk settings', () => {
       auto_test: 'never',
       test_interval_seconds: 900,
     })
-    expect(mergeDNSBulkPolicy(policy(1), { encryptedListID: 30, strategy: 'ipv6_only', hourlyTest: true })).toEqual({
+    expect(mergeDNSBulkPolicy(policy(1), { encryptedListID: 30, strategy: 'ipv6_only', periodicTest: true })).toEqual({
       encrypted_list_id: 30,
       bootstrap_list_id: 20,
       strategy: 'ipv6_only',
       auto_test: 'periodic',
-      test_interval_seconds: 3600,
+      test_interval_seconds: 86400,
     })
-    expect(mergeDNSBulkPolicy(policy(1), { hourlyTest: false }).auto_test).toBe('first_apply')
+    expect(mergeDNSBulkPolicy(policy(1), { periodicTest: false }).auto_test).toBe('first_apply')
     expect(hasDNSBulkPatch({})).toBe(false)
-    expect(hasDNSBulkPatch({ hourlyTest: false })).toBe(true)
+    expect(hasDNSBulkPatch({ periodicTest: false })).toBe(true)
   })
 
   it('skips checks after a save failure and returns immediate task failures', async () => {
@@ -134,7 +134,7 @@ describe('DNS bulk settings', () => {
 
   it('saves an unavailable server policy and skips its DNS test', async () => {
     const calls: string[] = []
-    const results = await runDNSBulkAction([policy(1)], { hourlyTest: true }, 'test', async path => {
+    const results = await runDNSBulkAction([policy(1)], { periodicTest: true }, 'test', async path => {
       calls.push(path)
       return {}
     }, () => '服务器离线，DNS 策略已保存，测试已跳过')

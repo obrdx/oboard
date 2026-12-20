@@ -1112,6 +1112,9 @@ func TestRecordDNSBenchmarkResultRollsBackWhenPolicyUpdateFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, _ := s.GetServerDNSPolicy(ctx, server.ID)
+	if policy.AutoTest != model.DNSAutoTestPeriodic || policy.TestIntervalSeconds != 86400 {
+		t.Fatalf("new server default dns policy = %s/%d, want periodic/86400", policy.AutoTest, policy.TestIntervalSeconds)
+	}
 	encrypted, _ := s.GetDNSList(ctx, policy.EncryptedListID)
 	bootstrap, _ := s.GetDNSList(ctx, policy.BootstrapListID)
 	if _, err := s.db.ExecContext(ctx, `create trigger fail_dns_policy_update before update on server_dns_policies begin select raise(abort, 'policy update failed'); end`); err != nil {
@@ -1142,6 +1145,9 @@ func TestDNSListRevisionInvalidatesOnlyReferencedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, _ := s.GetServerDNSPolicy(ctx, server.ID)
+	if policy.AutoTest != model.DNSAutoTestPeriodic || policy.TestIntervalSeconds != 86400 {
+		t.Fatalf("new server default dns policy = %s/%d, want periodic/86400", policy.AutoTest, policy.TestIntervalSeconds)
+	}
 	encrypted, _ := s.GetDNSList(ctx, policy.EncryptedListID)
 	bootstrap, _ := s.GetDNSList(ctx, policy.BootstrapListID)
 	result := successfulDNSBenchmarkResult(*policy, *encrypted, *bootstrap, "initial-report")
@@ -1279,6 +1285,9 @@ func TestDefaultDNSListsAreEditableAndReferencedDeletionConflicts(t *testing.T) 
 		t.Fatal(err)
 	}
 	policy, _ := s.GetServerDNSPolicy(ctx, server.ID)
+	if policy.AutoTest != model.DNSAutoTestPeriodic || policy.TestIntervalSeconds != 86400 {
+		t.Fatalf("new server default dns policy = %s/%d, want periodic/86400", policy.AutoTest, policy.TestIntervalSeconds)
+	}
 	policy.EncryptedListID = custom.ID
 	if err := s.UpdateServerDNSPolicy(ctx, policy); err != nil {
 		t.Fatal(err)
@@ -1357,6 +1366,9 @@ func TestStaleDNSBenchmarkIsStoredWithoutUpdatingPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, _ := s.GetServerDNSPolicy(ctx, server.ID)
+	if policy.AutoTest != model.DNSAutoTestPeriodic || policy.TestIntervalSeconds != 86400 {
+		t.Fatalf("new server default dns policy = %s/%d, want periodic/86400", policy.AutoTest, policy.TestIntervalSeconds)
+	}
 	encrypted, _ := s.GetDNSList(ctx, policy.EncryptedListID)
 	bootstrap, _ := s.GetDNSList(ctx, policy.BootstrapListID)
 	result := successfulDNSBenchmarkResult(*policy, *encrypted, *bootstrap, "stale-report")
@@ -1390,6 +1402,9 @@ func TestFailedDNSGroupPreservesLastSuccessfulSelections(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, _ := s.GetServerDNSPolicy(ctx, server.ID)
+	if policy.AutoTest != model.DNSAutoTestPeriodic || policy.TestIntervalSeconds != 86400 {
+		t.Fatalf("new server default dns policy = %s/%d, want periodic/86400", policy.AutoTest, policy.TestIntervalSeconds)
+	}
 	encrypted, _ := s.GetDNSList(ctx, policy.EncryptedListID)
 	bootstrap, _ := s.GetDNSList(ctx, policy.BootstrapListID)
 	success := successfulDNSBenchmarkResult(*policy, *encrypted, *bootstrap, "success-report")

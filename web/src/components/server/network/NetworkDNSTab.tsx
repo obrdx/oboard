@@ -3,7 +3,7 @@ import { Select } from '../../ui/select'
 import { Switch } from '../../ui/switch'
 import { FormField } from '../../ui/form-field'
 import { dnsPolicyErrorText, dnsPolicyStatus, dnsPolicyStatusLabel } from '../../../dns-status'
-import { DNSResolverFields, dnsResolverDraft, dnsResolverPayload } from './DNSResolverFields'
+import { DEFAULT_DNS_TEST_INTERVAL_SECONDS, DNSResolverFields, dnsResolverDraft, dnsResolverPayload, formatDNSAutoTestLabel } from './DNSResolverFields'
 import { formatTableTime } from '../../../shared/presentation'
 import type { Server } from '../../proxy-path/types'
 
@@ -99,11 +99,13 @@ function NetworkDNSSession({ server, policy, lists, benchmarks, client, notify, 
     } finally{ busy.current = false; if (active.current) setWorking('') }
   }
 
+  const periodicLabel = formatDNSAutoTestLabel('periodic', draft.periodicTest ? draft.testIntervalSeconds : DEFAULT_DNS_TEST_INTERVAL_SECONDS)
+
   return (
     <div className="server-dns-tab">
       <div className="dns-status-strip">
         <span className={status==='failed' ? 'has-error':''}><strong>{dnsPolicyStatusLabel(status)}</strong><small>{policy?.last_success_at ? `最后成功 ${formatTableTime(policy.last_success_at)}` : '保存后会按列表顺序使用'}</small></span>
-        <span><strong>{draft.hourlyTest ? '每小时自动测试' : '关闭自动测试'}</strong><small>自动测试只更新测试结果，不会修改配置</small></span>
+        <span><strong>{draft.periodicTest ? periodicLabel : '关闭自动测试'}</strong><small>自动测试只更新测试结果，不会修改配置</small></span>
         <span className={status==='failed' ? 'has-error':''}><strong>{status==='degraded' ? '已降级为系统解析' : policy?.last_error ? '最近一次测试失败' : latest?.status==='stale' ? '测试结果已过期':'无异常'}</strong><small>{dnsPolicyErrorText(policy?.last_error, policy) || dnsPolicyErrorText(latest?.error, policy) || '—'}</small></span>
       </div>
       {stale && <div className="access-note warning"><strong>解析服务列表已更新，需要重新测试</strong><span>旧的测试结果已停止使用。</span></div>}
@@ -121,8 +123,8 @@ function NetworkDNSSession({ server, policy, lists, benchmarks, client, notify, 
             <option value="ipv6_only">仅 IPv6</option>
           </Select>
         </FormField>
-        <FormField label="每小时自动测试">
-          <Switch checked={draft.hourlyTest} onChange={checked=> setDraft({...draft, hourlyTest: checked})} disabled={disabled} ariaLabel="每小时自动测试" />
+        <FormField label={periodicLabel}>
+          <Switch checked={draft.periodicTest} onChange={checked=> setDraft({...draft, periodicTest: checked, testIntervalSeconds: checked ? DEFAULT_DNS_TEST_INTERVAL_SECONDS : draft.testIntervalSeconds})} disabled={disabled} ariaLabel={periodicLabel} />
         </FormField>
         <div className="dns-list-preview"><span>{encryptedList?.candidates.map((c:any)=> dnsTransportLabel(c.transport)).join(' · ')}</span><span>{bootstrapList?.candidates.map((c:any)=> dnsTransportLabel(c.transport)).join(' · ')}</span></div>
         {disabled && <small className="muted">{disabledReason}</small>}

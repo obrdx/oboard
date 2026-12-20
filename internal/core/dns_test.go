@@ -451,6 +451,9 @@ func TestDNSBenchmarkPlanForPolicyFiltersBootstrapByStack(t *testing.T) {
 	if len(plan.EncryptedCandidates) != 2 {
 		t.Fatalf("encrypted candidates = %#v, want unfiltered", plan.EncryptedCandidates)
 	}
+	if plan.IntervalSeconds != model.DefaultDNSTestIntervalSeconds {
+		t.Fatalf("default benchmark interval = %d, want %d", plan.IntervalSeconds, model.DefaultDNSTestIntervalSeconds)
+	}
 }
 
 func plainOnlyDNSState(serverID int64) *DNSConfigState {
