@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -82,6 +83,8 @@ func (s *Store) InitAccountActivityPipelineSchema(ctx context.Context) error {
  CREATE TABLE IF NOT EXISTS account_activity_v1_clock(id INTEGER PRIMARY KEY CHECK(id=1), now_seconds INTEGER NOT NULL);
  INSERT OR IGNORE INTO account_activity_v1_clock VALUES(1,0);
  CREATE TABLE IF NOT EXISTS account_activity_v1_stream(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,retired BLOB NOT NULL,high INTEGER NOT NULL,floor INTEGER NOT NULL,PRIMARY KEY(server,stream));
+ CREATE TABLE IF NOT EXISTS account_activity_v1_retired_boot(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,started_at INTEGER NOT NULL,high INTEGER NOT NULL,floor INTEGER NOT NULL,retired_at INTEGER NOT NULL,PRIMARY KEY(server,stream,boot));
+ CREATE INDEX IF NOT EXISTS account_activity_v1_retired_boot_started ON account_activity_v1_retired_boot(server,stream,started_at);
  CREATE TABLE IF NOT EXISTS account_activity_v1_inbox(server INTEGER NOT NULL,stream TEXT NOT NULL,boot TEXT NOT NULL,seq INTEGER NOT NULL,minute INTEGER NOT NULL,digest BLOB NOT NULL,payload BLOB,gap INTEGER NOT NULL,payload_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(server,stream,boot,seq));
  CREATE INDEX IF NOT EXISTS account_activity_v1_pending ON account_activity_v1_inbox(minute) WHERE payload IS NOT NULL;
  CREATE INDEX IF NOT EXISTS account_activity_v1_inbox_pending_stream ON account_activity_v1_inbox(server,stream,boot,minute) WHERE payload IS NOT NULL;
@@ -127,9 +130,13 @@ func (s *Store) InitAccountActivityPipelineSchema(ctx context.Context) error {
 	return err
 }
 
-// A bounded retired-boot Bloom filter fails closed on collisions. Unlike an
-// expiring boot cache it cannot resurrect a replay after its tombstone expires.
+// The Bloom filter is retained as a compact hint for diagnostics and future
+// maintenance. It is not authoritative because collisions are expected as the
+// filter fills. Exact retired boot rows below are the replay barrier.
 func activityRetired(filter []byte, boot string, add bool) bool {
+	if len(filter) == 0 {
+		return false
+	}
 	h := sha256.Sum256([]byte(boot))
 	found := true
 	for i := 0; i < 4; i++ {
@@ -143,6 +150,11 @@ func activityRetired(filter []byte, boot string, add bool) bool {
 	}
 	return found
 }
+
+func accountActivityConflict(reason string) error {
+	return fmt.Errorf("%w: %s", ErrAccountActivityConflict, reason)
+}
+
 func validateActivityBatch(b *AccountActivityBatch) error {
 	if b.CollectorStartedAt <= 0 || b.ServerID <= 0 || !activityHex(b.CollectorBootID, 16) || (b.StreamType != "kernel" && b.StreamType != "ssh") || b.Sequence <= 0 || b.MinuteUnix <= 0 || b.MinuteUnix%60 != 0 || b.SourceVersion == "" || len(b.SourceVersion) > 128 || (b.ClockState != "aligned" && b.ClockState != "unaligned" && b.ClockState != "unknown") || len(b.Items) > 4096 {
 		return ErrAccountActivityInvalid
@@ -209,7 +221,7 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 	err = tx.QueryRowContext(ctx, `SELECT digest FROM account_activity_v1_inbox WHERE server=? AND stream=? AND boot=? AND seq=?`, batch.ServerID, batch.StreamType, batch.CollectorBootID, batch.Sequence).Scan(&old)
 	if err == nil {
 		if string(old) != string(digest[:]) {
-			return receipt, ErrAccountActivityConflict
+			return receipt, accountActivityConflict("receipt_digest_mismatch")
 		}
 		receipt.Accepted = true
 		receipt.Duplicate = true
@@ -231,6 +243,7 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 	var boot string
 	var filter []byte
 	var high, floor int64
+	var generation int64
 	err = tx.QueryRowContext(ctx, `SELECT boot,retired,high,floor FROM account_activity_v1_stream WHERE server=? AND stream=?`, batch.ServerID, batch.StreamType).Scan(&boot, &filter, &high, &floor)
 	changed := false
 	if errors.Is(err, sql.ErrNoRows) {
@@ -247,17 +260,31 @@ func (s *Store) ReceiveAccountActivityBatch(ctx context.Context, batch AccountAc
 	} else if err != nil {
 		return receipt, err
 	} else {
-		var generation int64
 		if err = tx.QueryRowContext(ctx, `SELECT started_at FROM account_activity_v1_boot_generation WHERE server=? AND stream=?`, batch.ServerID, batch.StreamType).Scan(&generation); err != nil {
 			return receipt, err
 		}
-		if (boot == batch.CollectorBootID && batch.CollectorStartedAt != generation) || (boot != batch.CollectorBootID && batch.CollectorStartedAt <= generation) {
-			return receipt, ErrAccountActivityConflict
+		if boot == batch.CollectorBootID && batch.CollectorStartedAt != generation {
+			return receipt, accountActivityConflict("current_boot_started_at_changed")
+		}
+		if boot != batch.CollectorBootID && batch.CollectorStartedAt <= generation {
+			return receipt, accountActivityConflict("collector_started_at_not_newer")
 		}
 	}
 	if boot != batch.CollectorBootID {
-		if activityRetired(filter, batch.CollectorBootID, false) {
-			return receipt, ErrAccountActivityConflict
+		// The Bloom filter can only nominate a possible replay. Always consult
+		// the exact table so a saturated filter never rejects a new instance.
+		var retiredStartedAt, retiredHigh, retiredFloor int64
+		retiredErr := tx.QueryRowContext(ctx, `SELECT started_at,high,floor FROM account_activity_v1_retired_boot WHERE server=? AND stream=? AND boot=?`, batch.ServerID, batch.StreamType, batch.CollectorBootID).Scan(&retiredStartedAt, &retiredHigh, &retiredFloor)
+		if retiredErr == nil {
+			return receipt, accountActivityConflict(fmt.Sprintf("retired_boot_exact started_at=%d high=%d floor=%d", retiredStartedAt, retiredHigh, retiredFloor))
+		}
+		if !errors.Is(retiredErr, sql.ErrNoRows) {
+			return receipt, retiredErr
+		}
+		// The compact hint is updated below for observability, but never used as
+		// an admission decision.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO account_activity_v1_retired_boot(server,stream,boot,started_at,high,floor,retired_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(server,stream,boot) DO NOTHING`, batch.ServerID, batch.StreamType, boot, generation, high, floor, now.UnixNano()); err != nil {
+			return receipt, err
 		}
 		activityRetired(filter, boot, true)
 		boot = batch.CollectorBootID

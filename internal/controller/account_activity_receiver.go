@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -182,6 +183,7 @@ func (s *Server) agentAccountActivityAt(w http.ResponseWriter, r *http.Request, 
 	case errors.Is(err, store.ErrAccountActivityExpired):
 		terminal("expired")
 	case errors.Is(err, store.ErrAccountActivityConflict):
+		log.Printf("reject account activity server=%d stream=%s boot=%s started_at=%d sequence=%d reason=%s", server.ID, report.StreamType, safeLogField(report.CollectorBootID), report.CollectorStartedAt, report.Sequence, safeLogField(err.Error()))
 		fail(w, errors.New("activity identity conflict"), 409)
 	case errors.Is(err, store.ErrAccountActivityCapacity):
 		fail(w, errors.New("activity capacity reached"), 503)

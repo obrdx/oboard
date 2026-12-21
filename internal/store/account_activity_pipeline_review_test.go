@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,55 @@ func TestAccountActivityPipelineDelayedBootBarrier(t *testing.T) {
 	now = now.Add(time.Minute)
 	if _, err := s.ReceiveAccountActivityBatch(ctx, b, now); !errors.Is(err, ErrAccountActivityConflict) {
 		t.Fatalf("retired boot revived: %v", err)
+	}
+}
+
+func TestAccountActivityPipelineBloomCollisionRequiresExactRetirement(t *testing.T) {
+	ctx := context.Background()
+	s := activityPipelineStore(t, ":memory:")
+	b, now := activityBatchFixture()
+	if _, err := s.ReceiveAccountActivityBatch(ctx, b, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a saturated Bloom filter whose bits happen to match a fresh boot.
+	// There is no exact retired row for the fresh boot, so it must be admitted.
+	candidateBoot := "2123456789abcdef0123456789abcdef"
+	filter := make([]byte, 1024)
+	activityRetired(filter, candidateBoot, true)
+	if _, err := s.db.ExecContext(ctx, `UPDATE account_activity_v1_stream SET retired=? WHERE server=1 AND stream='kernel'`, filter); err != nil {
+		t.Fatal(err)
+	}
+	candidate := b
+	candidate.CollectorBootID = candidateBoot
+	candidate.CollectorStartedAt++
+	candidate.Sequence = 2
+	if _, err := s.ReceiveAccountActivityBatch(ctx, candidate, now); err != nil {
+		t.Fatalf("Bloom collision rejected fresh boot: %v", err)
+	}
+	var retiredStartedAt, retiredHigh, retiredFloor int64
+	if err := s.db.QueryRowContext(ctx, `SELECT started_at,high,floor FROM account_activity_v1_retired_boot WHERE server=1 AND stream='kernel' AND boot=?`, b.CollectorBootID).Scan(&retiredStartedAt, &retiredHigh, &retiredFloor); err != nil {
+		t.Fatalf("retired boot record missing: %v", err)
+	}
+	if retiredStartedAt != b.CollectorStartedAt || retiredHigh != 1 || retiredFloor != 0 {
+		t.Fatalf("retired boot replay state was not preserved: started_at=%d high=%d floor=%d", retiredStartedAt, retiredHigh, retiredFloor)
+	}
+
+	// An exact retired record remains authoritative even when its Bloom bits are
+	// absent, preserving the replay barrier after a filter collision or rebuild.
+	exactBoot := "3123456789abcdef0123456789abcdef"
+	if _, err := s.db.ExecContext(ctx, `UPDATE account_activity_v1_stream SET retired=? WHERE server=1 AND stream='kernel'`, make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO account_activity_v1_retired_boot(server,stream,boot,started_at,high,floor,retired_at) VALUES(?,?,?,?,?,?,?)`, 1, "kernel", exactBoot, b.CollectorStartedAt+2, 2, 0, now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	exact := candidate
+	exact.CollectorBootID = exactBoot
+	exact.CollectorStartedAt = b.CollectorStartedAt + 2
+	exact.Sequence = 3
+	if _, err := s.ReceiveAccountActivityBatch(ctx, exact, now); !errors.Is(err, ErrAccountActivityConflict) || !strings.Contains(err.Error(), "retired_boot_exact") {
+		t.Fatalf("exact retired boot was not rejected with reason: %v", err)
 	}
 }
 

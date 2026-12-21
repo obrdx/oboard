@@ -73,11 +73,12 @@ func releaseServerReferencesTx(ctx context.Context, tx *sql.Tx, serverID int64) 
 			return err
 		}
 	}
-	// Clear all 7 account_activity_v1_* tables (no FK to servers(id)) so a
+	// Clear all account_activity_v1_* tables (no FK to servers(id)) so a
 	// recycled server ID starts with a clean boot generation, stream state,
 	// pending inbox, checkpoints, counters, expectations, and coverage.
 	for _, table := range []string{
 		"account_activity_v1_boot_generation",
+		"account_activity_v1_retired_boot",
 		"account_activity_v1_checkpoint",
 		"account_activity_v1_stream",
 		"account_activity_v1_inbox",

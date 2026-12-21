@@ -446,12 +446,13 @@ func TestAuditFixServerDeletionCleanupAndSLARecycling(t *testing.T) {
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	nowUnix := time.Now().UTC().Unix()
 
-	// Seed all 7 account_activity_v1_* tables, mesh_operations, mesh_cloud_cleanups, global_probe_runs, and advance SLA enroll_cursor past srv1.ID.
+	// Seed all account_activity_v1_* tables, mesh_operations, mesh_cloud_cleanups, global_probe_runs, and advance SLA enroll_cursor past srv1.ID.
 	seedSQL := []struct {
 		q    string
 		args []any
 	}{
 		{`insert into account_activity_v1_boot_generation(server,stream,started_at) values(?,'kernel',?)`, []any{srv1.ID, nowUnix}},
+		{`insert into account_activity_v1_retired_boot(server,stream,boot,started_at,high,floor,retired_at) values(?,'kernel','retired',?,10,2,?)`, []any{srv1.ID, nowUnix, nowUnix}},
 		{`insert into account_activity_v1_inbox(server,stream,boot,seq,minute,digest,payload,gap,payload_bytes) values(?,'kernel','b1',1,?,X'01',X'7B7D',0,2)`, []any{srv1.ID, nowUnix}},
 		{`insert into account_activity_v1_stream(server,stream,boot,retired,high,floor) values(?,'kernel','b1',X'',1,0)`, []any{srv1.ID}},
 		{`insert into account_activity_v1_counter(server,stream,boot,minute,account,inbound,path,source,version,seq,up,down,bits) values(?,'kernel','b1',?,1,1,0,'s','v1',1,10,10,1)`, []any{srv1.ID, nowUnix}},
@@ -474,6 +475,7 @@ func TestAuditFixServerDeletionCleanupAndSLARecycling(t *testing.T) {
 	}
 	for _, table := range []string{
 		"account_activity_v1_boot_generation",
+		"account_activity_v1_retired_boot",
 		"account_activity_v1_inbox",
 		"account_activity_v1_stream",
 		"account_activity_v1_counter",
