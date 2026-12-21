@@ -54,7 +54,7 @@ function SnapshotFacts({ snapshot }: { snapshot: AccountSnapshot | null | undefi
     <p className="muted">分数表示规则定义的异常强度，不是违规概率。来源组不代表设备；资源压力不参与行为风险相加。</p>
   </>
 }
-export function AuditCenter({ client, isAdmin, enabled, settings, renderLogs }: {
+export function AuditCenter({ client, isAdmin, settings, renderLogs }: {
   client: AuditClient
   isAdmin: boolean; enabled: boolean; settings: ReactNode; renderLogs: (rows: unknown[], loading: boolean) => ReactNode
 }) {
@@ -99,7 +99,6 @@ export function AuditCenter({ client, isAdmin, enabled, settings, renderLogs }: 
   const count = view === 'operations' ? page?.audit_logs?.length || 0 : items.length
   return <section className="panel audit-console-panel"><div className="panel-body">
     <header className="settings-card-head"><div><h2>审计中心</h2><p className="muted">汇总订阅更新、连接活动和管理操作，识别异常并提供可追溯的处理依据。</p></div>{isAdmin && <button type="button" className="ghost" onClick={() => { setSelected(null); setSettingsOpen(true) }}><Settings2 size={16} />审计配置</button>}</header>
-    <div className="audit-console-banner"><div><strong>{enabled ? '行为审计已启用 · 仅告警' : '行为审计已关闭 · 历史只读'}</strong><p>记录异常并通知管理员，不因行为评分自动限制账号。已有访问限制、配额和独立请求限流不受影响。</p><span>采集状态与更新时间以账号快照为准；暂无快照时待评估。</span></div></div>
     <AuditStatus client={client} enabled={!settingsOpen} revision={revision} />
     <nav className="audit-console-tabs" aria-label="审计视图">{views.map(([key, label]) => <button type="button" key={key} aria-current={view === key ? 'page' : undefined} className={view === key ? 'active' : ''} onClick={() => { setView(key); setOffset(0); setPage(null); setSelected(null) }}>{label}</button>)}</nav>
     {view === 'accounts' && <p className="muted">按账号查看订阅更新与连接活动。来源与客户端信息用于辅助分析，不代表准确的设备数量。</p>}

@@ -14338,6 +14338,79 @@ pre { overflow: auto; padding: 14px; line-height: 1.6; }
   color: var(--muted);
 }
 
+.audit-console-status {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+}
+
+.audit-console-status > div {
+  width: 100%;
+  gap: 8px;
+}
+
+.audit-console-status strong {
+  color: var(--text-strong);
+  font-size: 14px;
+}
+
+.audit-console-status p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.audit-console-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.audit-console-status-meta time {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-console-status-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  margin: 2px 0 0;
+  border: 1px solid color-mix(in srgb, var(--warning) 20%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-solid) 66%, transparent);
+}
+
+.audit-console-status-stats > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 11px;
+}
+
+.audit-console-status-stats > div + div {
+  border-left: 1px solid color-mix(in srgb, var(--warning) 18%, var(--border));
+}
+
+.audit-console-status-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.audit-console-status-stats dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-console-status-note {
+  color: var(--warning);
+  font-size: 12px;
+}
+
 .audit-console-tabs {
   display: flex;
   gap: 4px;
@@ -14373,6 +14446,21 @@ pre { overflow: auto; padding: 14px; line-height: 1.6; }
   border-color: transparent;
   background: var(--primary);
   box-shadow: none;
+}
+
+@media (max-width: 640px) {
+  .audit-console-status-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-console-status-stats > div:nth-child(3) {
+    border-left: 0;
+    border-top: 1px solid color-mix(in srgb, var(--warning) 18%, var(--border));
+  }
+
+  .audit-console-status-stats > div:nth-child(4) {
+    border-top: 1px solid color-mix(in srgb, var(--warning) 18%, var(--border));
+  }
 }
 
 .automation-panel { min-width: 0; }

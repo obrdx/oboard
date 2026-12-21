@@ -32,6 +32,13 @@ it('loads event summaries by default, never the legacy risk overview', () => {
   expect(client.request.mock.calls.some(([path]) => path === '/audit/status')).toBe(true)
   expect(container.textContent).toContain('待接收报告：不可用')
 })
+it('shows one combined audit status card without duplicate collection copy', async () => {
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  expect(container.querySelectorAll('.audit-console-status')).toHaveLength(1)
+  expect(container.querySelectorAll('.audit-console-banner')).toHaveLength(1)
+  expect(container.textContent).toContain('行为审计已启用')
+  expect(container.textContent).not.toContain('行为采集')
+})
 it('settings cancels reads and does not request risk overview or accounts', async () => {
   await click('审计配置')
   expect(container.querySelector('[role="dialog"] .audit-settings-body')?.textContent).toContain('设置内容')
