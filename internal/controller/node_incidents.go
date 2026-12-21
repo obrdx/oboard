@@ -42,12 +42,16 @@ type nodeIncidentSnapshotPath struct {
 }
 
 type nodeIncidentSnapshot struct {
-	ServerID   int64                         `json:"server_id"`
-	ServerName string                        `json:"server_name"`
-	Status     model.ServerStatus            `json:"status"`
-	LastSeenAt *time.Time                    `json:"last_seen_at,omitempty"`
-	Inbounds   []nodeIncidentSnapshotInbound `json:"inbounds"`
-	Paths      []nodeIncidentSnapshotPath    `json:"paths"`
+	ServerID          int64                         `json:"server_id"`
+	ServerName        string                        `json:"server_name"`
+	Status            model.ServerStatus            `json:"status"`
+	LastSeenAt        *time.Time                    `json:"last_seen_at,omitempty"`
+	PublicIPv4        string                        `json:"public_ipv4,omitempty"`
+	PublicIPv6        string                        `json:"public_ipv6,omitempty"`
+	CurrentPublicIPv4 string                        `json:"current_public_ipv4,omitempty"`
+	CurrentPublicIPv6 string                        `json:"current_public_ipv6,omitempty"`
+	Inbounds          []nodeIncidentSnapshotInbound `json:"inbounds"`
+	Paths             []nodeIncidentSnapshotPath    `json:"paths"`
 }
 
 // proxyPathsThroughServer returns the enabled root paths that pass through
@@ -79,7 +83,7 @@ func proxyPathsThroughServer(paths []model.ProxyPath, steps []model.ProxyPathSte
 }
 
 func (s *Server) nodeIncidentSnapshot(ctx context.Context, server model.Server) string {
-	snapshot := nodeIncidentSnapshot{ServerID: server.ID, ServerName: server.Name, Status: server.Status, LastSeenAt: server.LastSeenAt, Inbounds: []nodeIncidentSnapshotInbound{}, Paths: []nodeIncidentSnapshotPath{}}
+	snapshot := nodeIncidentSnapshot{ServerID: server.ID, ServerName: server.Name, Status: server.Status, LastSeenAt: server.LastSeenAt, PublicIPv4: server.PublicIPv4, PublicIPv6: server.PublicIPv6, Inbounds: []nodeIncidentSnapshotInbound{}, Paths: []nodeIncidentSnapshotPath{}}
 	inbounds, err := s.store.ListInbounds(ctx)
 	if err != nil {
 		encoded, _ := json.Marshal(snapshot)
@@ -240,6 +244,11 @@ func nodeIncidentTelegramText(item model.NodeIncident) string {
 		if item.FlapCount > 0 {
 			fmt.Fprintf(&builder, "抖动次数：%d\n", item.FlapCount)
 		}
+		previousIP := notificationIPPair(snapshot.PublicIPv4, snapshot.PublicIPv6)
+		currentIP := notificationIPPair(snapshot.CurrentPublicIPv4, snapshot.CurrentPublicIPv6)
+		if previousIP != "" && currentIP != "" && previousIP != currentIP {
+			fmt.Fprintf(&builder, "公网 IP：%s → %s\n", previousIP, currentIP)
+		}
 		builder.WriteString("事件已关闭，相关处置不可执行。")
 	case model.NodeIncidentRecovering:
 		fmt.Fprintf(&builder, "服务器恢复确认中\n服务器：%s\n事件：#%d\n", item.ServerName, item.ID)
@@ -346,6 +355,20 @@ func (s *Server) syncNodeIncidentTelegram(ctx context.Context, item model.NodeIn
 			_ = s.store.DeleteTelegramActionTokens(ctx, hashes)
 		}
 		if editErr == nil {
+			if item.Status == model.NodeIncidentResolved {
+				// Publish the final summary as a clean message, then remove the
+				// interactive outage message so one event leaves one summary.
+				summaryID, summaryErr := s.telegramIncidentSend(ctx, target.Token, target.ChatID, text, "")
+				if summaryErr == nil {
+					if deleteErr := s.telegramIncidentDelete(ctx, target.Token, target.ChatID, message.MessageID); deleteErr != nil {
+						log.Printf("telegram incident delete resolved message: %v", deleteErr)
+					}
+					_ = s.store.DeleteTelegramActionTokensForMessage(ctx, target.ChatID, message.MessageID)
+					_ = s.store.UpdateNodeIncidentTelegramMessage(ctx, message.ID, 0, summaryID, item.Version, nil)
+					continue
+				}
+				log.Printf("telegram incident resolved summary send failed: %v", summaryErr)
+			}
 			_ = s.store.UpdateNodeIncidentTelegramMessage(ctx, message.ID, 0, 0, item.Version, nil)
 			continue
 		}
@@ -364,6 +387,11 @@ func (s *Server) syncNodeIncidentTelegram(ctx context.Context, item model.NodeIn
 		if fallbackErr != nil {
 			_ = s.store.UpdateNodeIncidentTelegramMessage(ctx, message.ID, 0, 0, message.LastEventVersion, fallbackErr)
 			continue
+		}
+		if message.MessageID > 0 {
+			if deleteErr := s.telegramIncidentDelete(ctx, target.Token, target.ChatID, message.MessageID); deleteErr != nil {
+				log.Printf("telegram incident delete old message: %v", deleteErr)
+			}
 		}
 		_ = s.store.UpdateNodeIncidentTelegramMessage(ctx, message.ID, 0, fallbackID, item.Version, editErr)
 	}
@@ -411,6 +439,26 @@ func (s *Server) telegramIncidentEdit(ctx context.Context, token string, chatID,
 	}
 	if json.Unmarshal(data, &response) != nil || !response.OK {
 		return fmt.Errorf("telegram editMessageText returned an invalid response")
+	}
+	return nil
+}
+
+func (s *Server) telegramIncidentDelete(ctx context.Context, token string, chatID, messageID int64) error {
+	if chatID == 0 || messageID == 0 {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("chat_id", strconv.FormatInt(chatID, 10))
+	form.Set("message_id", strconv.FormatInt(messageID, 10))
+	data, err := s.telegramAPI(ctx, "POST", "https://api.telegram.org/bot"+token+"/deleteMessage", form)
+	if err != nil {
+		return err
+	}
+	var response struct {
+		OK bool `json:"ok"`
+	}
+	if json.Unmarshal(data, &response) != nil || !response.OK {
+		return fmt.Errorf("telegram deleteMessage returned an invalid response")
 	}
 	return nil
 }

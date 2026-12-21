@@ -37,6 +37,7 @@ type notificationContext struct {
 	TaskType      string `json:"task_type,omitempty"`
 	CertificateID int64  `json:"certificate_id,omitempty"`
 	InboundID     int64  `json:"inbound_id,omitempty"`
+	ProxyPathID   int64  `json:"proxy_path_id,omitempty"`
 	UserID        int64  `json:"user_id,omitempty"`
 }
 

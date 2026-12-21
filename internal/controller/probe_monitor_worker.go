@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/OboardProject/oboard/internal/ipdata"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/security"
@@ -38,8 +39,11 @@ func (s *Server) StartProbeMonitors(ctx context.Context) {
 					doneTick()
 					return
 				}
-				if err := s.store.FinishProbeMonitor(ctx, task, status, message, result, route); err != nil {
-					log.Printf("save probe monitor %d: %v", task.ID, err)
+				routeChanged, finishErr := s.store.FinishProbeMonitorWithChange(ctx, task, status, message, result, route)
+				if finishErr != nil {
+					log.Printf("save probe monitor %d: %v", task.ID, finishErr)
+				} else if routeChanged && route != nil {
+					s.notifyRouteMonitorChanged(ctx, task, *route)
 				}
 			}
 		}
@@ -235,4 +239,73 @@ func (s *Server) runMonitorAgentTask(ctx context.Context, server model.Server, m
 
 func monitorASNPath(trace model.NetworkTraceResult) ([]string, error) {
 	return ipdata.TraceASNPath(trace)
+}
+
+func (s *Server) notifyRouteMonitorChanged(ctx context.Context, monitor model.ProbeMonitor, current model.ProbeRouteVersion) {
+	history, err := s.store.ProbeRouteHistory(ctx, monitor.ID, 0)
+	if err != nil || len(history) < 2 {
+		return
+	}
+	previous := history[1]
+	latest := history[0]
+	server, err := s.store.GetServer(ctx, monitor.ServerID)
+	if err != nil {
+		return
+	}
+	if latest.Route == nil {
+		latest.Route = current.Route
+	}
+	s.enqueueNotificationEvent(ctx, notificationEvent{
+		Name:    notificationRouteChanged,
+		Key:     fmt.Sprintf("monitor:%d:route:%d", monitor.ID, latest.ID),
+		Context: notificationContext{ServerID: monitor.ServerID},
+		Data: map[string]string{
+			"ServerName":    server.Name,
+			"ServerID":      fmt.Sprint(server.ID),
+			"MonitorName":   monitor.Name,
+			"Target":        monitor.Target,
+			"PreviousRoute": routeNotificationSummary(previous.Route),
+			"CurrentRoute":  routeNotificationSummary(latest.Route),
+			"PreviousPath":  routeNotificationPath(previous.Trace),
+			"CurrentPath":   routeNotificationPath(latest.Trace),
+			"Time":          s.notificationNow(ctx),
+		},
+	})
+}
+
+func routeNotificationSummary(route *model.RouteAnalysis) string {
+	if route == nil {
+		return "未识别"
+	}
+	parts := make([]string, 0, 2)
+	if strings.TrimSpace(route.Line) != "" {
+		parts = append(parts, strings.TrimSpace(route.Line))
+	}
+	if strings.TrimSpace(route.Summary) != "" && route.Summary != route.Line {
+		parts = append(parts, strings.TrimSpace(route.Summary))
+	}
+	if len(parts) == 0 && len(route.Networks) > 0 {
+		return strings.Join(route.Networks, " → ")
+	}
+	if len(parts) == 0 {
+		return "未识别"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func routeNotificationPath(trace model.NetworkTraceResult) string {
+	parts := make([]string, 0, len(trace.Hops))
+	for _, hop := range trace.Hops {
+		for _, address := range hop.Addresses {
+			address = strings.TrimSpace(address)
+			if address != "" {
+				parts = append(parts, address)
+				break
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "未提取"
+	}
+	return strings.Join(parts, " → ")
 }

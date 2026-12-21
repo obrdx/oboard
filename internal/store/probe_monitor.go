@@ -130,27 +130,36 @@ func (s *Store) ClaimProbeMonitor(ctx context.Context, v model.ProbeMonitor, now
 }
 
 func (s *Store) FinishProbeMonitor(ctx context.Context, v model.ProbeMonitor, status, message string, result any, route *model.ProbeRouteVersion) error {
+	_, err := s.FinishProbeMonitorWithChange(ctx, v, status, message, result, route)
+	return err
+}
+
+// FinishProbeMonitorWithChange stores a monitor result and reports whether it
+// created a new comparable route version. The first successful version is a
+// baseline and does not count as a change.
+func (s *Store) FinishProbeMonitorWithChange(ctx context.Context, v model.ProbeMonitor, status, message string, result any, route *model.ProbeRouteVersion) (bool, error) {
 	raw, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(raw) > 128*1024 {
-		return errors.New("监控结果过大")
+		return false, errors.New("监控结果过大")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	changed, err := tx.ExecContext(ctx, "update probe_monitors set status=?,error=?,result=?,checked_at=? where id=? and revision=?", status, message, string(raw), at, v.ID, v.Revision)
 	if err != nil {
-		return err
+		return false, err
 	}
 	n, _ := changed.RowsAffected()
 	if n != 1 {
-		return nil
+		return false, nil
 	}
+	routeChanged := false
 	if route != nil {
 		path, _ := json.Marshal(route.ASNPath)
 		trace, _ := json.Marshal(route.Trace)
@@ -158,7 +167,7 @@ func (s *Store) FinishProbeMonitor(ctx context.Context, v model.ProbeMonitor, st
 		var id int64
 		err = tx.QueryRowContext(ctx, "select id,asn_path,trace from probe_route_versions where monitor_id=? order by id desc limit 1", v.ID).Scan(&id, &previousPath, &previousTraceRaw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return false, err
 		}
 		same := false
 		if err == nil {
@@ -173,13 +182,17 @@ func (s *Store) FinishProbeMonitor(ctx context.Context, v model.ProbeMonitor, st
 		if same {
 			_, err = tx.ExecContext(ctx, "update probe_route_versions set last_seen_at=? where id=?", at, id)
 		} else {
+			routeChanged = err == nil
 			_, err = tx.ExecContext(ctx, "insert into probe_route_versions(monitor_id,checked_at,last_seen_at,asn_path,trace) values(?,?,?,?,?)", v.ID, at, at, string(path), string(trace))
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return routeChanged, nil
 }
 
 func (s *Store) ProbeRouteHistory(ctx context.Context, id, before int64) ([]model.ProbeRouteVersion, error) {

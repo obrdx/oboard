@@ -53,6 +53,9 @@ const (
 	notificationDNSSyncFailed        = "dns_sync_failed"
 	notificationAdminAnnouncement    = "admin_announcement"
 	notificationServerClockSkew      = "server_clock_skew"
+	notificationServerIPChanged      = "server_ip_changed"
+	notificationRouteChanged         = "route_changed"
+	notificationEgressIPChanged      = "egress_ip_changed"
 )
 
 type notificationEvent struct {
@@ -89,6 +92,9 @@ var notificationEventDefinitions = []notificationEventDefinition{
 	{notificationUpdateFailed, "主控自动更新失败", "自动检查、备份或安装主控更新失败时提醒", []string{"Stage", "CurrentVersion", "TargetVersion", "Error", "Time"}},
 	{notificationDNSSyncFailed, "DDNS 更新失败", "DDNS 或入口 DNS 记录同步失败时提醒", []string{"InboundName", "Domain", "ServerName", "Error", "Time"}},
 	{notificationAdminAnnouncement, "管理员通知", "管理员向你发送消息时提醒", []string{"Title", "Message", "Sender", "Time"}},
+	{notificationServerIPChanged, "服务器公网 IP 变化", "服务器报告的公网 IPv4 或 IPv6 发生变化时提醒", []string{"ServerName", "ServerID", "PreviousIP", "CurrentIP", "Time"}},
+	{notificationRouteChanged, "路由信息变化", "路由监控提取的路径、线路或网络归属发生变化时提醒", []string{"ServerName", "ServerID", "MonitorName", "Target", "PreviousRoute", "CurrentRoute", "PreviousPath", "CurrentPath", "Time"}},
+	{notificationEgressIPChanged, "出口 IP 变化", "代理路径探测到的出口 IP 发生变化时提醒", []string{"ServerName", "ServerID", "PathName", "PathID", "PreviousIP", "CurrentIP", "Time"}},
 }
 
 var defaultNotificationTemplates = map[string]model.NotificationTemplate{
@@ -155,6 +161,18 @@ var defaultNotificationTemplates = map[string]model.NotificationTemplate{
 	notificationServerClockSkew: {
 		Title: "服务器时间偏差过大 · {{.ServerName}}",
 		Body:  "服务器：{{.ServerName}}\n时间偏差：{{.Offset}}\n参考来源：{{.Source}}\n时间校准当前关闭，请在服务器设置中开启。\n检测时间：{{.Time}}",
+	},
+	notificationServerIPChanged: {
+		Title: "公网 IP 变化 · {{.ServerName}}",
+		Body:  "服务器：{{.ServerName}}\n原地址：{{.PreviousIP}}\n新地址：{{.CurrentIP}}\n时间：{{.Time}}",
+	},
+	notificationRouteChanged: {
+		Title: "路由信息变化 · {{.MonitorName}}",
+		Body:  "服务器：{{.ServerName}}\n目标：{{.Target}}\n原路由：{{.PreviousRoute}}\n新路由：{{.CurrentRoute}}\n原路径：{{.PreviousPath}}\n新路径：{{.CurrentPath}}\n时间：{{.Time}}",
+	},
+	notificationEgressIPChanged: {
+		Title: "出口 IP 变化 · {{.PathName}}",
+		Body:  "服务器：{{.ServerName}}\n路径：{{.PathName}}（#{{.PathID}}）\n原地址：{{.PreviousIP}}\n新地址：{{.CurrentIP}}\n时间：{{.Time}}",
 	},
 }
 
@@ -335,30 +353,42 @@ func (s *Server) fireDueOfflineNotices(ctx context.Context, merge bool, now time
 		return
 	}
 	ids := make([]int64, 0, len(due))
+	telegramIncidentActive := len(s.telegramIncidentTargets(ctx)) > 0
 	if merge {
-		s.enqueueMergedOfflineNotification(ctx, due, "telegram")
+		skipChannelType := ""
+		if telegramIncidentActive {
+			skipChannelType = "telegram"
+		}
+		s.enqueueMergedOfflineNotification(ctx, due, skipChannelType)
 		for _, item := range due {
-			s.enqueueNotificationEvent(ctx, notificationEvent{
-				Name:            notificationServerOffline,
-				OccurredAt:      item.SinceAt,
-				Key:             fmt.Sprintf("server:%d:offline:%s", item.ServerID, lastSeen(item.LastSeenAt)),
-				OnlyChannelType: "telegram",
-				Context:         notificationContext{ServerID: item.ServerID},
-				Data:            map[string]string{"ServerName": item.ServerName, "ServerID": fmt.Sprint(item.ServerID), "LastSeen": lastSeen(item.LastSeenAt), "Time": s.notificationNow(ctx)},
-			})
+			event := notificationEvent{
+				Name:       notificationServerOffline,
+				OccurredAt: item.SinceAt,
+				Key:        fmt.Sprintf("server:%d:offline:%s", item.ServerID, lastSeen(item.LastSeenAt)),
+				Context:    notificationContext{ServerID: item.ServerID},
+				Data:       map[string]string{"ServerName": item.ServerName, "ServerID": fmt.Sprint(item.ServerID), "LastSeen": lastSeen(item.LastSeenAt), "Time": s.notificationNow(ctx)},
+			}
+			if telegramIncidentActive {
+				event.SkipChannelType = "telegram"
+			}
+			s.enqueueNotificationEvent(ctx, event)
 		}
 		for _, item := range due {
 			ids = append(ids, item.ServerID)
 		}
 	} else {
 		for _, item := range due {
-			s.enqueueNotificationEvent(ctx, notificationEvent{
+			event := notificationEvent{
 				Name:       notificationServerOffline,
 				OccurredAt: item.SinceAt,
 				Key:        fmt.Sprintf("server:%d:offline:%s", item.ServerID, lastSeen(item.LastSeenAt)),
 				Context:    notificationContext{ServerID: item.ServerID},
 				Data:       map[string]string{"ServerName": item.ServerName, "ServerID": fmt.Sprint(item.ServerID), "LastSeen": lastSeen(item.LastSeenAt), "Time": s.notificationNow(ctx)},
-			})
+			}
+			if telegramIncidentActive {
+				event.SkipChannelType = "telegram"
+			}
+			s.enqueueNotificationEvent(ctx, event)
 			ids = append(ids, item.ServerID)
 		}
 	}
@@ -434,13 +464,18 @@ func (s *Server) fireDueOnlineNotices(ctx context.Context, now time.Time) {
 		return
 	}
 	ids := make([]int64, 0, len(due))
+	telegramIncidentActive := len(s.telegramIncidentTargets(ctx)) > 0
 	for _, item := range due {
-		s.enqueueNotificationEvent(ctx, notificationEvent{
+		event := notificationEvent{
 			Name:       notificationServerOnline,
 			OccurredAt: item.SinceAt,
 			Key:        fmt.Sprintf("server:%d:online:%s", item.ServerID, item.SinceAt.Format(time.RFC3339Nano)),
 			Data:       map[string]string{"ServerName": item.ServerName, "ServerID": fmt.Sprint(item.ServerID), "Time": s.notificationNow(ctx)},
-		})
+		}
+		if telegramIncidentActive {
+			event.SkipChannelType = "telegram"
+		}
+		s.enqueueNotificationEvent(ctx, event)
 		ids = append(ids, item.ServerID)
 	}
 	if len(ids) > 0 {
@@ -946,6 +981,9 @@ func allowedNotificationEventSet(role model.Role) map[string]bool {
 		allowed[notificationBackupFailed] = true
 		allowed[notificationUpdateFailed] = true
 		allowed[notificationDNSSyncFailed] = true
+		allowed[notificationServerIPChanged] = true
+		allowed[notificationRouteChanged] = true
+		allowed[notificationEgressIPChanged] = true
 		allowed[notificationSubscriptionRisk] = true
 		allowed[notificationSubscriptionAbnormal] = true
 	}
@@ -1323,7 +1361,7 @@ func (s *Server) wakeNotificationDelivery(ctx context.Context) {
 
 func notificationChannelEligible(channel model.NotificationChannel, ownerRole model.Role, event notificationEvent) bool {
 	switch event.Name {
-	case notificationServerOffline, notificationServerOnline, notificationTaskFailed, notificationTaskTimeout, notificationCertificateFailed, notificationCertificateExpiry, notificationServerExpiry, notificationBackupFailed, notificationUpdateFailed, notificationDNSSyncFailed, notificationSubscriptionRisk, notificationSubscriptionAbnormal:
+	case notificationServerOffline, notificationServerOnline, notificationTaskFailed, notificationTaskTimeout, notificationCertificateFailed, notificationCertificateExpiry, notificationServerExpiry, notificationBackupFailed, notificationUpdateFailed, notificationDNSSyncFailed, notificationSubscriptionRisk, notificationSubscriptionAbnormal, notificationServerIPChanged, notificationRouteChanged, notificationEgressIPChanged:
 		return roleAllows(ownerRole, model.RoleAdmin)
 	case notificationTrafficQuota, notificationUserRisk:
 		if channel.OwnerUserID == event.TargetUserID {
@@ -1802,6 +1840,46 @@ func (s *Server) notifyDNSSyncFailure(ctx context.Context, inbound model.Inbound
 			"Time":        s.notificationNow(ctx),
 		},
 	})
+}
+
+func (s *Server) notifyServerIPChange(ctx context.Context, server model.Server, previous, current store.ServerRuntimeState) {
+	oldIP := notificationIPPair(previous.PublicIPv4, previous.PublicIPv6)
+	newIP := notificationIPPair(current.PublicIPv4, current.PublicIPv6)
+	if oldIP == newIP || oldIP == "" || newIP == "" {
+		return
+	}
+	event := notificationEvent{
+		Name:    notificationServerIPChanged,
+		Key:     fmt.Sprintf("server:%d:ip:%s:%s", server.ID, notificationValueKey(oldIP), notificationValueKey(newIP)),
+		Context: notificationContext{ServerID: server.ID},
+		Data: map[string]string{
+			"ServerName": server.Name,
+			"ServerID":   fmt.Sprint(server.ID),
+			"PreviousIP": oldIP,
+			"CurrentIP":  newIP,
+			"Time":       s.notificationNow(ctx),
+		},
+	}
+	if previous.Status == model.ServerOffline && current.Status == model.ServerOnline && server.OfflineNotifyEnabled {
+		// The incident Telegram message carries the recovery summary and the
+		// address transition. Keep the change event for Bark and test channels.
+		event.SkipChannelType = "telegram"
+	}
+	s.enqueueNotificationEvent(ctx, event)
+}
+
+func notificationIPPair(ipv4, ipv6 string) string {
+	parts := make([]string, 0, 2)
+	if strings.TrimSpace(ipv4) != "" {
+		parts = append(parts, strings.TrimSpace(ipv4))
+	}
+	if strings.TrimSpace(ipv6) != "" {
+		parts = append(parts, strings.TrimSpace(ipv6))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " / ")
 }
 
 func notificationDNSErrorText(value string) string {

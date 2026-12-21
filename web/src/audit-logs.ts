@@ -388,6 +388,9 @@ function auditEventLabel(event: string) {
   const labels: Record<string, string> = {
     server_offline: '服务器离线',
     server_recovered: '服务器恢复',
+    server_ip_changed: '服务器公网 IP 变化',
+    route_changed: '路由信息变化',
+    egress_ip_changed: '出口 IP 变化',
   }
   return labels[event] || readableAction(event)
 }

@@ -152,6 +152,20 @@ func (s *Store) ResolveNodeIncident(ctx context.Context, incidentID, expectedVer
 	if count, _ := res.RowsAffected(); count != 1 {
 		return nil, errors.New("node incident recovery state changed")
 	}
+	var publicIPv4, publicIPv6 string
+	if err := tx.QueryRowContext(ctx, `select public_ipv4,public_ipv6 from servers where id=?`, item.ServerID).Scan(&publicIPv4, &publicIPv6); err == nil {
+		var snapshot map[string]any
+		if json.Unmarshal([]byte(item.SnapshotJSON), &snapshot) != nil || snapshot == nil {
+			snapshot = map[string]any{}
+		}
+		snapshot["current_public_ipv4"] = publicIPv4
+		snapshot["current_public_ipv6"] = publicIPv6
+		if encoded, encodeErr := json.Marshal(snapshot); encodeErr == nil {
+			if _, encodeErr = tx.ExecContext(ctx, `update node_incidents set snapshot_json=? where id=?`, string(encoded), incidentID); encodeErr != nil {
+				return nil, encodeErr
+			}
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `update node_publication_isolations set status='restored',restored_at=?,updated_at=? where incident_id=? and status='hidden' and recovery_policy='auto'`, ts, ts, incidentID); err != nil {
 		return nil, err
 	}

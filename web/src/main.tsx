@@ -19016,6 +19016,9 @@ const fallbackNotificationEventOptions: NotificationEventDefinition[] = [
   { value: 'backup_failed', label: '自动备份失败', description: '本地自动备份或第三方上传未完成时提醒', variables: ['Stage', 'Error', 'Time'] },
   { value: 'controller_update_failed', label: '主控自动更新失败', description: '自动检查、备份或安装主控更新失败时提醒', variables: ['Stage', 'CurrentVersion', 'TargetVersion', 'Error', 'Time'] },
   { value: 'dns_sync_failed', label: 'DDNS 更新失败', description: 'DDNS 或入口 DNS 记录同步失败时提醒', variables: ['InboundName', 'Domain', 'ServerName', 'Error', 'Time'] },
+  { value: 'server_ip_changed', label: '服务器公网 IP 变化', description: '服务器报告的公网 IPv4 或 IPv6 发生变化时提醒', variables: ['ServerName', 'ServerID', 'PreviousIP', 'CurrentIP', 'Time'] },
+  { value: 'route_changed', label: '路由信息变化', description: '路由监控提取的路径、线路或网络归属发生变化时提醒', variables: ['ServerName', 'ServerID', 'MonitorName', 'Target', 'PreviousRoute', 'CurrentRoute', 'PreviousPath', 'CurrentPath', 'Time'] },
+  { value: 'egress_ip_changed', label: '出口 IP 变化', description: '代理路径探测到的出口 IP 发生变化时提醒', variables: ['ServerName', 'ServerID', 'PathName', 'PathID', 'PreviousIP', 'CurrentIP', 'Time'] },
   { value: 'admin_announcement', label: '管理员通知', description: '管理员向你发送消息时提醒', variables: ['Title', 'Message', 'Sender', 'Time'] },
 ]
 
@@ -19034,6 +19037,9 @@ const fallbackNotificationTemplates: Record<string, NotificationTemplate> = {
   backup_failed: { title: '自动备份失败 · {{.Stage}}', body: '{{.Stage}}未完成\n原因：{{.Error}}\n时间：{{.Time}}' },
   controller_update_failed: { title: '主控自动更新失败 · {{.Stage}}', body: '当前版本：{{.CurrentVersion}}\n目标版本：{{.TargetVersion}}\n阶段：{{.Stage}}\n原因：{{.Error}}\n时间：{{.Time}}' },
   dns_sync_failed: { title: 'DDNS 更新失败 · {{.Domain}}', body: '服务器：{{.ServerName}}\n入口：{{.InboundName}}\n域名：{{.Domain}}\n原因：{{.Error}}\n时间：{{.Time}}' },
+  server_ip_changed: { title: '公网 IP 变化 · {{.ServerName}}', body: '服务器：{{.ServerName}}\n原地址：{{.PreviousIP}}\n新地址：{{.CurrentIP}}\n时间：{{.Time}}' },
+  route_changed: { title: '路由信息变化 · {{.MonitorName}}', body: '服务器：{{.ServerName}}\n目标：{{.Target}}\n原路由：{{.PreviousRoute}}\n新路由：{{.CurrentRoute}}\n原路径：{{.PreviousPath}}\n新路径：{{.CurrentPath}}\n时间：{{.Time}}' },
+  egress_ip_changed: { title: '出口 IP 变化 · {{.PathName}}', body: '服务器：{{.ServerName}}\n路径：{{.PathName}}（#{{.PathID}}）\n原地址：{{.PreviousIP}}\n新地址：{{.CurrentIP}}\n时间：{{.Time}}' },
   admin_announcement: { title: '{{.Title}}', body: '{{.Message}}\n\n来自：{{.Sender}}' },
 }
 

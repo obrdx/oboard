@@ -16409,6 +16409,9 @@ func (s *Server) processAgentSocketMessage(ctx context.Context, server *model.Se
 				s.hotPath.remoteAccessFailed.Add(1)
 			}
 			if err == nil {
+				if result.Prev.PublicIPv4 != result.Curr.PublicIPv4 || result.Prev.PublicIPv6 != result.Curr.PublicIPv6 {
+					s.notifyServerIPChange(ctx, *server, result.Prev, result.Curr)
+				}
 				s.dashboardLiveRates.recordHealth(result.Curr)
 				s.clearAgentIdentityRejection(server.ID)
 				if !result.Coalesced {

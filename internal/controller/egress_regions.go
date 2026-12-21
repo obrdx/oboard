@@ -13,6 +13,7 @@ import (
 
 	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
+	"github.com/OboardProject/oboard/internal/store"
 )
 
 const (
@@ -268,11 +269,46 @@ func (s *Server) applyExternalEgressTaskResults(ctx context.Context, serverID in
 		if revision == "" {
 			revision = strings.TrimSpace(s.geoIPStatus.Revision)
 		}
-		if err := s.store.SaveProxyPathEgressAttempt(ctx, target, plan.ExpectedConfigVersion, task.ID, "succeeded", exitIP, code, revision, "", attemptedAt); err != nil {
+		changed, previousIP, err := s.store.SaveProxyPathEgressAttemptWithChange(ctx, target, plan.ExpectedConfigVersion, task.ID, "succeeded", exitIP, code, revision, "", attemptedAt)
+		if err != nil {
 			return err
+		}
+		if changed {
+			s.notifyEgressIPChange(ctx, data, target, previousIP, exitIP)
 		}
 	}
 	return nil
+}
+
+func (s *Server) notifyEgressIPChange(ctx context.Context, data store.FullRoutingConfig, target model.ExternalEgressProbeTarget, previousIP, currentIP string) {
+	pathName := fmt.Sprintf("路径 #%d", target.PathID)
+	for _, path := range data.ProxyPaths {
+		if path.ID == target.PathID {
+			pathName = path.Name
+			break
+		}
+	}
+	serverName := fmt.Sprintf("服务器 #%d", target.OwnerServerID)
+	for _, server := range data.Servers {
+		if server.ID == target.OwnerServerID {
+			serverName = server.Name
+			break
+		}
+	}
+	s.enqueueNotificationEvent(ctx, notificationEvent{
+		Name:    notificationEgressIPChanged,
+		Key:     fmt.Sprintf("path:%d:egress-ip:%s:%s", target.PathID, notificationValueKey(previousIP), notificationValueKey(currentIP)),
+		Context: notificationContext{ServerID: target.OwnerServerID, ProxyPathID: target.PathID},
+		Data: map[string]string{
+			"ServerName": serverName,
+			"ServerID":   fmt.Sprint(target.OwnerServerID),
+			"PathName":   pathName,
+			"PathID":     fmt.Sprint(target.PathID),
+			"PreviousIP": previousIP,
+			"CurrentIP":  currentIP,
+			"Time":       s.notificationNow(ctx),
+		},
+	})
 }
 
 func externalEgressTaskResult(task model.AgentTask, resultJSON string) (*model.ExternalEgressProbePlan, model.ExternalEgressProbeResult, bool, error) {

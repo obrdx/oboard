@@ -54,7 +54,26 @@ func (s *Store) MarkProxyPathEgressPending(ctx context.Context, target model.Ext
 }
 
 func (s *Store) SaveProxyPathEgressAttempt(ctx context.Context, target model.ExternalEgressProbeTarget, configVersion int64, taskID int64, status, exitIP, regionCode, geoRevision, lastError string, attemptedAt time.Time) error {
-	return s.saveProxyPathEgressAttempt(ctx, target, configVersion, taskID, status, exitIP, regionCode, geoRevision, lastError, attemptedAt)
+	_, _, err := s.SaveProxyPathEgressAttemptWithChange(ctx, target, configVersion, taskID, status, exitIP, regionCode, geoRevision, lastError, attemptedAt)
+	return err
+}
+
+// SaveProxyPathEgressAttemptWithChange stores one result and reports whether a
+// successful probe changed an already known exit IP. An empty previous IP is
+// the baseline and does not count as a change.
+func (s *Store) SaveProxyPathEgressAttemptWithChange(ctx context.Context, target model.ExternalEgressProbeTarget, configVersion int64, taskID int64, status, exitIP, regionCode, geoRevision, lastError string, attemptedAt time.Time) (bool, string, error) {
+	current, err := s.GetProxyPathEgressResult(ctx, target.PathID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, "", err
+	}
+	previousIP := ""
+	if current != nil && current.TopologyFingerprint == target.TopologyFingerprint {
+		previousIP = current.LastExitIP
+	}
+	if err := s.saveProxyPathEgressAttempt(ctx, target, configVersion, taskID, status, exitIP, regionCode, geoRevision, lastError, attemptedAt); err != nil {
+		return false, previousIP, err
+	}
+	return status == "succeeded" && previousIP != "" && previousIP != exitIP, previousIP, nil
 }
 
 func (s *Store) saveProxyPathEgressAttempt(ctx context.Context, target model.ExternalEgressProbeTarget, configVersion int64, taskID int64, status, exitIP, regionCode, geoRevision, lastError string, attemptedAt time.Time) error {
