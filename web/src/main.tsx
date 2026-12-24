@@ -135,6 +135,8 @@ import { proxyPathGeneratedReuseCountKey } from './components/proxy-path/reuse-t
 import { detachedPathSuffix, detachedStepCreateRequest, disconnectPathCandidates, proxyPathStepDeleteRemovals, type CanvasDetachedChain } from './components/proxy-path/detached-chain'
 import { DEFAULT_PROXY_PATH_SEPARATOR, ProxyPathNamePartsEditor, reorderDraftNameParts, type DraftProxyPathNamePart, type ProxyPathNameReferenceOption } from './components/proxy-path/ProxyPathNamePartsEditor'
 import { mergeTopologyMutation, removeTopologyRows } from './components/proxy-path/mutation-data'
+import { nextAvailableInboundPort, randomAvailableInboundPort, type InboundPortDisplayMode, type InboundPortSelectionMode } from './components/proxy-path/inbound-port'
+import { InboundPortField } from './components/proxy-path/InboundPortField'
 import { TELEGRAM_BINDING_PROMPT, telegramBindingCommand } from './telegram-binding'
 import { localizeManagedPublicPortExhaustion, localizeRelayUpdateFailure } from './error-localization'
 import { canManageAdministratorAccounts, effectiveUserRole, hasManagementAccess } from './permissions'
@@ -10376,9 +10378,9 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     if (!server) return dialogs.alert({ title: '无法添加入口', message: '请先添加服务器。' })
     const preset = inboundPreset(defaultInboundPreset('vless'))
     const stored = matchingNodePreset(preset.id, data.node_presets || [])
-    const port = nextAvailableInboundPort(data, server, preset.protocol, stored?.default_port || preset.defaultPort)
+    const port = nextAvailableInboundPort(data, server, stored?.default_port || preset.defaultPort)
     const autoSNIActive = settingEnabled(data.settings?.auto_sni_enabled, false) && Boolean(String(data.settings?.auto_sni_base_domain || '').trim())
-    setEntryDraft({ __graphPosition: position || null, __port_manual: false, __custom_sni: false, __sni_mode: autoSNIActive ? 'auto' : 'host', server_id: server.id, name: autoInboundName(data, preset.protocol), protocol: preset.protocol, listen_ip: server.listen_ip || '0.0.0.0', port, entry_ip_mode: 'auto' as EntryIPMode, external_ip: '', ...newEntryDNSDefaults(data), dns_proxy_enabled: false, ddns_record_id: undefined, ddns_domain: '', tls: presetRequiresCertificate(preset.id), certificate_mode: presetRequiresCertificate(preset.id) ? 'auto' : 'external', certificate_domain: '', certificate_id: undefined, config_json: buildInboundPresetConfig(preset.id, data.node_presets), enabled: true })
+    setEntryDraft({ __graphPosition: position || null, __port_manual: false, __port_mode: 'auto' as InboundPortSelectionMode, __custom_sni: false, __sni_mode: autoSNIActive ? 'auto' : 'host', server_id: server.id, name: autoInboundName(data, preset.protocol), protocol: preset.protocol, listen_ip: server.listen_ip || '0.0.0.0', port, entry_ip_mode: 'auto' as EntryIPMode, external_ip: '', ...newEntryDNSDefaults(data), dns_proxy_enabled: false, ddns_record_id: undefined, ddns_domain: '', tls: presetRequiresCertificate(preset.id), certificate_mode: presetRequiresCertificate(preset.id) ? 'auto' : 'external', certificate_domain: '', certificate_id: undefined, config_json: buildInboundPresetConfig(preset.id, data.node_presets), enabled: true })
   }
   const submitEntryDraft = async () => {
     if (!entryDraft) return
@@ -13209,41 +13211,6 @@ function formatInboundDisplayEndpoint(data: any, inbound: any): string {
   return hostLabel
 }
 
-function nextAvailableInboundPort(data: any, server: Server | undefined, protocol: Protocol, fallbackPort = 443, excludeInboundID = 0) {
-  if (!server) return fallbackPort
-  const start = Number(server.port_range_start || 0)
-  const end = Number(server.port_range_end || 0)
-  const used = new Set<number>((data.inbounds || []).filter((x: Inbound) => x.server_id === server.id && x.id !== excludeInboundID).map((x: Inbound) => Number(x.port)))
-  for (const allocation of (data.port_allocations || []) as Array<{ server_id: number; pool?: string; port: number }>) {
-    if (allocation.server_id === server.id && allocation.pool !== 'internal') used.add(Number(allocation.port))
-  }
-  if (start > 0 && end >= start) {
-    const preferred = preferredProtocolPortInRange(protocol, start, end, used)
-    if (preferred) return preferred
-    for (let port = start; port <= end; port++) if (!used.has(port)) return port
-  }
-  if (fallbackPort > 0 && !used.has(fallbackPort)) return fallbackPort
-  for (let port = 10000; port <= 65535; port++) if (!used.has(port)) return port
-  return fallbackPort
-}
-
-function preferredProtocolPortInRange(protocol: Protocol, start: number, end: number, used: Set<number>) {
-  const preferred: Record<Protocol, number[]> = {
-    vless: [443, 8443, 10443],
-    hy2: [443, 8443, 10443],
-    anytls: [443, 8443, 10443],
-    shadowsocks: [8388, 18388, 38388],
-    mieru: [25250, 35250, 45250],
-    snell: [6160, 6161, 7177],
-		socks: [1080, 11080, 21080],
-    ssh: [2222, 22022, 22222],
-  }
-  for (const port of preferred[protocol] || []) {
-    if (port >= start && port <= end && !used.has(port)) return port
-  }
-  return 0
-}
-
 function EntryFormSection({ icon, title, description, children }: { icon: React.ReactNode; title: string; description?: string; children: React.ReactNode }) {
   return (
     <section className="entry-form-section">
@@ -13561,7 +13528,7 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
     certificate_id: sniMode === 'host' && !draft.__custom_sni ? certificateIDForDomain(dnsDomain) : draft.certificate_id,
   })
   const update = (patch: any) => setDraft((old: any) => old ? { ...old, ...patch } : old)
-  const autoPortFor = (targetServer = server, targetProtocol = protocol, fallback = Number(draft.port) || inboundPreset(presetID).defaultPort) => nextAvailableInboundPort(data, targetServer, targetProtocol, fallback, draft.id)
+  const portMode: InboundPortDisplayMode = draft.__port_mode || (draft.__port_manual ? 'manual' : (mode === 'edit' ? 'existing' : 'auto'))
   const applyPreset = (id: string) => {
     const preset = inboundPreset(id)
     const previousRequiresCertificate = presetRequiresCertificate(presetID)
@@ -13570,8 +13537,9 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
       if (!old) return old
       const stored = matchingNodePreset(preset.id, data.node_presets || [])
       const currentPort = Number(old.port) || stored?.default_port || preset.defaultPort
-      const keepManualPort = mode === 'edit' || old.__port_manual === true
-      const nextPort = keepManualPort ? currentPort : nextAvailableInboundPort(data, server, preset.protocol, stored?.default_port || preset.defaultPort, old.id)
+      const oldPortMode: InboundPortDisplayMode = old.__port_mode || (old.__port_manual ? 'manual' : (mode === 'edit' ? 'existing' : 'auto'))
+      const keepChosenPort = mode === 'edit' || oldPortMode === 'manual' || oldPortMode === 'random'
+      const nextPort = keepChosenPort ? currentPort : nextAvailableInboundPort(data, server, stored?.default_port || preset.defaultPort, old.id)
       const shouldRename = !old.name || isAutoInboundName(old.name, server, old.protocol || protocol, currentPort)
       const previous = parseConfig(old.config_json) || {}
       let nextConfig = buildInboundPresetConfig(preset.id, data.node_presets)
@@ -13624,19 +13592,22 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
   const changeServer = (serverID: number) => {
     const nextServer = servers.find(s => s.id === serverID)
     const currentPort = Number(draft.port) || 443
-    const keepManualPort = mode === 'edit' || draft.__port_manual === true
-    const nextPort = keepManualPort ? currentPort : nextAvailableInboundPort(data, nextServer, protocol, currentPort, draft.id)
+    const keepManualPort = mode === 'edit' || portMode === 'manual'
+    const nextPort = keepManualPort
+      ? currentPort
+      : portMode === 'random'
+        ? randomAvailableInboundPort(data, nextServer, { fallbackPort: currentPort, excludeInboundID: draft.id })
+        : nextAvailableInboundPort(data, nextServer, currentPort, draft.id)
     const shouldRename = !draft.name || isAutoInboundName(draft.name, server, protocol, currentPort)
     const nextZones = (selectedDNSCredential?.zones || []).filter(zone => zone.server_id == null || zone.server_id === serverID)
     const nextZone = nextZones.find(zone => zone.server_id === serverID) || nextZones.find(zone => zone.zone_name === selectedDNSZoneName) || nextZones[0]
     const dnsDomain = draft.dns_sync_enabled ? domainWithZone(dnsPrefix, nextZone?.zone_name || '') : draft.dns_domain
     update({ server_id: serverID, listen_ip: nextServer?.listen_ip || '0.0.0.0', port: nextPort, name: shouldRename ? autoInboundName(data, protocol, draft.id) : draft.name, dns_domain: dnsDomain, ddns_record_id: undefined, ddns_domain: '', ...certificatePatchForDomain(dnsDomain) })
   }
-  const changePort = (nextPort: number, manual = true) => {
+  const changePort = (nextPort: number, nextMode: InboundPortSelectionMode = 'manual') => {
     const wasAutoNamed = isAutoInboundName(draft.name, server, protocol, Number(draft.port) || 443)
-    update({ port: nextPort, __port_manual: manual, name: wasAutoNamed ? autoInboundName(data, protocol, draft.id) : draft.name })
+    update({ port: nextPort, __port_manual: nextMode === 'manual', __port_mode: nextMode, name: wasAutoNamed ? autoInboundName(data, protocol, draft.id) : draft.name })
   }
-  const chooseAutoPort = () => changePort(autoPortFor(server, protocol, inboundPreset(presetID).defaultPort), false)
   // Turning DNS off clears the record identity; the name is remembered so
   // switching back to a resolving entry restores it.
   const dnsOffPatch = () => {
@@ -13859,12 +13830,16 @@ function EntryDraftDialog({ mode = 'create', draft, setDraft, data, servers, cli
               <FormField label="入口名称" required hint="用于拓扑图、订阅和任务识别；同协议多个入口会自动加序号。">
                 <input value={draft.name} onChange={e => update({ name: e.target.value })} enterKeyHint="next" />
               </FormField>
-              <FormField label="监听端口" required hint={`${draft.__port_manual ? '已手动指定。' : '已从服务器端口池选择空闲端口。'}${protocol === 'mieru' ? '这是 Mieru 主端口，额外端口在协议参数里填写。' : ''}`}>
-                <div className="inline-field-action">
-                  <NumericInput value={portValue} onValueChange={value => changePort(value || 0)} max={65535} placeholder={String(inboundPreset(presetID).defaultPort)} aria-label="监听端口" enterKeyHint="done" />
-                  <button type="button" className="ghost" onClick={chooseAutoPort}>自动</button>
-                </div>
-              </FormField>
+              <InboundPortField
+                value={portValue}
+                portMode={portMode}
+                server={server}
+                data={data}
+                protocol={protocol}
+                fallbackPort={inboundPreset(presetID).defaultPort}
+                excludeInboundID={Number(draft.id || 0)}
+                onChange={changePort}
+              />
               <div className="inbound-editor-switch">
                 <span><strong>启用</strong><small>{draft.enabled === false ? '保留配置，暂不对外提供' : '保存后随部署生效'}</small></span>
                 <Switch checked={draft.enabled !== false} onChange={checked => update({ enabled: checked })} ariaLabel="启用入口" />
@@ -14303,7 +14278,7 @@ function controlledInboundPayload(draft: any) {
   const editing = Boolean(draft.__edit)
   const rotateRealityKey = Boolean(draft.__rotate_reality_key)
   const body: Record<string, any> = { ...draft }
-  for (const field of ['__edit', '__graphPosition', '__port_manual', '__custom_sni', '__sni_mode', '__nat_open', '__rotate_reality_key', 'kind', 'reality', 'rotate_reality_key', 'ddns_domain', 'ddns_enabled', 'ddns_interval_seconds']) delete body[field]
+  for (const field of ['__edit', '__graphPosition', '__port_manual', '__port_mode', '__custom_sni', '__sni_mode', '__nat_open', '__rotate_reality_key', 'kind', 'reality', 'rotate_reality_key', 'ddns_domain', 'ddns_enabled', 'ddns_interval_seconds']) delete body[field]
   if (!body.ddns_record_id) body.ddns_record_id = null
   if (editing) delete body.anytls_padding
   const kind = inferInboundPreset(body.protocol as Protocol, body.config_json || '{}')
