@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OboardProject/oboard/internal/application"
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/mcpauth"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/OboardProject/oboard/internal/plugin"
@@ -361,6 +364,122 @@ func parseDeniedServerAddr(raw string) (netip.Addr, bool) {
 // HTTPDenied refuses the Controller's own addresses and every enrolled
 // node's addresses in addition to the public-address rule, so http.request
 // can never be turned against OBoard itself.
+func (h *pluginHost) portForwardInfo(item model.PortForward, traffic *model.PortForwardTraffic, serversByID map[int64]model.Server, now time.Time) plugin.PortForwardInfo {
+	mode := core.EffectiveForwardClusterMode(item)
+	info := plugin.PortForwardInfo{
+		ID:                  item.ID,
+		Name:                item.Name,
+		SourceServerID:      item.SourceServerID,
+		TargetServerID:      item.TargetServerID,
+		ReferencedServerIDs: core.PortForwardReferencedServerIDs(item),
+		ListenIP:            item.ListenIP,
+		ListenPort:          item.ListenPort,
+		TargetAddress:       item.TargetAddress,
+		TargetPort:          item.TargetPort,
+		Protocol:            string(item.Protocol),
+		Enabled:             item.Enabled,
+		ClusterMode:         string(mode),
+	}
+	if traffic != nil {
+		info.UploadBytes = traffic.UploadBytes
+		info.DownloadBytes = traffic.DownloadBytes
+		info.TotalBytes = traffic.TotalBytes
+		info.TrafficUpdatedAt = traffic.LastReportedAt
+	}
+	if mode != model.ForwardClusterModeSingle {
+		if item.ClusterStatus != nil {
+			info.ClusterStatus = item.ClusterStatus
+		} else if serversByID != nil {
+			info.ClusterStatus = core.BuildPortForwardClusterStatus(item, serversByID, now)
+		}
+	}
+	return info
+}
+
+func (h *pluginHost) ListPortForwards(ctx context.Context) ([]plugin.PortForwardInfo, error) {
+	items, err := h.server.store.ListPortForwards(ctx)
+	if err != nil {
+		return nil, err
+	}
+	trafficRows, err := h.server.store.ListPortForwardTraffic(ctx, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	trafficByID := make(map[int64]model.PortForwardTraffic, len(trafficRows))
+	for _, row := range trafficRows {
+		trafficByID[row.PortForwardID] = row
+	}
+	var serversByID map[int64]model.Server
+	for i := range items {
+		if core.IsPortForwardCluster(items[i]) {
+			servers, srvErr := h.server.store.ListServers(ctx)
+			if srvErr != nil {
+				return nil, srvErr
+			}
+			serversByID = serverMapByID(servers)
+			break
+		}
+	}
+	now := time.Now().UTC()
+	out := make([]plugin.PortForwardInfo, 0, len(items))
+	for _, item := range items {
+		var trafficPtr *model.PortForwardTraffic
+		if row, ok := trafficByID[item.ID]; ok {
+			copied := row
+			trafficPtr = &copied
+		}
+		out = append(out, h.portForwardInfo(item, trafficPtr, serversByID, now))
+	}
+	return out, nil
+}
+
+func (h *pluginHost) PortForward(ctx context.Context, id int64) (plugin.PortForwardInfo, bool, error) {
+	item, err := h.server.store.GetPortForward(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return plugin.PortForwardInfo{}, false, nil
+		}
+		return plugin.PortForwardInfo{}, false, err
+	}
+	traffic, _ := h.server.store.GetPortForwardTraffic(ctx, item.ID)
+	var serversByID map[int64]model.Server
+	if core.IsPortForwardCluster(*item) {
+		servers, srvErr := h.server.store.ListServers(ctx)
+		if srvErr != nil {
+			return plugin.PortForwardInfo{}, false, srvErr
+		}
+		serversByID = serverMapByID(servers)
+	}
+	return h.portForwardInfo(*item, traffic, serversByID, time.Now().UTC()), true, nil
+}
+
+func (h *pluginHost) SwitchPortForwardClusterTarget(ctx context.Context, forwardID int64, targetID, reason, source string) (plugin.PortForwardInfo, error) {
+	updated, err := h.server.switchPortForwardClusterTarget(ctx, forwardID, targetID, reason, source)
+	if err != nil {
+		return plugin.PortForwardInfo{}, err
+	}
+	traffic, _ := h.server.store.GetPortForwardTraffic(ctx, updated.ID)
+	return h.portForwardInfo(*updated, traffic, nil, time.Now().UTC()), nil
+}
+
+func (h *pluginHost) SetPortForwardClusterTargetState(ctx context.Context, forwardID int64, targetID string, degraded bool, reason, source string) (plugin.PortForwardInfo, error) {
+	updated, err := h.server.setPortForwardClusterTargetState(ctx, forwardID, targetID, degraded, reason, source)
+	if err != nil {
+		return plugin.PortForwardInfo{}, err
+	}
+	traffic, _ := h.server.store.GetPortForwardTraffic(ctx, updated.ID)
+	return h.portForwardInfo(*updated, traffic, nil, time.Now().UTC()), nil
+}
+
+func (h *pluginHost) ClearPortForwardClusterOverride(ctx context.Context, forwardID int64, reason, source string) (plugin.PortForwardInfo, error) {
+	updated, err := h.server.clearPortForwardClusterOverride(ctx, forwardID, reason, source)
+	if err != nil {
+		return plugin.PortForwardInfo{}, err
+	}
+	traffic, _ := h.server.store.GetPortForwardTraffic(ctx, updated.ID)
+	return h.portForwardInfo(*updated, traffic, nil, time.Now().UTC()), nil
+}
+
 func (h *pluginHost) HTTPDenied(ctx context.Context, ip netip.Addr) bool {
 	h.denyMu.Lock()
 	defer h.denyMu.Unlock()

@@ -168,6 +168,28 @@
         return call('plans.notify', request);
       }
     }),
+    portForwards: freeze({
+      list: function () { return call('portForwards.list', {}).port_forwards; },
+      get: function (portForwardId) {
+        if (portForwardId === undefined || portForwardId === null || portForwardId === '') throw new OBoardError('INVALID_ARGUMENT', 'port_forward_id is required');
+        return call('portForwards.get', { port_forward_id: String(portForwardId) });
+      },
+      switchTarget: function (opts) {
+        var request = options(opts);
+        if (request.port_forward_id !== undefined) request.port_forward_id = String(request.port_forward_id);
+        return call('portForwards.switchTarget', request);
+      },
+      setTargetState: function (opts) {
+        var request = options(opts);
+        if (request.port_forward_id !== undefined) request.port_forward_id = String(request.port_forward_id);
+        return call('portForwards.setTargetState', request);
+      },
+      clearOverride: function (opts) {
+        var request = options(opts);
+        if (request.port_forward_id !== undefined) request.port_forward_id = String(request.port_forward_id);
+        return call('portForwards.clearOverride', request);
+      }
+    }),
     ui: freeze({ publish: function (opts) { return call('ui.publish', options(opts)); } }),
     crypto: crypto
   });

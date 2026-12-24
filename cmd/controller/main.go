@@ -177,6 +177,7 @@ func main() {
 	go app.StartAccessLifecycleWorker(ctx)
 	go app.StartAccessDeadlineScheduler(ctx)
 	go app.StartConfigurationReconciler(ctx)
+	go app.StartForwardClusterEvaluator(ctx)
 	go app.StartSubscriptionPlanReconciler(ctx)
 	go app.StartTaskRecoveryScan(ctx)
 	go app.StartServerDeletionWorker(ctx)

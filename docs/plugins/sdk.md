@@ -50,6 +50,10 @@ async function main(run) {
 | `plans.list()` | `plans.read` | 已授权套餐的名称和是否启用 |
 | `plans.users(planId)` | `plans.read` | 该套餐当前有效用户 |
 | `plans.notify({plan_id, title, body})` | `plans.notify` | 向该套餐当前有效用户推送，一次最多 256 人 |
+| `portForwards.list()` / `portForwards.get(id)` | `port_forwards.read` | 读取已授权服务器上的端口转发规则、转发簇成员、激活状态与流量统计 |
+| `portForwards.switchTarget({port_forward_id, target_id, reason?})` | `port_forwards.control` | 将转发簇激活目标切换并固定到指定成员（受控切换，不可新建/删除端口） |
+| `portForwards.setTargetState({port_forward_id, target_id, state, reason?})` | `port_forwards.control` | 手动降级（`degraded`）或恢复（`active`）转发簇成员 |
+| `portForwards.clearOverride({port_forward_id, reason?})` | `port_forwards.control` | 清除转发簇手动固定与降级覆盖，恢复自动调度 |
 | `ui.publish({page, document})` | `ui.page` | 发布一份封闭视图文档，覆盖该实例该页的最新快照 |
 | `crypto.*` | 无（带 `SecretRef` 的 HMAC 需要 `secrets.use`） | `sha256`、`sha1`、`hmacSha256`、`hmacSha1`、`base64Encode/Decode`、`hexEncode/Decode`、`randomBytes`、`uuid` |
 

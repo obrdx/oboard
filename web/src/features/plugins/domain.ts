@@ -51,7 +51,7 @@ export const eventLabels: Record<string, string> = {
 export const riskLabels: Record<Risk, string> = { low: '低风险', medium: '中风险', high: '高风险' }
 
 export const groupLabels: Record<string, string> = {
-  servers: '服务器', network: '网络诊断', http: '外部 HTTP', state: '插件状态',
+  servers: '服务器', forwards: '端口转发', network: '网络诊断', http: '外部 HTTP', state: '插件状态',
   secrets: '密钥', notifications: '通知', users: '用户', plans: '套餐', events: '事件', ui: '界面',
 }
 

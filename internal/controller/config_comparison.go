@@ -183,17 +183,19 @@ func assetIdentity(assets []model.ManagedAssetReference) any {
 
 func portForwardIdentity(plan model.PortForwardPlan) any {
 	type rule struct {
-		ID             int64  `json:"id"`
-		ListenIP       string `json:"listen_ip"`
-		ListenPort     int    `json:"listen_port"`
-		TargetAddress  string `json:"target_address"`
-		TargetPort     int    `json:"target_port"`
-		Protocol       string `json:"protocol"`
-		Backend        string `json:"backend"`
-		Enabled        bool   `json:"enabled"`
-		SourceServerID int64  `json:"source_server_id"`
-		TargetServerID int64  `json:"target_server_id"`
-		ConfigJSON     string `json:"config_json"`
+		ID              int64                        `json:"id"`
+		ListenIP        string                       `json:"listen_ip"`
+		ListenPort      int                          `json:"listen_port"`
+		TargetAddress   string                       `json:"target_address"`
+		TargetPort      int                          `json:"target_port"`
+		Protocol        string                       `json:"protocol"`
+		Backend         string                       `json:"backend"`
+		Enabled         bool                         `json:"enabled"`
+		SourceServerID  int64                        `json:"source_server_id"`
+		TargetServerID  int64                        `json:"target_server_id"`
+		ConfigJSON      string                       `json:"config_json"`
+		BalanceStrategy string                       `json:"balance_strategy,omitempty"`
+		Targets         []model.ForwardBalanceTarget `json:"targets,omitempty"`
 	}
 	out := make([]rule, 0, len(plan.Rules))
 	for _, item := range plan.Rules {
@@ -202,6 +204,7 @@ func portForwardIdentity(plan model.PortForwardPlan) any {
 			TargetAddress: item.TargetAddress, TargetPort: item.TargetPort, Protocol: string(item.Protocol),
 			Backend: string(item.Backend), Enabled: item.Enabled,
 			SourceServerID: item.SourceServerID, TargetServerID: item.TargetServerID, ConfigJSON: item.ConfigJSON,
+			BalanceStrategy: item.BalanceStrategy, Targets: item.Targets,
 		})
 	}
 	return out

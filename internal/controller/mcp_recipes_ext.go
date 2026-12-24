@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -454,7 +455,7 @@ func (s *Server) prepareDNSRecordRecipe(ctx context.Context, principal applicati
 	return &mcpPreparedRecipe{Status: "ready", Intent: "dns_record.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "create_dns_record", "name": record["name"], "type": record["type"]}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
 }
 
-// preparePortForwardRecipe routes port forward create / update / delete.
+// preparePortForwardRecipe routes port forward and cluster create / update / delete / control.
 func (s *Server) preparePortForwardRecipe(ctx context.Context, principal application.Principal, input mcpTaskInput) (*mcpPreparedRecipe, error) {
 	deleting := containsAnyFold(input.Goal, "删除", "delete", "remove")
 	forwardID := int64(0)
@@ -468,11 +469,47 @@ func (s *Server) preparePortForwardRecipe(ctx context.Context, principal applica
 		operation := mcpOperationRef{Capability: "port_forwards.delete", Input: map[string]any{"port_forward_id": forwardID, "confirm": true}}
 		return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "delete_port_forward", "port_forward_id": forwardID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
 	}
+	if forwardID > 0 {
+		action := strings.ToLower(strings.TrimSpace(taskStringParam(input.Params, "cluster_action")))
+		targetID := strings.TrimSpace(taskStringParam(input.Params, "target_id"))
+		reason := strings.TrimSpace(taskStringParam(input.Params, "reason"))
+		if action == "clear_override" || containsAnyFold(input.Goal, "恢复自动", "清除固定", "clear_override") {
+			opInput := map[string]any{"port_forward_id": forwardID}
+			if reason != "" {
+				opInput["reason"] = reason
+			}
+			operation := mcpOperationRef{Capability: "port_forwards.cluster.clear_override", Input: opInput}
+			return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "clear_cluster_override", "port_forward_id": forwardID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
+		}
+		if action == "set_target_state" || taskStringParam(input.Params, "state") != "" {
+			state := strings.ToLower(strings.TrimSpace(taskStringParam(input.Params, "state")))
+			if targetID == "" || (state != "active" && state != "degraded") {
+				return recipeNeedInput("port_forward.manage", "target_id", "需要指定目标 ID 和目标状态（active 或 degraded）"), nil
+			}
+			opInput := map[string]any{"port_forward_id": forwardID, "target_id": targetID, "state": state}
+			if reason != "" {
+				opInput["reason"] = reason
+			}
+			operation := mcpOperationRef{Capability: "port_forwards.cluster.set_target_state", Input: opInput}
+			return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "set_cluster_target_state", "port_forward_id": forwardID, "target_id": targetID, "state": state}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
+		}
+		if action == "switch_target" || (targetID != "" && containsAnyFold(input.Goal, "切换", "switch", "降级")) {
+			if targetID == "" {
+				return recipeNeedInput("port_forward.manage", "target_id", "需要指定要切换到的目标 ID"), nil
+			}
+			opInput := map[string]any{"port_forward_id": forwardID, "target_id": targetID}
+			if reason != "" {
+				opInput["reason"] = reason
+			}
+			operation := mcpOperationRef{Capability: "port_forwards.cluster.switch_target", Input: opInput}
+			return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "switch_cluster_target", "port_forward_id": forwardID, "target_id": targetID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
+		}
+	}
 	fields := map[string]any{}
 	if nested, ok := input.Params["port_forward"].(map[string]any); ok {
 		fields = nested
 	}
-	for _, key := range []string{"name", "source_server_id", "target_server_id", "listen_ip", "listen_port", "target_address", "target_port", "protocol", "backend", "probe_mode", "enabled"} {
+	for _, key := range []string{"name", "source_server_id", "target_server_id", "listen_ip", "listen_port", "target_address", "target_port", "protocol", "backend", "probe_mode", "cluster_mode", "cluster_config", "enabled"} {
 		if value, ok := input.Params[key]; ok {
 			fields[key] = value
 		}
@@ -491,8 +528,9 @@ func (s *Server) preparePortForwardRecipe(ctx context.Context, principal applica
 		operation := mcpOperationRef{Capability: "port_forwards.update", Input: map[string]any{"port_forward_id": forwardID, "changes": changes}}
 		return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "update_port_forward", "port_forward_id": forwardID}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil
 	}
-	if fields["name"] == nil || fields["listen_port"] == nil || fields["target_port"] == nil {
-		return recipeNeedInput("port_forward.manage", "port_forward", "需要指定名称、监听端口和目标端口"), nil
+	isCluster := fields["cluster_mode"] != nil && strings.TrimSpace(fmt.Sprint(fields["cluster_mode"])) != "" && strings.TrimSpace(fmt.Sprint(fields["cluster_mode"])) != "single"
+	if fields["name"] == nil || fields["listen_port"] == nil || (!isCluster && fields["target_port"] == nil) {
+		return recipeNeedInput("port_forward.manage", "port_forward", "需要指定名称、监听端口和目标配置"), nil
 	}
 	operation := mcpOperationRef{Capability: "port_forwards.create", Input: map[string]any{"port_forward": fields}}
 	return &mcpPreparedRecipe{Status: "ready", Intent: "port_forward.manage", Operations: []mcpOperationRef{operation}, Summary: map[string]any{"action": "create_port_forward", "name": fields["name"]}, Verification: map[string]any{"after_commit": []string{"workflow_terminal"}}}, nil

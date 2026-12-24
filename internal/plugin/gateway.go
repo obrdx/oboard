@@ -292,6 +292,10 @@ func (s *Service) dispatch(ctx context.Context, call callContext, raw json.RawMe
 		return s.handlePlanNotify(ctx, call, raw)
 	case CapUIPage:
 		return s.handlePublish(ctx, call, raw)
+	case CapPortForwardsRead:
+		return s.handlePortForwardsRead(ctx, call, raw)
+	case CapPortForwardsControl:
+		return s.handlePortForwardsControl(ctx, call, raw)
 	default:
 		return nil, "", nil, Fail(CodeUnsupportedCapability, "unsupported capability")
 	}
@@ -913,7 +917,7 @@ func (s *Service) handleNotify(ctx context.Context, call callContext, raw json.R
 // snapshots, and state.write mutates live plugin state.
 func draftBlockedCapability(name string) bool {
 	switch name {
-	case CapNotificationsSend, CapUsersNotify, CapPlansNotify, CapUIPage, CapStateWrite:
+	case CapNotificationsSend, CapUsersNotify, CapPlansNotify, CapUIPage, CapStateWrite, CapPortForwardsControl:
 		return true
 	}
 	return false
@@ -925,6 +929,8 @@ func draftBlockedReason(name string) string {
 		return "ui.page is blocked in a draft trial run because it would overwrite live plugin pages; publish the draft to use it"
 	case CapStateWrite:
 		return "state.write is blocked in a draft trial run because it would mutate live plugin state; publish the draft to use it"
+	case CapPortForwardsControl:
+		return "port_forwards.control is blocked in a draft trial run because it switches live forwarding targets; publish the draft to use it"
 	default:
 		return name + " is blocked in a draft trial run because it reaches real recipients; publish the draft to use it"
 	}

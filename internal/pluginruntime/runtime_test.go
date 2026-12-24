@@ -257,3 +257,32 @@ func TestRuntimeLANRequestSendsStructuredCall(t *testing.T) {
 		t.Fatalf("unexpected call %+v", calls)
 	}
 }
+
+func TestRuntimePortForwardsSDK(t *testing.T) {
+	source := `function main() {
+		var list = oboard.portForwards.list();
+		var one = oboard.portForwards.get(10);
+		var switched = oboard.portForwards.switchTarget({ port_forward_id: 10, target_id: 'ix2', reason: 'quota' });
+		oboard.portForwards.setTargetState({ port_forward_id: 10, target_id: 'ix1', state: 'degraded' });
+		oboard.portForwards.clearOverride({ port_forward_id: 10 });
+		return { count: list.length, id: one.port_forward_id, switched: switched.cluster.override_target_id };
+	}`
+	outcome, calls, _ := execute(t, source, nil, func(method string, _ json.RawMessage) pluginrpc.CallResponse {
+		switch method {
+		case "portForwards.list":
+			return pluginrpc.CallResponse{OK: true, Result: json.RawMessage(`{"port_forwards":[{"port_forward_id":"10"}]}`)}
+		case "portForwards.get":
+			return pluginrpc.CallResponse{OK: true, Result: json.RawMessage(`{"port_forward_id":"10"}`)}
+		case "portForwards.switchTarget":
+			return pluginrpc.CallResponse{OK: true, Result: json.RawMessage(`{"port_forward_id":"10","cluster":{"override_target_id":"ix2"}}`)}
+		default:
+			return pluginrpc.CallResponse{OK: true, Result: json.RawMessage(`{"port_forward_id":"10"}`)}
+		}
+	})
+	if outcome.Code != "" || string(outcome.Result) != `{"count":1,"id":"10","switched":"ix2"}` {
+		t.Fatalf("unexpected outcome %+v %s", outcome, outcome.Result)
+	}
+	if len(calls) != 5 || calls[0].method != "portForwards.list" || calls[2].method != "portForwards.switchTarget" || !strings.Contains(calls[2].arguments, `"port_forward_id":"10"`) {
+		t.Fatalf("unexpected calls: %+v", calls)
+	}
+}

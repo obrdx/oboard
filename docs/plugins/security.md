@@ -41,6 +41,8 @@
 | `users.notify` | 用户 | 中 | ✓ |
 | `plans.read` | 套餐 | 低 | |
 | `plans.notify` | 套餐 | 中 | ✓ |
+| `port_forwards.read` | 服务器 | 低 | |
+| `port_forwards.control` | 服务器 | 高 | ✓ |
 | `events.server_status` | 服务器 | 低 | |
 | `ui.page` | 无 | 低 | |
 
@@ -78,7 +80,7 @@
 
 ## 草稿试运行
 
-交互式管理员可以在编辑器中把草稿在一个已发布、已授权的实例上试运行一次。草稿代码使用该实例已保存的配置，权限取已发布版本授权与草稿声明的交集：草稿新增或修改的能力、主机、方法与内网目标在发布并重新审核前都会被拒绝。试运行中，标记 `side_effect` 的内网目标与 `notifications.send`、`users.notify`、`plans.notify` 一律拒绝（`DRAFT_SIDE_EFFECT_BLOCKED`），只读目标照常可用。试运行记录标记为草稿，不计入实例的连续失败暂停；管理员账号及其授权的 MCP 可发起，服务账号不能。
+交互式管理员可以在编辑器中把草稿在一个已发布、已授权的实例上试运行一次。草稿代码使用该实例已保存的配置，权限取已发布版本授权与草稿声明的交集：草稿新增或修改的能力、主机、方法与内网目标在发布并重新审核前都会被拒绝。试运行中，标记 `side_effect` 的内网目标与 `notifications.send`、`users.notify`、`plans.notify`、`port_forwards.control` 一律拒绝（`DRAFT_SIDE_EFFECT_BLOCKED`），只读目标照常可用。试运行记录标记为草稿，不计入实例的连续失败暂停；管理员账号及其授权的 MCP 可发起，服务账号不能。
 
 ## 密钥与审计
 

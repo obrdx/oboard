@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { ArrowLeftRight, ArrowRight, ArrowUpDown, Cable, CheckCircle2, CircleAlert, Edit3, Gauge, Network, Play, Plus, Power, RotateCcw, Search, Server as ServerIcon, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, ArrowUpDown, Cable, CheckCircle2, CircleAlert, Edit3, Gauge, GitBranch, Network, Play, Plus, Power, RotateCcw, Search, Server as ServerIcon, SlidersHorizontal, Trash2 } from 'lucide-react'
 
 import { formatBytes, formatDate } from '../../shared/presentation'
 import type { Server } from '../proxy-path/types'
@@ -9,11 +9,15 @@ import { OverflowMenu } from '../ui/overflow-menu'
 import { RegionFlag, serverRegionCode } from '../ui/RegionFlag'
 import { Select } from '../ui/select'
 import { Switch } from '../ui/switch'
+import { ForwardClusterControlDialog } from './ForwardClusterControlDialog'
 import { ForwardingEditorDialog, type ForwardingEditorState } from './ForwardingEditorDialog'
 import {
   buildForwardingItems,
+  clusterModeLabel,
   emptyTrafficForwardDraft,
   emptyTunnelDraft,
+  isForwardCluster,
+  itemMatchesServer,
   itemSearchText,
   itemTargetServerID,
   listenLabel,
@@ -64,7 +68,9 @@ export function TrafficForwardingPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [serverFilter, setServerFilter] = useState(0)
   const [editor, setEditor] = useState<ForwardingEditorState | null>(null)
+  const [clusterControlID, setClusterControlID] = useState<number | null>(null)
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
+  const clusterControlForward = useMemo(() => forwards.find(item => item.id === clusterControlID) || null, [forwards, clusterControlID])
 
   const items = useMemo(() => buildForwardingItems(forwards, data.port_forward_probes || [], tunnels, data.port_forward_traffic || []), [forwards, data.port_forward_probes, data.port_forward_traffic, tunnels])
   const trafficTotals = useMemo(() => sumForwardTraffic(items), [items])
@@ -83,7 +89,7 @@ export function TrafficForwardingPage({
       if (kindFilter !== 'all' && entry.kind !== kindFilter) return false
       if (statusFilter === 'attention' && entry.health.tone !== 'danger') return false
       if (statusFilter === 'off' && entry.health.tone !== 'off') return false
-      if (serverFilter && entry.item.source_server_id !== serverFilter && itemTargetServerID(entry) !== serverFilter) return false
+      if (serverFilter && !itemMatchesServer(entry, serverFilter)) return false
       return !normalized || itemSearchText(entry, servers).includes(normalized)
     })
   }, [items, kindFilter, statusFilter, serverFilter, query, servers])
@@ -113,7 +119,7 @@ export function TrafficForwardingPage({
     setEditor(emptyDraft('forward', sourceServerID || servers[0].id))
   }
   const openEdit = (entry: ForwardingItem) => setEditor(entry.kind === 'forward'
-    ? { kind: 'forward', id: entry.item.id, draft: trafficForwardDraftFromForward(entry.item) }
+    ? { kind: 'forward', id: entry.item.id, draft: trafficForwardDraftFromForward(entry.item, servers) }
     : { kind: 'tunnel', id: entry.item.id, draft: tunnelDraftFromTunnel(entry.item) })
 
   const request = async (path: string, init?: RequestInit) => {
@@ -150,13 +156,31 @@ export function TrafficForwardingPage({
 
   const toggle = (entry: ForwardingItem, enabled: boolean) => withBusy(entry.key, async () => {
     if (entry.kind === 'forward') {
-      await request(`/port-forwards/${entry.item.id}`, { method: 'PATCH', body: JSON.stringify({ ...trafficForwardDraftFromForward(entry.item), enabled }) })
+      await request(`/port-forwards/${entry.item.id}`, { method: 'PATCH', body: JSON.stringify({ ...trafficForwardPayload(trafficForwardDraftFromForward(entry.item, servers), servers), enabled }) })
     } else {
       await request(`/tunnels/${entry.item.id}`, { method: 'PATCH', body: JSON.stringify({ ...tunnelPayload(tunnelDraftFromTunnel(entry.item), servers), enabled }) })
     }
     notify?.(`${enabled ? '已启用' : '已停用'}「${entry.item.name}」`, 'success')
     await load()
   })
+
+  const switchClusterTarget = async (forwardID: number, targetID: string) => {
+    await request(`/port-forwards/${forwardID}/switch-target`, { method: 'POST', body: JSON.stringify({ target_id: targetID }) })
+    notify?.('已切换转发簇激活目标，正在同步', 'success')
+    await load()
+  }
+
+  const setClusterTargetState = async (forwardID: number, targetID: string, state: 'active' | 'degraded') => {
+    await request(`/port-forwards/${forwardID}/target-state`, { method: 'POST', body: JSON.stringify({ target_id: targetID, state }) })
+    notify?.(state === 'degraded' ? '已手动降级目标成员，正在同步' : '已恢复目标成员，正在同步', 'success')
+    await load()
+  }
+
+  const clearClusterOverride = async (forwardID: number) => {
+    await request(`/port-forwards/${forwardID}/clear-override`, { method: 'POST', body: '{}' })
+    notify?.('已恢复转发簇自动调度，正在同步', 'success')
+    await load()
+  }
 
   const probe = (entry: ForwardingItem) => withBusy(entry.key, async () => {
     await request(`/port-forwards/${entry.item.id}/probe`, { method: 'POST', body: '{}' })
@@ -244,6 +268,7 @@ export function TrafficForwardingPage({
                     onEdit={() => openEdit(entry)}
                     onToggle={enabled => void toggle(entry, enabled)}
                     onProbe={() => void probe(entry)}
+                    onControlCluster={entry.kind === 'forward' && isForwardCluster(entry.item) ? () => setClusterControlID(entry.item.id) : undefined}
                     onResetTraffic={() => resetTraffic(entry)}
                     onDelete={() => void remove(entry)}
                   />
@@ -273,6 +298,14 @@ export function TrafficForwardingPage({
           onSaveForward={saveForward}
           onSaveTunnel={saveTunnel}
         />}
+        {clusterControlForward && <ForwardClusterControlDialog
+          key={`cluster-${clusterControlForward.id}`}
+          forward={clusterControlForward}
+          onClose={() => setClusterControlID(null)}
+          onSwitchTarget={targetID => switchClusterTarget(clusterControlForward.id, targetID)}
+          onSetTargetState={(targetID, state) => setClusterTargetState(clusterControlForward.id, targetID, state)}
+          onClearOverride={() => clearClusterOverride(clusterControlForward.id)}
+        />}
       </AnimatePresence>
     </div>
   )
@@ -287,26 +320,47 @@ function SummaryTile({ label, value, detail, icon, tone, active = false, onClick
   return <button type="button" className="tf-summary-tile" data-tone={tone} data-active={active} aria-pressed={active} onClick={onClick}>{content}</button>
 }
 
-function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onResetTraffic, onDelete }: {
+function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onControlCluster, onResetTraffic, onDelete }: {
   entry: ForwardingItem
   servers: Server[]
   busy: boolean
   onEdit: () => void
   onToggle: (enabled: boolean) => void
   onProbe: () => void
+  onControlCluster?: () => void
   onResetTraffic: () => void
   onDelete: () => void
 }) {
   const target = servers.find(server => server.id === itemTargetServerID(entry))
   const health = entry.health
   const isForward = entry.kind === 'forward'
+  const cluster = isForward && isForwardCluster(entry.item)
+  const clusterStatus = isForward ? entry.item.cluster_status : undefined
+  const activeTargets = clusterStatus?.targets.filter(item => item.active) || []
   const route = isForward
-    ? {
-      from: `:${entry.item.listen_port}`,
-      fromDetail: listenLabel(entry.item.listen_ip) === '*' ? '全部地址' : entry.item.listen_ip,
-      to: target?.name || entry.item.target_address || '目标',
-      toDetail: `${entry.item.target_address || serverAddress(target) || '自动解析'}:${entry.item.target_port}`,
-    }
+    ? cluster
+      ? {
+        from: `:${entry.item.listen_port}`,
+        fromDetail: listenLabel(entry.item.listen_ip) === '*' ? '全部地址' : entry.item.listen_ip,
+        to: clusterStatus?.paused
+          ? '已暂停转发'
+          : activeTargets.length
+            ? activeTargets.map(item => item.name).join(' / ')
+            : (entry.item.cluster_config?.targets || []).map(item => item.name || servers.find(s => s.id === item.target_server_id)?.name || item.target_address || item.id).join(' / ') || '转发簇',
+        toDetail: clusterStatus
+          ? [
+            clusterModeLabel(clusterStatus.mode),
+            clusterStatus.override_target_id ? `固定 ${clusterStatus.override_target_id}` : `激活 ${clusterStatus.active_target_ids.length}/${clusterStatus.targets.length}`,
+            clusterStatus.all_exhausted ? '全部达限额' : '',
+          ].filter(Boolean).join(' · ')
+          : `${clusterModeLabel(entry.item.cluster_mode)} · ${entry.item.cluster_config?.targets?.length || 0} 目标`,
+      }
+      : {
+        from: `:${entry.item.listen_port}`,
+        fromDetail: listenLabel(entry.item.listen_ip) === '*' ? '全部地址' : entry.item.listen_ip,
+        to: target?.name || entry.item.target_address || '目标',
+        toDetail: `${entry.item.target_address || serverAddress(target) || '自动解析'}:${entry.item.target_port}`,
+      }
     : {
       from: entry.item.local_address || '本端',
       fromDetail: entry.item.listen_port ? `端口 ${entry.item.listen_port}` : '端口自动',
@@ -325,12 +379,12 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onRese
       : '服务器隧道不单独统计转发流量'
 
   return (
-    <article className="tf-row" data-kind={entry.kind} data-enabled={entry.item.enabled}>
+    <article className="tf-row" data-kind={entry.kind} data-cluster={cluster || undefined} data-enabled={entry.item.enabled}>
       <button type="button" className="tf-row-main" onClick={onEdit} aria-label={`编辑 ${entry.item.name}`}>
-        <span className="tf-row-kind" aria-hidden="true">{isForward ? <Network size={15} /> : <Cable size={15} />}</span>
+        <span className="tf-row-kind" aria-hidden="true">{isForward ? (cluster ? <GitBranch size={15} /> : <Network size={15} />) : <Cable size={15} />}</span>
         <span className="tf-row-title">
           <strong title={entry.item.name}>{entry.item.name}</strong>
-          <small>{isForward ? `端口转发 · ${protocolLabel(entry.item.protocol)}` : `隧道 · ${tunnelTypeLabel(entry.item.type)}`}</small>
+          <small>{isForward ? `${cluster ? clusterModeLabel(entry.item.cluster_mode) : '端口转发'} · ${protocolLabel(entry.item.protocol)}` : `隧道 · ${tunnelTypeLabel(entry.item.type)}`}</small>
         </span>
       </button>
       <div className="tf-row-route">
@@ -352,6 +406,7 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onRese
       <div className="tf-row-actions">
         <Switch checked={entry.item.enabled} disabled={busy} onChange={onToggle} ariaLabel={`${entry.item.enabled ? '停用' : '启用'} ${entry.item.name}`} size="sm" />
         {!isForward && <span className="tf-action-spacer" aria-hidden="true" />}
+        {onControlCluster && <button type="button" className="ghost icon-button" onClick={onControlCluster} disabled={busy} aria-label={`调度控制 ${entry.item.name}`} title="调度控制"><SlidersHorizontal size={14} /></button>}
         {isForward && <button type="button" className="ghost icon-button" onClick={onProbe} disabled={busy || !entry.item.enabled} aria-label={`立即检查 ${entry.item.name}`} title="立即检查"><Play size={14} /></button>}
         <OverflowMenu
           label={`${entry.item.name} 的更多操作`}
@@ -360,6 +415,7 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onRese
               key: 'edit',
               items: [
                 { key: 'edit', label: '编辑', icon: Edit3, onSelect: onEdit },
+                ...(onControlCluster ? [{ key: 'cluster-control', label: '调度控制', icon: SlidersHorizontal, disabled: busy, onSelect: onControlCluster }] : []),
                 ...(isForward ? [{ key: 'reset-traffic', label: '清零流量', icon: RotateCcw, disabled: busy, onSelect: onResetTraffic }] : []),
               ],
             },

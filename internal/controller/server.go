@@ -2491,6 +2491,9 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err := timing.run("forwards", func() error {
 			var listErr error
 			forwards, listErr = s.store.ListPortForwards(ctx)
+			if listErr == nil {
+				enrichPortForwardsClusterStatus(forwards, serverSnapshot)
+			}
 			return listErr
 		}); err != nil {
 			return err
@@ -2795,6 +2798,7 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		enrichPortForwardsClusterStatus(items, serverSnapshot)
 		probes, err := s.store.ListPortForwardProbeResults(ctx, 0, 0, intQuery(r, "limit", 50))
 		if err != nil {
 			return err
@@ -13217,18 +13221,28 @@ func (s *Server) queuePeriodicDNSBenchmarksForList(ctx context.Context, list mod
 func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/port-forwards/") {
 		parts := pathParts(r.URL.Path, "/api/v1/port-forwards/")
-		if len(parts) == 2 && (parts[1] == "probe" || parts[1] == "reset-traffic") {
-			id, err := strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || id == 0 {
-				fail(w, errors.New("missing id"), 400)
+		if len(parts) == 2 {
+			switch parts[1] {
+			case "probe", "reset-traffic", "switch-target", "target-state", "clear-override":
+				id, err := strconv.ParseInt(parts[0], 10, 64)
+				if err != nil || id == 0 {
+					fail(w, errors.New("missing id"), 400)
+					return
+				}
+				switch parts[1] {
+				case "reset-traffic":
+					s.portForwardResetTraffic(w, r, id)
+				case "switch-target":
+					s.portForwardSwitchTarget(w, r, id)
+				case "target-state":
+					s.portForwardTargetState(w, r, id)
+				case "clear-override":
+					s.portForwardClearOverride(w, r, id)
+				default:
+					s.portForwardProbeNow(w, r, id)
+				}
 				return
 			}
-			if parts[1] == "reset-traffic" {
-				s.portForwardResetTraffic(w, r, id)
-				return
-			}
-			s.portForwardProbeNow(w, r, id)
-			return
 		}
 	}
 	id := idFromPath(r.URL.Path, "/api/v1/port-forwards/")
@@ -13238,6 +13252,9 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			fail(w, err, 500)
 			return
+		}
+		if servers, srvErr := s.store.ListServers(r.Context()); srvErr == nil {
+			enrichPortForwardsClusterStatus(items, servers)
 		}
 		if id != 0 {
 			for i := range items {
@@ -13265,6 +13282,10 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 400)
 			return
 		}
+		if err := s.initializePortForwardClusterState(r.Context(), &v); err != nil {
+			fail(w, err, 500)
+			return
+		}
 		if err := s.store.CreatePortForward(r.Context(), &v); err != nil {
 			fail(w, err, 500)
 			return
@@ -13273,6 +13294,9 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.Delete(r.Context(), "port_forwards", v.ID)
 			fail(w, err, 400)
 			return
+		}
+		if servers, srvErr := s.store.ListServers(r.Context()); srvErr == nil && core.IsPortForwardCluster(v) {
+			v.ClusterStatus = core.BuildPortForwardClusterStatus(v, serverMapByID(servers), time.Now().UTC())
 		}
 		auditReq(s, r, "create", "port_forward", fmt.Sprint(v.ID))
 		write(w, 201, map[string]any{"port_forward": v})
@@ -13285,7 +13309,16 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &v) {
 			return
 		}
+		previous, err := s.store.GetPortForward(r.Context(), id)
+		if err != nil {
+			fail(w, err, 404)
+			return
+		}
 		v.ID = id
+		if v.ClusterState == nil && previous.ClusterState != nil && core.IsPortForwardCluster(v) {
+			copied := *previous.ClusterState
+			v.ClusterState = &copied
+		}
 		normalizePortForward(&v)
 		if err := validatePortForward(v); err != nil {
 			fail(w, err, 400)
@@ -13295,9 +13328,8 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 400)
 			return
 		}
-		previous, err := s.store.GetPortForward(r.Context(), id)
-		if err != nil {
-			fail(w, err, 404)
+		if err := s.initializePortForwardClusterState(r.Context(), &v); err != nil {
+			fail(w, err, 500)
 			return
 		}
 		if err := s.store.UpdatePortForward(r.Context(), &v); err != nil {
@@ -13308,6 +13340,9 @@ func (s *Server) portForwards(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.UpdatePortForward(r.Context(), previous)
 			fail(w, err, 400)
 			return
+		}
+		if servers, srvErr := s.store.ListServers(r.Context()); srvErr == nil && core.IsPortForwardCluster(v) {
+			v.ClusterStatus = core.BuildPortForwardClusterStatus(v, serverMapByID(servers), time.Now().UTC())
 		}
 		auditReq(s, r, "update", "port_forward", fmt.Sprint(v.ID))
 		write(w, 200, map[string]any{"port_forward": v})
@@ -13398,6 +13433,7 @@ func normalizePortForward(v *model.PortForward) {
 	if v.ConfigJSON == "" {
 		v.ConfigJSON = "{}"
 	}
+	core.NormalizePortForwardCluster(v)
 }
 
 func validatePortForward(v model.PortForward) error {
@@ -13407,25 +13443,11 @@ func validatePortForward(v model.PortForward) error {
 	if v.SourceServerID == 0 {
 		return errors.New("source_server_id required")
 	}
-	if v.TargetServerID == 0 && strings.TrimSpace(v.TargetAddress) == "" {
-		return errors.New("target_address required when target_server_id is omitted")
-	}
-	if v.TargetServerID != 0 && v.SourceServerID == v.TargetServerID {
-		return errors.New("port forward source and target must be different")
-	}
 	if err := core.ValidateListenIP(v.ListenIP); err != nil {
 		return err
 	}
-	if strings.TrimSpace(v.TargetAddress) != "" {
-		if err := core.ValidateSafeHost(v.TargetAddress); err != nil {
-			return fmt.Errorf("target_address: %w", err)
-		}
-	}
 	if err := core.ValidatePort(v.ListenPort); err != nil {
 		return fmt.Errorf("listen_port: %w", err)
-	}
-	if err := core.ValidatePort(v.TargetPort); err != nil {
-		return fmt.Errorf("target_port: %w", err)
 	}
 	if err := core.ValidateForwardProtocol(v.Protocol); err != nil {
 		return err
@@ -13439,15 +13461,31 @@ func validatePortForward(v model.PortForward) error {
 	if v.ProbeIntervalSeconds < 300 {
 		return errors.New("probe_interval_seconds must be >= 300")
 	}
+	if core.IsPortForwardCluster(v) {
+		if err := core.ValidatePortForwardCluster(v); err != nil {
+			return err
+		}
+		return validJSONObject(v.ConfigJSON)
+	}
+	if v.TargetServerID == 0 && strings.TrimSpace(v.TargetAddress) == "" {
+		return errors.New("target_address required when target_server_id is omitted")
+	}
+	if v.TargetServerID != 0 && v.SourceServerID == v.TargetServerID {
+		return errors.New("port forward source and target must be different")
+	}
+	if strings.TrimSpace(v.TargetAddress) != "" {
+		if err := core.ValidateSafeHost(v.TargetAddress); err != nil {
+			return fmt.Errorf("target_address: %w", err)
+		}
+	}
+	if err := core.ValidatePort(v.TargetPort); err != nil {
+		return fmt.Errorf("target_port: %w", err)
+	}
 	return validJSONObject(v.ConfigJSON)
 }
 
 func portForwardServerIDs(v model.PortForward) []int64 {
-	ids := []int64{v.SourceServerID}
-	if v.TargetServerID > 0 {
-		ids = append(ids, v.TargetServerID)
-	}
-	return ids
+	return core.PortForwardReferencedServerIDs(v)
 }
 
 func (s *Server) validateAllForwards(ctx context.Context) error {

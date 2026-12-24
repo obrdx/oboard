@@ -1,13 +1,18 @@
 import React, { useId, useState } from 'react'
-import { ArrowLeftRight, ArrowRight, Cable, CircleAlert, Network, X } from 'lucide-react'
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Cable, CircleAlert, Network, Plus, Trash2, X } from 'lucide-react'
 
+import { formatBytes } from '../../shared/presentation'
 import type { Server } from '../proxy-path/types'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
 import { ServerPickerSelect } from '../server/ServerPickerSelect'
 import { Select } from '../ui/select'
+import { Switch } from '../ui/switch'
 import {
   REDACTED,
+  clusterModeLabel,
+  clusterModeOptions,
+  defaultClusterTargets,
   firstError,
   listenLabel,
   probeOptions,
@@ -20,6 +25,9 @@ import {
   tunnelFieldErrors,
   tunnelHasManagedKeys,
   tunnelRequiresPairEndpoints,
+  type ForwardClusterExhaustedPolicy,
+  type ForwardClusterMode,
+  type ForwardClusterTarget,
   type ForwardProtocol,
   type ForwardingKind,
   type ProbeMode,
@@ -162,21 +170,97 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
   const source = servers.find(server => server.id === draft.source_server_id)
   const target = servers.find(server => server.id === draft.target_server_id)
   const [targetMode, setTargetMode] = useState<'server' | 'address'>(draft.target_server_id ? 'server' : 'address')
+  const isCluster = draft.cluster_mode !== 'single'
+
   const changeTargetMode = (mode: 'server' | 'address') => {
     setTargetMode(mode)
     if (mode === 'address') update({ target_server_id: 0 })
     else update({ target_server_id: servers.find(server => server.id !== draft.source_server_id)?.id || 0, target_address: '' })
   }
+
+  const changeClusterMode = (mode: ForwardClusterMode) => {
+    if (mode === 'single') {
+      update({ cluster_mode: 'single' })
+      return
+    }
+    const targets = draft.cluster_config.targets.length > 0
+      ? draft.cluster_config.targets
+      : defaultClusterTargets(servers, draft.source_server_id, draft.target_port || 443)
+    update({
+      cluster_mode: mode,
+      cluster_config: { ...draft.cluster_config, mode, targets },
+    })
+  }
+
+  const updateClusterConfig = (patch: Partial<TrafficForwardDraft['cluster_config']>) => {
+    update({ cluster_config: { ...draft.cluster_config, ...patch } })
+  }
+
+  const updateClusterTarget = (index: number, patch: Partial<ForwardClusterTarget>) => {
+    const next = draft.cluster_config.targets.map((item, idx) => idx === index ? { ...item, ...patch } : item)
+    updateClusterConfig({ targets: next })
+  }
+
+  const addClusterTarget = () => {
+    const targets = draft.cluster_config.targets
+    if (targets.length >= 16) return
+    const usedIDs = new Set(targets.map(item => item.id))
+    let nextNum = targets.length + 1
+    while (usedIDs.has(`t${nextNum}`)) nextNum++
+    const usedServers = new Set(targets.map(item => item.target_server_id).filter(Boolean))
+    const candidate = servers.find(server => server.id !== draft.source_server_id && !usedServers.has(server.id))
+    const nextTarget: ForwardClusterTarget = {
+      id: `t${nextNum}`,
+      name: '',
+      target_server_id: Number(candidate?.id || 0),
+      target_address: '',
+      target_port: targets[targets.length - 1]?.target_port || 443,
+      weight: 1,
+      priority: (targets.length + 1) * 10,
+      enabled: true,
+    }
+    updateClusterConfig({ targets: [...targets, nextTarget] })
+  }
+
+  const removeClusterTarget = (index: number) => {
+    const targets = draft.cluster_config.targets
+    if (targets.length <= 1) return
+    updateClusterConfig({ targets: targets.filter((_, idx) => idx !== index) })
+  }
+
+  const moveClusterTarget = (index: number, delta: -1 | 1) => {
+    const targets = [...draft.cluster_config.targets]
+    const nextIndex = index + delta
+    if (nextIndex < 0 || nextIndex >= targets.length) return
+    const [moved] = targets.splice(index, 1)
+    targets.splice(nextIndex, 0, moved)
+    const reordered = targets.map((item, idx) => ({ ...item, priority: (idx + 1) * 10 }))
+    updateClusterConfig({ targets: reordered })
+  }
+
   const probe = probeOptions.find(option => option.value === draft.probe_mode)
+  const clusterSummaryNames = draft.cluster_config.targets.map(member => {
+    const srv = servers.find(server => server.id === member.target_server_id)
+    return member.name.trim() || srv?.name || member.target_address.trim() || member.id
+  })
+  const previewVia = isCluster
+    ? `${protocolLabel(draft.protocol)} · ${clusterModeLabel(draft.cluster_mode)}`
+    : protocolLabel(draft.protocol)
+  const previewTo = isCluster
+    ? (clusterSummaryNames.slice(0, 3).join(' / ') || '多目标')
+    : (target?.name || draft.target_address.trim() || '目标')
+  const previewToDetail = isCluster
+    ? `${draft.cluster_config.targets.filter(item => item.enabled).length}/${draft.cluster_config.targets.length} 个目标启用 · 阈值 ${draft.cluster_config.quota_threshold_percent}%`
+    : `${draft.target_address.trim() || (target ? serverAddress(target) || '自动解析' : '—')}:${draft.target_port || '—'}`
 
   return (
     <>
       <RoutePreview
         from={source?.name || '入口服务器'}
         fromDetail={`${listenLabel(draft.listen_ip)}:${draft.listen_port || '—'}`}
-        via={protocolLabel(draft.protocol)}
-        to={target?.name || draft.target_address.trim() || '目标'}
-        toDetail={`${draft.target_address.trim() || (target ? serverAddress(target) || '自动解析' : '—')}:${draft.target_port || '—'}`}
+        via={previewVia}
+        to={previewTo}
+        toDetail={previewToDetail}
       />
 
       <section className="tf-form-section">
@@ -184,7 +268,14 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
         <div className="tf-form-grid">
           <FormField label="入口服务器" required>
             <><ServerPickerSelect required ariaLabel="入口服务器" servers={servers} value={draft.source_server_id} onChange={sourceID => {
-              update({ source_server_id: sourceID, target_server_id: sourceID === draft.target_server_id ? 0 : draft.target_server_id })
+              update({
+                source_server_id: sourceID,
+                target_server_id: sourceID === draft.target_server_id ? 0 : draft.target_server_id,
+                cluster_config: {
+                  ...draft.cluster_config,
+                  targets: draft.cluster_config.targets.map(item => item.target_server_id === sourceID ? { ...item, target_server_id: 0 } : item),
+                },
+              })
             }} /><FieldError message={errors.source_server_id} /></>
           </FormField>
           <FormField label="监听端口" required hint={source ? `推荐范围 ${source.port_range_start || 1}–${source.port_range_end || 65535}` : undefined}>
@@ -195,21 +286,155 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
 
       <section className="tf-form-section">
         <h3>转到哪里</h3>
-        <Select variant="segmented" value={targetMode} aria-label="目标类型" onChange={event => changeTargetMode(event.target.value as 'server' | 'address')}>
-          <option value="address">任意地址</option>
-          <option value="server">受管服务器</option>
-        </Select>
+        <FormField label="转发模式" full hint={clusterModeOptions.find(option => option.value === draft.cluster_mode)?.description}>
+          <Select variant="segmented" value={draft.cluster_mode} aria-label="转发模式" onChange={event => changeClusterMode(event.target.value as ForwardClusterMode)}>
+            {clusterModeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </Select>
+        </FormField>
+
+        {!isCluster ? (
+          <>
+            <Select variant="segmented" value={targetMode} aria-label="目标类型" onChange={event => changeTargetMode(event.target.value as 'server' | 'address')}>
+              <option value="address">任意地址</option>
+              <option value="server">受管服务器</option>
+            </Select>
+            <div className="tf-form-grid">
+              {targetMode === 'server'
+                ? <FormField label="目标服务器" required hint="目标地址按服务器地址和入口 IP 栈自动解析。">
+                  <><ServerPickerSelect required ariaLabel="目标服务器" servers={servers.filter(server => server.id !== draft.source_server_id)} value={draft.target_server_id} onChange={target_server_id => update({ target_server_id })} /><FieldError message={errors.target_server_id || errors.target_address} /></>
+                </FormField>
+                : <FormField label="目标地址" required hint="IPv4、IPv6 或域名。">
+                  <><input required aria-label="目标地址" aria-invalid={Boolean(errors.target_address) || undefined} value={draft.target_address} onChange={event => update({ target_address: event.target.value })} placeholder="例如 203.0.113.10" /><FieldError message={errors.target_address} /></>
+                </FormField>}
+              <FormField label="目标端口" required>
+                <>{numberInput(draft.target_port, target_port => update({ target_port }), { min: 1, max: 65535, required: true, 'aria-label': '目标端口', invalid: Boolean(errors.target_port) })}<FieldError message={errors.target_port} /></>
+              </FormField>
+            </div>
+          </>
+        ) : (
+          <div className="tf-cluster-editor">
+            <div className="tf-cluster-editor-head">
+              <strong>转发簇目标节点（{draft.cluster_config.targets.length}/16）</strong>
+              <button type="button" className="ghost" disabled={draft.cluster_config.targets.length >= 16} onClick={addClusterTarget}>
+                <Plus size={14} aria-hidden="true" />添加目标
+              </button>
+            </div>
+            <FieldError message={errors.cluster_targets} />
+            <div className="tf-cluster-target-list">
+              {draft.cluster_config.targets.map((member, index) => {
+                const isServerTarget = member.target_server_id > 0
+                const memberServer = servers.find(server => server.id === member.target_server_id)
+                const limitBytes = Number((memberServer as Server & { traffic_limit_bytes?: number } | undefined)?.traffic_limit_bytes || 0)
+                return (
+                  <div key={`${member.id}-${index}`} className="tf-cluster-target-card">
+                    <div className="tf-cluster-target-head">
+                      <span className="tf-cluster-target-index">#{index + 1}</span>
+                      <input
+                        className="tf-cluster-id-input"
+                        aria-label={`目标 ${index + 1} 标识`}
+                        value={member.id}
+                        maxLength={64}
+                        placeholder={`t${index + 1}`}
+                        onChange={event => updateClusterTarget(index, { id: event.target.value })}
+                      />
+                      <Select
+                        variant="segmented"
+                        aria-label={`目标 ${index + 1} 类型`}
+                        value={isServerTarget ? 'server' : 'address'}
+                        onChange={event => {
+                          if (event.target.value === 'server') {
+                            const fallback = servers.find(server => server.id !== draft.source_server_id)?.id || 0
+                            updateClusterTarget(index, { target_server_id: fallback, target_address: '' })
+                          } else {
+                            updateClusterTarget(index, { target_server_id: 0 })
+                          }
+                        }}
+                      >
+                        <option value="server">受管服务器</option>
+                        <option value="address">任意地址</option>
+                      </Select>
+                      <div className="tf-cluster-target-tools">
+                        <Switch checked={member.enabled} size="sm" ariaLabel={`启用目标 ${index + 1}`} onChange={enabled => updateClusterTarget(index, { enabled })} />
+                        <button type="button" className="ghost icon-button" disabled={index === 0} aria-label={`上移目标 ${index + 1}`} onClick={() => moveClusterTarget(index, -1)}><ArrowUp size={13} /></button>
+                        <button type="button" className="ghost icon-button" disabled={index === draft.cluster_config.targets.length - 1} aria-label={`下移目标 ${index + 1}`} onClick={() => moveClusterTarget(index, 1)}><ArrowDown size={13} /></button>
+                        <button type="button" className="ghost icon-button" disabled={draft.cluster_config.targets.length <= 1} aria-label={`删除目标 ${index + 1}`} onClick={() => removeClusterTarget(index)}><Trash2 size={13} /></button>
+                      </div>
+                    </div>
+
+                    <div className="tf-form-grid tf-cluster-target-grid">
+                      {isServerTarget ? (
+                        <FormField label="目标服务器" hint={memberServer ? (limitBytes > 0 ? `服务器周期限额 ${formatBytes(limitBytes)}` : '该服务器未设置周期流量限额') : undefined}>
+                          <ServerPickerSelect
+                            ariaLabel={`目标 ${index + 1} 服务器`}
+                            servers={servers.filter(server => server.id !== draft.source_server_id)}
+                            value={member.target_server_id}
+                            onChange={target_server_id => updateClusterTarget(index, { target_server_id })}
+                          />
+                        </FormField>
+                      ) : (
+                        <FormField label="目标地址" hint="IPv4、IPv6 或域名。">
+                          <input
+                            aria-label={`目标 ${index + 1} 地址`}
+                            value={member.target_address}
+                            placeholder="例如 203.0.113.10"
+                            onChange={event => updateClusterTarget(index, { target_address: event.target.value })}
+                          />
+                        </FormField>
+                      )}
+                      <FormField label="目标端口">
+                        {numberInput(member.target_port, target_port => updateClusterTarget(index, { target_port }), { min: 1, max: 65535, 'aria-label': `目标 ${index + 1} 端口` })}
+                      </FormField>
+                      <FormField label="备注名（可选）">
+                        <input
+                          aria-label={`目标 ${index + 1} 名称`}
+                          value={member.name}
+                          maxLength={128}
+                          placeholder={memberServer?.name || '默认使用服务器名'}
+                          onChange={event => updateClusterTarget(index, { name: event.target.value })}
+                        />
+                      </FormField>
+                      {draft.cluster_mode === 'failover' ? (
+                        <FormField label="优先级" hint="越小越优先使用。">
+                          {numberInput(member.priority, priority => updateClusterTarget(index, { priority }), { min: 1, max: 10000, 'aria-label': `目标 ${index + 1} 优先级` })}
+                        </FormField>
+                      ) : (
+                        <FormField label="权重" hint="Realm 轮询 / 哈希权重。">
+                          {numberInput(member.weight, weight => updateClusterTarget(index, { weight }), { min: 1, max: 1000, 'aria-label': `目标 ${index + 1} 权重` })}
+                        </FormField>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="tf-form-grid tf-cluster-policy-grid">
+              <FormField label="配额降级阈值（%）" hint="受管目标服务器流量达到此比例时自动降级/剔除。">
+                <>{numberInput(draft.cluster_config.quota_threshold_percent, quota_threshold_percent => updateClusterConfig({ quota_threshold_percent }), { min: 1, max: 100, 'aria-label': '配额降级阈值', invalid: Boolean(errors.quota_threshold_percent) })}<FieldError message={errors.quota_threshold_percent} /></>
+              </FormField>
+              <FormField label="全部耗尽时策略" hint="所有目标均达到流量限额时的保底行为。">
+                <Select
+                  variant="segmented"
+                  aria-label="全部耗尽策略"
+                  value={draft.cluster_config.exhausted_policy}
+                  onChange={event => updateClusterConfig({ exhausted_policy: event.target.value as ForwardClusterExhaustedPolicy })}
+                >
+                  <option value="fallback">保底继续转发</option>
+                  <option value="pause">暂停转发</option>
+                </Select>
+              </FormField>
+              <FormField label="流量重置后自动恢复" full hint="关闭后切至备用目标将保持不回切，直到手动恢复或备用目标也耗尽。">
+                <Switch
+                  checked={draft.cluster_config.auto_recover}
+                  onChange={auto_recover => updateClusterConfig({ auto_recover })}
+                  ariaLabel="流量重置后自动恢复"
+                />
+              </FormField>
+            </div>
+          </div>
+        )}
+
         <div className="tf-form-grid">
-          {targetMode === 'server'
-            ? <FormField label="目标服务器" required hint="目标地址按服务器地址和入口 IP 栈自动解析。">
-              <><ServerPickerSelect required ariaLabel="目标服务器" servers={servers.filter(server => server.id !== draft.source_server_id)} value={draft.target_server_id} onChange={target_server_id => update({ target_server_id })} /><FieldError message={errors.target_server_id || errors.target_address} /></>
-            </FormField>
-            : <FormField label="目标地址" required hint="IPv4、IPv6 或域名。">
-              <><input required aria-label="目标地址" aria-invalid={Boolean(errors.target_address) || undefined} value={draft.target_address} onChange={event => update({ target_address: event.target.value })} placeholder="例如 203.0.113.10" /><FieldError message={errors.target_address} /></>
-            </FormField>}
-          <FormField label="目标端口" required>
-            <>{numberInput(draft.target_port, target_port => update({ target_port }), { min: 1, max: 65535, required: true, 'aria-label': '目标端口', invalid: Boolean(errors.target_port) })}<FieldError message={errors.target_port} /></>
-          </FormField>
           <FormField label="协议" full>
             <Select variant="segmented" value={draft.protocol} aria-label="协议" onChange={event => update({ protocol: event.target.value as ForwardProtocol })}>
               {protocolOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -227,7 +452,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
           <FormField label="监听 IP" hint="留空按入口服务器的监听模式自动选择。">
             <input aria-label="监听 IP" value={draft.listen_ip} onChange={event => update({ listen_ip: event.target.value })} placeholder="自动" />
           </FormField>
-          {targetMode === 'server' && <FormField label="覆盖目标地址" hint="可选，填写后不再自动解析目标服务器地址。">
+          {!isCluster && targetMode === 'server' && <FormField label="覆盖目标地址" hint="可选，填写后不再自动解析目标服务器地址。">
             <input aria-label="覆盖目标地址" value={draft.target_address} onChange={event => update({ target_address: event.target.value })} placeholder="自动解析" />
           </FormField>}
           <FormField label="健康检查" hint={probe?.description}>

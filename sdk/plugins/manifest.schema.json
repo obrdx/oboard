@@ -69,7 +69,9 @@
           "plans.read",
           "plans.notify",
           "events.server_status",
-          "ui.page"
+          "ui.page",
+          "port_forwards.read",
+          "port_forwards.control"
         ]
       }
     },

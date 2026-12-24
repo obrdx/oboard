@@ -4,6 +4,75 @@ export type ForwardProtocol = 'tcp' | 'udp' | 'tcp_udp'
 export type ProbeMode = 'never' | 'apply' | 'periodic'
 export type TunnelType = 'wireguard' | 'ssh'
 export type ForwardingKind = 'forward' | 'tunnel'
+export type ForwardClusterMode = 'single' | 'roundrobin' | 'iphash' | 'failover'
+export type ForwardClusterExhaustedPolicy = 'fallback' | 'pause'
+
+export type ForwardClusterTarget = {
+  id: string
+  name: string
+  target_server_id: number
+  target_address: string
+  target_port: number
+  weight: number
+  priority: number
+  enabled: boolean
+}
+
+export type ForwardClusterConfig = {
+  mode: Exclude<ForwardClusterMode, 'single'>
+  auto_recover: boolean
+  exhausted_policy: ForwardClusterExhaustedPolicy
+  quota_threshold_percent: number
+  targets: ForwardClusterTarget[]
+}
+
+export type ForwardClusterState = {
+  active_target_ids?: string[]
+  override_target_id?: string
+  manual_degraded_target_ids?: string[]
+  latched_degraded_ids?: string[]
+  all_exhausted?: boolean
+  paused?: boolean
+  last_switch_reason?: string
+  last_switch_source?: string
+  last_switched_at?: string
+}
+
+export type ForwardClusterTargetStatus = {
+  id: string
+  name: string
+  target_server_id?: number
+  target_server_name?: string
+  target_address: string
+  target_port: number
+  weight: number
+  priority: number
+  enabled: boolean
+  active: boolean
+  status: 'active' | 'active_exhausted' | 'standby' | 'traffic_exhausted' | 'manual_degraded' | 'latched_degraded' | 'disabled' | 'missing_server'
+  manual_degraded?: boolean
+  quota_exhausted?: boolean
+  traffic_used_bytes?: number
+  traffic_limit_bytes?: number
+  traffic_percent?: number
+}
+
+export type ForwardClusterStatus = {
+  mode: ForwardClusterMode
+  auto_recover: boolean
+  exhausted_policy: ForwardClusterExhaustedPolicy
+  quota_threshold_percent: number
+  balance_strategy?: 'roundrobin' | 'iphash'
+  active_target_ids: string[]
+  override_target_id?: string
+  manual_degraded_target_ids?: string[]
+  all_exhausted: boolean
+  paused: boolean
+  last_switch_reason?: string
+  last_switch_source?: string
+  last_switched_at?: string
+  targets: ForwardClusterTargetStatus[]
+}
 
 export type TrafficForward = {
   id: number
@@ -20,6 +89,10 @@ export type TrafficForward = {
   probe_interval_seconds: number
   priority: number
   config_json: string
+  cluster_mode?: ForwardClusterMode
+  cluster_config?: ForwardClusterConfig
+  cluster_state?: ForwardClusterState
+  cluster_status?: ForwardClusterStatus
   enabled: boolean
   created_at?: string
   updated_at?: string
@@ -66,7 +139,11 @@ export type TrafficTunnel = {
   updated_at?: string
 }
 
-export type TrafficForwardDraft = Omit<TrafficForward, 'id' | 'target_server_id' | 'created_at' | 'updated_at'> & { target_server_id: number }
+export type TrafficForwardDraft = Omit<TrafficForward, 'id' | 'target_server_id' | 'cluster_mode' | 'cluster_config' | 'cluster_state' | 'cluster_status' | 'created_at' | 'updated_at'> & {
+  target_server_id: number
+  cluster_mode: ForwardClusterMode
+  cluster_config: ForwardClusterConfig
+}
 
 export type TunnelDraft = Omit<TrafficTunnel, 'id' | 'created_at' | 'updated_at' | 'config_json'> & {
   generate_keys: boolean
@@ -94,6 +171,51 @@ export const protocolOptions: Array<{ value: ForwardProtocol; label: string }> =
   { value: 'udp', label: 'UDP' },
   { value: 'tcp_udp', label: 'TCP + UDP' },
 ]
+
+export const clusterModeOptions: Array<{ value: ForwardClusterMode; label: string; description: string }> = [
+  { value: 'single', label: '单目标', description: '转发到单个服务器或固定地址。' },
+  { value: 'roundrobin', label: '轮询簇', description: 'Realm 加权轮询多目标，耗尽成员自动剔除。' },
+  { value: 'iphash', label: 'IP 哈希簇', description: 'Realm 按源 IP 哈希会话保持，耗尽成员自动剔除。' },
+  { value: 'failover', label: '自动降级簇', description: '按优先级走主目标，流量用完后自动切至备用目标。' },
+]
+
+export function isForwardCluster(forward: Pick<TrafficForward, 'cluster_mode'>) {
+  return Boolean(forward.cluster_mode && forward.cluster_mode !== 'single')
+}
+
+export function clusterModeLabel(mode?: ForwardClusterMode) {
+  return clusterModeOptions.find(option => option.value === (mode || 'single'))?.label || '单目标'
+}
+
+export function clusterTargetStatusLabel(status: ForwardClusterTargetStatus['status']) {
+  switch (status) {
+    case 'active': return '激活中'
+    case 'active_exhausted': return '保底激活（已达限额）'
+    case 'standby': return '待命'
+    case 'traffic_exhausted': return '流量已用完'
+    case 'manual_degraded': return '已手动降级'
+    case 'latched_degraded': return '已降级（等待恢复）'
+    case 'disabled': return '已停用'
+    case 'missing_server': return '服务器不存在'
+    default: return status
+  }
+}
+
+export function clusterSwitchReasonLabel(reason?: string) {
+  switch (reason) {
+    case 'target_traffic_exhausted': return '目标服务器流量用完，自动降级'
+    case 'target_traffic_recovered': return '目标服务器流量恢复，自动切回'
+    case 'all_targets_exhausted_fallback': return '全部目标流量已达限额，启用保底目标'
+    case 'all_targets_exhausted_paused': return '全部目标流量已达限额，已暂停转发'
+    case 'no_eligible_targets_paused': return '无可用目标，已暂停转发'
+    case 'manual_switch': return '手动切换并固定激活目标'
+    case 'manual_degrade': return '手动降级成员'
+    case 'manual_recover': return '手动恢复成员'
+    case 'clear_override': return '清除手动覆盖，恢复自动调度'
+    case 'cluster_initialized': return '转发簇已初始化'
+    default: return reason || ''
+  }
+}
 
 export const probeOptions: Array<{ value: ProbeMode; label: string; description: string }> = [
   { value: 'periodic', label: '周期检查', description: '部署时检查，并按间隔持续复检。' },
@@ -211,11 +333,28 @@ export function itemTargetServerID(entry: ForwardingItem) {
   return Number(entry.item.target_server_id || 0)
 }
 
+export function itemMatchesServer(entry: ForwardingItem, serverID: number) {
+  if (!serverID) return true
+  if (entry.item.source_server_id === serverID || itemTargetServerID(entry) === serverID) return true
+  if (entry.kind === 'forward' && entry.item.cluster_config?.targets?.some(target => target.target_server_id === serverID)) return true
+  return false
+}
+
 export function itemSearchText(entry: ForwardingItem, servers: Server[]) {
   const source = servers.find(server => server.id === entry.item.source_server_id)
   const target = servers.find(server => server.id === itemTargetServerID(entry))
+  const clusterTerms = entry.kind === 'forward' && isForwardCluster(entry.item)
+    ? [
+      '转发簇',
+      clusterModeLabel(entry.item.cluster_mode),
+      ...(entry.item.cluster_config?.targets || []).flatMap(member => {
+        const srv = servers.find(server => server.id === member.target_server_id)
+        return [member.id, member.name, member.target_address, member.target_port, srv?.name]
+      }),
+    ]
+    : []
   const parts = entry.kind === 'forward'
-    ? [entry.item.name, source?.name, target?.name, entry.item.target_address, entry.item.listen_port, entry.item.target_port, protocolLabel(entry.item.protocol), '端口转发']
+    ? [entry.item.name, source?.name, target?.name, entry.item.target_address, entry.item.listen_port, entry.item.target_port, protocolLabel(entry.item.protocol), '端口转发', ...clusterTerms]
     : [entry.item.name, source?.name, target?.name, entry.item.target_endpoint, entry.item.listen_port, entry.item.target_port, entry.item.local_address, entry.item.peer_address, tunnelTypeLabel(entry.item.type), '隧道']
   return parts.map(value => String(value ?? '')).join(' ').toLocaleLowerCase('zh-CN')
 }
@@ -237,11 +376,40 @@ function nextListenPort(server: Server | undefined, forwards: TrafficForward[]) 
   return 10000
 }
 
+export function defaultClusterTargets(servers: Server[], sourceServerID: number, defaultPort = 443): ForwardClusterTarget[] {
+  const candidates = servers.filter(server => server.id !== sourceServerID)
+  const firstServer = candidates[0]
+  const secondServer = candidates[1]
+  return [
+    {
+      id: 't1',
+      name: '',
+      target_server_id: Number(firstServer?.id || 0),
+      target_address: '',
+      target_port: defaultPort,
+      weight: 1,
+      priority: 10,
+      enabled: true,
+    },
+    {
+      id: 't2',
+      name: '',
+      target_server_id: Number(secondServer?.id || 0),
+      target_address: '',
+      target_port: defaultPort,
+      weight: 1,
+      priority: 20,
+      enabled: true,
+    },
+  ]
+}
+
 export function emptyTrafficForwardDraft(servers: Server[], forwards: TrafficForward[], sourceServerID?: number): TrafficForwardDraft {
   const source = servers.find(server => server.id === sourceServerID) || servers[0]
+  const sourceID = Number(source?.id || 0)
   return {
     name: '',
-    source_server_id: Number(source?.id || 0),
+    source_server_id: sourceID,
     target_server_id: 0,
     listen_ip: '',
     listen_port: nextListenPort(source, forwards),
@@ -253,43 +421,174 @@ export function emptyTrafficForwardDraft(servers: Server[], forwards: TrafficFor
     probe_interval_seconds: 300,
     priority: 100,
     config_json: '{}',
+    cluster_mode: 'single',
+    cluster_config: {
+      mode: 'failover',
+      auto_recover: true,
+      exhausted_policy: 'fallback',
+      quota_threshold_percent: 100,
+      targets: defaultClusterTargets(servers, sourceID, 443),
+    },
     enabled: true,
   }
 }
 
-export function trafficForwardDraftFromForward(forward: TrafficForward): TrafficForwardDraft {
-  const { id: _id, created_at: _createdAt, updated_at: _updatedAt, ...draft } = forward
-  return { ...draft, target_server_id: Number(draft.target_server_id || 0) }
+export function trafficForwardDraftFromForward(forward: TrafficForward, servers: Server[] = []): TrafficForwardDraft {
+  const { id: _id, created_at: _createdAt, updated_at: _updatedAt, cluster_state: _state, cluster_status: _status, ...draft } = forward
+  const clusterMode: ForwardClusterMode = forward.cluster_mode && forward.cluster_mode !== 'single' ? forward.cluster_mode : 'single'
+  const clusterConfig: ForwardClusterConfig = forward.cluster_config && forward.cluster_config.targets?.length
+    ? {
+      mode: clusterMode === 'single' ? 'failover' : clusterMode,
+      auto_recover: forward.cluster_config.auto_recover ?? true,
+      exhausted_policy: forward.cluster_config.exhausted_policy || 'fallback',
+      quota_threshold_percent: Number(forward.cluster_config.quota_threshold_percent || 100),
+      targets: forward.cluster_config.targets.map((target, index) => ({
+        id: target.id || `t${index + 1}`,
+        name: target.name || '',
+        target_server_id: Number(target.target_server_id || 0),
+        target_address: target.target_address || '',
+        target_port: Number(target.target_port || 443),
+        weight: Number(target.weight || 1),
+        priority: Number(target.priority || (index + 1) * 10),
+        enabled: target.enabled ?? true,
+      })),
+    }
+    : {
+      mode: 'failover',
+      auto_recover: true,
+      exhausted_policy: 'fallback',
+      quota_threshold_percent: 100,
+      targets: defaultClusterTargets(servers, forward.source_server_id, forward.target_port || 443),
+    }
+  return { ...draft, target_server_id: Number(draft.target_server_id || 0), cluster_mode: clusterMode, cluster_config: clusterConfig }
 }
 
 export function suggestedForwardName(draft: TrafficForwardDraft, servers: Server[]) {
   const source = servers.find(server => server.id === draft.source_server_id)
+  if (draft.cluster_mode !== 'single') {
+    const labels = draft.cluster_config.targets.slice(0, 3).map(target => {
+      const srv = servers.find(server => server.id === target.target_server_id)
+      return target.name.trim() || srv?.name || target.target_address.trim() || target.id
+    }).filter(Boolean)
+    const targetSummary = labels.length ? labels.join('/') : '多目标'
+    return `${source?.name || '入口'}:${draft.listen_port || ''} → ${targetSummary}`
+  }
   const target = servers.find(server => server.id === draft.target_server_id)
   const to = target?.name || draft.target_address.trim() || '目标'
   return `${source?.name || '入口'}:${draft.listen_port || ''} → ${to}`
 }
 
-export function trafficForwardPayload(draft: TrafficForwardDraft, servers: Server[] = []): TrafficForwardDraft {
-  return {
-    ...draft,
+export function trafficForwardPayload(draft: TrafficForwardDraft, servers: Server[] = []) {
+  const base = {
     name: draft.name.trim() || suggestedForwardName(draft, servers),
+    source_server_id: draft.source_server_id,
     listen_ip: draft.listen_ip.trim(),
-    target_address: draft.target_address.trim(),
+    listen_port: draft.listen_port,
+    protocol: draft.protocol,
+    backend: draft.backend,
+    probe_mode: draft.probe_mode,
+    probe_interval_seconds: draft.probe_interval_seconds,
+    priority: draft.priority,
     config_json: draft.config_json.trim() || '{}',
+    enabled: draft.enabled,
+  }
+  if (draft.cluster_mode !== 'single') {
+    const targets = draft.cluster_config.targets.map((target, index) => ({
+      id: target.id.trim() || `t${index + 1}`,
+      name: target.name.trim(),
+      target_server_id: Number(target.target_server_id || 0),
+      target_address: target.target_address.trim(),
+      target_port: Number(target.target_port || 0),
+      weight: Math.max(1, Number(target.weight || 1)),
+      priority: Math.max(1, Number(target.priority || (index + 1) * 10)),
+      enabled: Boolean(target.enabled),
+    }))
+    return {
+      ...base,
+      target_server_id: 0,
+      target_address: targets[0]?.target_address || '',
+      target_port: targets[0]?.target_port || 443,
+      cluster_mode: draft.cluster_mode,
+      cluster_config: {
+        mode: draft.cluster_mode,
+        auto_recover: Boolean(draft.cluster_config.auto_recover),
+        exhausted_policy: draft.cluster_config.exhausted_policy || 'fallback',
+        quota_threshold_percent: Number(draft.cluster_config.quota_threshold_percent || 100),
+        targets,
+      },
+    }
+  }
+  return {
+    ...base,
+    target_server_id: draft.target_server_id,
+    target_address: draft.target_address.trim(),
+    target_port: draft.target_port,
+    cluster_mode: 'single' as const,
   }
 }
 
-export type TrafficForwardField = 'name' | 'source_server_id' | 'target_server_id' | 'listen_port' | 'target_address' | 'target_port' | 'priority' | 'probe_interval_seconds' | 'config_json'
+export type TrafficForwardField = 'name' | 'source_server_id' | 'target_server_id' | 'listen_port' | 'target_address' | 'target_port' | 'priority' | 'probe_interval_seconds' | 'config_json' | 'cluster_targets' | 'quota_threshold_percent'
 
 export function trafficForwardFieldErrors(draft: TrafficForwardDraft): Partial<Record<TrafficForwardField, string>> {
   const errors: Partial<Record<TrafficForwardField, string>> = {}
   if (draft.name.trim().length > 128) errors.name = '名称不能超过 128 个字符。'
   if (!draft.source_server_id) errors.source_server_id = '请选择入口服务器。'
-  if (draft.target_server_id && draft.source_server_id === draft.target_server_id) errors.target_server_id = '入口和目标不能是同一台服务器。'
   if (!validPort(draft.listen_port)) errors.listen_port = '监听端口必须是 1–65535。'
-  if (!draft.target_server_id && !draft.target_address.trim()) errors.target_address = '请填写目标地址，或选择一台目标服务器。'
-  else if (/\s/.test(draft.target_address.trim())) errors.target_address = '目标地址不能包含空格。'
-  if (!validPort(draft.target_port)) errors.target_port = '目标端口必须是 1–65535。'
+  if (draft.cluster_mode !== 'single') {
+    const pct = draft.cluster_config.quota_threshold_percent
+    if (!Number.isInteger(pct) || pct < 1 || pct > 100) errors.quota_threshold_percent = '流量触发阈值必须是 1–100 的整数。'
+    const targets = draft.cluster_config.targets || []
+    if (targets.length === 0) {
+      errors.cluster_targets = '请至少添加一个转发目标。'
+    } else if (targets.length > 16) {
+      errors.cluster_targets = '每个转发簇最多支持 16 个目标。'
+    } else {
+      const seenIDs = new Set<string>()
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i]
+        const label = `目标 #${i + 1}`
+        const id = target.id.trim()
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id)) {
+          errors.cluster_targets = `${label} 的标识仅支持字母、数字、下划线和短横线。`
+          break
+        }
+        if (seenIDs.has(id)) {
+          errors.cluster_targets = `目标标识「${id}」重复，请修改。`
+          break
+        }
+        seenIDs.add(id)
+        if (target.target_server_id && target.target_server_id === draft.source_server_id) {
+          errors.cluster_targets = `${label} 不能选择入口服务器本身。`
+          break
+        }
+        if (!target.target_server_id && !target.target_address.trim()) {
+          errors.cluster_targets = `${label} 请选择目标服务器或填写目标地址。`
+          break
+        }
+        if (/\s/.test(target.target_address.trim())) {
+          errors.cluster_targets = `${label} 目标地址不能包含空格。`
+          break
+        }
+        if (!validPort(target.target_port)) {
+          errors.cluster_targets = `${label} 的目标端口必须是 1–65535。`
+          break
+        }
+        if (!Number.isInteger(target.weight) || target.weight < 1 || target.weight > 1000) {
+          errors.cluster_targets = `${label} 的权重必须是 1–1000 的整数。`
+          break
+        }
+        if (!Number.isInteger(target.priority) || target.priority < 1 || target.priority > 10000) {
+          errors.cluster_targets = `${label} 的优先级必须是 1–10000 的整数。`
+          break
+        }
+      }
+    }
+  } else {
+    if (draft.target_server_id && draft.source_server_id === draft.target_server_id) errors.target_server_id = '入口和目标不能是同一台服务器。'
+    if (!draft.target_server_id && !draft.target_address.trim()) errors.target_address = '请填写目标地址，或选择一台目标服务器。'
+    else if (/\s/.test(draft.target_address.trim())) errors.target_address = '目标地址不能包含空格。'
+    if (!validPort(draft.target_port)) errors.target_port = '目标端口必须是 1–65535。'
+  }
   if (!Number.isInteger(draft.priority) || draft.priority < 1) errors.priority = '优先级必须是大于 0 的整数。'
   if (draft.probe_mode === 'periodic' && (!Number.isInteger(draft.probe_interval_seconds) || draft.probe_interval_seconds < 300)) errors.probe_interval_seconds = '检查间隔不能少于 300 秒。'
   const parsed = (() => { try { return JSON.parse(draft.config_json.trim() || '{}') } catch { return undefined } })()

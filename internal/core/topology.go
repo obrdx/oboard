@@ -19,7 +19,20 @@ func ValidateTopologyDAG(servers []model.Server, forwards []model.PortForward, t
 	}
 	edges := make([]topologyEdge, 0, len(forwards)+len(tunnels))
 	for _, forward := range forwards {
-		if forward.Enabled && forward.TargetServerID != 0 {
+		if !forward.Enabled {
+			continue
+		}
+		if IsPortForwardCluster(forward) && forward.ClusterConfig != nil {
+			seenTargets := make(map[int64]bool, len(forward.ClusterConfig.Targets))
+			for _, target := range forward.ClusterConfig.Targets {
+				if target.Enabled && target.TargetServerID != 0 && !seenTargets[target.TargetServerID] {
+					seenTargets[target.TargetServerID] = true
+					edges = append(edges, topologyEdge{source: forward.SourceServerID, target: target.TargetServerID})
+				}
+			}
+			continue
+		}
+		if forward.TargetServerID != 0 {
 			edges = append(edges, topologyEdge{source: forward.SourceServerID, target: forward.TargetServerID})
 		}
 	}

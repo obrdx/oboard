@@ -916,7 +916,7 @@ var portForwardAutomationFields = map[string]bool{
 	"name": true, "source_server_id": true, "target_server_id": true, "listen_ip": true,
 	"listen_port": true, "target_address": true, "target_port": true, "protocol": true,
 	"backend": true, "probe_mode": true, "probe_interval_seconds": true,
-	"priority": true, "config_json": true, "enabled": true,
+	"priority": true, "config_json": true, "cluster_mode": true, "cluster_config": true, "enabled": true,
 }
 
 type portForwardOperationInput struct {
@@ -924,10 +924,21 @@ type portForwardOperationInput struct {
 	PortForwardID int64           `json:"port_forward_id,omitempty"`
 	Changes       json.RawMessage `json:"changes,omitempty"`
 	Confirm       bool            `json:"confirm,omitempty"`
+	TargetID      string          `json:"target_id,omitempty"`
+	State         string          `json:"state,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
 }
 
 func (s *Server) registerPortForwardOperations() {
-	for _, name := range []string{"port_forwards.create", "port_forwards.update", "port_forwards.delete", "port_forwards.reset_traffic"} {
+	for _, name := range []string{
+		"port_forwards.create",
+		"port_forwards.update",
+		"port_forwards.delete",
+		"port_forwards.reset_traffic",
+		"port_forwards.cluster.switch_target",
+		"port_forwards.cluster.set_target_state",
+		"port_forwards.cluster.clear_override",
+	} {
 		s.automation.RegisterValidator(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (any, error) {
 			forward, changed, err := s.portForwardAutomationCandidate(ctx, principal, input, name)
 			if err != nil {
@@ -943,6 +954,9 @@ func (s *Server) registerPortForwardOperations() {
 				}, nil
 			}
 			traffic, _ := s.store.GetPortForwardTraffic(ctx, forward.ID)
+			if servers, srvErr := s.store.ListServers(ctx); srvErr == nil && core.IsPortForwardCluster(forward) {
+				forward.ClusterStatus = core.BuildPortForwardClusterStatus(forward, serverMapByID(servers), time.Now().UTC())
+			}
 			return automationPortForwardResult(forward, changed, traffic)
 		})
 		s.automation.RegisterRevisionResolver(name, func(ctx context.Context, principal application.Principal, input json.RawMessage) (map[string]string, error) {
@@ -998,6 +1012,7 @@ func (s *Server) portForwardAutomationCandidate(ctx context.Context, principal a
 		}
 		merged := mergePortForwardPatch(*current, patch, fields)
 		merged.ID = current.ID
+		normalizePortForward(&merged)
 		changed := automationChangedFields(fields)
 		if err := s.validatePortForwardAutomationCandidate(ctx, principal, merged); err != nil {
 			return model.PortForward{}, nil, err
@@ -1025,6 +1040,62 @@ func (s *Server) portForwardAutomationCandidate(ctx context.Context, principal a
 		}
 		if !principalAllowsPortForward(principal, *current) {
 			return model.PortForward{}, nil, errors.New("port forward is outside the authorized server boundary")
+		}
+		return *current, nil, nil
+	case "port_forwards.cluster.switch_target":
+		if request.PortForwardID <= 0 || strings.TrimSpace(request.TargetID) == "" {
+			return model.PortForward{}, nil, errors.New("port_forward_id and target_id are required")
+		}
+		current, err := s.store.GetPortForward(ctx, request.PortForwardID)
+		if err != nil {
+			return model.PortForward{}, nil, err
+		}
+		if !principalAllowsPortForward(principal, *current) {
+			return model.PortForward{}, nil, errors.New("port forward is outside the authorized server boundary")
+		}
+		if !core.IsPortForwardCluster(*current) || current.ClusterConfig == nil {
+			return model.PortForward{}, nil, errors.New("port forward is not configured as a forward cluster")
+		}
+		target, ok := findClusterTarget(*current.ClusterConfig, request.TargetID)
+		if !ok {
+			return model.PortForward{}, nil, fmt.Errorf("cluster target %q does not exist", request.TargetID)
+		}
+		if !target.Enabled {
+			return model.PortForward{}, nil, fmt.Errorf("cluster target %q is disabled", target.ID)
+		}
+		return *current, nil, nil
+	case "port_forwards.cluster.set_target_state":
+		stateValue := strings.ToLower(strings.TrimSpace(request.State))
+		if request.PortForwardID <= 0 || strings.TrimSpace(request.TargetID) == "" || (stateValue != "active" && stateValue != "degraded") {
+			return model.PortForward{}, nil, errors.New("port_forward_id, target_id, and state (active or degraded) are required")
+		}
+		current, err := s.store.GetPortForward(ctx, request.PortForwardID)
+		if err != nil {
+			return model.PortForward{}, nil, err
+		}
+		if !principalAllowsPortForward(principal, *current) {
+			return model.PortForward{}, nil, errors.New("port forward is outside the authorized server boundary")
+		}
+		if !core.IsPortForwardCluster(*current) || current.ClusterConfig == nil {
+			return model.PortForward{}, nil, errors.New("port forward is not configured as a forward cluster")
+		}
+		if _, ok := findClusterTarget(*current.ClusterConfig, request.TargetID); !ok {
+			return model.PortForward{}, nil, fmt.Errorf("cluster target %q does not exist", request.TargetID)
+		}
+		return *current, nil, nil
+	case "port_forwards.cluster.clear_override":
+		if request.PortForwardID <= 0 {
+			return model.PortForward{}, nil, errors.New("port_forward_id is required")
+		}
+		current, err := s.store.GetPortForward(ctx, request.PortForwardID)
+		if err != nil {
+			return model.PortForward{}, nil, err
+		}
+		if !principalAllowsPortForward(principal, *current) {
+			return model.PortForward{}, nil, errors.New("port forward is outside the authorized server boundary")
+		}
+		if !core.IsPortForwardCluster(*current) || current.ClusterConfig == nil {
+			return model.PortForward{}, nil, errors.New("port forward is not configured as a forward cluster")
 		}
 		return *current, nil, nil
 	default:
@@ -1092,6 +1163,12 @@ func mergePortForwardPatch(current model.PortForward, patch model.PortForward, f
 	if _, ok := fields["config_json"]; ok {
 		merged.ConfigJSON = patch.ConfigJSON
 	}
+	if _, ok := fields["cluster_mode"]; ok {
+		merged.ClusterMode = patch.ClusterMode
+	}
+	if _, ok := fields["cluster_config"]; ok {
+		merged.ClusterConfig = patch.ClusterConfig
+	}
 	if _, ok := fields["enabled"]; ok {
 		merged.Enabled = patch.Enabled
 	}
@@ -1122,8 +1199,14 @@ func (s *Server) applyPortForwardOperation(ctx context.Context, principal applic
 	if err != nil {
 		return nil, err
 	}
+	var request portForwardOperationInput
+	_ = strictAutomationInput(input, &request)
+
 	switch name {
 	case "port_forwards.create":
+		if err := s.initializePortForwardClusterState(ctx, &forward); err != nil {
+			return nil, err
+		}
 		if err := s.store.CreatePortForward(ctx, &forward); err != nil {
 			return nil, err
 		}
@@ -1134,6 +1217,9 @@ func (s *Server) applyPortForwardOperation(ctx context.Context, principal applic
 	case "port_forwards.update":
 		previous, err := s.store.GetPortForward(ctx, forward.ID)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.initializePortForwardClusterState(ctx, &forward); err != nil {
 			return nil, err
 		}
 		if err := s.store.UpdatePortForward(ctx, &forward); err != nil {
@@ -1169,6 +1255,31 @@ func (s *Server) applyPortForwardOperation(ctx context.Context, principal applic
 			"download_bytes":  traffic.DownloadBytes,
 			"total_bytes":     traffic.TotalBytes,
 		}, nil
+	case "port_forwards.cluster.switch_target":
+		updated, err := s.switchPortForwardClusterTarget(ctx, forward.ID, request.TargetID, request.Reason, "mcp")
+		if err != nil {
+			return nil, err
+		}
+		traffic, _ := s.store.GetPortForwardTraffic(ctx, updated.ID)
+		return automationPortForwardResult(*updated, nil, traffic)
+	case "port_forwards.cluster.set_target_state":
+		degraded := strings.EqualFold(strings.TrimSpace(request.State), "degraded")
+		updated, err := s.setPortForwardClusterTargetState(ctx, forward.ID, request.TargetID, degraded, request.Reason, "mcp")
+		if err != nil {
+			return nil, err
+		}
+		traffic, _ := s.store.GetPortForwardTraffic(ctx, updated.ID)
+		return automationPortForwardResult(*updated, nil, traffic)
+	case "port_forwards.cluster.clear_override":
+		updated, err := s.clearPortForwardClusterOverride(ctx, forward.ID, request.Reason, "mcp")
+		if err != nil {
+			return nil, err
+		}
+		traffic, _ := s.store.GetPortForwardTraffic(ctx, updated.ID)
+		return automationPortForwardResult(*updated, nil, traffic)
+	}
+	if servers, srvErr := s.store.ListServers(ctx); srvErr == nil && core.IsPortForwardCluster(forward) {
+		forward.ClusterStatus = core.BuildPortForwardClusterStatus(forward, serverMapByID(servers), time.Now().UTC())
 	}
 	traffic, _ := s.store.GetPortForwardTraffic(ctx, forward.ID)
 	return automationPortForwardResult(forward, changed, traffic)
@@ -1193,6 +1304,10 @@ func automationPortForwardResult(forward model.PortForward, changed []string, tr
 		"protocol": forward.Protocol, "backend": forward.Backend, "probe_mode": forward.ProbeMode,
 		"probe_interval_seconds": forward.ProbeIntervalSeconds,
 		"priority":               forward.Priority, "enabled": forward.Enabled,
+		"cluster_mode":       core.EffectiveForwardClusterMode(forward),
+		"cluster_config":     forward.ClusterConfig,
+		"cluster_state":      forward.ClusterState,
+		"cluster_status":     forward.ClusterStatus,
 		"upload_bytes":       uploadBytes,
 		"download_bytes":     downloadBytes,
 		"total_bytes":        totalBytes,

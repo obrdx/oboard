@@ -475,7 +475,7 @@ func (s *Service) GetServerDNSPolicy(ctx context.Context, principal Principal, s
 	return *policy, nil
 }
 
-// ListPortForwards returns port forwards the principal may manage with traffic totals.
+// ListPortForwards returns port forwards the principal may manage with traffic totals and cluster status.
 func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]map[string]any, error) {
 	items, err := s.store.ListPortForwards(ctx)
 	if err != nil {
@@ -489,9 +489,31 @@ func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]
 	for _, row := range trafficRows {
 		trafficByID[row.PortForwardID] = row
 	}
+	var serversByID map[int64]model.Server
+	for _, item := range items {
+		if core.IsPortForwardCluster(item) {
+			servers, srvErr := s.store.ListServers(ctx)
+			if srvErr != nil {
+				return nil, srvErr
+			}
+			serversByID = make(map[int64]model.Server, len(servers))
+			for _, srv := range servers {
+				serversByID[srv.ID] = srv
+			}
+			break
+		}
+	}
+	now := time.Now().UTC()
 	out := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		if !principal.AllowsInt64("server_ids", item.SourceServerID) || (item.TargetServerID > 0 && !principal.AllowsInt64("server_ids", item.TargetServerID)) {
+		allowed := true
+		for _, serverID := range core.PortForwardReferencedServerIDs(item) {
+			if !principal.AllowsInt64("server_ids", serverID) {
+				allowed = false
+				break
+			}
+		}
+		if !allowed {
 			continue
 		}
 		var targetServerID any
@@ -503,6 +525,11 @@ func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]
 		if traffic.LastReportedAt != nil {
 			trafficUpdatedAt = traffic.LastReportedAt.UTC().Format(time.RFC3339Nano)
 		}
+		clusterMode := core.EffectiveForwardClusterMode(item)
+		var clusterStatus *model.ForwardClusterStatus
+		if clusterMode != model.ForwardClusterModeSingle && serversByID != nil {
+			clusterStatus = core.BuildPortForwardClusterStatus(item, serversByID, now)
+		}
 		out = append(out, map[string]any{
 			"id": item.ID, "revision": revision(item.UpdatedAt), "name": item.Name,
 			"source_server_id": item.SourceServerID, "target_server_id": targetServerID,
@@ -511,6 +538,10 @@ func (s *Service) ListPortForwards(ctx context.Context, principal Principal) ([]
 			"protocol": item.Protocol, "backend": item.Backend, "probe_mode": item.ProbeMode,
 			"probe_interval_seconds": item.ProbeIntervalSeconds,
 			"priority":               item.Priority, "enabled": item.Enabled,
+			"cluster_mode":       clusterMode,
+			"cluster_config":     item.ClusterConfig,
+			"cluster_state":      item.ClusterState,
+			"cluster_status":     clusterStatus,
 			"upload_bytes":       traffic.UploadBytes,
 			"download_bytes":     traffic.DownloadBytes,
 			"total_bytes":        traffic.TotalBytes,

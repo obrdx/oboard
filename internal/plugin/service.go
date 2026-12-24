@@ -73,6 +73,27 @@ type PlanInfo struct {
 	Enabled bool
 }
 
+// PortForwardInfo is the plugin-facing port forward / forward cluster view.
+type PortForwardInfo struct {
+	ID                   int64
+	Name                 string
+	SourceServerID       int64
+	TargetServerID       int64
+	ReferencedServerIDs  []int64
+	ListenIP             string
+	ListenPort           int
+	TargetAddress        string
+	TargetPort           int
+	Protocol             string
+	Enabled              bool
+	ClusterMode          string
+	ClusterStatus        *model.ForwardClusterStatus
+	UploadBytes          int64
+	DownloadBytes        int64
+	TotalBytes           int64
+	TrafficUpdatedAt     *time.Time
+}
+
 // UserNotifyRequest queues one user notification through each target user's
 // enabled Telegram or Bark channel that accepts administrator announcements.
 type UserNotifyRequest struct {
@@ -116,6 +137,11 @@ type Host interface {
 	ListPlans(ctx context.Context) []PlanInfo
 	UsersOnPlan(ctx context.Context, planID int64) ([]UserInfo, error)
 	NotifyUsers(ctx context.Context, request UserNotifyRequest) (UserNotifyResult, error)
+	ListPortForwards(ctx context.Context) ([]PortForwardInfo, error)
+	PortForward(ctx context.Context, id int64) (PortForwardInfo, bool, error)
+	SwitchPortForwardClusterTarget(ctx context.Context, forwardID int64, targetID, reason, source string) (PortForwardInfo, error)
+	SetPortForwardClusterTargetState(ctx context.Context, forwardID int64, targetID string, degraded bool, reason, source string) (PortForwardInfo, error)
+	ClearPortForwardClusterOverride(ctx context.Context, forwardID int64, reason, source string) (PortForwardInfo, error)
 	RunNetworkDiagnostic(ctx context.Context, request DiagnosticRequest) (json.RawMessage, error)
 	HTTPDenied(ctx context.Context, ip netip.Addr) bool
 	EncryptSecret(plain string) (string, error)

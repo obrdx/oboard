@@ -71,6 +71,64 @@ declare global {
   interface PlanView { plan_id: string; name: string; enabled: boolean }
   interface UserNotifyResult { recipients: number; queued: number; unbound: number }
 
+  type ForwardClusterMode = 'single' | 'roundrobin' | 'iphash' | 'failover'
+  type ForwardClusterExhaustedPolicy = 'fallback' | 'pause'
+
+  interface PortForwardClusterTargetView {
+    id: string
+    name: string
+    target_server_id?: ServerID
+    target_server_name?: string
+    target_address: string
+    target_port: number
+    weight: number
+    priority: number
+    enabled: boolean
+    active: boolean
+    status: 'active' | 'active_exhausted' | 'standby' | 'traffic_exhausted' | 'manual_degraded' | 'latched_degraded' | 'disabled' | 'missing_server'
+    manual_degraded: boolean
+    quota_exhausted: boolean
+    traffic_used_bytes: number
+    traffic_limit_bytes: number
+    traffic_percent: number
+  }
+
+  interface PortForwardClusterView {
+    mode: ForwardClusterMode
+    auto_recover: boolean
+    exhausted_policy: ForwardClusterExhaustedPolicy
+    quota_threshold_percent: number
+    balance_strategy?: 'roundrobin' | 'iphash'
+    active_target_ids: string[]
+    override_target_id?: string
+    manual_degraded_target_ids?: string[]
+    all_exhausted: boolean
+    paused: boolean
+    last_switch_reason?: string
+    last_switch_source?: string
+    last_switched_at?: string
+    targets: PortForwardClusterTargetView[]
+  }
+
+  interface PortForwardView {
+    port_forward_id: string
+    name: string
+    source_server_id: ServerID
+    target_server_id?: ServerID
+    listen_ip: string
+    listen_port: number
+    target_address: string
+    target_port: number
+    protocol: 'tcp' | 'udp' | 'tcp_udp'
+    enabled: boolean
+    cluster_mode: ForwardClusterMode
+    upload_bytes: number
+    download_bytes: number
+    total_bytes: number
+    traffic_updated_at?: string
+    cluster?: PortForwardClusterView
+  }
+
   interface ServerView {
     server_id: ServerID
     name: string
@@ -265,6 +323,19 @@ declare global {
       list(): PlanView[]
       users(planId: string): UserView[]
       notify(options: { plan_id: string; title: string; body?: string }): UserNotifyResult
+    }
+    /** port_forwards.read / port_forwards.control. Control switches/degrades targets only; never creates/deletes listeners. */
+    readonly portForwards: {
+      /** port_forwards.read: every port forward / cluster whose referenced servers are granted. */
+      list(): PortForwardView[]
+      /** port_forwards.read */
+      get(portForwardId: string): PortForwardView
+      /** port_forwards.control: pin active routing to one enabled target of a cluster. */
+      switchTarget(options: { port_forward_id: string; target_id: string; reason?: string }): PortForwardView
+      /** port_forwards.control: manually degrade or restore one target of a cluster. */
+      setTargetState(options: { port_forward_id: string; target_id: string; state: 'active' | 'degraded'; reason?: string }): PortForwardView
+      /** port_forwards.control: clear manual pin/degrade overrides and restore automatic scheduling. */
+      clearOverride(options: { port_forward_id: string; reason?: string }): PortForwardView
     }
     /** ui.page: publish a closed view document for one declared page. */
     readonly ui: { publish(options: { page: string; document: ViewDocument }): { page: string; published_at: string } }

@@ -380,3 +380,114 @@ button.tf-summary-tile:hover { border-color: color-mix(in srgb, var(--primary) 3
 @media (max-width: 1024px), (pointer: coarse) {
   .tf-search input, .tf-editor-body input, .tf-editor-body textarea { font-size: 16px; }
 }
+
+/* Forward cluster editor & control dialog */
+
+.tf-cluster-editor { display: grid; gap: 10px; }
+.tf-cluster-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tf-cluster-editor-head strong { color: var(--text-strong); font-size: 12.5px; }
+.tf-cluster-editor-head button { display: inline-flex; align-items: center; gap: 5px; }
+
+.tf-cluster-target-list { display: grid; gap: 10px; }
+
+.tf-cluster-target-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.tf-cluster-target-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tf-cluster-target-index {
+  min-width: 24px;
+  color: var(--muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tf-cluster-id-input {
+  width: 96px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.tf-cluster-target-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.tf-cluster-policy-grid {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.tf-cluster-summary { margin-bottom: 12px; }
+.tf-cluster-state-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tf-cluster-reason { color: var(--muted); font-size: 11.5px; }
+
+.tf-cluster-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+
+.tf-cluster-badge[data-tone="success"] { color: var(--success); background: var(--success-soft); }
+.tf-cluster-badge[data-tone="danger"] { color: var(--danger); background: var(--danger-soft); }
+.tf-cluster-badge[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }
+.tf-cluster-badge[data-tone="primary"] { color: var(--primary); background: var(--primary-soft); }
+
+.tf-cluster-member-list { display: grid; gap: 10px; }
+
+.tf-cluster-member {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+}
+
+.tf-cluster-member[data-active="true"] {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+}
+
+.tf-cluster-member-head { display: grid; gap: 3px; }
+.tf-cluster-member-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tf-cluster-member-title strong { color: var(--text-strong); font-size: 13px; }
+.tf-cluster-member-title code { color: var(--muted); font-size: 11px; }
+.tf-cluster-member-meta { color: var(--muted); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
+
+.tf-cluster-quota { display: grid; gap: 5px; }
+.tf-cluster-quota-text { color: var(--muted); font-size: 11.5px; }
+.tf-cluster-quota-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.tf-cluster-quota-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+}
+.tf-cluster-quota-bar > span[data-exhausted="true"] { background: var(--danger); }
+
+.tf-cluster-member-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tf-cluster-member-actions button { display: inline-flex; align-items: center; gap: 4px; }

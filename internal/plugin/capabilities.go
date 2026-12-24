@@ -30,6 +30,8 @@ const (
 	CapPlansNotify        = "plans.notify"
 	CapEventsServerStatus = "events.server_status"
 	CapUIPage             = "ui.page"
+	CapPortForwardsRead   = "port_forwards.read"
+	CapPortForwardsControl = "port_forwards.control"
 )
 
 // Resource kinds a grant can scope a capability to.
@@ -88,6 +90,8 @@ var capabilityCatalog = []CapabilitySpec{
 	{Name: CapPlansNotify, Group: "plans", Label: "向套餐用户推送", Description: "向已授权套餐的当前有效用户发送通知。Telegram 与 Bark 渠道同样可用。", Resource: ResourcePlan, Risk: RiskMedium, Audited: true, Methods: []string{"plans.notify"}, Timeout: 20 * time.Second, RatePerMinute: 5},
 	{Name: CapEventsServerStatus, Group: "events", Label: "订阅服务器上下线事件", Description: "已授权服务器上线或离线时触发本插件。", Resource: ResourceServer, Risk: RiskLow, Methods: []string{}, Timeout: 0, RatePerMinute: 0},
 	{Name: CapUIPage, Group: "ui", Label: "在插件页展示界面", Description: "在插件实例中展示一份封闭视图。插件只能发布视图文档，不能提供自己的页面脚本。", Risk: RiskLow, Methods: []string{"ui.publish"}, Timeout: 5 * time.Second, RatePerMinute: 60},
+	{Name: CapPortForwardsRead, Group: "forwards", Label: "读取端口转发与转发簇", Description: "读取已授权服务器上的端口转发规则、转发簇成员、激活状态与流量统计。", Resource: ResourceServer, Risk: RiskLow, Methods: []string{"portForwards.list", "portForwards.get"}, Timeout: 5 * time.Second, RatePerMinute: 240},
+	{Name: CapPortForwardsControl, Group: "forwards", Label: "控制转发簇目标切换与降级", Description: "切换已授权转发簇的激活目标、手动降级或恢复成员，或清除手动覆盖恢复自动调度；不能新建、修改或删除转发规则与监听端口。", Resource: ResourceServer, Risk: RiskHigh, Audited: true, Methods: []string{"portForwards.switchTarget", "portForwards.setTargetState", "portForwards.clearOverride"}, Timeout: 10 * time.Second, RatePerMinute: 30},
 }
 
 var (

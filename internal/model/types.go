@@ -2170,24 +2170,120 @@ const (
 	ForwardProtocolTCPUDP ForwardProtocol = "tcp_udp"
 )
 
+type ForwardClusterMode string
+
+const (
+	ForwardClusterModeSingle     ForwardClusterMode = "single"
+	ForwardClusterModeRoundRobin ForwardClusterMode = "roundrobin"
+	ForwardClusterModeIPHash     ForwardClusterMode = "iphash"
+	ForwardClusterModeFailover   ForwardClusterMode = "failover"
+)
+
+type ForwardClusterExhaustedPolicy string
+
+const (
+	ForwardClusterExhaustedFallback ForwardClusterExhaustedPolicy = "fallback"
+	ForwardClusterExhaustedPause    ForwardClusterExhaustedPolicy = "pause"
+)
+
+type ForwardClusterTarget struct {
+	ID             string `json:"id"`
+	Name           string `json:"name,omitempty"`
+	TargetServerID int64  `json:"target_server_id,omitempty"`
+	TargetAddress  string `json:"target_address,omitempty"`
+	TargetPort     int    `json:"target_port"`
+	Weight         int    `json:"weight,omitempty"`
+	Priority       int    `json:"priority,omitempty"`
+	Enabled        bool   `json:"enabled"`
+}
+
+type ForwardClusterConfig struct {
+	Mode                  ForwardClusterMode            `json:"mode"`
+	AutoRecover           bool                          `json:"auto_recover"`
+	ExhaustedPolicy       ForwardClusterExhaustedPolicy `json:"exhausted_policy,omitempty"`
+	QuotaThresholdPercent int                           `json:"quota_threshold_percent,omitempty"`
+	Targets               []ForwardClusterTarget        `json:"targets,omitempty"`
+}
+
+type ForwardClusterState struct {
+	ActiveTargetIDs         []string   `json:"active_target_ids,omitempty"`
+	OverrideTargetID        string     `json:"override_target_id,omitempty"`
+	ManualDegradedTargetIDs []string   `json:"manual_degraded_target_ids,omitempty"`
+	LatchedDegradedIDs      []string   `json:"latched_degraded_ids,omitempty"`
+	AllExhausted            bool       `json:"all_exhausted,omitempty"`
+	Paused                  bool       `json:"paused,omitempty"`
+	LastSwitchReason        string     `json:"last_switch_reason,omitempty"`
+	LastSwitchSource        string     `json:"last_switch_source,omitempty"`
+	LastSwitchedAt          *time.Time `json:"last_switched_at,omitempty"`
+}
+
+type ForwardClusterTargetStatus struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	TargetServerID    int64   `json:"target_server_id,omitempty"`
+	TargetServerName  string  `json:"target_server_name,omitempty"`
+	TargetAddress     string  `json:"target_address"`
+	TargetPort        int     `json:"target_port"`
+	Weight            int     `json:"weight"`
+	Priority          int     `json:"priority"`
+	Enabled           bool    `json:"enabled"`
+	Active            bool    `json:"active"`
+	Status            string  `json:"status"`
+	ManualDegraded    bool    `json:"manual_degraded,omitempty"`
+	QuotaExhausted    bool    `json:"quota_exhausted,omitempty"`
+	TrafficUsedBytes  uint64  `json:"traffic_used_bytes,omitempty"`
+	TrafficLimitBytes int64   `json:"traffic_limit_bytes,omitempty"`
+	TrafficPercent    float64 `json:"traffic_percent,omitempty"`
+}
+
+type ForwardClusterStatus struct {
+	Mode                    ForwardClusterMode            `json:"mode"`
+	AutoRecover             bool                          `json:"auto_recover"`
+	ExhaustedPolicy         ForwardClusterExhaustedPolicy `json:"exhausted_policy"`
+	QuotaThresholdPercent   int                           `json:"quota_threshold_percent"`
+	BalanceStrategy         string                        `json:"balance_strategy,omitempty"`
+	ActiveTargetIDs         []string                      `json:"active_target_ids"`
+	OverrideTargetID        string                        `json:"override_target_id,omitempty"`
+	ManualDegradedTargetIDs []string                      `json:"manual_degraded_target_ids,omitempty"`
+	AllExhausted            bool                          `json:"all_exhausted"`
+	Paused                  bool                          `json:"paused"`
+	LastSwitchReason        string                        `json:"last_switch_reason,omitempty"`
+	LastSwitchSource        string                        `json:"last_switch_source,omitempty"`
+	LastSwitchedAt          *time.Time                    `json:"last_switched_at,omitempty"`
+	Targets                 []ForwardClusterTargetStatus  `json:"targets"`
+}
+
+type ForwardBalanceTarget struct {
+	ID            string `json:"id,omitempty"`
+	TargetAddress string `json:"target_address"`
+	TargetPort    int    `json:"target_port"`
+	Weight        int    `json:"weight,omitempty"`
+}
+
 type PortForward struct {
-	ID                   int64           `json:"id"`
-	Name                 string          `json:"name"`
-	SourceServerID       int64           `json:"source_server_id"`
-	TargetServerID       int64           `json:"target_server_id,omitempty"`
-	ListenIP             string          `json:"listen_ip"`
-	ListenPort           int             `json:"listen_port"`
-	TargetAddress        string          `json:"target_address"`
-	TargetPort           int             `json:"target_port"`
-	Protocol             ForwardProtocol `json:"protocol"`
-	Backend              ForwardBackend  `json:"backend"`
-	ProbeMode            string          `json:"probe_mode"`
-	ProbeIntervalSeconds int             `json:"probe_interval_seconds"`
-	Priority             int             `json:"priority"`
-	ConfigJSON           string          `json:"config_json"`
-	Enabled              bool            `json:"enabled"`
-	CreatedAt            time.Time       `json:"created_at"`
-	UpdatedAt            time.Time       `json:"updated_at"`
+	ID                   int64                  `json:"id"`
+	Name                 string                 `json:"name"`
+	SourceServerID       int64                  `json:"source_server_id"`
+	TargetServerID       int64                  `json:"target_server_id,omitempty"`
+	ListenIP             string                 `json:"listen_ip"`
+	ListenPort           int                    `json:"listen_port"`
+	TargetAddress        string                 `json:"target_address"`
+	TargetPort           int                    `json:"target_port"`
+	Protocol             ForwardProtocol        `json:"protocol"`
+	Backend              ForwardBackend         `json:"backend"`
+	ProbeMode            string                 `json:"probe_mode"`
+	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
+	Priority             int                    `json:"priority"`
+	ConfigJSON           string                 `json:"config_json"`
+	ClusterMode          ForwardClusterMode     `json:"cluster_mode,omitempty"`
+	ClusterConfig        *ForwardClusterConfig  `json:"cluster_config,omitempty"`
+	ClusterState         *ForwardClusterState   `json:"cluster_state,omitempty"`
+	ClusterStatus        *ForwardClusterStatus  `json:"cluster_status,omitempty"`
+	BalanceStrategy      string                 `json:"balance_strategy,omitempty"`
+	Targets              []ForwardBalanceTarget `json:"targets,omitempty"`
+	Enabled              bool                   `json:"enabled"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
 }
 
 type TunnelType string
@@ -2365,6 +2461,8 @@ const (
 const AgentCapabilityTrafficPolicy = "traffic_policy_v1"
 
 const AgentCapabilityPortForwardTraffic = "port_forward_traffic_v1"
+
+const AgentCapabilityPortForwardCluster = "port_forward_cluster_v1"
 
 // AgentCapabilityTunnelPreflight is advertised by Agents that validate tunnel
 // prerequisites (binaries and WireGuard kernel support) before mutating host

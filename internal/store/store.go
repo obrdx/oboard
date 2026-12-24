@@ -831,7 +831,7 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists node_presets (id integer primary key autoincrement, name text not null unique, protocol text not null, kind text not null, config_json text not null default '{}', default_port integer not null default 443, remark text not null default '', builtin integer not null default 0, enabled integer not null default 1, created_at text not null, updated_at text not null)`,
 		`create index if not exists idx_node_presets_protocol_kind on node_presets(protocol,kind)`,
 		`create table if not exists server_dns_policies (server_id integer primary key references servers(id) on delete cascade, encrypted_list_id integer references dns_lists(id) on delete restrict, bootstrap_list_id integer not null references dns_lists(id) on delete restrict, revision integer not null default 1, strategy text not null default 'auto', auto_test text not null default 'periodic', test_interval_seconds integer not null default 86400, encrypted_selected_json text not null default '[]', bootstrap_selected_json text not null default '[]', encrypted_selection_revision integer not null default 0, bootstrap_selection_revision integer not null default 0, last_attempt_at text, last_success_at text, last_error text not null default '', needs_benchmark integer not null default 1, created_at text not null, updated_at text not null)`,
-		`create table if not exists port_forwards (id integer primary key autoincrement, name text not null, source_server_id integer not null references servers(id) on delete cascade, target_server_id integer references servers(id) on delete cascade, listen_ip text not null default '', listen_port integer not null, target_address text not null default '', target_port integer not null, protocol text not null default 'tcp', backend text not null default 'realm', probe_mode text not null default 'apply', probe_interval_seconds integer not null default 300, priority integer not null default 100, config_json text not null default '{}', enabled integer not null default 1, created_at text not null, updated_at text not null, check(backend='realm'), check(probe_mode in ('never','apply','periodic')))`,
+		`create table if not exists port_forwards (id integer primary key autoincrement, name text not null, source_server_id integer not null references servers(id) on delete cascade, target_server_id integer references servers(id) on delete cascade, listen_ip text not null default '', listen_port integer not null, target_address text not null default '', target_port integer not null, protocol text not null default 'tcp', backend text not null default 'realm', probe_mode text not null default 'apply', probe_interval_seconds integer not null default 300, priority integer not null default 100, config_json text not null default '{}', enabled integer not null default 1, created_at text not null, updated_at text not null, cluster_mode text not null default 'single', cluster_config_json text not null default '{}', cluster_state_json text not null default '{}', check(backend='realm'), check(probe_mode in ('never','apply','periodic')), check(cluster_mode in ('single','roundrobin','iphash','failover')))`,
 		`create table if not exists tunnels (id integer primary key autoincrement, name text not null, source_server_id integer not null references servers(id) on delete cascade, target_server_id integer not null references servers(id) on delete cascade, type text not null, local_address text not null default '', peer_address text not null default '', listen_port integer not null default 0, target_endpoint text not null default '', target_port integer not null default 0, priority integer not null default 100, config_json text not null default '{}', enabled integer not null default 1, created_at text not null, updated_at text not null)`,
 		`create table if not exists agent_tasks (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, type text not null, payload_json text not null, status text not null, result_json text not null default '{}', config_version integer not null default 0, nonce text not null, created_at text not null, updated_at text not null, completed_at text)`,
 		`create table if not exists configuration_sync_states (server_id integer primary key references servers(id) on delete cascade, wanted_revision integer not null, wanted_digest text not null default '', state text not null check(state in ('pending','preparing','queued','running','synced','failed')), last_config_version integer not null default 0, last_task_id integer not null default 0, retry_count integer not null default 0, next_retry_at text, last_error text not null default '', trigger_reason text not null default '', sync_strategy text not null default '', changed_at text not null, updated_at text not null)`,
@@ -1053,6 +1053,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		return err
 	}
 	if err := s.migratePortForwardRealmOnlyBackend(ctx); err != nil {
+		return err
+	}
+	if err := s.migratePortForwardClusters(ctx); err != nil {
 		return err
 	}
 	if err := s.seedNodePresets(ctx); err != nil {
@@ -1985,6 +1988,25 @@ func (s *Store) migratePortForwardRealmOnlyBackend(ctx context.Context) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// migratePortForwardClusters adds cluster_mode, cluster_config_json, and
+// cluster_state_json columns to existing port_forwards tables so single-target
+// forwards keep working as cluster_mode='single' without recreating the table.
+func (s *Store) migratePortForwardClusters(ctx context.Context) error {
+	for _, migration := range []struct {
+		column string
+		sql    string
+	}{
+		{"cluster_mode", `alter table port_forwards add column cluster_mode text not null default 'single'`},
+		{"cluster_config_json", `alter table port_forwards add column cluster_config_json text not null default '{}'`},
+		{"cluster_state_json", `alter table port_forwards add column cluster_state_json text not null default '{}'`},
+	} {
+		if err := s.ensureColumn(ctx, "port_forwards", migration.column, migration.sql); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // proxyPathPortAllocationLegacyKeyPresent reports whether the table still
@@ -5998,6 +6020,9 @@ func cleanupRoutingForServerTx(ctx context.Context, tx *sql.Tx, serverID int64) 
 	if err != nil {
 		return nil, err
 	}
+	if err := cleanupPortForwardClusterTargetsForServerTx(ctx, tx, serverID); err != nil {
+		return nil, err
+	}
 	statements := []struct {
 		query string
 		args  []any
@@ -6933,11 +6958,148 @@ func (s *Store) ListMTUDetectionResults(ctx context.Context, serverID int64, lim
 	return out, rows.Err()
 }
 
+func encodePortForwardClusterFields(v model.PortForward) (string, string, string) {
+	mode := strings.ToLower(strings.TrimSpace(string(v.ClusterMode)))
+	if mode == "" {
+		mode = string(model.ForwardClusterModeSingle)
+	}
+	cfgJSON := "{}"
+	if mode != string(model.ForwardClusterModeSingle) && v.ClusterConfig != nil {
+		if raw, err := json.Marshal(v.ClusterConfig); err == nil && len(raw) > 0 {
+			cfgJSON = string(raw)
+		}
+	}
+	stateJSON := "{}"
+	if mode != string(model.ForwardClusterModeSingle) && v.ClusterState != nil {
+		if raw, err := json.Marshal(v.ClusterState); err == nil && len(raw) > 0 {
+			stateJSON = string(raw)
+		}
+	}
+	return mode, cfgJSON, stateJSON
+}
+
+func decodePortForwardClusterFields(v *model.PortForward, mode, cfgJSON, stateJSON string) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = string(model.ForwardClusterModeSingle)
+	}
+	v.ClusterMode = model.ForwardClusterMode(mode)
+	if v.ClusterMode == model.ForwardClusterModeSingle {
+		v.ClusterConfig = nil
+		v.ClusterState = nil
+		return
+	}
+	if strings.TrimSpace(cfgJSON) != "" && strings.TrimSpace(cfgJSON) != "{}" {
+		var cfg model.ForwardClusterConfig
+		if json.Unmarshal([]byte(cfgJSON), &cfg) == nil {
+			cfg.Mode = v.ClusterMode
+			v.ClusterConfig = &cfg
+		}
+	}
+	if strings.TrimSpace(stateJSON) != "" && strings.TrimSpace(stateJSON) != "{}" {
+		var state model.ForwardClusterState
+		if json.Unmarshal([]byte(stateJSON), &state) == nil {
+			v.ClusterState = &state
+		}
+	}
+}
+
+func cleanupPortForwardClusterTargetsForServerTx(ctx context.Context, tx *sql.Tx, serverID int64) error {
+	rows, err := tx.QueryContext(ctx, `select id,cluster_mode,cluster_config_json,cluster_state_json from port_forwards where cluster_mode<>'single' and source_server_id<>?`, serverID)
+	if err != nil {
+		return err
+	}
+	type clusterRow struct {
+		id        int64
+		mode      string
+		cfgJSON   string
+		stateJSON string
+	}
+	var candidates []clusterRow
+	for rows.Next() {
+		var row clusterRow
+		if err := rows.Scan(&row.id, &row.mode, &row.cfgJSON, &row.stateJSON); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		candidates = append(candidates, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, row := range candidates {
+		var cfg model.ForwardClusterConfig
+		if err := json.Unmarshal([]byte(row.cfgJSON), &cfg); err != nil {
+			continue
+		}
+		kept := make([]model.ForwardClusterTarget, 0, len(cfg.Targets))
+		removedIDs := map[string]bool{}
+		for _, target := range cfg.Targets {
+			if target.TargetServerID == serverID {
+				removedIDs[target.ID] = true
+				continue
+			}
+			kept = append(kept, target)
+		}
+		if len(removedIDs) == 0 {
+			continue
+		}
+		if len(kept) == 0 {
+			if _, err := tx.ExecContext(ctx, `delete from port_forward_probe_results where port_forward_id=?`, row.id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `delete from port_forward_traffic where port_forward_id=?`, row.id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `delete from port_forwards where id=?`, row.id); err != nil {
+				return err
+			}
+			continue
+		}
+		cfg.Targets = kept
+		nextCfgBytes, err := json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		nextStateJSON := row.stateJSON
+		var state model.ForwardClusterState
+		if json.Unmarshal([]byte(row.stateJSON), &state) == nil {
+			filter := func(ids []string) []string {
+				out := make([]string, 0, len(ids))
+				for _, id := range ids {
+					if !removedIDs[id] {
+						out = append(out, id)
+					}
+				}
+				return out
+			}
+			state.ActiveTargetIDs = filter(state.ActiveTargetIDs)
+			state.ManualDegradedTargetIDs = filter(state.ManualDegradedTargetIDs)
+			state.LatchedDegradedIDs = filter(state.LatchedDegradedIDs)
+			if removedIDs[state.OverrideTargetID] {
+				state.OverrideTargetID = ""
+			}
+			if b, err := json.Marshal(state); err == nil {
+				nextStateJSON = string(b)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `update port_forwards set target_address=?,target_port=?,cluster_config_json=?,cluster_state_json=?,updated_at=? where id=?`, kept[0].TargetAddress, kept[0].TargetPort, string(nextCfgBytes), nextStateJSON, now(), row.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreatePortForward(ctx context.Context, v *model.PortForward) error {
 	ts := now()
 	v.CreatedAt = parseTime(ts)
 	v.UpdatedAt = v.CreatedAt
-	res, err := s.db.ExecContext(ctx, `insert into port_forwards(name,source_server_id,target_server_id,listen_ip,listen_port,target_address,target_port,protocol,backend,probe_mode,probe_interval_seconds,priority,config_json,enabled,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v.Name, v.SourceServerID, optionalPositiveID(v.TargetServerID), v.ListenIP, v.ListenPort, v.TargetAddress, v.TargetPort, v.Protocol, v.Backend, v.ProbeMode, v.ProbeIntervalSeconds, v.Priority, v.ConfigJSON, boolInt(v.Enabled), ts, ts)
+	mode, cfgJSON, stateJSON := encodePortForwardClusterFields(*v)
+	v.ClusterMode = model.ForwardClusterMode(mode)
+	res, err := s.db.ExecContext(ctx, `insert into port_forwards(name,source_server_id,target_server_id,listen_ip,listen_port,target_address,target_port,protocol,backend,probe_mode,probe_interval_seconds,priority,config_json,enabled,created_at,updated_at,cluster_mode,cluster_config_json,cluster_state_json) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v.Name, v.SourceServerID, optionalPositiveID(v.TargetServerID), v.ListenIP, v.ListenPort, v.TargetAddress, v.TargetPort, v.Protocol, v.Backend, v.ProbeMode, v.ProbeIntervalSeconds, v.Priority, v.ConfigJSON, boolInt(v.Enabled), ts, ts, mode, cfgJSON, stateJSON)
 	if err != nil {
 		return err
 	}
@@ -6946,12 +7108,28 @@ func (s *Store) CreatePortForward(ctx context.Context, v *model.PortForward) err
 }
 
 func (s *Store) UpdatePortForward(ctx context.Context, v *model.PortForward) error {
-	_, err := s.db.ExecContext(ctx, `update port_forwards set name=?,source_server_id=?,target_server_id=?,listen_ip=?,listen_port=?,target_address=?,target_port=?,protocol=?,backend=?,probe_mode=?,probe_interval_seconds=?,priority=?,config_json=?,enabled=?,updated_at=? where id=?`, v.Name, v.SourceServerID, optionalPositiveID(v.TargetServerID), v.ListenIP, v.ListenPort, v.TargetAddress, v.TargetPort, v.Protocol, v.Backend, v.ProbeMode, v.ProbeIntervalSeconds, v.Priority, v.ConfigJSON, boolInt(v.Enabled), now(), v.ID)
+	mode, cfgJSON, stateJSON := encodePortForwardClusterFields(*v)
+	v.ClusterMode = model.ForwardClusterMode(mode)
+	_, err := s.db.ExecContext(ctx, `update port_forwards set name=?,source_server_id=?,target_server_id=?,listen_ip=?,listen_port=?,target_address=?,target_port=?,protocol=?,backend=?,probe_mode=?,probe_interval_seconds=?,priority=?,config_json=?,enabled=?,updated_at=?,cluster_mode=?,cluster_config_json=?,cluster_state_json=? where id=?`, v.Name, v.SourceServerID, optionalPositiveID(v.TargetServerID), v.ListenIP, v.ListenPort, v.TargetAddress, v.TargetPort, v.Protocol, v.Backend, v.ProbeMode, v.ProbeIntervalSeconds, v.Priority, v.ConfigJSON, boolInt(v.Enabled), now(), mode, cfgJSON, stateJSON, v.ID)
 	return err
 }
 
+func (s *Store) UpdatePortForwardClusterState(ctx context.Context, id int64, state model.ForwardClusterState) (bool, error) {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return false, err
+	}
+	nextJSON := string(raw)
+	res, err := s.db.ExecContext(ctx, `update port_forwards set cluster_state_json=?, updated_at=? where id=? and cluster_mode<>'single' and cluster_state_json<>?`, nextJSON, now(), id, nextJSON)
+	if err != nil {
+		return false, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected > 0, nil
+}
+
 func (s *Store) ListPortForwards(ctx context.Context) ([]model.PortForward, error) {
-	rows, err := s.db.QueryContext(ctx, `select id,name,source_server_id,target_server_id,listen_ip,listen_port,target_address,target_port,protocol,backend,probe_mode,probe_interval_seconds,priority,config_json,enabled,created_at,updated_at from port_forwards order by priority asc,id desc`)
+	rows, err := s.db.QueryContext(ctx, `select id,name,source_server_id,target_server_id,listen_ip,listen_port,target_address,target_port,protocol,backend,probe_mode,probe_interval_seconds,priority,config_json,enabled,created_at,updated_at,cluster_mode,cluster_config_json,cluster_state_json from port_forwards order by priority asc,id desc`)
 	if err != nil {
 		return nil, err
 	}
@@ -6961,8 +7139,8 @@ func (s *Store) ListPortForwards(ctx context.Context) ([]model.PortForward, erro
 		var v model.PortForward
 		var targetServerID sql.NullInt64
 		var en int
-		var ca, ua string
-		if err := rows.Scan(&v.ID, &v.Name, &v.SourceServerID, &targetServerID, &v.ListenIP, &v.ListenPort, &v.TargetAddress, &v.TargetPort, &v.Protocol, &v.Backend, &v.ProbeMode, &v.ProbeIntervalSeconds, &v.Priority, &v.ConfigJSON, &en, &ca, &ua); err != nil {
+		var ca, ua, clusterMode, clusterCfgJSON, clusterStateJSON string
+		if err := rows.Scan(&v.ID, &v.Name, &v.SourceServerID, &targetServerID, &v.ListenIP, &v.ListenPort, &v.TargetAddress, &v.TargetPort, &v.Protocol, &v.Backend, &v.ProbeMode, &v.ProbeIntervalSeconds, &v.Priority, &v.ConfigJSON, &en, &ca, &ua, &clusterMode, &clusterCfgJSON, &clusterStateJSON); err != nil {
 			return nil, err
 		}
 		if targetServerID.Valid {
@@ -6971,6 +7149,7 @@ func (s *Store) ListPortForwards(ctx context.Context) ([]model.PortForward, erro
 		v.Enabled = en == 1
 		v.CreatedAt = parseTime(ca)
 		v.UpdatedAt = parseTime(ua)
+		decodePortForwardClusterFields(&v, clusterMode, clusterCfgJSON, clusterStateJSON)
 		out = append(out, v)
 	}
 	return out, rows.Err()

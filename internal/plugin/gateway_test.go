@@ -24,6 +24,7 @@ import (
 type fakeHost struct {
 	mu            sync.Mutex
 	servers       map[int64]ServerInfo
+	forwards      map[int64]PortForwardInfo
 	diagnostics   []DiagnosticRequest
 	notifications []string
 	callerDenied  bool
@@ -88,6 +89,75 @@ func (h *fakeHost) NotifyUsers(_ context.Context, request UserNotifyRequest) (Us
 	defer h.mu.Unlock()
 	h.notifications = append(h.notifications, request.Title+"|"+request.Body)
 	return UserNotifyResult{Recipients: len(request.UserIDs), Queued: len(request.UserIDs), Unbound: 0}, nil
+}
+func (h *fakeHost) ListPortForwards(context.Context) ([]PortForwardInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]PortForwardInfo, 0, len(h.forwards))
+	for _, item := range h.forwards {
+		out = append(out, item)
+	}
+	return out, nil
+}
+func (h *fakeHost) PortForward(_ context.Context, id int64) (PortForwardInfo, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	item, ok := h.forwards[id]
+	return item, ok, nil
+}
+func (h *fakeHost) SwitchPortForwardClusterTarget(_ context.Context, forwardID int64, targetID, reason, source string) (PortForwardInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	item, ok := h.forwards[forwardID]
+	if !ok {
+		return PortForwardInfo{}, Fail(CodeNotFound, "port forward not found")
+	}
+	if item.ClusterStatus == nil {
+		return PortForwardInfo{}, Fail(CodeInvalidArgument, "not a cluster")
+	}
+	item.ClusterStatus.OverrideTargetID = targetID
+	item.ClusterStatus.ActiveTargetIDs = []string{targetID}
+	item.ClusterStatus.LastSwitchReason = reason
+	item.ClusterStatus.LastSwitchSource = source
+	h.forwards[forwardID] = item
+	return item, nil
+}
+func (h *fakeHost) SetPortForwardClusterTargetState(_ context.Context, forwardID int64, targetID string, degraded bool, reason, source string) (PortForwardInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	item, ok := h.forwards[forwardID]
+	if !ok {
+		return PortForwardInfo{}, Fail(CodeNotFound, "port forward not found")
+	}
+	if item.ClusterStatus == nil {
+		return PortForwardInfo{}, Fail(CodeInvalidArgument, "not a cluster")
+	}
+	if degraded {
+		item.ClusterStatus.ManualDegradedTargetIDs = []string{targetID}
+	} else {
+		item.ClusterStatus.ManualDegradedTargetIDs = nil
+	}
+	item.ClusterStatus.LastSwitchReason = reason
+	item.ClusterStatus.LastSwitchSource = source
+	h.forwards[forwardID] = item
+	return item, nil
+}
+func (h *fakeHost) ClearPortForwardClusterOverride(_ context.Context, forwardID int64, reason, source string) (PortForwardInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	item, ok := h.forwards[forwardID]
+	if !ok {
+		return PortForwardInfo{}, Fail(CodeNotFound, "port forward not found")
+	}
+	if item.ClusterStatus == nil {
+		return PortForwardInfo{}, Fail(CodeInvalidArgument, "not a cluster")
+	}
+	item.ClusterStatus.OverrideTargetID = ""
+	item.ClusterStatus.ManualDegradedTargetIDs = nil
+	item.ClusterStatus.LastSwitchReason = reason
+	item.ClusterStatus.LastSwitchSource = source
+	h.forwards[forwardID] = item
+	return item, nil
 }
 func (h *fakeHost) SendNotification(_ context.Context, id int64, title, body string) error {
 	h.mu.Lock()

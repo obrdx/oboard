@@ -173,4 +173,90 @@ describe('TrafficForwardingPage', () => {
     expect(client.request).toHaveBeenCalledWith('/port-forwards/11/reset-traffic', expect.objectContaining({ method: 'POST' }))
     expect(load).toHaveBeenCalled()
   })
+
+  it('creates a failover forward cluster and controls target switching from the cluster dialog', async () => {
+    const clusterServers = [
+      { id: 1, name: '入口A', status: 'online', public_ipv4: '203.0.113.1', port_range_start: 10000, port_range_end: 10100 },
+      { id: 2, name: 'IX1', status: 'online', public_ipv4: '203.0.113.10', traffic_limit_bytes: 1024 * 1024 * 1024 },
+      { id: 3, name: 'IX2', status: 'online', public_ipv4: '203.0.113.20', traffic_limit_bytes: 2 * 1024 * 1024 * 1024 },
+    ] as unknown as Server[]
+    const clusterForwards: TrafficForward[] = [{
+      id: 21,
+      name: 'A-IX1/2-B',
+      source_server_id: 1,
+      listen_ip: '0.0.0.0',
+      listen_port: 10005,
+      target_address: '',
+      target_port: 20001,
+      protocol: 'tcp_udp',
+      backend: 'realm',
+      probe_mode: 'never',
+      probe_interval_seconds: 300,
+      priority: 100,
+      config_json: '{}',
+      enabled: true,
+      cluster_mode: 'failover',
+      cluster_config: {
+        mode: 'failover',
+        auto_recover: true,
+        exhausted_policy: 'fallback',
+        quota_threshold_percent: 100,
+        targets: [
+          { id: 'ix1', name: 'IX1', target_server_id: 2, target_address: '', target_port: 20001, weight: 1, priority: 10, enabled: true },
+          { id: 'ix2', name: 'IX2', target_server_id: 3, target_address: '', target_port: 20002, weight: 1, priority: 20, enabled: true },
+        ],
+      },
+      cluster_status: {
+        mode: 'failover',
+        auto_recover: true,
+        exhausted_policy: 'fallback',
+        quota_threshold_percent: 100,
+        active_target_ids: ['ix1'],
+        all_exhausted: false,
+        paused: false,
+        targets: [
+          { id: 'ix1', name: 'IX1', target_server_id: 2, target_server_name: 'IX1', target_address: '203.0.113.10', target_port: 20001, weight: 1, priority: 10, enabled: true, active: true, status: 'active', traffic_used_bytes: 512 * 1024 * 1024, traffic_limit_bytes: 1024 * 1024 * 1024, traffic_percent: 50 },
+          { id: 'ix2', name: 'IX2', target_server_id: 3, target_server_name: 'IX2', target_address: '203.0.113.20', target_port: 20002, weight: 1, priority: 20, enabled: true, active: false, status: 'standby', traffic_used_bytes: 0, traffic_limit_bytes: 2 * 1024 * 1024 * 1024, traffic_percent: 0 },
+        ],
+      },
+    }]
+
+    act(() => root.render(
+      <DialogContext.Provider value={dialogs}>
+        <TrafficForwardingPage data={{ servers: clusterServers, port_forwards: clusterForwards, port_forward_probes: [], port_forward_traffic: [], tunnels: [] }} client={client} load={load} />
+      </DialogContext.Provider>,
+    ))
+
+    expect(container.textContent).toContain('A-IX1/2-B')
+    expect(container.textContent).toContain('自动降级簇')
+    expect(container.textContent).toContain('激活 1/2')
+
+    // Open cluster control dialog and switch to IX2.
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="调度控制 A-IX1/2-B"]')?.click())
+    expect(container.textContent).toContain('转发簇调度控制 · A-IX1/2-B')
+    const switchButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(btn => btn.textContent?.includes('切换并固定至此'))
+    expect(switchButtons.length).toBe(2)
+    await act(async () => {
+      switchButtons[1].click()
+      await Promise.resolve()
+    })
+    expect(client.request).toHaveBeenCalledWith('/port-forwards/21/switch-target', expect.objectContaining({ method: 'POST', body: JSON.stringify({ target_id: 'ix2' }) }))
+    expect(load).toHaveBeenCalled()
+
+    // Close control dialog and create a roundrobin cluster from the editor.
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="关闭"]')?.click())
+    act(() => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('新建转发'))?.click())
+    act(() => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="转发模式"] button[role="radio"]')).find(btn => btn.textContent === '轮询簇')?.click())
+    expect(container.textContent).toContain('转发簇目标节点（2/16）')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click()
+      await Promise.resolve()
+    })
+    const postCall = client.request.mock.calls.find(([path, init]) => path === '/port-forwards' && init?.method === 'POST')
+    expect(postCall).toBeTruthy()
+    const payload = JSON.parse(postCall![1].body)
+    expect(payload.cluster_mode).toBe('roundrobin')
+    expect(payload.cluster_config.mode).toBe('roundrobin')
+    expect(payload.cluster_config.targets).toHaveLength(2)
+  })
 })
