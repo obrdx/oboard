@@ -852,11 +852,32 @@ func (s *Server) markAccessChangeFailed(ctx context.Context, change *model.Acces
 	_ = s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangePreparing, model.AccessChangeActivating, model.AccessChangeFinalizing}, model.AccessChangeFailed, message)
 }
 
+func (s *Server) completeAccessChangeFinalize(ctx context.Context, change *model.AccessChange) {
+	if change.ChangeType == model.AccessChangePlanDelete && change.SourcePlanID != 0 {
+		if err := s.store.DetachAndDeleteSubscriptionPlan(ctx, change.SourcePlanID, change.ID); err != nil {
+			s.markAccessChangeFailed(ctx, change, err.Error())
+			return
+		}
+	}
+	if err := s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangeFinalizing}, model.AccessChangeFinalized, ""); err != nil {
+		if !errors.Is(err, store.ErrAccessChangeNotActive) {
+			log.Printf("access change finalize status: %v", err)
+		}
+		return
+	}
+	if change.SourcePlanID != 0 {
+		s.signalPlanReconcile(change.SourcePlanID)
+	}
+}
+
 // proceedAccessChangeActivation switches the durable state and starts the
 // finalize phase. Called by the worker when prepare completed (or the change's
 // activate_at time arrived).
 func (s *Server) proceedAccessChangeActivation(ctx context.Context, change *model.AccessChange) {
 	if err := s.activateAccessChange(ctx, change); err != nil {
+		if errors.Is(err, store.ErrAccessChangeNotActive) {
+			return
+		}
 		if store.IsSQLiteBusy(err) {
 			log.Printf("access change %d activation waiting for SQLite writer; will retry: %v", change.ID, err)
 			return
@@ -869,12 +890,26 @@ func (s *Server) proceedAccessChangeActivation(ctx context.Context, change *mode
 	// failure never leaves activated_at NULL and cannot be misclassified as
 	// pre-activation.
 	if err := s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangePreparing, model.AccessChangeActivating}, model.AccessChangeFinalizing, ""); err != nil {
+		if errors.Is(err, store.ErrAccessChangeNotActive) {
+			return
+		}
 		s.markAccessChangeFailed(ctx, change, err.Error())
 		return
 	}
-	if _, err := s.queueAccessChangePhase(ctx, change, "finalize"); err != nil {
+	queued, err := s.queueAccessChangePhase(ctx, change, "finalize")
+	if err != nil {
 		s.markAccessChangeFailed(ctx, change, "finalize queue: "+err.Error())
 		return
+	}
+	if queued == 0 {
+		done, failure := s.accessChangePhaseDone(ctx, change, "finalize")
+		if failure != "" {
+			s.markAccessChangeFailed(ctx, change, failure)
+			return
+		}
+		if done {
+			s.completeAccessChangeFinalize(ctx, change)
+		}
 	}
 }
 
@@ -967,17 +1002,7 @@ func (s *Server) reconcileAccessChanges(ctx context.Context) {
 			if !done {
 				continue
 			}
-			if change.ChangeType == model.AccessChangePlanDelete && change.SourcePlanID != 0 {
-				if err := s.store.DetachAndDeleteSubscriptionPlan(ctx, change.SourcePlanID, change.ID); err != nil {
-					s.markAccessChangeFailed(ctx, &change, err.Error())
-					continue
-				}
-			}
-			if err := s.store.UpdateAccessChangeStatus(ctx, change.ID, []model.AccessChangeStatus{model.AccessChangeFinalizing}, model.AccessChangeFinalized, ""); err != nil {
-				log.Printf("access change finalize status: %v", err)
-			} else if change.SourcePlanID != 0 {
-				s.signalPlanReconcile(change.SourcePlanID)
-			}
+			s.completeAccessChangeFinalize(ctx, &change)
 		}
 	}
 }
@@ -1643,12 +1668,11 @@ func filterEffectiveBindings(bindings []model.UserPlanBinding, at time.Time) []m
 }
 
 // guardAssignableNodeDelete validates that deletion is not racing an
-// in-flight subscription change. Live references are removed as part of the
-// deletion transaction (or by the caller immediately before deleting a
-// non-path resource), so a published plan no longer blocks topology cleanup.
-// Only a change that is really being applied blocks: a pending pointer left by
-// a publish that failed before activation is superseded by the removal, so a
-// broken node can never make itself undeletable.
+// in-flight plan-level disable/delete change. Live references are removed as
+// part of the deletion transaction (or by the caller immediately before
+// deleting a non-path resource), and in-flight plan_publish/plan_restore
+// changes are superseded or coexisted cleanly so topology edits never block
+// behind a plan save.
 func (s *Server) guardAssignableNodeDelete(ctx context.Context, nodeType model.AssignableNodeType, nodeID int64) (store.PlanNodeReferences, error) {
 	refs, err := s.store.PlanNodeReferences(ctx, nodeType, nodeID)
 	if err != nil {

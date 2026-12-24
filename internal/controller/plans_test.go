@@ -499,3 +499,32 @@ func TestPlanReconcileConvergesAfterCoalescedSaves(t *testing.T) {
 		t.Fatalf("stale reconciliation: %#v, %v", state, err)
 	}
 }
+
+// When prepare finishes and finalize has zero tasks to queue (such as adding a
+// new node where prepare == finalize), a single worker pass must transition
+// preparing -> finalizing -> finalized immediately instead of leaving the
+// change idle in finalizing until the 30-60s recovery timer fires.
+func TestAccessChangeImmediateFinalizeWhenNoTasksQueued(t *testing.T) {
+	h, srv, token := setupPlansAPITestServer(t)
+	ctx := t.Context()
+	server := request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{"name": "fast-node", "entry_ip_mode": "custom", "entry_address": "203.0.113.50", "listen_ip": "0.0.0.0", "port_range_start": 10000, "port_range_end": 10010}, http.StatusCreated)["server"].(map[string]any)
+	serverID := int64(server["id"].(float64))
+	inbound := request(t, h, http.MethodPost, "/api/v1/ui/inbounds", token, map[string]any{"server_id": serverID, "name": "vless", "protocol": "vless", "listen_ip": "0.0.0.0", "port": 443, "config_json": `{}`, "enabled": true}, http.StatusCreated)["inbound"].(map[string]any)
+	plan := request(t, h, http.MethodPost, "/api/v1/ui/subscription-plans", token, map[string]any{"name": "Friends", "enabled": true}, http.StatusCreated)["subscription_plan"].(map[string]any)
+	planID := int64(plan["id"].(float64))
+
+	saved := request(t, h, http.MethodPost, "/api/v1/ui/subscription-plans/"+itoa(planID)+"/nodes/apply", token, map[string]any{
+		"op": "add", "nodes": []map[string]any{{"node_type": "inbound", "node_id": inbound["id"]}},
+	}, http.StatusOK)
+	changeID := reconcileSavedPlanChange(t, srv, saved)
+
+	// One single reconcile pass must finish both activation and finalize.
+	srv.reconcileAccessChanges(ctx)
+	change, err := srv.store.GetAccessChange(ctx, changeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Status != model.AccessChangeFinalized {
+		t.Fatalf("expected immediate finalized status after single reconcile pass, got %q", change.Status)
+	}
+}

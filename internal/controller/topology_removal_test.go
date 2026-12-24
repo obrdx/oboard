@@ -288,3 +288,96 @@ func TestDeletingInboundRemovesItsAccessExceptions(t *testing.T) {
 		t.Fatalf("remaining exceptions = %#v", left)
 	}
 }
+
+// Assigning a new node to a plan starts a background plan_publish access
+// change. Modifying or disconnecting an existing path in that plan immediately
+// afterward must not fail with "subscription plan(s) are still applying a
+// change"; it supersedes the in-flight publish and lets the reconciler
+// converge to the remaining newly assigned node.
+func TestTopologyStepRemovalSucceedsWhilePlanPublishIsApplying(t *testing.T) {
+	f := newTopologyFixture(t)
+	ctx := context.Background()
+	srv := newTestServer(f.db, "test-secret", "")
+	f.h = srv.Handler()
+	// Give serverD an AgentID and bind a user so assigning pathD queues a real
+	// pending apply_core_config task and keeps the access change in preparing.
+	serverD, err := f.db.GetServer(ctx, f.serverD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverD.AgentID = "agent-d"
+	serverD.Status = model.ServerOnline
+	if err := f.db.UpdateServer(ctx, serverD); err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Username: "friend-u", PasswordHash: "unused", Role: model.RoleViewer, Status: "active", ProxyUUID: "33333333-3333-4333-8333-333333333333", ProxyPassword: "unused"}
+	if err := f.db.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	plan := &model.SubscriptionPlan{Name: "Friends", Enabled: true}
+	if err := f.db.CreateSubscriptionPlan(ctx, plan, []model.SubscriptionPlanNode{
+		{NodeType: model.AssignableNodeProxyPath, NodeID: f.pathA, Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetUserPlanBindings(ctx, []model.UserPlanBinding{{UserID: user.ID, PlanID: plan.ID}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Assign new node pathD to Friends and start the background plan_publish.
+	saved := request(t, f.h, http.MethodPost, "/api/v1/ui/subscription-plans/"+itoa(plan.ID)+"/nodes/apply", f.token, map[string]any{
+		"op":    "add",
+		"nodes": []map[string]any{{"node_type": "proxy_path", "node_id": f.pathD}},
+	}, http.StatusOK)
+	changeID := reconcileSavedPlanChange(t, srv, saved)
+	inFlight, err := f.db.GetAccessChange(ctx, changeID)
+	if err != nil || inFlight.Status != model.AccessChangePreparing {
+		t.Fatalf("expected preparing access change, got %#v err=%v", inFlight, err)
+	}
+
+	// Preview and delete the first step of pathA (deleting pathA) while Friends
+	// is still applying the new node assignment.
+	preview := request(t, f.h, http.MethodGet, "/api/v1/ui/proxy-path-steps/"+itoa(f.pathAFirst)+"/removal-preview", f.token, nil, http.StatusOK)
+	paths := impactPaths(t, preview)
+	if paths[f.pathA]["effect"] != topologyEffectDeleted {
+		t.Fatalf("preview = %#v", preview)
+	}
+	result := request(t, f.h, http.MethodDelete, "/api/v1/ui/proxy-path-steps/"+itoa(f.pathAFirst), f.token, nil, http.StatusOK)
+	if result["path_deleted"] != true {
+		t.Fatalf("delete result = %#v", result)
+	}
+
+	superseded, err := f.db.GetAccessChange(ctx, changeID)
+	if err != nil || superseded.Status != model.AccessChangeCancelled {
+		t.Fatalf("previous preparing change should be cancelled, got %#v err=%v", superseded, err)
+	}
+
+	// Reconciling the plan re-publishes the remaining desired state (pathD
+	// without the deleted pathA).
+	srv.reconcilePlans(ctx)
+	open, err := f.db.GetOpenPlanAccessChange(ctx, plan.ID)
+	if err != nil || open == nil || open.ID == changeID {
+		t.Fatalf("expected replacement access change for remaining desired state, got %#v err=%v", open, err)
+	}
+	// Mark queued tasks succeeded and finalize in one pass.
+	targets, err := f.db.ListAccessChangeTargets(ctx, open.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		if target.PrepareTaskID > 0 {
+			if _, err := f.db.CompleteTaskChanged(ctx, target.PrepareTaskID, "succeeded", `{}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	srv.reconcileAccessChanges(ctx)
+	finalized, err := f.db.GetAccessChange(ctx, open.ID)
+	if err != nil || finalized.Status != model.AccessChangeFinalized {
+		t.Fatalf("replacement access change did not finalize immediately: %#v err=%v", finalized, err)
+	}
+	active, err := f.db.ListActivePlanNodes(ctx, plan.ID)
+	if err != nil || len(active) != 1 || active[0].NodeID != f.pathD {
+		t.Fatalf("active plan nodes after convergence = %#v err=%v", active, err)
+	}
+}

@@ -643,6 +643,7 @@ func (s *Server) applyTopologyDetach(ctx context.Context, plan topologyDetachPla
 		if err := s.store.DeleteProxyPath(ctx, pathID); err != nil {
 			return err
 		}
+		s.signalPlanReconcile(0)
 	}
 	for _, planned := range plan.Steps {
 		current, err := s.store.GetProxyPathStep(ctx, planned.ID)
@@ -822,6 +823,7 @@ func (s *Server) deleteInboundRecord(ctx context.Context, inbound model.Inbound)
 		}
 		return http.StatusInternalServerError, err
 	}
+	s.signalPlanReconcile(0)
 	if err := s.reconcileProxyPathNameTemplates(ctx); err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -838,6 +840,7 @@ func (s *Server) deleteExternalOutboundRecord(ctx context.Context, externalID in
 		}
 		return http.StatusInternalServerError, err
 	}
+	s.signalPlanReconcile(0)
 	if err := s.reconcileProxyPathNameTemplates(ctx); err != nil {
 		return http.StatusInternalServerError, err
 	}

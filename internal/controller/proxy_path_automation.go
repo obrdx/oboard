@@ -65,6 +65,7 @@ func (s *Server) registerProxyPathAutomationOperations() {
 		if err := s.store.DeleteProxyPath(ctx, path.ID); err != nil {
 			return nil, err
 		}
+		s.signalPlanReconcile(0)
 		if err := s.reconcileProxyPathNameTemplates(ctx); err != nil {
 			return nil, err
 		}
@@ -362,6 +363,7 @@ func (s *Server) applyProxyPathStepRemoval(ctx context.Context, step model.Proxy
 			if err := s.store.DeleteSharedPrefixLeafPath(ctx, step); err != nil {
 				return nil, false, err
 			}
+			s.signalPlanReconcile(0)
 			return nil, true, s.reconcileProxyPathNameTemplates(ctx)
 		}
 	}

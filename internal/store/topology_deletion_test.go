@@ -123,18 +123,10 @@ func TestPruneDisabledProxyPathsFromPreviousState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an in-flight access change applying on busyPlan.
-	busyCandidate, err := db.CreatePlanVersion(ctx, busyPlan.ID, PlanVersionMutation{
-		ExpectedLockVersion: busyPlan.LockVersion,
-		Nodes:               &PlanNodesMutation{Op: "add", Nodes: []model.SubscriptionPlanNode{{NodeType: model.AssignableNodeProxyPath, NodeID: livePath.ID, Enabled: true}}},
-		ChangeKind:          model.PlanChangeKindNodes,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Simulate an in-flight plan-lifecycle access change (delete) applying on busyPlan.
 	applyingChange := &model.AccessChange{
-		ChangeType: model.AccessChangePlanPublish, SourcePlanID: busyPlan.ID, CandidateRevisionID: busyCandidate.Revision.ID,
-		ExpectedActiveRevisionID: busyPlan.CurrentRevisionID, Status: model.AccessChangePreparing,
+		ChangeType: model.AccessChangePlanDelete, SourcePlanID: busyPlan.ID,
+		Status:      model.AccessChangePreparing,
 		PayloadJSON: "{}", PrepareProjectionJSON: "{}", FinalizeProjectionJSON: "{}",
 	}
 	if _, err := db.CreateAccessChange(ctx, applyingChange, nil); err != nil {

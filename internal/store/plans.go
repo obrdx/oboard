@@ -1217,7 +1217,8 @@ func (s *Store) ActivatePlanVersionGuarded(ctx context.Context, planID, expected
 	}
 	if accessChangeID > 0 {
 		var storedCandidate int64
-		if err := tx.QueryRowContext(ctx, `select candidate_revision_id from access_changes where id=?`, accessChangeID).Scan(&storedCandidate); err != nil {
+		var storedStatus string
+		if err := tx.QueryRowContext(ctx, `select candidate_revision_id,status from access_changes where id=?`, accessChangeID).Scan(&storedCandidate, &storedStatus); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				// Direct activation in tests without an access_change row; skip check.
 			} else {
@@ -1225,6 +1226,8 @@ func (s *Store) ActivatePlanVersionGuarded(ctx context.Context, planID, expected
 			}
 		} else if storedCandidate != candidateRevisionID {
 			return ErrPlanRevisionConflict
+		} else if storedStatus == string(model.AccessChangeCancelled) || storedStatus == string(model.AccessChangeFailed) {
+			return ErrAccessChangeNotActive
 		}
 	}
 	ts := now()
@@ -2690,7 +2693,7 @@ func removeAssignableNodeFromPlansTx(ctx context.Context, tx *sql.Tx, nodeType m
 		if err := tx.QueryRowContext(ctx, `select p.name,coalesce(p.current_revision_id,0),coalesce(p.latest_revision_id,0),coalesce(p.pending_revision_id,0),coalesce(p.draft_revision_id,0) from subscription_plans p where p.id=?`, planID).Scan(&p.name, &p.currentID, &p.latestID, &pendingID, &p.draftID); err != nil {
 			return refs, err
 		}
-		released, err := releaseStalePlanPendingTx(ctx, tx, planID, pendingID, releaseTS)
+		released, err := releasePlanPendingForNodeRemovalTx(ctx, tx, planID, pendingID, releaseTS)
 		if err != nil {
 			return refs, err
 		}
@@ -2810,28 +2813,61 @@ func prunePlanRevisionNodesTx(ctx context.Context, tx *sql.Tx, revisionID int64,
 	return result.RowsAffected()
 }
 
-// releaseStalePlanPendingTx frees a pending pointer that no live access change
-// owns. A plan publish or restore that failed before activation is cancelled
-// exactly the way the next plan save supersedes it, so a deployment that keeps
-// failing on a broken server cannot pin the plan as "applying" forever and lock
-// the operator out of deleting that server. It reports false only while a
-// change is genuinely being applied, which the caller must not race.
-func releaseStalePlanPendingTx(ctx context.Context, tx *sql.Tx, planID, pendingID int64, ts string) (bool, error) {
-	if pendingID == 0 {
-		return true, nil
-	}
-	var applying bool
-	if err := tx.QueryRowContext(ctx, `select exists(select 1 from access_changes where source_plan_id=? and status in ('preparing','activating','finalizing'))`, planID).Scan(&applying); err != nil {
+// releasePlanPendingForNodeRemovalTx prepares a plan for node removal inside
+// the deletion transaction. Active plan-level disable/delete changes still
+// block removal, while pre-activation plan_publish/plan_restore changes
+// (preparing, activating, or failed) are superseded so topology edits do not
+// wait on or race an in-flight publish. Post-activation finalizing publishes
+// have already switched current_revision_id and only prune old credentials, so
+// they coexist with the cleanup revision without being cancelled.
+func releasePlanPendingForNodeRemovalTx(ctx context.Context, tx *sql.Tx, planID, pendingID int64, ts string) (bool, error) {
+	var blockedByLifecycle bool
+	if err := tx.QueryRowContext(ctx, `select exists(select 1 from access_changes where source_plan_id=? and status in ('preparing','activating','finalizing') and change_type not in ('plan_publish','plan_restore'))`, planID).Scan(&blockedByLifecycle); err != nil {
 		return false, err
 	}
-	if applying {
+	if blockedByLifecycle {
 		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx, `update access_changes set status='cancelled',updated_at=? where source_plan_id=? and candidate_revision_id=? and status='failed' and activated_at is null and change_type in ('plan_publish','plan_restore')`, ts, planID, pendingID); err != nil {
+	rows, err := tx.QueryContext(ctx, `select id,candidate_revision_id from access_changes where source_plan_id=? and status in ('preparing','activating','failed') and activated_at is null and change_type in ('plan_publish','plan_restore')`, planID)
+	if err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `update subscription_plans set pending_revision_id=null where id=? and coalesce(pending_revision_id,0)=?`, planID, pendingID); err != nil {
+	type supersededChange struct {
+		id, candidateRevisionID int64
+	}
+	var superseded []supersededChange
+	for rows.Next() {
+		var item supersededChange
+		if err := rows.Scan(&item.id, &item.candidateRevisionID); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		superseded = append(superseded, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	for _, item := range superseded {
+		if _, err := tx.ExecContext(ctx, `update access_changes set status='cancelled',updated_at=? where id=? and status in ('preparing','activating','failed') and activated_at is null`, ts, item.id); err != nil {
+			return false, err
+		}
+		if item.candidateRevisionID > 0 {
+			if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set activation_change_id=null where id=? and activation_change_id=?`, item.candidateRevisionID, item.id); err != nil {
+				return false, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `update subscription_plan_reconcile_states set applying_revision_id=null,status='idle',last_access_change_id=null,blocked_reason='',blocked_json='{}',attempt_count=0,updated_at=? where plan_id=? and (last_access_change_id=? or status in ('preparing','activating','blocked','failed'))`, ts, planID, item.id); err != nil {
+			return false, err
+		}
+	}
+	if pendingID != 0 {
+		if _, err := tx.ExecContext(ctx, `update subscription_plans set pending_revision_id=null where id=? and coalesce(pending_revision_id,0)=?`, planID, pendingID); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }
@@ -2854,10 +2890,11 @@ func planVersionApplyingError(names []string) error {
 	return fmt.Errorf("%w: %s", ErrPlanVersionApplying, strings.Join(unique, ", "))
 }
 
-// PlansApplyingLiveChange returns the names of the given plans whose access
-// change is being applied right now. A pending pointer left behind by a failed,
-// never-activated change is not reported: node removal supersedes it instead of
-// blocking on it.
+// PlansApplyingLiveChange returns the names of the given plans whose
+// plan-lifecycle access change (disable or delete) is being applied right now.
+// Plan publish and restore changes do not block node removal: pre-activation
+// publishes are superseded and re-reconciled after cleanup, while finalizing
+// publishes have already switched the active revision.
 func (s *Store) PlansApplyingLiveChange(ctx context.Context, planIDs []int64) ([]string, error) {
 	unique := make([]int64, 0, len(planIDs))
 	seen := map[int64]bool{}
@@ -2872,7 +2909,7 @@ func (s *Store) PlansApplyingLiveChange(ctx context.Context, planIDs []int64) ([
 		return nil, nil
 	}
 	sort.Slice(unique, func(i, j int) bool { return unique[i] < unique[j] })
-	rows, err := s.db.QueryContext(ctx, `select distinct p.name from subscription_plans p join access_changes c on c.source_plan_id=p.id where p.id in (`+int64Placeholders(len(unique))+`) and c.status in ('preparing','activating','finalizing') order by p.name`, int64Args(unique)...)
+	rows, err := s.db.QueryContext(ctx, `select distinct p.name from subscription_plans p join access_changes c on c.source_plan_id=p.id where p.id in (`+int64Placeholders(len(unique))+`) and c.status in ('preparing','activating','finalizing') and c.change_type not in ('plan_publish','plan_restore') order by p.name`, int64Args(unique)...)
 	if err != nil {
 		return nil, err
 	}

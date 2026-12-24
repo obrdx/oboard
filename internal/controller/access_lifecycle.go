@@ -33,6 +33,7 @@ func (s *Server) PruneDisabledProxyPaths(ctx context.Context, minAge time.Durati
 		if err := s.reconcileProxyPathNameTemplates(ctx); err != nil {
 			log.Printf("reconcile proxy path name templates after disabled path cleanup: %v", err)
 		}
+		s.signalPlanReconcile(0)
 		s.invalidateConfigHealth()
 		s.publishRealtime("topology")
 		log.Printf("pruned %d disabled proxy paths (ids=%v, skipped=%d)", len(res.DeletedPathIDs), res.DeletedPathIDs, len(res.SkippedPathIDs))

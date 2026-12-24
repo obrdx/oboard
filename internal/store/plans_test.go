@@ -425,7 +425,45 @@ func TestRemoveAssignableNodeFromPlansCreatesImmutableCleanupVersion(t *testing.
 func TestRemoveAssignableNodeFromPlansRejectsApplyingPlanWithoutMutation(t *testing.T) {
 	ctx := context.Background()
 	s := openPlansTestStore(t)
-	plan := &model.SubscriptionPlan{Name: "pending-cleanup", Enabled: true}
+	plan := &model.SubscriptionPlan{Name: "deleting-cleanup", Enabled: true}
+	if err := s.CreateSubscriptionPlan(ctx, plan, []model.SubscriptionPlanNode{{NodeType: model.AssignableNodeProxyPath, NodeID: 51}}); err != nil {
+		t.Fatal(err)
+	}
+	change := &model.AccessChange{
+		ChangeType: model.AccessChangePlanDelete, SourcePlanID: plan.ID,
+		Status:      model.AccessChangePreparing,
+		PayloadJSON: `{}`, PrepareProjectionJSON: `{}`, FinalizeProjectionJSON: `{}`,
+	}
+	if _, err := s.CreateAccessChange(ctx, change, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetSubscriptionPlan(ctx, plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.RemoveAssignableNodeFromPlans(ctx, model.AssignableNodeProxyPath, 51)
+	if !errors.Is(err, ErrPlanVersionApplying) {
+		t.Fatalf("applying cleanup err = %v, want ErrPlanVersionApplying", err)
+	}
+	if !strings.Contains(err.Error(), plan.Name) {
+		t.Fatalf("applying cleanup err = %q, want the plan name so the panel can name the change", err)
+	}
+	after, err := s.GetSubscriptionPlan(ctx, plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CurrentRevisionID != before.CurrentRevisionID {
+		t.Fatalf("applying plan mutated after rejected cleanup: before=%#v after=%#v", before, after)
+	}
+	if open, err := s.GetAccessChange(ctx, change.ID); err != nil || open.Status != model.AccessChangePreparing {
+		t.Fatalf("live access change = %#v, err=%v", open, err)
+	}
+}
+
+func TestRemoveAssignableNodeFromPlansSupersedesPreparingPublishChange(t *testing.T) {
+	ctx := context.Background()
+	s := openPlansTestStore(t)
+	plan := &model.SubscriptionPlan{Name: "Friends", Enabled: true}
 	if err := s.CreateSubscriptionPlan(ctx, plan, []model.SubscriptionPlanNode{{NodeType: model.AssignableNodeProxyPath, NodeID: 51}}); err != nil {
 		t.Fatal(err)
 	}
@@ -442,32 +480,99 @@ func TestRemoveAssignableNodeFromPlansRejectsApplyingPlanWithoutMutation(t *test
 		ExpectedActiveRevisionID: plan.CurrentRevisionID, Status: model.AccessChangePreparing,
 		PayloadJSON: `{}`, PrepareProjectionJSON: `{}`, FinalizeProjectionJSON: `{}`,
 	}
-	if _, err := s.CreateAccessChange(ctx, change, nil); err != nil {
-		t.Fatal(err)
-	}
-	before, err := s.GetSubscriptionPlan(ctx, plan.ID)
+	changeID, err := s.CreateAccessChange(ctx, change, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = func() error {
-		_, err := s.RemoveAssignableNodeFromPlans(ctx, model.AssignableNodeProxyPath, 51)
-		return err
-	}()
-	if !errors.Is(err, ErrPlanVersionApplying) {
-		t.Fatalf("applying cleanup err = %v, want ErrPlanVersionApplying", err)
+	if err := s.SetPlanRevisionActivationChange(ctx, plan.ID, created.Revision.ID, changeID); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), plan.Name) {
-		t.Fatalf("applying cleanup err = %q, want the plan name so the panel can name the change", err)
+	if err := s.SetPlanReconcileApplying(ctx, plan.ID, created.Revision.ID, changeID, string(model.AccessChangePreparing)); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := s.PlansApplyingLiveChange(ctx, []int64{plan.ID}); err != nil || len(names) != 0 {
+		t.Fatalf("preparing plan_publish should not block node removal: names=%v err=%v", names, err)
+	}
+	if _, err := s.RemoveAssignableNodeFromPlans(ctx, model.AssignableNodeProxyPath, 51); err != nil {
+		t.Fatalf("cleanup blocked by preparing plan_publish: %v", err)
 	}
 	after, err := s.GetSubscriptionPlan(ctx, plan.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.CurrentRevisionID != before.CurrentRevisionID || after.PendingRevisionID != created.Revision.ID {
-		t.Fatalf("applying plan mutated after rejected cleanup: before=%#v after=%#v", before, after)
+	if after.PendingRevisionID != 0 || after.LatestRevisionID != created.Revision.ID || after.CurrentRevisionID == plan.CurrentRevisionID {
+		t.Fatalf("unexpected plan pointers after superseding preparing publish: %#v", after)
 	}
-	if open, err := s.GetAccessChange(ctx, change.ID); err != nil || open.Status != model.AccessChangePreparing {
-		t.Fatalf("live access change = %#v, err=%v", open, err)
+	superseded, err := s.GetAccessChange(ctx, changeID)
+	if err != nil || superseded.Status != model.AccessChangeCancelled {
+		t.Fatalf("preparing access change should be cancelled, got %#v err=%v", superseded, err)
+	}
+	rev, err := s.GetPlanRevision(ctx, plan.ID, created.Revision.ID)
+	if err != nil || rev.ActivationChangeID != nil {
+		t.Fatalf("candidate revision activation_change_id should be cleared for re-reconcile, got %#v err=%v", rev, err)
+	}
+	state, err := s.GetPlanReconcileState(ctx, plan.ID)
+	if err != nil || state.Status != "idle" {
+		t.Fatalf("reconcile state should reset to idle, got %#v err=%v", state, err)
+	}
+	// A stale worker holding the superseded change must not be able to activate it.
+	if err := s.ActivatePlanVersionGuarded(ctx, plan.ID, after.CurrentRevisionID, created.Revision.ID, changeID, nil); !errors.Is(err, ErrAccessChangeNotActive) {
+		t.Fatalf("cancelled access change activated: err=%v, want ErrAccessChangeNotActive", err)
+	}
+	active, err := s.ListActivePlanNodes(ctx, plan.ID)
+	if err != nil || len(active) != 0 {
+		t.Fatalf("active nodes after cleanup = %#v err=%v", active, err)
+	}
+	latest, err := s.ListPlanRevisionNodes(ctx, created.Revision.ID)
+	if err != nil || len(latest) != 1 || latest[0].NodeID != 52 {
+		t.Fatalf("latest nodes should keep newly added node 52 only, got %#v err=%v", latest, err)
+	}
+}
+
+func TestRemoveAssignableNodeFromPlansAllowsFinalizingPublishChange(t *testing.T) {
+	ctx := context.Background()
+	s := openPlansTestStore(t)
+	plan := &model.SubscriptionPlan{Name: "Friends-finalizing", Enabled: true}
+	if err := s.CreateSubscriptionPlan(ctx, plan, []model.SubscriptionPlanNode{{NodeType: model.AssignableNodeProxyPath, NodeID: 71}}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreatePlanVersion(ctx, plan.ID, PlanVersionMutation{
+		ExpectedLockVersion: plan.LockVersion,
+		Nodes:               &PlanNodesMutation{Op: "add", Nodes: []model.SubscriptionPlanNode{{NodeType: model.AssignableNodeProxyPath, NodeID: 72}}},
+		ChangeKind:          model.PlanChangeKindNodes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := &model.AccessChange{
+		ChangeType: model.AccessChangePlanPublish, SourcePlanID: plan.ID, CandidateRevisionID: created.Revision.ID,
+		ExpectedActiveRevisionID: plan.CurrentRevisionID, Status: model.AccessChangePreparing,
+		PayloadJSON: `{}`, PrepareProjectionJSON: `{}`, FinalizeProjectionJSON: `{}`,
+	}
+	changeID, err := s.CreateAccessChange(ctx, change, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ActivatePlanVersionGuarded(ctx, plan.ID, plan.CurrentRevisionID, created.Revision.ID, changeID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateAccessChangeStatus(ctx, changeID, []model.AccessChangeStatus{model.AccessChangePreparing}, model.AccessChangeFinalizing, ""); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := s.PlansApplyingLiveChange(ctx, []int64{plan.ID}); err != nil || len(names) != 0 {
+		t.Fatalf("finalizing plan_publish should not block node removal: names=%v err=%v", names, err)
+	}
+	if _, err := s.RemoveAssignableNodeFromPlans(ctx, model.AssignableNodeProxyPath, 71); err != nil {
+		t.Fatalf("cleanup blocked by finalizing plan_publish: %v", err)
+	}
+	// The finalizing change has already activated and stays finalizing to finish pruning.
+	got, err := s.GetAccessChange(ctx, changeID)
+	if err != nil || got.Status != model.AccessChangeFinalizing {
+		t.Fatalf("finalizing change should remain finalizing, got %#v err=%v", got, err)
+	}
+	active, err := s.ListActivePlanNodes(ctx, plan.ID)
+	if err != nil || len(active) != 1 || active[0].NodeID != 72 {
+		t.Fatalf("active nodes after cleanup = %#v err=%v", active, err)
 	}
 }
 

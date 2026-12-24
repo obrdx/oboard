@@ -1132,10 +1132,14 @@ function ErrorMessageCopy({ message, className }: { message: string; className?:
 function localizePlanChangeApplying(raw: string) {
   const markers = ['subscription plan(s) are still applying a change:', 'plan version is still applying; retry after it settles']
   for (const marker of markers) {
-    if (!raw.startsWith(marker)) continue
-    const names = raw.slice(marker.length).replace(/^[:：\s]+/, '').replace(/[;；]\s*retry after it finishes\.?$/i, '').trim()
-    if (!names) return '相关订阅套餐正在应用变更，等它完成或在订阅套餐中取消后再删除'
-    return `订阅套餐「${names}」正在应用变更，等它完成或在订阅套餐中取消后再删除`
+    const idx = raw.indexOf(marker)
+    if (idx < 0) continue
+    const prefix = raw.slice(0, idx).replace(/[:：\s]+$/, '').trim()
+    const names = raw.slice(idx + marker.length).replace(/^[:：\s]+/, '').replace(/[;；]\s*retry after it finishes\.?$/i, '').trim()
+    const body = names
+      ? `订阅套餐「${names}」正在应用变更，等它完成或在订阅套餐中取消后再删除`
+      : '相关订阅套餐正在应用变更，等它完成或在订阅套餐中取消后再删除'
+    return prefix ? `${prefix}：${body}` : body
   }
   return ''
 }

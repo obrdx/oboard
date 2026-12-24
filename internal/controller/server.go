@@ -10550,6 +10550,7 @@ func (s *Server) proxyPaths(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, 500)
 			return
 		}
+		s.signalPlanReconcile(0)
 		s.invalidateAccessServers(r.Context(), affected)
 		if err := s.reconcileProxyPathNameTemplates(r.Context()); err != nil {
 			fail(w, err, 500)
@@ -11425,7 +11426,7 @@ func (s *Server) proxyPathSteps(w http.ResponseWriter, r *http.Request) {
 		}
 		deletedSteps, deletePath, err := s.planProxyPathStepRemoval(r.Context(), *current)
 		if err != nil {
-			fail(w, err, 400)
+			fail(w, err, topologyErrorStatus(err))
 			return
 		}
 		retainedPath, pathDeleted, err := s.applyProxyPathStepRemoval(r.Context(), *current, deletePath)
@@ -11454,6 +11455,7 @@ func (s *Server) finishProxyPathTruncation(ctx context.Context, pathID int64, em
 			if err := s.store.DeleteProxyPath(ctx, pathID); err != nil {
 				return nil, false, err
 			}
+			s.signalPlanReconcile(0)
 			if err := s.reconcileProxyPathNameTemplates(ctx); err != nil {
 				return nil, false, err
 			}
