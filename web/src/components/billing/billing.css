@@ -45,11 +45,46 @@
   gap: var(--space-2);
   font-size: 13px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
-.billing-currency-select .select-trigger,
-.billing-currency-select select {
-  min-width: 140px;
+.billing-currency-select > span {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.billing-currency-select .custom-select {
+  width: auto;
+  min-width: 156px;
+  flex-shrink: 0;
+}
+
+.billing-currency-select .custom-select-trigger {
+  height: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0 12px;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+
+.billing-toolbar-right button.ghost {
+  height: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0 12px;
+  font-size: 13px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.billing-toolbar-right button.ghost:hover {
+  background: var(--bg-card-hover);
 }
 
 .billing-warning-banner {
@@ -618,6 +653,20 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.billing-table-filters .custom-select {
+  width: auto;
+  min-width: 144px;
+  flex-shrink: 0;
+}
+
+.billing-table-filters .custom-select-trigger {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
 }
 
 .billing-search {

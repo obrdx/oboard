@@ -705,11 +705,11 @@ export function BillingPage({
 
   if (!summary) {
     return (
-      <section className="panel">
-        <div className="panel-body billing-page">
+      <div className="billing-page">
+        <div className="billing-panel">
           <div className="billing-empty">{loading || fetching ? '正在加载费用统计…' : '暂无费用统计数据'}</div>
         </div>
-      </section>
+      </div>
     )
   }
 
@@ -718,9 +718,8 @@ export function BillingPage({
   const multiCurrency = (summary.by_currency || []).length > 1
 
   return (
-    <section className="panel">
-      <div className="panel-body billing-page">
-        <div className="billing-toolbar">
+    <div className="billing-page">
+      <div className="billing-toolbar">
           <div className="billing-toolbar-left">
             <label className="billing-currency-select">
               <span>统计币种</span>
@@ -993,7 +992,6 @@ export function BillingPage({
             onSave={handleSettingsSave}
           />
         ) : null}
-      </div>
-    </section>
+    </div>
   )
 }
