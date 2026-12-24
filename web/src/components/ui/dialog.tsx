@@ -9,6 +9,7 @@ export interface DialogProps {
   onClose: () => void
   children: React.ReactNode
   title?: React.ReactNode
+  subtitle?: React.ReactNode
   className?: string
   size?: "default" | "sm" | "lg" | "xl"
   footer?: React.ReactNode
@@ -23,6 +24,7 @@ export function Dialog({
   onClose,
   children,
   title,
+  subtitle,
   className = "",
   size = "default",
   footer,
@@ -56,10 +58,13 @@ export function Dialog({
           drawerSize={drawerSize}
         >
           {title && (
-            <div className={`dialog-chrome-head flex items-center justify-between gap-3 ${isCompact ? "" : "border-b border-border pb-4 mb-4"}`}>
-              <h3 id={titleID} className={`${isCompact ? "text-base" : "text-lg"} font-bold leading-snug tracking-tight text-foreground`}>
-                {title}
-              </h3>
+            <div className={`dialog-chrome-head flex ${subtitle ? "items-start" : "items-center"} justify-between gap-3 ${isCompact ? "" : "border-b border-border pb-4 mb-4"}`}>
+              <div className="dialog-chrome-head-copy min-w-0">
+                <h3 id={titleID} className={`${isCompact ? "text-base" : "text-lg"} font-bold leading-snug tracking-tight text-foreground`}>
+                  {title}
+                </h3>
+                {subtitle ? <p className="dialog-chrome-subtitle">{subtitle}</p> : null}
+              </div>
               <button
                 onClick={onClose}
                 disabled={busy}

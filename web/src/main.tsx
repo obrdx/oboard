@@ -250,7 +250,7 @@ import { realtimeInvalidatedPages, scheduleRealtimeRefresh } from './realtime-pa
 import { isConfigurationMutationPath, mergeConfigurationMutationResponse, MutationActivityTracker, type ConfigurationSyncRow } from './configuration-sync'
 import { removeServerSnapshot, upsertServerSnapshot } from './server-state'
 import { createServerRecord, deleteServerRecord, serverDeleteConfirmName, serverDeleteRequestInit, ServerMutationUncertainError } from './server-mutations'
-import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-impact'
+import { TopologyImpactDetail, TopologyRemovalDialogBody, type TopologyRemovalImpact } from './topology-impact'
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
 import { applyBillingAnchorReset, applyServerExpiryExtension, billingAnchorResetDay, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, serverTrafficCycleChanged, serverTrafficCycleLabel, type ServerExpiryExtension } from './server-expiry'
@@ -1280,6 +1280,7 @@ export function DialogHost({ dialog, onClose }: { dialog: DialogState | null; on
       isOpen={Boolean(dialog)}
       onClose={() => close(renderedDialog.kind === 'confirm' ? false : null)}
       title={renderedDialog.title}
+      subtitle={renderedDialog.subtitle}
       size="sm"
       busy={working}
       className={[
@@ -6985,7 +6986,7 @@ export function DeleteServerDialog({ server, client, busy, error, onCancel, onSu
       </div>
     </div>
     {client && <div className="server-delete-impact" aria-live="polite">
-      {impact ? <TopologyImpactDetail impact={impact} currentRootServerID={server.id} />
+      {impact ? <TopologyImpactDetail impact={impact} currentRootServerID={server.id} embedded />
         : impactError ? <p className="error">无法计算影响：{impactError}</p>
           : <p className="muted"><Loader2 size={14} className="spin" aria-hidden="true" /> 正在计算影响…</p>}
       {impact && impact.other_root_path_count > 0 && <p className="muted">经过它的其他入口服务器链路会一并删除并从订阅套餐移除。只想从某个拓扑移除它，请在代理拓扑中使用「从此拓扑移除」。</p>}
@@ -10737,15 +10738,24 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     }
     await dialogs.confirm({
       title: cascading ? '移除后续节点' : `删除${item.name}`,
+      subtitle: cascading
+        ? '仅从链路移除节点，服务器与入口保留'
+        : (entity.type === 'proxy-path' || entity.type === 'direct')
+          ? '不可撤销，从所有套餐移除且分支链路一并删除'
+          : '此操作无法撤销',
       message: cascading && impact
-        ? <div className="dialog-detail">
-          <p>从 {entity.label} 开始，该位置及其后续节点会从链路中删除，节点对应的服务器和入口本身保留。</p>
-          <TopologyImpactDetail impact={impact} currentRootServerID={selected?.id} />
-        </div>
-        : <div className="dialog-detail">
-          <p>确认删除 {entity.label}？此操作无法撤销。</p>
-          {(entity.type === 'proxy-path' || entity.type === 'direct') && <p className="muted">链路会从所有订阅套餐移除，从它复制出的分支链路一并删除。</p>}
-        </div>,
+        ? <TopologyRemovalDialogBody
+          kind="cut"
+          targetLabel={entity.label}
+          targetBadge="含后续节点"
+          impact={impact}
+          currentRootServerID={selected?.id}
+        />
+        : <TopologyRemovalDialogBody
+          kind="delete"
+          targetLabel={entity.label}
+          targetBadge={item.name}
+        />,
       tone: 'danger',
       confirmText: cascading ? '移除后续节点' : '删除',
       pendingText: '删除中…',
@@ -10802,11 +10812,15 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     }
     await dialogs.confirm({
       title: `从此拓扑移除${kind.name}`,
-      message: <div className="dialog-detail">
-        <p>只从 {selected?.name || '当前服务器'} 的拓扑中移除 {entity.label}。{kind.keep}</p>
-        <TopologyImpactDetail impact={impact} currentRootServerID={rootServerID} />
-        <p className="muted">如需删除{kind.name}本身，请到{kind.page}操作。</p>
-      </div>,
+      subtitle: `${kind.name}本身保留，如需彻底删除请前往${kind.page}`,
+      message: <TopologyRemovalDialogBody
+        kind="unlink"
+        targetLabel={entity.label}
+        targetMeta={`所属拓扑 · ${selected?.name || '当前服务器'}`}
+        targetBadge={kind.name}
+        impact={impact}
+        currentRootServerID={rootServerID}
+      />,
       tone: 'danger',
       confirmText: '从拓扑移除',
       pendingText: '移除中…',
@@ -10878,11 +10892,14 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     }
     await dialogs.confirm({
       title: '断开连接',
-      message: <div className="dialog-detail">
-        <p>断开 {path.name || `路径 ${path.id}`} 的这条连线会删除这条链路从此处开始的 {suffix.length} 个节点。</p>
-        <TopologyImpactDetail impact={impact} currentRootServerID={selected?.id} />
-        <p className="muted">被断开的后续节点只作为未连接链段暂时留在画布上，可重新连到入口或其他链路；刷新或关闭页面后消失，不会保存。</p>
-      </div>,
+      subtitle: '后续节点暂留画布，刷新或关闭后不保存',
+      message: <TopologyRemovalDialogBody
+        kind="unlink"
+        targetLabel={path.name || `路径 ${path.id}`}
+        targetBadge={`断开 ${suffix.length} 跳`}
+        impact={impact}
+        currentRootServerID={selected?.id}
+      />,
       tone: 'danger',
       confirmText: '断开连接',
       pendingText: '断开中…',

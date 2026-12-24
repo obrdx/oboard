@@ -1,0 +1,552 @@
+/* Structured topology removal dialog & impact breakdown — aligned with Certificates UI */
+
+.dialog-chrome-head-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.dialog-chrome-subtitle {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Framed DialogHost shell when displaying a topology removal confirmation */
+.dialog-host.dialog-host-compact:has(.topology-removal) {
+  width: min(468px, 100%);
+  max-width: 100%;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-head {
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-head h3 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-body {
+  margin: 0;
+  padding: 16px 20px;
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-body > .error {
+  margin: 0 0 12px;
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+}
+
+.dialog-host.dialog-host-compact:has(.topology-removal) .dialog-host-actions {
+  margin-top: 0;
+}
+
+/* Root containers */
+.topology-removal {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.topology-impact {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.topology-impact.is-embedded {
+  gap: 10px;
+}
+
+/* Zone 1: Target identity strip */
+.topology-removal .ti-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.topology-removal .ti-target-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 22%, transparent);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.topology-removal .ti-target-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.topology-removal .ti-target-copy .ti-target-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.topology-removal .ti-target-copy .ti-target-meta {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* Zone 2: Compact impact metrics grid (1px hairline interior dividers) */
+.topology-impact .ti-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--border);
+  overflow: hidden;
+}
+
+.topology-impact .ti-metric {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  min-width: 0;
+  background: var(--surface-solid);
+}
+
+.topology-impact .ti-metric:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.topology-impact .ti-metric .ti-metric-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.topology-impact .ti-metric .ti-metric-label > span {
+  color: var(--text-secondary);
+}
+
+.topology-impact .ti-metric .ti-metric-value {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.topology-impact .ti-metric.ti-metric-danger .ti-metric-label > svg,
+.topology-impact .ti-metric.ti-metric-danger .ti-metric-value {
+  color: var(--color-danger);
+}
+
+.topology-impact .ti-metric.ti-metric-warning .ti-metric-label > svg,
+.topology-impact .ti-metric.ti-metric-warning .ti-metric-value {
+  color: var(--color-warning);
+}
+
+.topology-impact .ti-metric.ti-metric-processing .ti-metric-label > svg,
+.topology-impact .ti-metric.ti-metric-processing .ti-metric-value {
+  color: var(--color-processing);
+}
+
+.topology-impact .ti-metric.ti-metric-neutral .ti-metric-label > svg {
+  color: var(--muted);
+}
+
+.topology-impact .ti-summary-none {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.topology-impact .ti-summary-none > svg {
+  flex: 0 0 auto;
+  color: var(--color-success);
+}
+
+.topology-impact .ti-summary-none > span {
+  color: var(--text-secondary);
+}
+
+/* Sections */
+.topology-impact .ti-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topology-impact .ti-effects-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.topology-impact.is-embedded .ti-effects-section {
+  padding-top: 10px;
+}
+
+.topology-impact .ti-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.topology-impact .ti-section-head .ti-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.topology-impact .ti-section-head .ti-section-title > svg {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.topology-impact .ti-section-head .ti-section-title > span:not(.ti-count-badge) {
+  color: var(--text-strong);
+}
+
+.topology-impact .ti-section-title .ti-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.topology-impact .ti-section-head .ti-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.topology-impact .ti-section-head .ti-warn-pill > span {
+  color: var(--color-warning);
+}
+
+/* Zone 3: Affected path list (matching .cert-bound-list) */
+.topology-impact .ti-path-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  max-height: 196px;
+  overflow-y: auto;
+}
+
+.topology-impact.is-embedded .ti-path-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.topology-impact .ti-path-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.topology-impact .ti-path-row:last-child {
+  border-bottom: 0;
+}
+
+.topology-impact .ti-path-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.topology-impact .ti-path-main .ti-path-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.topology-impact .ti-path-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.topology-impact .ti-path-effect {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.topology-impact .ti-path-more {
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+}
+
+/* Zone 4: Related impacts key-value list (matching .cert-detail-dl) */
+.topology-impact .ti-effects-dl {
+  margin: 0;
+  display: grid;
+}
+
+.topology-impact .ti-effects-dl > div {
+  display: grid;
+  grid-template-columns: 102px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.topology-impact .ti-effects-dl > div:first-child {
+  padding-top: 2px;
+}
+
+.topology-impact .ti-effects-dl > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.topology-impact .ti-effects-dl dt {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.topology-impact .ti-effects-dl dt > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.topology-impact .ti-effects-dl dt > span {
+  color: var(--muted);
+}
+
+.topology-impact .ti-effects-dl dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Shared pills & chips (matching .cert-chip & .cert-status-pill; 3-class specificity beats .dialog-host .dialog-host-message span) */
+.topology-impact .ti-chip-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.topology-removal .ti-target .ti-chip,
+.topology-impact .ti-chip-list .ti-chip,
+.topology-impact .ti-path-tags .ti-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-2xs);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.topology-removal .ti-target .ti-chip.ti-chip-strong {
+  flex: 0 0 auto;
+  background: var(--surface-solid);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.topology-impact .ti-path-tags .ti-chip.ti-chip-icon {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.topology-impact .ti-chip-list .ti-chip.ti-chip-muted {
+  color: var(--muted);
+  background: transparent;
+}
+
+.topology-impact .ti-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-2xs);
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.topology-impact .ti-pill.ti-pill-danger {
+  border-color: color-mix(in srgb, var(--color-danger) 24%, transparent);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.topology-impact .ti-pill.ti-pill-warning {
+  border-color: color-mix(in srgb, var(--color-warning) 26%, transparent);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.topology-impact .ti-pill.ti-pill-processing {
+  border-color: color-mix(in srgb, var(--color-processing) 26%, transparent);
+  background: var(--color-processing-bg);
+  color: var(--color-processing);
+}
+
+.topology-impact .ti-pill.ti-pill-muted {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] .topology-impact .ti-pill.ti-pill-processing,
+.dark .topology-impact .ti-pill.ti-pill-processing {
+  border-color: rgba(96, 165, 250, 0.32);
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+/* Optional keep/safety note */
+.topology-removal .ti-keep-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.topology-removal .ti-keep-note > svg {
+  flex: 0 0 auto;
+  color: var(--color-success);
+}
+
+.topology-removal .ti-keep-note > span {
+  color: var(--muted);
+}
+
+/* Embedded DeleteServerDialog refinement */
+.server-delete-impact .topology-impact + .muted {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 520px) {
+  .dialog-host.dialog-host-compact:has(.topology-removal) {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-head {
+    padding: 14px 16px 12px;
+  }
+
+  .dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-body {
+    padding: 14px 16px;
+  }
+
+  .dialog-host.dialog-host-compact:has(.topology-removal) > .dialog-chrome-foot {
+    padding: 12px 16px;
+  }
+
+  .topology-removal .ti-target {
+    flex-wrap: wrap;
+  }
+
+  .topology-impact .ti-effects-dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+}

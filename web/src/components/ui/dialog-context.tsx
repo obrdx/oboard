@@ -4,6 +4,7 @@ export type DialogTone = 'default' | 'danger'
 export type DialogChoice = { value: string; label: string }
 export type DialogBase = {
   title: string
+  subtitle?: React.ReactNode
   message?: React.ReactNode
   confirmText?: string
   cancelText?: string
