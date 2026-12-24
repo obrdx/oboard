@@ -525,10 +525,14 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 		if err := json.Unmarshal(value, &zone); err != nil {
 			return nil, err
 		}
-		if _, err := time.LoadLocation(strings.TrimSpace(zone)); err != nil {
+		zone = strings.TrimSpace(zone)
+		if zone == "" {
+			zone = "Asia/Shanghai"
+		}
+		if _, err := time.LoadLocation(zone); err != nil {
 			return nil, errors.New("traffic_timezone is not a valid IANA timezone")
 		}
-		updates["traffic_timezone"] = strings.TrimSpace(zone)
+		updates["traffic_timezone"] = zone
 	}
 	if value, ok := fields["subscription_age_policy"]; ok {
 		var policy string

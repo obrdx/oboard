@@ -313,10 +313,8 @@ func (s *Server) runScheduledControllerBackup(ctx context.Context) {
 }
 
 func scheduledBackupPeriod(settings controllerBackupSettingsState, current time.Time) (string, bool) {
-	location, err := time.LoadLocation(settings.Timezone)
-	if err == nil {
-		current = current.In(location)
-	}
+	location := trafficLocation(map[string]string{"traffic_timezone": settings.Timezone})
+	current = current.In(location)
 	scheduledClock, err := time.Parse("15:04", settings.Time)
 	if err != nil {
 		return "", false

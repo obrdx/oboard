@@ -239,10 +239,7 @@ func automaticUpdateAllowedAt(settings map[string]string, now time.Time) bool {
 	if !settingBool(settings, updateWindowEnabledSetting, false) {
 		return true
 	}
-	location, err := time.LoadLocation(strings.TrimSpace(settings["traffic_timezone"]))
-	if err != nil {
-		location, _ = time.LoadLocation("Asia/Shanghai")
-	}
+	location := trafficLocation(settings)
 	start := updateWindowHour(settings, updateWindowStartHourSetting, updateWindowDefaultStartHour)
 	end := updateWindowHour(settings, updateWindowEndHourSetting, updateWindowDefaultEndHour)
 	hour := now.In(location).Hour()

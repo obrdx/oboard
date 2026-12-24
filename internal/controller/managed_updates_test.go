@@ -31,6 +31,47 @@ func TestAutomaticUpdateAllowedAtUsesControllerTimezone(t *testing.T) {
 	}
 }
 
+func TestAutomaticUpdateAllowedAtDefaultsUnsetTimezoneToAsiaShanghai(t *testing.T) {
+	settings := map[string]string{
+		updateWindowEnabledSetting:   "true",
+		updateWindowStartHourSetting: "3",
+		updateWindowEndHourSetting:   "7",
+	}
+	// 19:00 UTC is 03:00 Asia/Shanghai: must be allowed.
+	if !automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 19, 0, 0, 0, time.UTC)) {
+		t.Fatal("03:00 Asia/Shanghai should be inside 03:00-07:00 when traffic_timezone is unset")
+	}
+	// 22:59 UTC is 06:59 Asia/Shanghai: must be allowed.
+	if !automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 22, 59, 0, 0, time.UTC)) {
+		t.Fatal("06:59 Asia/Shanghai should be inside 03:00-07:00 when traffic_timezone is unset")
+	}
+	// 23:00 UTC is 07:00 Asia/Shanghai: must be outside.
+	if automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 23, 0, 0, 0, time.UTC)) {
+		t.Fatal("07:00 Asia/Shanghai should be outside 03:00-07:00 when traffic_timezone is unset")
+	}
+	// 03:00 UTC is 11:00 Asia/Shanghai: must NOT be allowed (regression against time.LoadLocation("") returning UTC).
+	if automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 3, 0, 0, 0, time.UTC)) {
+		t.Fatal("03:00 UTC (11:00 Asia/Shanghai) must be outside 03:00-07:00 when traffic_timezone is unset")
+	}
+	// 06:30 UTC is 14:30 Asia/Shanghai: must NOT be allowed.
+	if automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 6, 30, 0, 0, time.UTC)) {
+		t.Fatal("06:30 UTC (14:30 Asia/Shanghai) must be outside 03:00-07:00 when traffic_timezone is unset")
+	}
+	// Invalid timezone falls back to Asia/Shanghai without panicking.
+	settings["traffic_timezone"] = "Invalid/Timezone"
+	if !automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 19, 0, 0, 0, time.UTC)) {
+		t.Fatal("invalid traffic_timezone should fall back to Asia/Shanghai")
+	}
+	if automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 3, 0, 0, 0, time.UTC)) {
+		t.Fatal("invalid traffic_timezone should not fall back to UTC")
+	}
+	// Explicit UTC is still honored when configured.
+	settings["traffic_timezone"] = "UTC"
+	if !automaticUpdateAllowedAt(settings, time.Date(2026, 8, 10, 3, 0, 0, 0, time.UTC)) {
+		t.Fatal("explicit UTC traffic_timezone should allow 03:00 UTC")
+	}
+}
+
 func TestScheduledManagedUpdatesQueueOutdatedTargetsOnce(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "controller.sqlite"))
 	if err != nil {

@@ -166,6 +166,14 @@ func TestScheduledBackupPeriodRunsAfterMissedTime(t *testing.T) {
 	if period, due := scheduledBackupPeriod(settings, tuesday); !due || period != "weekly:2026-31" {
 		t.Fatalf("weekly backup after missed schedule = %q, %v", period, due)
 	}
+	unsetTZ := controllerBackupSettingsState{Schedule: "daily", Time: "03:00"}
+	// 18:59 UTC is 02:59 Asia/Shanghai -> not due yet; 19:00 UTC is 03:00 Asia/Shanghai -> due.
+	if period, due := scheduledBackupPeriod(unsetTZ, time.Date(2026, time.July, 24, 18, 59, 0, 0, time.UTC)); due || period != "" {
+		t.Fatalf("daily backup with unset timezone before 03:00 CST = %q, %v", period, due)
+	}
+	if period, due := scheduledBackupPeriod(unsetTZ, time.Date(2026, time.July, 24, 19, 0, 0, 0, time.UTC)); !due || period != "daily:2026-07-25" {
+		t.Fatalf("daily backup with unset timezone at 03:00 CST = %q, %v", period, due)
+	}
 }
 
 func waitForControllerBackup(t *testing.T, h http.Handler, token, id, status string) map[string]any {
