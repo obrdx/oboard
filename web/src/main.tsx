@@ -19033,7 +19033,7 @@ const fallbackNotificationTemplates: Record<string, NotificationTemplate> = {
   task_timeout: { title: '任务超时 · {{.TaskType}}', body: '服务器：{{.ServerName}}\n任务：#{{.TaskID}} {{.TaskType}}\n原因：{{.Error}}\n时间：{{.Time}}' },
   certificate_issuance_failed: { title: '证书签发未完成 · {{.CertificateName}}', body: '域名：{{.Domains}}\n原因：{{.Error}}\n时间：{{.Time}}' },
   certificate_expiring: { title: '证书到期提醒 · {{.CertificateName}}', body: '证书：{{.CertificateName}}\n域名：{{.Domains}}\n签发机构：{{.Issuer}}\n状态：{{.ExpiryStatus}}\n到期时间：{{.ExpiresAt}}' },
-  server_expiring: { title: '服务器到期提醒 · {{.ServerName}}', body: '{{.ServerName}}\n状态：{{.Status}}\n剩余：{{.RemainingDays}} 天\n到期：{{.ExpiresAt}}\n时间：{{.Time}}' },
+  server_expiring: { title: '服务器到期提醒 · {{.ServerName}}', body: '状态：{{.Status}}\n到期：{{.ExpiresAt}}\n时间：{{.Time}}' },
   backup_failed: { title: '自动备份失败 · {{.Stage}}', body: '{{.Stage}}未完成\n原因：{{.Error}}\n时间：{{.Time}}' },
   controller_update_failed: { title: '主控自动更新失败 · {{.Stage}}', body: '当前版本：{{.CurrentVersion}}\n目标版本：{{.TargetVersion}}\n阶段：{{.Stage}}\n原因：{{.Error}}\n时间：{{.Time}}' },
   dns_sync_failed: { title: 'DDNS 更新失败 · {{.Domain}}', body: '服务器：{{.ServerName}}\n入口：{{.InboundName}}\n域名：{{.Domain}}\n原因：{{.Error}}\n时间：{{.Time}}' },

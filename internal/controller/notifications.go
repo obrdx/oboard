@@ -140,7 +140,7 @@ var defaultNotificationTemplates = map[string]model.NotificationTemplate{
 	},
 	notificationServerExpiry: {
 		Title: "服务器到期提醒 · {{.ServerName}}",
-		Body:  "{{.ServerName}}\n状态：{{.Status}}\n剩余：{{.RemainingDays}} 天\n到期：{{.ExpiresAt}}\n时间：{{.Time}}",
+		Body:  "状态：{{.Status}}\n到期：{{.ExpiresAt}}\n时间：{{.Time}}",
 	},
 	notificationBackupFailed: {
 		Title: "自动备份失败 · {{.Stage}}",

@@ -258,6 +258,32 @@ func telegramExtendAllowed(payload telegramActionPayload) bool {
 	}
 }
 
+func telegramExtendLabel(payload telegramActionPayload) string {
+	switch {
+	case payload.Months == 12:
+		return "1 年"
+	case payload.Months > 0:
+		return fmt.Sprintf("%d 个月", payload.Months)
+	default:
+		return fmt.Sprintf("%d 天", payload.Days)
+	}
+}
+
+func telegramServerExpiryExtendedText(serverName, previousExpiry string, newExpiresAt time.Time, extendLabel string, loc *time.Location, nowLocal time.Time) string {
+	today := startOfDay(nowLocal)
+	newExpiry := startOfDay(newExpiresAt.In(loc))
+	remaining := calendarDaysBetween(today, newExpiry)
+	return fmt.Sprintf(
+		"服务器到期已延长 · %s\n状态：%s\n原到期：%s\n新到期：%s（+%s）\n时间：%s",
+		serverName,
+		formatServerExpiryStatus(remaining),
+		previousExpiry,
+		newExpiry.Format("2006-01-02"),
+		extendLabel,
+		nowLocal.Format("2006-01-02 15:04:05 MST"),
+	)
+}
+
 func telegramLimitText(text string) string {
 	text = strings.TrimSpace(text)
 	runes := []rune(text)
@@ -470,7 +496,12 @@ func (s *Server) handleTelegramActionCallback(ctx context.Context, channel teleg
 			s.telegramBotAnswerCallback(ctx, botToken, callback.ID, "执行失败")
 			return
 		}
-		_ = s.editTelegramMarkup(ctx, botToken, chatID, messageID, payload.Notice+"\n\n"+text, `{"inline_keyboard":[]}`)
+		display := payload.Notice + "\n\n" + text
+		if payload.Action == "extend_expiry" {
+			display = text
+		}
+		_ = s.store.DeleteTelegramActionTokensForMessage(ctx, chatID, messageID)
+		_ = s.editTelegramMarkup(ctx, botToken, chatID, messageID, display, `{"inline_keyboard":[]}`)
 		s.telegramBotAnswerCallback(ctx, botToken, callback.ID, "已执行")
 	default:
 		if telegramActionNeedsConfirm(payload.Action) {
@@ -699,14 +730,14 @@ func (s *Server) telegramActionPreview(ctx context.Context, user model.User, rol
 		if !telegramExtendAllowed(payload) {
 			return "", errors.New("延期时长无效")
 		}
-		label := fmt.Sprintf("%d 天", payload.Days)
-		switch {
-		case payload.Months == 12:
-			label = "1 年"
-		case payload.Months > 0:
-			label = fmt.Sprintf("%d 个月", payload.Months)
+		server, err := s.store.GetServer(ctx, payload.ServerID)
+		if err != nil || server == nil {
+			return "", errors.New("服务器不存在")
 		}
-		return "确认后将把服务器到期日延长 " + label + "。已有到期日从当前到期日顺延，按月延长时顺延到同一日期。", nil
+		settings, _ := s.store.ListSettings(ctx)
+		loc := trafficLocation(settings)
+		previousExpiry, nextExpiry := serverExpiryExtensionDates(server.ExpiresAt, serverExpiryExtension{Days: payload.Days, Months: payload.Months}, loc, time.Now())
+		return fmt.Sprintf("确认延长到期（+%s）\n原到期：%s\n新到期：%s", telegramExtendLabel(payload), previousExpiry, nextExpiry.Format("2006-01-02")), nil
 	case "incident_isolate", "incident_remove":
 		return s.telegramIncidentPreviewText(ctx, payload)
 	case "incident_restore":
@@ -778,28 +809,58 @@ func (s *Server) executeTelegramAction(ctx context.Context, user model.User, rol
 		if err != nil || task == nil || !taskTelegramRetryAllowed(task.Type) || task.ServerID != payload.ServerID {
 			return "", errors.New("这个任务不能从通知里重试")
 		}
-		return s.applyTelegramChangeset(ctx, principal, "servers.delivery.retry", map[string]any{"server_id": payload.ServerID}, confirmToken, "Telegram 通知重试下发")
+		if _, err := s.applyTelegramChangeset(ctx, principal, "servers.delivery.retry", map[string]any{"server_id": payload.ServerID}, confirmToken, "Telegram 通知重试下发"); err != nil {
+			return "", err
+		}
+		return "已重新推送授权和运行用户", nil
 	case "issue_certificate":
 		certificate, err := s.store.GetCertificate(ctx, payload.CertificateID)
 		if err != nil || certificate == nil || !certificateTelegramReissueAllowed(*certificate, time.Now()) {
 			return "", errors.New("当前不能重新签发这张证书")
 		}
-		return s.applyTelegramChangeset(ctx, principal, "certificates.issue", map[string]any{"certificate_id": payload.CertificateID}, confirmToken, "Telegram 通知重新签发证书")
+		if _, err := s.applyTelegramChangeset(ctx, principal, "certificates.issue", map[string]any{"certificate_id": payload.CertificateID}, confirmToken, "Telegram 通知重新签发证书"); err != nil {
+			return "", err
+		}
+		return "已提交重新签发：" + certificate.Name, nil
 	case "sync_dns":
 		return s.telegramRetryDNS(ctx, principal, user, payload.InboundID)
 	case "recheck_time":
 		return s.telegramRecheckTime(ctx, principal, user, payload.ServerID)
 	case "create_backup":
-		return s.applyTelegramChangeset(ctx, principal, "backups.create", map[string]any{}, confirmToken, "Telegram 通知立即备份")
+		if _, err := s.applyTelegramChangeset(ctx, principal, "backups.create", map[string]any{}, confirmToken, "Telegram 通知立即备份"); err != nil {
+			return "", err
+		}
+		return "已提交主控备份", nil
 	case "extend_expiry":
 		if !telegramExtendAllowed(payload) {
 			return "", errors.New("延期时长无效")
+		}
+		if !principal.AllowsInt64("server_ids", payload.ServerID) {
+			return "", errors.New("超出授权范围")
+		}
+		before, err := s.store.GetServer(ctx, payload.ServerID)
+		if err != nil || before == nil {
+			return "", errors.New("服务器不存在")
+		}
+		settings, _ := s.store.ListSettings(ctx)
+		loc := trafficLocation(settings)
+		previousExpiry := "未设置"
+		if before.ExpiresAt != nil {
+			previousExpiry = startOfDay(before.ExpiresAt.In(loc)).Format("2006-01-02")
 		}
 		input := map[string]any{"server_id": payload.ServerID, "days": payload.Days}
 		if payload.Months > 0 {
 			input = map[string]any{"server_id": payload.ServerID, "months": payload.Months}
 		}
-		return s.applyTelegramChangeset(ctx, principal, "servers.extend_expiry", input, confirmToken, "Telegram 通知延长服务器到期")
+		if _, err := s.applyTelegramChangeset(ctx, principal, "servers.extend_expiry", input, confirmToken, "Telegram 通知延长服务器到期"); err != nil {
+			return "", err
+		}
+		updated, err := s.store.GetServer(ctx, payload.ServerID)
+		if err != nil || updated == nil || updated.ExpiresAt == nil {
+			return "", errors.New("服务器到期时间读取失败")
+		}
+		nowLocal := time.Now().In(loc)
+		return telegramServerExpiryExtendedText(updated.Name, previousExpiry, *updated.ExpiresAt, telegramExtendLabel(payload), loc, nowLocal), nil
 	case "incident_isolate", "incident_remove":
 		action := "isolate"
 		if payload.Action == "incident_remove" {
@@ -807,31 +868,34 @@ func (s *Server) executeTelegramAction(ctx context.Context, user model.User, rol
 		}
 		return s.executeNodeIncidentAction(ctx, user, role, nodeIncidentConfirmationPayload{EventID: payload.IncidentID, EventVersion: payload.EventVersion, Action: action, InboundIDs: payload.InboundIDs, ProxyPathIDs: payload.ProxyPathIDs, RecoveryPolicy: payload.RecoveryPolicy, DurationMinutes: payload.DurationMinutes, ChatID: 0, TelegramUserID: user.ID}, confirmToken)
 	case "incident_restore":
-		return s.applyTelegramChangeset(ctx, principal, "node_incidents.restore", map[string]any{"event_id": payload.IncidentID, "isolation_id": payload.IsolationID}, confirmToken, "Telegram 通知撤销节点剔除")
+		if _, err := s.applyTelegramChangeset(ctx, principal, "node_incidents.restore", map[string]any{"event_id": payload.IncidentID, "isolation_id": payload.IsolationID}, confirmToken, "Telegram 通知撤销节点剔除"); err != nil {
+			return "", err
+		}
+		return "已撤销临时剔除，订阅已恢复包含该项。", nil
 	default:
 		return "", errors.New("按钮已失效")
 	}
 }
 
-func (s *Server) applyTelegramChangeset(ctx context.Context, principal application.Principal, capability string, input any, confirmToken, reason string) (string, error) {
+func (s *Server) applyTelegramChangeset(ctx context.Context, principal application.Principal, capability string, input any, confirmToken, reason string) (*model.AutomationChangeset, error) {
 	raw, err := json.Marshal(input)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if confirmToken == "" {
 		confirmToken, _, err = newTelegramActionToken()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	changeset, err := s.applyConfirmedChangeset(ctx, principal, []automation.OperationRequest{{Capability: capability, Input: raw, ResourceRefs: json.RawMessage(`{}`)}}, "telegram-action:"+confirmToken, reason)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if changeset == nil {
-		return "", errors.New("变更未完成")
+		return nil, errors.New("变更未完成")
 	}
-	return "已提交\n变更集：" + changeset.ID, nil
+	return changeset, nil
 }
 
 func (s *Server) telegramRetryDNS(ctx context.Context, principal application.Principal, user model.User, inboundID int64) (string, error) {
@@ -1004,9 +1068,9 @@ func (s *Server) executeNodeIncidentAction(ctx context.Context, user model.User,
 		if err := s.store.CreateNodeIncidentAction(ctx, &action); err != nil {
 			return "", errors.New("处置状态保存失败")
 		}
-		return fmt.Sprintf("永久移除已提交\n变更集：%s\n处置记录：#%d\n配置版本：%d\n部署任务：%d 个", changeset.ID, action.ID, version, len(tasks)), nil
+		return fmt.Sprintf("永久移除已提交\n配置版本：%d\n部署任务：%d 个", version, len(tasks)), nil
 	}
-	return fmt.Sprintf("临时剔除已生效\n变更集：%s\n无需下发配置。", changeset.ID), nil
+	return "临时剔除已生效，无需下发配置。", nil
 }
 
 func telegramCallbackToast(text string) string {

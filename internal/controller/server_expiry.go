@@ -140,6 +140,27 @@ func addMonthsClamped(value time.Time, months int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, value.Location())
 }
 
+func formatServerExpiryStatus(remaining int) string {
+	switch {
+	case remaining > 0:
+		return fmt.Sprintf("还剩 %d 天", remaining)
+	case remaining == 0:
+		return "今天到期"
+	default:
+		return fmt.Sprintf("已过期 %d 天", -remaining)
+	}
+}
+
+func serverExpiryExtensionDates(current *time.Time, extension serverExpiryExtension, loc *time.Location, now time.Time) (string, time.Time) {
+	base := startOfDay(now.In(loc))
+	previous := "未设置"
+	if current != nil {
+		base = startOfDay(current.In(loc))
+		previous = base.Format("2006-01-02")
+	}
+	return previous, extension.apply(base)
+}
+
 func calendarDaysBetween(from, to time.Time) int {
 	fy, fm, fd := from.Date()
 	ty, tm, td := to.Date()
@@ -262,21 +283,11 @@ func (s *Server) scheduleServerExpiryNotificationsWithServers(ctx context.Contex
 		}
 		expiry := startOfDay(server.ExpiresAt.In(loc))
 		remaining := calendarDaysBetween(today, expiry)
-		shouldSend := false
-		status := ""
-		if remaining == leadDays[0] {
-			shouldSend = true
-			status = fmt.Sprintf("还剩 %d 天", remaining)
-		} else if remaining > 0 && remaining <= leadDays[1] {
-			shouldSend = true
-			status = fmt.Sprintf("还剩 %d 天", remaining)
-		} else if remaining == 0 {
-			shouldSend = true
-			status = "今天到期"
-		}
+		shouldSend := remaining == leadDays[0] || (remaining >= 0 && remaining <= leadDays[1])
 		if !shouldSend {
 			continue
 		}
+		status := formatServerExpiryStatus(remaining)
 		dateKey := today.Format("2006-01-02")
 		key := fmt.Sprintf("server:%d:expiry:%s:%d", server.ID, dateKey, remaining)
 		s.enqueueNotificationEvent(ctx, notificationEvent{

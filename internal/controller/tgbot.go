@@ -545,9 +545,9 @@ func (s *Server) handleTelegramCallback(ctx context.Context, channel telegramBot
 			s.telegramBotAnswerCallback(ctx, token, callback.ID, "处置状态保存失败")
 			return
 		}
-		s.telegramBotSendMessage(ctx, token, chatID, fmt.Sprintf("永久移除已提交\n变更集：%s\n处置记录：#%d\n配置版本：%d\n部署任务：%d 个", changeset.ID, action.ID, version, len(tasks)))
+		s.telegramBotSendMessage(ctx, token, chatID, fmt.Sprintf("永久移除已提交\n配置版本：%d\n部署任务：%d 个", version, len(tasks)))
 	} else {
-		s.telegramBotSendMessage(ctx, token, chatID, fmt.Sprintf("临时剔除已生效\n变更集：%s\n无需下发配置。", changeset.ID))
+		s.telegramBotSendMessage(ctx, token, chatID, "临时剔除已生效，无需下发配置。")
 	}
 	s.telegramBotAnswerCallback(ctx, token, callback.ID, "处置已确认")
 }
