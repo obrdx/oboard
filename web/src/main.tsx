@@ -880,7 +880,7 @@ const tabMeta: Record<string, { label: string; desc: string; group: string }> = 
   vpngate: { label: 'VPNGate', desc: '按地区和运营商自动挑选 VPNGate 节点作为链路出口。', group: '网络' },
   notifications: { label: '通知中心', desc: '', group: '' },
   tasks: { label: '任务', desc: '查询配置下发、Agent 任务和部署回执。', group: '运维' },
-  billing: { label: '费用统计', desc: '查看实例周期消费、消费占比图表与未来续费预测。', group: '运维' },
+  billing: { label: '费用统计', desc: '统计服务器实例周期成本、支出占比分布与未来续费计划。', group: '运维' },
   audit: { label: '审计中心', desc: '汇总订阅更新、连接活动和管理操作，识别异常并提供可追溯的处理依据。', group: '运维' },
   automation: { label: '自动化', desc: '管理插件、MCP、审批策略、变更集与内置 AI。', group: '系统' },
   plugins: { label: '插件', desc: '安装、配置和授权基于能力的插件。', group: '系统' },
@@ -6780,7 +6780,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
           className="ghost fleet-tool-button"
           onClick={() => goTab('billing')}
           aria-label="查看费用统计"
-          title="查看实例周期消费、消费占比与续费预测"
+          title="查看服务器周期支出、占比分布与续费计划"
         >
           <Coins size={15} aria-hidden="true" />
           <span className="fleet-tool-label">费用统计</span>
@@ -7295,7 +7295,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
               <SettingRow label="自动续期" description="到期后保留 3 天宽限期，第 3 天自动按周期顺延。">
                 <Switch checked={Boolean(draft.auto_renew_enabled)} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
               </SettingRow>
-              <SettingRow label="续期周期" description={draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '填写到期日后才会按周期续期，也用于折算实例月度费用。') : '用于折算实例月度费用与续费预测。'}>
+              <SettingRow label="续期周期" description={draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '配置到期日期后按周期顺延，同时作为实例月度支出折算依据。') : '用于折算实例月度支出与续费计划。'}>
                 <Select value={draft.renewal_cycle || ''} onChange={e => { update({ renewal_cycle: e.target.value as 'monthly' | 'quarterly' | 'semiannual' | 'annual' }); setCycleMissing(false) }} aria-label="续期周期" aria-invalid={cycleMissing} aria-describedby={cycleMissing ? 'server-renewal-cycle-error' : undefined}>
                   <option value="" disabled>请选择续期周期</option>
                   <option value="monthly">月付（下月同日）</option>
@@ -7309,12 +7309,12 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                 label="实例价格"
                 description={(() => {
                   const p = parseBillingPriceInput(draft.billing_price)
-                  if (p === null) return '每周期实例价格，留空表示未设置，填 0 表示免费实例。'
-                  if (p === 0) return '当前设为免费实例（¥0）。'
+                  if (p === null) return '每个计费周期的实例费用；留空为未配置，填写 0 表示零费用实例。'
+                  if (p === 0) return '当前配置为零费用实例。'
                   const months = billingCycleMonths(draft.renewal_cycle)
                   return months > 1
-                    ? `按当前周期折合 ${formatBillingMoney(p / months, draft.billing_currency)} / 月。`
-                    : `每周期 ${formatBillingMoney(p, draft.billing_currency)}。`
+                    ? `月度折算 ${formatBillingMoney(p / months, draft.billing_currency)} / 月。`
+                    : `当前周期 ${formatBillingMoney(p, draft.billing_currency)}。`
                 })()}
               >
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
@@ -7328,7 +7328,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                     step="0.01"
                     value={draft.billing_price ?? ''}
                     onChange={e => update({ billing_price: e.target.value })}
-                    placeholder={`留空不计费，如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
+                    placeholder={`留空为未配置，如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
                     aria-label="实例价格"
                   />
                 </div>

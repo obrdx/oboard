@@ -92,17 +92,17 @@ describe('BillingPage', () => {
     expect(host.textContent).toContain('¥95.00')
     expect(host.textContent).toContain('¥285.00')
     expect(host.textContent).toContain('¥1,140.00')
-    expect(host.textContent).toContain('近 30 天待续费')
+    expect(host.textContent).toContain('30 日内待续费')
     expect(host.querySelectorAll('.billing-donut-seg')).toHaveLength(2)
 
     // Switch share dimension to cycle
-    const cycleTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent === '按周期')!
+    const cycleTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent === '周期')!
     await act(async () => cycleTab.click())
     expect(host.textContent).toContain('季付')
     expect(host.textContent).toContain('月付')
 
     // Filter table to unpriced only
-    const unpricedTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent?.startsWith('未定价'))!
+    const unpricedTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent?.startsWith('未计价'))!
     await act(async () => unpricedTab.click())
     const rows = host.querySelectorAll('tbody tr')
     expect(rows).toHaveLength(1)
@@ -116,7 +116,7 @@ describe('BillingPage', () => {
       root.render(<BillingPage initialSummary={sampleSummary} client={client} canManage isAdmin notify={notify} />)
     })
 
-    const setPriceBtn = [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(btn => btn.textContent?.includes('设置价格'))!
+    const setPriceBtn = [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(btn => btn.textContent?.includes('配置价格'))!
     await act(async () => setPriceBtn.click())
 
     const priceInput = document.querySelector<HTMLInputElement>('input[aria-label="实例价格"]')!

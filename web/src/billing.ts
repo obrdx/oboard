@@ -80,7 +80,7 @@ export function formatBillingMoney(amount: number, currency?: string | null, opt
 export function formatServerPriceTag(price?: number | null, currency?: string | null, cycle?: string | null): string {
   if (price === undefined || price === null || !Number.isFinite(Number(price))) return ''
   const num = Number(price)
-  if (num === 0) return '免费'
+  if (num === 0) return '零费用'
   return `${formatBillingMoney(num, currency, { compact: true })}/${billingCycleUnit(cycle)}`
 }
 

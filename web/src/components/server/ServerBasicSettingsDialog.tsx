@@ -173,7 +173,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
               <span>将由「{serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}」变更为「{serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}」，保存时将询问是否重置当前周期流量。</span>
             </div>
           ) : null}
-          <FormField label="计费周期" hint="自动续期与实例价格共用该周期">
+          <FormField label="计费周期" hint="用于自动续期顺延及实例月度支出折算">
             <Select value={draft.renewal_cycle || 'monthly'} onChange={e=>update({renewal_cycle: e.target.value})}>
               <option value="monthly">月付</option>
               <option value="quarterly">季付</option>
@@ -183,10 +183,10 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
           </FormField>
           <FormField label="实例价格" hint={(() => {
             const p = parseBillingPriceInput(draft.billing_price)
-            if (p === null) return '每周期价格，留空表示未设置，填 0 表示免费'
-            if (p === 0) return '当前设为免费实例'
+            if (p === null) return '周期费用；留空为未配置，填写 0 表示零费用'
+            if (p === 0) return '当前配置为零费用实例'
             const months = billingCycleMonths(draft.renewal_cycle)
-            return months > 1 ? `折合 ${formatBillingMoney(p / months, draft.billing_currency)} / 月` : `每周期 ${formatBillingMoney(p, draft.billing_currency)}`
+            return months > 1 ? `月度折算 ${formatBillingMoney(p / months, draft.billing_currency)} / 月` : `当前周期 ${formatBillingMoney(p, draft.billing_currency)}`
           })()}>
             <div style={{ display:'flex', gap:8, alignItems:'center' }}>
               <Select value={normalizeBillingCurrencyCode(draft.billing_currency)} onChange={e=>update({billing_currency: e.target.value})} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
@@ -199,7 +199,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
                 step="0.01"
                 value={draft.billing_price ?? ''}
                 onChange={e=>update({billing_price: e.target.value})}
-                placeholder={`例如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
+                placeholder={`输入金额，如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
                 aria-label="实例价格"
               />
             </div>

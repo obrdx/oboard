@@ -158,18 +158,18 @@ function SpendingShareChart({
   })
 
   return (
-    <section className="billing-panel" aria-label="消费占比图表">
+    <section className="billing-panel" aria-label="月度支出占比图表">
       <header className="billing-panel-head">
         <div className="billing-panel-title">
-          <h2>月度消费占比</h2>
-          <p>按各实例续费周期折算为月度等值支出</p>
+          <h2>月度支出占比</h2>
+          <p>基于各实例计费周期折算为月度标准支出</p>
         </div>
-        <div className="billing-seg" role="tablist" aria-label="消费占比维度">
+        <div className="billing-seg" role="tablist" aria-label="支出占比维度">
           {([
-            ['server', '按实例'],
-            ['region', '按地区'],
-            ['cycle', '按周期'],
-            ['currency', '按币种'],
+            ['server', '实例'],
+            ['region', '地区'],
+            ['cycle', '周期'],
+            ['currency', '币种'],
           ] as [ShareDimension, string][]).map(([key, label]) => (
             <button
               key={key}
@@ -188,12 +188,12 @@ function SpendingShareChart({
       {slices.length === 0 ? (
         <div className="billing-empty">
           <Coins size={22} aria-hidden="true" />
-          <span>暂无已定价实例，在下方为服务器填写价格后即可生成消费占比图表。</span>
+          <span>暂无已计价实例。在下方实例明细中配置价格后将自动生成占比分布。</span>
         </div>
       ) : (
         <div className="billing-donut-layout" onMouseLeave={() => setActiveKey(null)}>
           <div className="billing-donut-wrap">
-            <svg className="billing-donut-svg" viewBox="0 0 200 200" role="img" aria-label="月度消费占比环形图">
+            <svg className="billing-donut-svg" viewBox="0 0 200 200" role="img" aria-label="月度支出占比环形图">
               <circle className="billing-donut-track" cx="100" cy="100" r={radius} />
               {arcs.map(arc => (
                 <circle
@@ -210,9 +210,9 @@ function SpendingShareChart({
               ))}
             </svg>
             <div className="billing-donut-center">
-              <span>{activeSlice ? activeSlice.label : '折合月度'}</span>
+              <span>{activeSlice ? activeSlice.label : '月度合计'}</span>
               <strong>{formatBillingMoney(activeSlice ? activeSlice.amount : summary.totals.monthly, summary.display_currency)}</strong>
-              <small>{activeSlice ? `占比 ${activeSlice.percent.toFixed(1)}%` : `${summary.priced_servers} 台已定价`}</small>
+              <small>{activeSlice ? `占比 ${activeSlice.percent.toFixed(1)}%` : `已计价 ${summary.priced_servers} 台`}</small>
             </div>
           </div>
 
@@ -271,21 +271,21 @@ function RenewalForecastChart({ summary }: { summary: BillingSummary }) {
   const avgTopPercent = maxVal > 0 ? Math.max(4, Math.min(96, (1 - avgVal / scaleMax) * 100)) : null
 
   return (
-    <section className="billing-panel" aria-label="未来 12 个月续费现金流预测">
+    <section className="billing-panel" aria-label="未来 12 个月续费计划">
       <header className="billing-panel-head">
         <div className="billing-panel-title">
-          <h2>未来 12 个月续费预测</h2>
-          <p>按各实例到期日与续费周期推算实际付款月份</p>
+          <h2>未来 12 个月续费计划</h2>
+          <p>依据实例到期日期与续费周期推算各月应付金额</p>
         </div>
         <span className="billing-orig-chip">
-          12 个月预计 {formatBillingMoney(forecastTotal, summary.display_currency)}
+          12 个月合计 {formatBillingMoney(forecastTotal, summary.display_currency)}
         </span>
       </header>
 
       {maxVal <= 0 ? (
         <div className="billing-empty">
           <CalendarClock size={22} aria-hidden="true" />
-          <span>暂无可预测的续费计划，请为实例同时设置价格与到期日。</span>
+          <span>暂无可推算的续费计划。需同时配置实例价格与到期日期。</span>
         </div>
       ) : (
         <div className="billing-forecast-wrap">
@@ -343,8 +343,8 @@ function RenewalForecastChart({ summary }: { summary: BillingSummary }) {
                 <strong>{activeMonth.month}</strong>
                 <span>
                   {activeMonth.server_count > 0
-                    ? `${activeMonth.server_count} 笔续费 · 共 ${formatBillingMoney(activeMonth.total_amount, summary.display_currency)}`
-                    : '本月无预计续费'}
+                    ? `${activeMonth.server_count} 项续费 · 合计 ${formatBillingMoney(activeMonth.total_amount, summary.display_currency)}`
+                    : '当月无计划续费'}
                 </span>
               </div>
               {activeMonth.items.length > 0 ? (
@@ -361,7 +361,7 @@ function RenewalForecastChart({ summary }: { summary: BillingSummary }) {
 
           {summary.forecast_excluded_count > 0 ? (
             <p className="billing-forecast-note">
-              注：另有 {summary.forecast_excluded_count} 台已定价实例未设置到期日，未计入按月续费现金流预测（已计入折合周期消费）。
+              说明：另有 {summary.forecast_excluded_count} 台已计价实例未配置到期日期，未纳入按月续费计划（已计入周期折算支出）。
             </p>
           ) : null}
         </div>
@@ -410,11 +410,11 @@ function QuickPriceDialog({
   }
 
   return (
-    <MotionDialogPanel onCancel={saving ? () => undefined : onCancel} className="server-dialog" surfaceMotion="form" ariaLabel={`设置实例价格 · ${item.name}`}>
+    <MotionDialogPanel onCancel={saving ? () => undefined : onCancel} className="server-dialog" surfaceMotion="form" ariaLabel={`计费配置 · ${item.name}`}>
       <header className="dialog-head">
         <div>
-          <h2>实例价格 · {item.name || `服务器 #${item.server_id}`}</h2>
-          <p className="muted">仅用于主控费用统计，不触发配置下发或 Agent 任务</p>
+          <h2>计费配置 · {item.name || `服务器 #${item.server_id}`}</h2>
+          <p className="muted">仅作用于主控财务统计，不触发节点配置下发或 Agent 任务。</p>
         </div>
         <button type="button" className="ghost dialog-close icon-button" onClick={onCancel} disabled={saving} aria-label="关闭">×</button>
       </header>
@@ -429,15 +429,15 @@ function QuickPriceDialog({
             </Select>
           </FormField>
           <FormField
-            label="每周期价格"
+            label="周期价格"
             hint={(() => {
-              if (priceInvalid) return '请输入大于等于 0 的有效数字'
-              if (parsedPrice === null) return '留空表示未设置价格；填 0 表示免费实例'
-              if (parsedPrice === 0) return '当前将标记为免费实例'
+              if (priceInvalid) return '请输入不小于 0 的有效数值。'
+              if (parsedPrice === null) return '留空为未配置；填写 0 表示零费用实例。'
+              if (parsedPrice === 0) return '当前配置为零费用实例。'
               const months = billingCycleMonths(cycle)
               return months > 1
-                ? `折合 ${formatBillingMoney(parsedPrice / months, currency)} / 月`
-                : `每周期 ${formatBillingMoney(parsedPrice, currency)}`
+                ? `月度折算 ${formatBillingMoney(parsedPrice / months, currency)} / 月`
+                : `当前周期 ${formatBillingMoney(parsedPrice, currency)}`
             })()}
           >
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -451,12 +451,12 @@ function QuickPriceDialog({
                 step="0.01"
                 value={price}
                 onChange={e => setPrice(e.target.value)}
-                placeholder={`例如 ${billingCurrencySymbol(currency)}29.90`}
+                placeholder={`输入周期金额，如 ${billingCurrencySymbol(currency)}29.90`}
                 aria-label="实例价格"
               />
             </div>
           </FormField>
-          <FormField label="到期日" hint="用于计算未来 12 个月续费现金流与到期提醒，留空不追踪">
+          <FormField label="到期日期" hint="用于推算未来 12 个月续费计划与到期通知，留空则不追踪。">
             <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} aria-label="到期日" />
           </FormField>
           {error ? <p className="ss-error" role="alert">{error}</p> : null}
@@ -464,7 +464,7 @@ function QuickPriceDialog({
       </div>
       <footer className="dialog-actions">
         {item.billing_price != null ? (
-          <button type="button" className="ghost" disabled={saving} onClick={() => setPrice('')}>清空价格</button>
+          <button type="button" className="ghost" disabled={saving} onClick={() => setPrice('')}>清除价格</button>
         ) : null}
         <button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button>
         <button type="button" onClick={() => void submit()} disabled={saving || priceInvalid}>{saving ? '保存中…' : '保存'}</button>
@@ -542,22 +542,22 @@ function BillingSettingsDialog({
   }
 
   return (
-    <MotionDialogPanel onCancel={saving ? () => undefined : onCancel} className="server-dialog" surfaceMotion="form" ariaLabel="币种与汇率设置">
+    <MotionDialogPanel onCancel={saving ? () => undefined : onCancel} className="server-dialog" surfaceMotion="form" ariaLabel="币种与汇率配置">
       <header className="dialog-head">
         <div>
-          <h2>币种与汇率设置</h2>
-          <p className="muted">设置默认结算币种及各币种对人民币 (CNY) 的折算汇率</p>
+          <h2>币种与汇率配置</h2>
+          <p className="muted">配置默认统计币种及各币种对人民币 (CNY) 的折算汇率。</p>
         </div>
         <button type="button" className="ghost dialog-close icon-button" onClick={onCancel} disabled={saving} aria-label="关闭">×</button>
       </header>
       <div className="dialog-body">
         <div className="form labeled-form">
-          <FormField label="默认结算币种" hint="费用统计页和 MCP 默认按该币种汇总折算">
-            <Select value={defaultCurrency} onChange={e => setDefaultCurrency(e.target.value)} aria-label="默认结算币种">
+          <FormField label="默认统计币种" hint="费用统计视图与 MCP 接口默认采用该币种进行汇总折算。">
+            <Select value={defaultCurrency} onChange={e => setDefaultCurrency(e.target.value)} aria-label="默认统计币种">
               {BILLING_CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.name} ({c.code} · {c.symbol})</option>)}
             </Select>
           </FormField>
-          <FormField label="参考汇率（1 单位外币 = ? CNY）" hint="离线内置参考汇率，可按实际扣款汇率自定义调整">
+          <FormField label="折算汇率（1 单位外币折合 CNY）" hint="默认使用内置离线参考汇率，可依据实际结算汇率覆盖。">
             <div className="billing-rates-grid">
               {codes.map(code => (
                 <div className="billing-rate-row" key={code}>
@@ -581,10 +581,10 @@ function BillingSettingsDialog({
       </div>
       <footer className="dialog-actions">
         <button type="button" className="ghost" onClick={resetDefaults} disabled={saving}>
-          <RotateCcw size={14} aria-hidden="true" />恢复参考汇率
+          <RotateCcw size={14} aria-hidden="true" />重置默认汇率
         </button>
         <button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button>
-        <button type="button" onClick={() => void submit()} disabled={saving}>{saving ? '保存中…' : '保存设置'}</button>
+        <button type="button" onClick={() => void submit()} disabled={saving}>{saving ? '保存中…' : '保存配置'}</button>
       </footer>
     </MotionDialogPanel>
   )
@@ -657,7 +657,7 @@ export function BillingPage({
       body: JSON.stringify(payload),
     })
     setEditingItem(null)
-    notify?.(`已更新 ${item.name} 的计费设置`, 'success')
+    notify?.(`已保存 ${item.name} 的计费配置`, 'success')
     await fetchSummary(currencyOverride)
   }
 
@@ -668,7 +668,7 @@ export function BillingPage({
     })
     setSettingsOpen(false)
     setCurrencyOverride('')
-    notify?.('币种与汇率设置已保存', 'success')
+    notify?.('币种与汇率配置已保存', 'success')
     await fetchSummary('')
   }
 
@@ -723,11 +723,11 @@ export function BillingPage({
         <div className="billing-toolbar">
           <div className="billing-toolbar-left">
             <label className="billing-currency-select">
-              <span>折算币种</span>
+              <span>统计币种</span>
               <Select
                 value={currencyOverride || displayCurrency}
                 onChange={e => handleCurrencyChange(e.target.value)}
-                aria-label="折算币种"
+                aria-label="统计币种"
               >
                 {BILLING_CURRENCIES.map(c => (
                   <option key={c.code} value={c.code}>{c.code} · {c.name}</option>
@@ -739,13 +739,13 @@ export function BillingPage({
             {isAdmin ? (
               <button type="button" className="ghost" onClick={() => setSettingsOpen(true)}>
                 <SlidersHorizontal size={15} aria-hidden="true" />
-                <span>汇率与默认币种</span>
+                <span>汇率配置</span>
               </button>
             ) : null}
             {onNavigateServers ? (
               <button type="button" className="ghost" onClick={onNavigateServers}>
                 <ServerIcon size={15} aria-hidden="true" />
-                <span>管理服务器</span>
+                <span>服务器列表</span>
               </button>
             ) : null}
           </div>
@@ -756,7 +756,7 @@ export function BillingPage({
             <span className="billing-warning-copy">
               <AlertTriangle size={16} aria-hidden="true" />
               <span>
-                以下币种缺少对 CNY 的参考汇率，未计入折算总额：{summary.missing_currencies.join('、')}
+                以下币种缺少对 CNY 的折算汇率，未纳入汇总总额：{summary.missing_currencies.join('、')}
               </span>
             </span>
             {isAdmin ? (
@@ -765,18 +765,18 @@ export function BillingPage({
           </div>
         ) : null}
 
-        <section className="billing-kpi-strip" aria-label="周期消费总览">
+        <section className="billing-kpi-strip" aria-label="周期支出总览">
           <div className="billing-kpi-cell">
-            <span className="billing-kpi-label">月度消费</span>
+            <span className="billing-kpi-label">月度支出</span>
             <strong className="billing-kpi-value">{formatBillingMoney(summary.totals.monthly, displayCurrency)}</strong>
             <div className="billing-kpi-sub">
-              <span>约 {formatBillingMoney(summary.totals.daily, displayCurrency)} / 天</span>
+              <span>日均 {formatBillingMoney(summary.totals.daily, displayCurrency)}</span>
             </div>
             {multiCurrency ? (
               <div className="billing-orig-chips">
                 {summary.by_currency.map(cur => (
                   <span key={cur.currency} className="billing-orig-chip" title={`${cur.currency} 原币种月度汇总`}>
-                    {formatBillingMoney(cur.monthly_total, cur.currency, { compact: true })}/月
+                    {formatBillingMoney(cur.monthly_total, cur.currency, { compact: true })} / 月
                   </span>
                 ))}
               </div>
@@ -784,30 +784,30 @@ export function BillingPage({
           </div>
 
           <div className="billing-kpi-cell">
-            <span className="billing-kpi-label">季度消费</span>
+            <span className="billing-kpi-label">季度支出</span>
             <strong className="billing-kpi-value">{formatBillingMoney(summary.totals.quarterly, displayCurrency)}</strong>
             <div className="billing-kpi-sub">
-              <span>半年折算 {formatBillingMoney(summary.totals.semiannual, displayCurrency)}</span>
+              <span>半年度 {formatBillingMoney(summary.totals.semiannual, displayCurrency)}</span>
             </div>
           </div>
 
           <div className="billing-kpi-cell">
-            <span className="billing-kpi-label">年度消费</span>
+            <span className="billing-kpi-label">年度支出</span>
             <strong className="billing-kpi-value">{formatBillingMoney(summary.totals.annual, displayCurrency)}</strong>
             <div className="billing-kpi-sub">
-              <span>已定价 {summary.priced_servers} / {summary.total_servers} 台</span>
-              {summary.free_servers > 0 ? <span>· 含 {summary.free_servers} 台免费</span> : null}
+              <span>已计价 {summary.priced_servers} / {summary.total_servers} 台</span>
+              {summary.free_servers > 0 ? <span>· 含 {summary.free_servers} 台零费用</span> : null}
             </div>
           </div>
 
           <div className="billing-kpi-cell">
-            <span className="billing-kpi-label">近 30 天待续费</span>
+            <span className="billing-kpi-label">30 日内待续费</span>
             <strong className="billing-kpi-value">{formatBillingMoney(summary.upcoming_30d_total, displayCurrency)}</strong>
             <div className="billing-kpi-sub">
               <span className={hasOverdue ? 'is-danger' : summary.upcoming_30d_count > 0 ? 'is-warn' : ''}>
                 {summary.upcoming_30d_count > 0
-                  ? `${summary.upcoming_30d_count} 台${hasOverdue ? '即将到期或已逾期' : '即将到期'}`
-                  : '未来 30 天无待续费实例'}
+                  ? `${summary.upcoming_30d_count} 台待续费${hasOverdue ? '（含已逾期）' : ''}`
+                  : '30 日内无待续费实例'}
               </span>
             </div>
           </div>
@@ -819,11 +819,11 @@ export function BillingPage({
         </section>
 
         {(summary.upcoming_renewals || []).length > 0 ? (
-          <section className="billing-panel" aria-label="近期到期与续费">
+          <section className="billing-panel" aria-label="30 日内待续费实例">
             <header className="billing-panel-head">
               <div className="billing-panel-title">
-                <h2>近 30 天待续费明细</h2>
-                <p>按到期先后排序，含已逾期的已定价实例</p>
+                <h2>30 日内待续费实例</h2>
+                <p>按到期时间升序排列，包含已逾期且已计价实例</p>
               </div>
             </header>
             <div className="billing-upcoming-list">
@@ -837,10 +837,10 @@ export function BillingPage({
                     <span className="billing-upcoming-meta">
                       <span className={item.overdue || item.days_remaining <= 7 ? 'is-danger' : 'is-warning'}>
                         {item.overdue
-                          ? `已逾期 ${Math.abs(item.days_remaining)} 天`
+                          ? `逾期 ${Math.abs(item.days_remaining)} 日`
                           : item.days_remaining === 0
-                            ? '今日到期'
-                            : `${item.days_remaining} 天后到期`}
+                            ? '当日到期'
+                            : `剩余 ${item.days_remaining} 日`}
                       </span>
                       {' · '}
                       {serverExpiryDateLabel(item.expires_at)}
@@ -857,22 +857,22 @@ export function BillingPage({
           </section>
         ) : null}
 
-        <section className="billing-panel" aria-label="实例费用明细">
+        <section className="billing-panel" aria-label="实例计费明细">
           <header className="billing-panel-head">
             <div className="billing-panel-title">
-              <h2>实例费用明细</h2>
-              <p>共 {summary.total_servers} 台服务器，已定价 {summary.priced_servers} 台，未定价 {summary.unpriced_servers} 台</p>
+              <h2>实例计费明细</h2>
+              <p>共计 {summary.total_servers} 台实例：已计价 {summary.priced_servers} 台，未计价 {summary.unpriced_servers} 台</p>
             </div>
             <div className="billing-table-controls">
-              <div className="billing-seg" role="tablist" aria-label="筛选定价状态">
+              <div className="billing-seg" role="tablist" aria-label="筛选计价状态">
                 <button type="button" role="tab" aria-selected={serverFilter === 'all'} className={serverFilter === 'all' ? 'is-active' : ''} onClick={() => setServerFilter('all')}>
                   全部 ({summary.total_servers})
                 </button>
                 <button type="button" role="tab" aria-selected={serverFilter === 'priced'} className={serverFilter === 'priced' ? 'is-active' : ''} onClick={() => setServerFilter('priced')}>
-                  已定价 ({summary.priced_servers})
+                  已计价 ({summary.priced_servers})
                 </button>
                 <button type="button" role="tab" aria-selected={serverFilter === 'unpriced'} className={serverFilter === 'unpriced' ? 'is-active' : ''} onClick={() => setServerFilter('unpriced')}>
-                  未定价 ({summary.unpriced_servers})
+                  未计价 ({summary.unpriced_servers})
                 </button>
               </div>
               <div className="billing-table-filters">
@@ -882,14 +882,14 @@ export function BillingPage({
                     type="search"
                     value={search}
                     onChange={e => setSearch(e.target.value)}
-                    placeholder="搜索服务器或地区"
-                    aria-label="搜索费用明细"
+                    placeholder="检索实例名称或地区"
+                    aria-label="检索计费明细"
                   />
                 </label>
                 <Select value={serverSort} onChange={e => setServerSort(e.target.value as ServerSort)} aria-label="排序方式">
-                  <option value="monthly_desc">按月费从高到低</option>
-                  <option value="price_desc">按周期原价从高到低</option>
-                  <option value="expiry_asc">按到期日从近到远</option>
+                  <option value="monthly_desc">月度支出降序</option>
+                  <option value="price_desc">周期原价降序</option>
+                  <option value="expiry_asc">到期时间升序</option>
                 </Select>
               </div>
             </div>
@@ -897,7 +897,7 @@ export function BillingPage({
 
           {filteredServers.length === 0 ? (
             <div className="billing-empty">
-              <span>{summary.total_servers === 0 ? '暂无服务器，请先添加服务器。' : '没有符合筛选条件的服务器。'}</span>
+              <span>{summary.total_servers === 0 ? '当前无受管服务器实例。' : '无匹配筛选条件的实例。'}</span>
             </div>
           ) : (
             <div className="billing-table-wrap">
@@ -905,9 +905,9 @@ export function BillingPage({
                 <thead>
                   <tr>
                     <th>实例</th>
-                    <th>周期原价</th>
-                    <th className="is-num">折合月费 ({displayCurrency})</th>
-                    <th>消费占比</th>
+                    <th>周期价格</th>
+                    <th className="is-num">月度折算 ({displayCurrency})</th>
+                    <th>支出占比</th>
                     <th>到期状态</th>
                     {canManage ? <th className="is-num">操作</th> : null}
                   </tr>
@@ -933,14 +933,14 @@ export function BillingPage({
                               <span className="billing-cycle-pill">{billingCycleLabel(item.renewal_cycle)}</span>
                             </>
                           ) : (
-                            <span className="muted">未设置</span>
+                            <span className="muted">未配置</span>
                           )}
                         </td>
                         <td className="is-num">
                           {!priced ? (
                             <span className="muted">—</span>
                           ) : item.rate_missing ? (
-                            <span className="muted" title="缺少该币种汇率">缺少汇率</span>
+                            <span className="muted" title="缺少该币种折算汇率">缺少汇率</span>
                           ) : (
                             <strong>{formatBillingMoney(item.converted_monthly, displayCurrency)}</strong>
                           )}
@@ -965,7 +965,7 @@ export function BillingPage({
                           <td className="is-num">
                             <button type="button" className="ghost" onClick={() => setEditingItem(item)}>
                               <Pencil size={13} aria-hidden="true" />
-                              <span>{priced ? '调整' : '设置价格'}</span>
+                              <span>{priced ? '编辑' : '配置价格'}</span>
                             </button>
                           </td>
                         ) : null}
