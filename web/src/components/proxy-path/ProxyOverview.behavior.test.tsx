@@ -283,4 +283,114 @@ describe('ProxyOverview canvas behavior', () => {
     expect(container.querySelector('[data-testid="edge-under-test"]')).not.toBeNull()
     expect(container.querySelector('[marker-end], [marker-start], marker, .proxy-edge-arrow')).toBeNull()
   })
+
+  it('separates logical entry, transparent relays, and protocol termination and updates root role on path selection', async () => {
+    const yt = { ...servers[0], id: 1, name: 'YT CNIX', public_ipv4: '198.51.100.10' } as Server
+    const yh = { ...servers[1], id: 2, name: 'YH', public_ipv4: '198.51.100.20' } as Server
+    const telia = { ...servers[2], id: 3, name: 'Telia', public_ipv4: '198.51.100.30' } as Server
+    const snellEntry = {
+      ...inbounds[0],
+      id: 100,
+      server_id: 1,
+      name: 'Snell Telia',
+      protocol: 'snell',
+      port: 10054,
+      advertise_port: 11003,
+      entry_ip_mode: 'custom',
+      external_ip: '8.163.115.216',
+    } as Inbound
+    const vlessEntry = {
+      ...inbounds[0],
+      id: 200,
+      server_id: 1,
+      name: 'YT VLESS',
+      protocol: 'vless',
+      port: 443,
+    } as Inbound
+    const fxxkClient = {
+      id: 50,
+      name: 'Telia FxxkClient',
+      protocol: 'socks',
+      scope: 'global',
+      target_address: '127.0.0.1',
+      target_port: 1080,
+      config_json: '{}',
+      region_mode: 'auto',
+      region_code: '',
+      expose_to_users: false,
+      enabled: true,
+    }
+    const teliaPath = { id: 10, kind: 'chain', name: 'Telia Snell', name_mode: 'auto', name_template: [], inbound_id: 100, exit_region_mode: 'auto', exit_region_code: '', enabled: true }
+    const localPath = { id: 20, kind: 'direct', name: 'YT Direct', name_mode: 'auto', name_template: [], inbound_id: 200, exit_region_mode: 'auto', exit_region_code: '', enabled: true }
+    const steps = [
+      { id: 1001, path_id: 10, position: 1, node_type: 'server_inbound', transport_mode: 'port_forward', processing_role: false, server_id: 2, config_json: '{}' },
+      { id: 1002, path_id: 10, position: 2, node_type: 'server_inbound', transport_mode: 'port_forward', processing_role: true, server_id: 3, config_json: '{}' },
+      { id: 1003, path_id: 10, position: 3, node_type: 'imported', transport_mode: 'singbox', processing_role: false, external_outbound_id: 50, config_json: '{}' },
+    ]
+    const portAllocations = [
+      { kind: 'internal_inbound', scope_key: 'inbound:100:1', server_id: 2, port: 52101, state: 'active' },
+      { kind: 'internal_inbound', scope_key: 'inbound:100:2', server_id: 3, port: 12061, state: 'active' },
+    ]
+    await render(1, {
+      ...data,
+      servers: [yt, yh, telia],
+      inbounds: [snellEntry, vlessEntry],
+      external_outbounds: [fxxkClient],
+      proxy_paths: [teliaPath, localPath],
+      proxy_path_steps: steps,
+      port_allocations: portAllocations,
+    } as any)
+
+    const entryNode = nodes().find(node => node.id === 'entry-100')!
+    expect(entryNode.data.label.props.entryDetails).toMatchObject({
+      clientEndpoint: '8.163.115.216:11003',
+      hasExternalForward: true,
+      ownerEndpoint: 'YT CNIX:10054',
+      isRemoteTermination: true,
+      terminationEndpoint: 'Telia:12061',
+    })
+
+    const ytNode = nodes().find(node => node.id === 'server-1')!
+    expect(ytNode.data.entryHandles.find((h: any) => h.id === 100)).toMatchObject({ label: 'L4 :10054', transparent: true })
+    expect(ytNode.data.entryHandles.find((h: any) => h.id === 200)).toMatchObject({ label: 'VLESS:443', transparent: false })
+    expect(ytNode.data.label.props.roleBadge).toMatchObject({ kind: 'mixed', processingCount: 1, transparentCount: 1 })
+
+    const yhNode = nodes().find(node => node.id === 'proxy-server-step-1001')!
+    const teliaNode = nodes().find(node => node.id === 'proxy-server-step-1002')!
+    expect(yhNode.data.label.props.roleBadge).toMatchObject({ kind: 'transparent_relay', label: 'L4 透明中继' })
+    expect(teliaNode.data.label.props.roleBadge).toMatchObject({ kind: 'protocol_processor', label: '协议处理 · Snell 解密' })
+
+    const yhEdge = edges().find(edge => edge.id === 'proxy-path-10-1001')!
+    const teliaEdge = edges().find(edge => edge.id === 'proxy-path-10-1002')!
+    const socksEdge = edges().find(edge => edge.id === 'proxy-path-10-1003')!
+    expect(yhEdge.style?.strokeDasharray).toBe('7 4')
+    expect(teliaEdge.style?.strokeDasharray).toBe('7 4')
+    expect(socksEdge.style?.strokeDasharray).toBeUndefined()
+    expect(yhEdge.data.edgeLabel).toBe('L4 TCP → :52101')
+    expect(teliaEdge.data.edgeLabel).toBe('L4 TCP → :12061')
+    expect(socksEdge.data.edgeLabel).toBe('SOCKS5H → 127.0.0.1:1080')
+
+    // Overview hides edge labels; active focus renders them.
+    const EdgeRenderer = flow.props.edgeTypes!.proxyTransport
+    const route = { points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }] }
+    await act(async () => root.render(<svg><EdgeRenderer {...{ id: yhEdge.id, source: yhEdge.source, target: yhEdge.target, sourceX: 0, sourceY: 0, targetX: 100, targetY: 100, data: { ...yhEdge.data, route, focusState: undefined } } as any} /></svg>))
+    expect(container.querySelector('.proxy-edge-label-pill')).toBeNull()
+    await act(async () => root.render(<svg><EdgeRenderer {...{ id: yhEdge.id, source: yhEdge.source, target: yhEdge.target, sourceX: 0, sourceY: 0, targetX: 100, targetY: 100, data: { ...yhEdge.data, route, focusState: 'active' } } as any} /></svg>))
+    expect(container.querySelector('.proxy-edge-label-pill')?.textContent).toBe('L4 TCP → :52101')
+
+    // Re-mount ProxyOverview and switch selected path between transparent and local-decrypt.
+    await render(1, {
+      ...data,
+      servers: [yt, yh, telia],
+      inbounds: [snellEntry, vlessEntry],
+      external_outbounds: [fxxkClient],
+      proxy_paths: [teliaPath, localPath],
+      proxy_path_steps: steps,
+      port_allocations: portAllocations,
+    } as any)
+    await act(async () => flow.props.onNodeClick!({ detail: 1, target: document.createElement('div') } as unknown as React.MouseEvent, nodes().find(node => node.id === 'entry-100')!))
+    expect(nodes().find(node => node.id === 'server-1')!.data.label.props.roleBadge).toMatchObject({ kind: 'transparent_relay', label: 'L4 透明中继', scoped: true })
+    await act(async () => flow.props.onNodeClick!({ detail: 1, target: document.createElement('div') } as unknown as React.MouseEvent, nodes().find(node => node.id === 'entry-200')!))
+    expect(nodes().find(node => node.id === 'server-1')!.data.label.props.roleBadge).toMatchObject({ kind: 'protocol_processor', label: '协议处理 · VLESS 解密', scoped: true })
+  })
 })

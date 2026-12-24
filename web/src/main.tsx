@@ -114,6 +114,17 @@ import type { GraphSourceSelectionRequest } from './components/proxy-path/GraphS
 const GraphSourceSelectionDialog = lazySurface(() => import('./components/proxy-path/GraphSourceSelectionDialog').then(module => ({ default: module.GraphSourceSelectionDialog })))
 import { buildSharedProxyPathTopology, canonicalProxyPathStep, graphExpandedPathIDsByStep, graphFocusState, mergeGraphPathIDs } from './components/proxy-path/graph-topology'
 import type { GraphFocusScope, GraphPathFocusState } from './components/proxy-path/graph-topology'
+import {
+  buildRootServerRoleModel,
+  resolveEntryTopologySemantics,
+  resolveRootServerRoleForFocus,
+  resolveStepEdgeLabel,
+  resolveStepNodeRole,
+  type EntryTopologySemantics,
+  type GraphNodeRoleBadge,
+  type RootServerRoleModel,
+  type TopologyPortAllocation,
+} from './components/proxy-path/topology-semantics'
 import { curvedGraphPath, pointToPolylineDistance, type GraphPoint, type GraphRect } from './components/proxy-path/graph-geometry'
 import { routeProxyGraph, type GraphRoutingEdgeData, type GraphRoutingClass } from './components/proxy-path/graph-routing'
 import {
@@ -8841,7 +8852,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
 	  String((srv as any).cf_mesh_status || ''),
 	  String((srv as any).cf_mesh_enabled || ''),
 	].join('\u001f')).join('|'), [data.servers])
-	const builtFlowContent = useMemo(() => editableProxyFlow(dataRef.current, positionsRef.current, selected?.id || 0, canvasImportedIDs, canvasServerInstances, canvasDirectExitInstances, canvasWARPInstances, canvasRoutingInstances, canvasDetachedChains, canvasVPNGateInstances), [topologyServersKey, data.inbounds, data.external_outbounds, data.warp_profiles, data.vpngate_pools, canvasVPNGateInstances.map(item => `${item.instance_id}:${item.root_server_id}:${item.pool_id}`).join(','), data.proxy_paths, data.proxy_path_steps, data.routing_rules, data.port_forwards, data.tunnels, entryCardOrderKey, selected?.id, canvasImportedIDs.join(','), canvasServerInstances.map(item => `${item.instance_id}:${item.server_id}`).join(','), canvasDirectExitInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasWARPInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasRoutingInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasDetachedChains])
+	const builtFlowContent = useMemo(() => editableProxyFlow(dataRef.current, positionsRef.current, selected?.id || 0, canvasImportedIDs, canvasServerInstances, canvasDirectExitInstances, canvasWARPInstances, canvasRoutingInstances, canvasDetachedChains, canvasVPNGateInstances), [topologyServersKey, data.inbounds, data.external_outbounds, data.warp_profiles, data.vpngate_pools, canvasVPNGateInstances.map(item => `${item.instance_id}:${item.root_server_id}:${item.pool_id}`).join(','), data.proxy_paths, data.proxy_path_steps, data.port_allocations, data.routing_rules, data.port_forwards, data.tunnels, entryCardOrderKey, selected?.id, canvasImportedIDs.join(','), canvasServerInstances.map(item => `${item.instance_id}:${item.server_id}`).join(','), canvasDirectExitInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasWARPInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasRoutingInstances.map(item => `${item.instance_id}:${item.root_server_id}`).join(','), canvasDetachedChains])
 	const builtFlow = useMemo(() => ({
 	  nodes: builtFlowContent.nodes.map(node => {
 	    const saved = positions[node.id]
@@ -9132,9 +9143,15 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
     if (focusedPathID && !visibleProxyPaths.some(path => path.id === focusedPathID)) setFocusedPathID(0)
     setHoveredGraphFocus(undefined)
   }, [selected?.id, visibleProxyPaths.map(path => path.id).join(',')])
-  const activeGraphFocus = focusedPathID
-    ? { kind: 'paths', pathIDs: [focusedPathID] } as const
-    : hoveredGraphFocus
+  const selectedDirectEntryFocus: GraphFocusScope | undefined = !focusedPathID && selectedGraphItem?.entity.type === 'entry' && !selectedGraphItem.pathIDs.length
+    ? (() => {
+        const entry = entries.find(candidate => candidate.id === selectedGraphItem.entity.id)
+        return entry ? { kind: 'direct-entry', entryID: entry.id, serverID: entry.server_id } : undefined
+      })()
+    : undefined
+  const activeGraphFocus: GraphFocusScope | undefined = focusedPathID
+    ? { kind: 'paths', pathIDs: [focusedPathID] }
+    : hoveredGraphFocus || selectedDirectEntryFocus
   const activeGraphFocusKey = activeGraphFocus?.kind === 'paths'
     ? `paths:${activeGraphFocus.pathIDs.join(',')}`
     : activeGraphFocus ? `direct-entry:${activeGraphFocus.entryID}:${activeGraphFocus.serverID}` : ''
@@ -9150,7 +9167,16 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
         focusState ? `path-focus-${focusState}` : '',
         pending.has(node.id) ? 'graph-node-pending' : '',
       ].filter(Boolean).join(' ')
-      return className === (node.className || '') ? node : { ...node, className }
+      const rootRoleModel = node.data?.rootRoleModel as RootServerRoleModel | undefined
+      let nextData = node.data
+      if (rootRoleModel && React.isValidElement(node.data?.label)) {
+        const nextRoleBadge = resolveRootServerRoleForFocus(rootRoleModel, activeGraphFocus)
+        nextData = {
+          ...node.data,
+          label: React.cloneElement(node.data.label as React.ReactElement<any>, { roleBadge: nextRoleBadge }),
+        }
+      }
+      return className === (node.className || '') && nextData === node.data ? node : { ...node, className, data: nextData }
     })
   }, [nodes, activeGraphFocusKey, pendingGraphNodeKey])
   const nodeRoutingGeometryKey = useMemo(() => nodes.map(node => [
@@ -11098,6 +11124,7 @@ export function ProxyOverview({ data, client, load, selectedServer, setSelectedS
 	    const entity = item.data?.entity as GraphEntity | undefined
 	    const pathIDs = graphPathIDs(item)
 	    if (pathIDs.length === 1) setFocusedPathID(pathIDs[0])
+	    else if (entity?.type === 'entry' && pathIDs.length === 0) setFocusedPathID(0)
 	    return { entity, pathIDs }
 	  }
 	  const onNodeClick = (event: React.MouseEvent, node: Node) => {
@@ -14701,6 +14728,7 @@ type GraphTransportEdgeData = GraphRoutingEdgeData & {
   kind: GraphTransportKind
   title: string
   detail?: string
+  edgeLabel?: string
   unhealthy?: boolean
   pathIDs?: number[]
   focusState?: GraphPathFocusState
@@ -14717,7 +14745,12 @@ function estimatedGraphNodeHeight(node: Node) {
 	  if (node.id.startsWith('direct-exit-') || node.id.startsWith('warp-canvas-') || node.id.startsWith('vpngate-canvas-') || node.id.startsWith('routing-canvas-') || node.id.startsWith('routing-stage-') || node.id.startsWith('proxy-warp-step-') || node.id.startsWith('proxy-vpngate-step-')) {
     return GRAPH_LAYOUT_EXIT_NODE_HEIGHT
   }
-  if (node.id.startsWith('entry-')) return 150
+  if (node.id.startsWith('entry-')) {
+    const entryDetails = (node.data?.label as React.ReactElement<any> | undefined)?.props?.entryDetails as GraphEntryDetails | undefined
+    if (entryDetails?.isRemoteTermination) return 196
+    if (entryDetails?.hasExternalForward) return 174
+    return 150
+  }
   return GRAPH_LAYOUT_DEFAULT_NODE_HEIGHT
 }
 
@@ -14828,6 +14861,11 @@ type GraphEntryPathInfo = {
 type GraphEntryDetails = {
   protocol: string
   address: string
+  clientEndpoint?: string
+  hasExternalForward?: boolean
+  ownerEndpoint?: string
+  isRemoteTermination?: boolean
+  terminationEndpoint?: string
   probe: string
   access: string
   dns?: string
@@ -14851,31 +14889,35 @@ const ProxyGraphEdge = React.memo(function ProxyGraphEdge({
   let phaseHash = 0
   for (let index = 0; index < id.length; index++) phaseHash = (phaseHash * 31 + id.charCodeAt(index)) >>> 0
   const phase = (phaseHash % 2400) / 1000
+  const showActiveLabel = Boolean(data?.focusState === 'active' && data?.edgeLabel)
+  const showCFMesh = Boolean(data?.cfMesh?.enabled && data?.focusState !== 'muted')
   return <>
     <path d={path} className="proxy-edge-casing" pointerEvents="none" />
     <BaseEdge id={id} path={path} style={style} interactionWidth={40} />
-    {data?.cfMesh?.enabled && EdgeLabelRenderer && (
+    {(showCFMesh || showActiveLabel) && EdgeLabelRenderer && (
       <EdgeLabelRenderer>
         <div
-          title={data.cfMesh.tooltip}
+          className="proxy-edge-label-stack"
           style={{
             position: 'absolute',
             transform: `translate(-50%, -50%) translate(${midPoint.x}px, ${midPoint.y}px)`,
             pointerEvents: 'none',
-            fontSize: 10,
-            fontWeight: 600,
-            lineHeight: 1.2,
-            padding: '2px 6px',
-            borderRadius: 999,
-            border: `1px solid ${data.cfMesh.healthy ? 'var(--success, #16a34a)' : 'var(--danger, #dc2626)'}`,
-            background: 'var(--surface, #ffffff)',
-            color: data.cfMesh.healthy ? 'var(--success, #16a34a)' : 'var(--danger, #dc2626)',
-            boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
-            whiteSpace: 'nowrap',
-            zIndex: 5,
+            zIndex: showActiveLabel ? 7 : 5,
           }}
         >
-          {data.cfMesh.label}
+          {showCFMesh && data?.cfMesh && (
+            <div
+              title={data.cfMesh.tooltip}
+              className={`proxy-edge-mesh-pill ${data.cfMesh.healthy ? 'is-healthy' : 'is-unhealthy'}`}
+            >
+              {data.cfMesh.label}
+            </div>
+          )}
+          {showActiveLabel && (
+            <div className={`proxy-edge-label-pill transport-${data?.kind || 'singbox'}`}>
+              {data!.edgeLabel}
+            </div>
+          )}
         </div>
       </EdgeLabelRenderer>
     )}
@@ -14907,22 +14949,21 @@ function ProxyGraphLegend() {
     <div className="proxy-graph-legend-body">
       <div className="proxy-graph-legend-section">
         <strong>节点角色</strong>
-        <span><i className="legend-node legend-entry" /><em>代理入口</em></span>
-        <span><i className="legend-node legend-gateway" /><em>一级服务器</em></span>
-        <span><i className="legend-node legend-relay" /><em>链路服务器</em></span>
+        <span><i className="legend-node legend-entry" /><em>逻辑入口（客户端接入）</em></span>
+        <span><i className="legend-node legend-processing" /><em>协议处理节点（解密 / 路由）</em></span>
+        <span><i className="legend-node legend-transparent" /><em>L4 透明中继（不解密）</em></span>
+        <span><i className="legend-node legend-relay" /><em>L7 链式代理</em></span>
         <span><i className="legend-node legend-imported" /><em>第三方代理</em></span>
         <span><i className="legend-node legend-direct" /><em>直接出口</em></span>
-        <span><i className="legend-node legend-warp" /><em>WARP 出口</em></span>
-        <span><i className="legend-node legend-warp" /><em>VPNGate 出口</em></span>
+        <span><i className="legend-node legend-warp" /><em>WARP / VPNGate 出口</em></span>
       </div>
       <div className="proxy-graph-legend-section">
-        <strong>传递方式</strong>
-        <span><i className="legend-line legend-chain" /><em>sing-box 链式代理</em></span>
-        <span><i className="legend-line legend-forward" /><em>端口转发</em></span>
-        <span><i className="legend-line legend-wg" /><em>WireGuard 组网</em></span>
+        <strong>实际传输</strong>
+        <span><i className="legend-line legend-forward legend-dashed" /><em>L4 透明转发（未解密）</em></span>
+        <span><i className="legend-line legend-chain" /><em>代理处理后连接</em></span>
+        <span><i className="legend-line legend-wg" /><em>WireGuard / WARP</em></span>
         <span><i className="legend-line legend-ssh" /><em>SSH 隧道</em></span>
         <span><i className="legend-line legend-direct" /><em>本机直接出口</em></span>
-        <span><i className="legend-line legend-wg" /><em>WARP 出口</em></span>
       </div>
     </div>
   </details>
@@ -15048,17 +15089,19 @@ function graphTransportEdge(
 ): Edge {
   const color = graphTransportColor(data.kind, data.unhealthy)
   const routingClass = data.routingClass || 'primary'
+  const isPrimaryTransparent = routingClass === 'primary' && data.kind === 'port_forward'
   return {
     id,
     source,
     target,
     type: 'proxyTransport',
     animated: false,
-    className: `proxy-transport-edge routing-${routingClass} transport-${data.kind}${data.unhealthy ? ' unhealthy-edge' : ''}`,
+    className: `proxy-transport-edge routing-${routingClass} transport-${data.kind}${isPrimaryTransparent ? ' transparent-edge' : ''}${data.unhealthy ? ' unhealthy-edge' : ''}`,
     style: {
       stroke: color,
-      strokeWidth: 2.8,
-      ...(routingClass === 'auxiliary' ? { strokeDasharray: '6 5', opacity: 0.62 } : {}),
+      strokeWidth: routingClass === 'auxiliary' ? 1.8 : 2.8,
+      ...(isPrimaryTransparent ? { strokeDasharray: '7 4' } : {}),
+      ...(routingClass === 'auxiliary' ? { strokeDasharray: '3 6', opacity: 0.45 } : {}),
     },
     zIndex: routingClass === 'primary' ? 2 : routingClass === 'auxiliary' ? 1 : 0,
     data: { ...data, routingClass },
@@ -15185,6 +15228,34 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
   canvasImportedIDs.forEach(id => importedIDs.add(id))
   const visibleEntries = entries.filter(x => visibleRootEntryIDs.has(x.id))
   const visibleServers = (data.servers || []).filter((s: Server) => visibleServerIds.has(s.id))
+  const serverByID = new Map<number, Server>(((data.servers || []) as Server[]).map(s => [s.id, s]))
+  const externalByID = new Map<number, ExternalOutbound>(((data.external_outbounds || []) as ExternalOutbound[]).map(x => [x.id, x]))
+  const portAllocations = (data.port_allocations || []) as TopologyPortAllocation[]
+  const entrySemanticsByID = new Map<number, EntryTopologySemantics>()
+  entries.filter(x => x.enabled !== false).forEach(entry => {
+    const pathsForEntry = visiblePaths.filter(path => path.inbound_id === entry.id)
+    entrySemanticsByID.set(entry.id, resolveEntryTopologySemantics({
+      entry,
+      clientHost: inboundEntryAddress(data, entry),
+      clientPort: inboundDisplayPort(entry),
+      protocolLabel: labelProtocol(entry.protocol),
+      serverByID,
+      inboundByID,
+      externalByID,
+      pathsForEntry,
+      stepsByPath,
+      portAllocations,
+    }))
+  })
+  const rootRoleModel = buildRootServerRoleModel({
+    rootServerID: rootID,
+    entries,
+    visiblePaths,
+    stepsByPath,
+    inboundByID,
+    protocolLabelFn: labelProtocol,
+  })
+  const defaultRootRoleBadge = resolveRootServerRoleForFocus(rootRoleModel, undefined)
   const visibleEntryCountByServer = new Map<number, number>()
   visibleEntries.forEach(x => visibleEntryCountByServer.set(x.server_id, (visibleEntryCountByServer.get(x.server_id) || 0) + 1))
   const serverPositions = new Map<number, GraphPosition>()
@@ -15206,8 +15277,16 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
     const serverWidth = graphServerNodeWidth(slotCount)
     serverSlotCounts.set(s.id, slotCount)
     serverWidths.set(s.id, serverWidth)
-	    const entrySources = sortServerEntriesForGraph(serverEntries, positions, position, serverWidth).map(x => ({ id: x.id, label: `${labelProtocol(x.protocol)}:${x.port}`, title: x.name || `入口 ${x.id}` }))
-	    nodes.push({ id, className: 'graph-node server-graph-node', position, style: { width: serverWidth }, data: { entity: { type: 'server', id: s.id, label: s.name || `服务器 ${s.id}` } as GraphEntity, pathIDs: pathIDsByServer.get(s.id) || [], entryHandles: entrySources, pathHandles: pathSources, sourceOptions: graphServerEntrySourceOptions(entrySources), label: <GraphNode kind={s.id === rootID ? '一级服务器' : '服务器'} title={s.name} meta={`${labelValue(s.status || 'unknown')} · ${serverDefaultEntryAddress(s) || '无公网 IP'}`} entryHandles={entrySources} pathHandles={pathSources} role={displayRole(s.id, s.id === rootID)} status={s.status} ipv4={s.public_ipv4 || '未检测'} cpu={Math.round(s.cpu_usage_percent || 0)} memory={s.memory_total_bytes ? Math.round((s.memory_used_bytes / s.memory_total_bytes) * 100) : 0} /> } })
+	    const entrySources = sortServerEntriesForGraph(serverEntries, positions, position, serverWidth).map(x => {
+      const semantics = entrySemanticsByID.get(x.id)
+      return {
+        id: x.id,
+        label: semantics?.serverHandleLabel || `${labelProtocol(x.protocol)}:${x.port}`,
+        title: semantics?.serverHandleTitle || x.name || `入口 ${x.id}`,
+        transparent: Boolean(semantics?.isRemoteTermination),
+      }
+    })
+	    nodes.push({ id, className: 'graph-node server-graph-node', position, style: { width: serverWidth }, data: { entity: { type: 'server', id: s.id, label: s.name || `服务器 ${s.id}` } as GraphEntity, pathIDs: pathIDsByServer.get(s.id) || [], rootRoleModel: s.id === rootID ? rootRoleModel : undefined, entryHandles: entrySources, pathHandles: pathSources, sourceOptions: graphServerEntrySourceOptions(entrySources), label: <GraphNode kind={s.id === rootID ? '一级服务器' : '服务器'} title={s.name} meta={`${labelValue(s.status || 'unknown')} · ${serverDefaultEntryAddress(s) || '无公网 IP'}`} entryHandles={entrySources} pathHandles={pathSources} role={displayRole(s.id, s.id === rootID)} roleBadge={s.id === rootID ? defaultRootRoleBadge : undefined} status={s.status} ipv4={s.public_ipv4 || '未检测'} cpu={Math.round(s.cpu_usage_percent || 0)} memory={s.memory_total_bytes ? Math.round((s.memory_used_bytes / s.memory_total_bytes) * 100) : 0} /> } })
   })
   canvasServerInstances.forEach((instance, index) => {
     const server = (data.servers || []).find((item: Server) => item.id === instance.server_id) as Server | undefined
@@ -15216,7 +15295,15 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
     const serverEntries = entries.filter(x => x.server_id === server.id && x.enabled !== false)
     const serverWidth = graphServerNodeWidth(1)
     const position = positions[id] || defaultServerGraphPosition(visibleServers.length + index)
-	    const entrySources = sortServerEntriesForGraph(serverEntries, positions, position, serverWidth).map(x => ({ id: x.id, label: `${labelProtocol(x.protocol)}:${x.port}`, title: x.name || `入口 ${x.id}` }))
+	    const entrySources = sortServerEntriesForGraph(serverEntries, positions, position, serverWidth).map(x => {
+      const semantics = entrySemanticsByID.get(x.id)
+      return {
+        id: x.id,
+        label: semantics?.serverHandleLabel || `${labelProtocol(x.protocol)}:${x.port}`,
+        title: semantics?.serverHandleTitle || x.name || `入口 ${x.id}`,
+        transparent: Boolean(semantics?.isRemoteTermination),
+      }
+    })
 	    nodes.push({ id, className: 'graph-node server-graph-node canvas-server-node', position, style: { width: serverWidth }, data: { entity: { type: 'server', id: server.id, label: server.name || `服务器 ${server.id}`, node_id: id } as GraphEntity, entryHandles: entrySources, pathHandles: [], sourceOptions: graphServerEntrySourceOptions(entrySources), label: <GraphNode kind="服务器" title={server.name} meta={`${labelValue(server.status || 'unknown')} · ${serverDefaultEntryAddress(server) || '无公网 IP'}`} entryHandles={entrySources} role={displayRole(server.id)} status={server.status} ipv4={server.public_ipv4 || '未检测'} cpu={Math.round(server.cpu_usage_percent || 0)} memory={server.memory_total_bytes ? Math.round((server.memory_used_bytes / server.memory_total_bytes) * 100) : 0} /> } })
   })
   const entryIndexesByServer = new Map<number, number>()
@@ -15229,7 +15316,10 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
     const slotCount = serverSlotCounts.get(x.server_id) || visibleEntryCountByServer.get(x.server_id) || 1
     const position = positions[id] || defaultEntryGraphPosition(serverPosition, entryIndex, slotCount, serverWidths.get(x.server_id) || graphServerNodeWidth(slotCount))
     const probe = latestInboundProbeSummary(data, x.id)
-	    nodes.push({ id, className: `graph-node entry-graph-node probe-${probe.tone}`, position, style: { width: GRAPH_ENTRY_NODE_WIDTH }, data: { entity: { type: 'entry', id: x.id, label: x.name || `入口 ${x.id}` } as GraphEntity, pathIDs: pathIDsByEntry.get(x.id) || [], label: <GraphNode kind="一级入口" title={x.name} meta="" pathHandles={continuationByNode.get(id) || []} entryPathInfo={entryPathInfo.get(x.id)} entryDetails={{ protocol: labelProtocol(x.protocol), address: formatInboundDisplayEndpoint(data, x), probe: probe.label, access: inboundAccessSummary(data, x), dns: x.dns_sync_enabled ? `DNS ${x.dns_sync_error ? '同步失败' : '已同步'}` : '' }} /> } })
+    const semantics = entrySemanticsByID.get(x.id)
+    const entryPathIDs = pathIDsByEntry.get(x.id) || []
+	    nodes.push({ id, className: `graph-node entry-graph-node probe-${probe.tone}${semantics?.isRemoteTermination ? ' is-remote-termination' : ''}`, position, style: { width: GRAPH_ENTRY_NODE_WIDTH }, data: { entity: { type: 'entry', id: x.id, label: x.name || `入口 ${x.id}` } as GraphEntity, pathIDs: entryPathIDs, label: <GraphNode kind="一级入口" title={x.name} meta="" pathHandles={continuationByNode.get(id) || []} entryPathInfo={entryPathInfo.get(x.id)} entryDetails={{ protocol: labelProtocol(x.protocol), address: formatInboundDisplayEndpoint(data, x), clientEndpoint: semantics?.clientEndpoint, hasExternalForward: semantics?.hasExternalForward, ownerEndpoint: semantics?.ownerEndpoint, isRemoteTermination: semantics?.isRemoteTermination, terminationEndpoint: semantics?.terminationEndpoint, probe: probe.label, access: inboundAccessSummary(data, x), dns: x.dns_sync_enabled ? `DNS ${x.dns_sync_error ? '同步失败' : '已同步'}` : '' }} /> } })
+    const isTransparentBelongs = Boolean(semantics?.isRemoteTermination)
     edges.push({
       id: `belongs-${x.id}`,
       source: id,
@@ -15238,15 +15328,19 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
       targetHandle: serverEntryTargetHandleID(x.id),
       type: 'proxyTransport',
       animated: false,
-      className: 'belongs-edge auxiliary-edge',
-      style: { stroke: 'rgba(71, 85, 105, 0.42)', strokeWidth: 1.8, strokeDasharray: '5 5', pointerEvents: 'none' },
+      className: `belongs-edge ${isTransparentBelongs ? 'belongs-transparent transport-port_forward' : 'auxiliary-edge'}`,
+      style: isTransparentBelongs
+        ? { stroke: 'var(--graph-forward)', strokeWidth: 2.2, strokeDasharray: '6 4', pointerEvents: 'none' }
+        : { stroke: 'rgba(71, 85, 105, 0.42)', strokeWidth: 1.8, strokeDasharray: '5 5', pointerEvents: 'none' },
       labelStyle: { fill: 'var(--text-strong)', fontSize: 11, fontWeight: 700 },
       labelBgStyle: { fill: 'var(--surface-solid)', fillOpacity: 0.94 },
       labelBgPadding: [4, 2],
       zIndex: 0,
       data: {
-        kind: 'direct',
-        title: '所属主机',
+        kind: semantics?.belongsEdgeKind || 'direct',
+        title: isTransparentBelongs ? 'L4 透明接入' : '客户端接入',
+        edgeLabel: semantics?.belongsEdgeLabel,
+        pathIDs: entryPathIDs,
         routingClass: 'belongs',
         auxiliary: true,
       } satisfies GraphTransportEdgeData,
@@ -15367,7 +15461,8 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
       // many further hops continue from this step.
       const pathSources = continuationByNode.get(id) || []
       const stepWidth = graphServerNodeWidth(Math.max(1, pathSources.length))
-	      nodes.push({ id, className: 'graph-node server-graph-node proxy-path-instance-node', position, style: { width: stepWidth }, data: { entity, pathIDs: sharedPathIDs, label: <GraphNode kind="服务器" title={server.name} meta={`${labelValue(server.status || 'unknown')} · ${sharedCount > 1 ? `${sharedCount} 条路径共享` : pathDisplayName(canonicalPath.id)}`} pathHandles={pathSources} role={displayRole(server.id)} status={server.status} ipv4={server.public_ipv4 || '未检测'} cpu={Math.round(server.cpu_usage_percent || 0)} memory={server.memory_total_bytes ? Math.round((server.memory_used_bytes / server.memory_total_bytes) * 100) : 0} exitRegion={sharedTerminal ? { code: canonicalPath.effective_exit_region_code, status: canonicalPath.exit_region_status } : undefined} /> } })
+      const stepRoleBadge = resolveStepNodeRole(canonicalStep, inboundByID.get(canonicalPath.inbound_id), labelProtocol)
+	      nodes.push({ id, className: 'graph-node server-graph-node proxy-path-instance-node', position, style: { width: stepWidth }, data: { entity, pathIDs: sharedPathIDs, label: <GraphNode kind="服务器" title={server.name} meta={`${labelValue(server.status || 'unknown')} · ${sharedCount > 1 ? `${sharedCount} 条路径共享` : pathDisplayName(canonicalPath.id)}`} pathHandles={pathSources} role={displayRole(server.id)} roleBadge={stepRoleBadge} status={server.status} ipv4={server.public_ipv4 || '未检测'} cpu={Math.round(server.cpu_usage_percent || 0)} memory={server.memory_total_bytes ? Math.round((server.memory_used_bytes / server.memory_total_bytes) * 100) : 0} exitRegion={sharedTerminal ? { code: canonicalPath.effective_exit_region_code, status: canonicalPath.exit_region_status } : undefined} /> } })
 	    })
 	  })
 	  const routingStageSourceNodeID = (stage: GraphRoutingStage) => {
@@ -15603,6 +15698,15 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
             tooltip: parts.join('\n'),
           }
         }
+	      const edgeLabel = resolveStepEdgeLabel({
+          step,
+          rootInbound: root,
+          inboundByID,
+          externalByID,
+          portAllocations,
+          protocolLabelFn: labelProtocol,
+          externalProtocolLabelFn: externalProtocolLabel,
+        })
 	      const edge = graphTransportEdge(
           `proxy-path-${path.id}-${step.id}`,
           source,
@@ -15612,6 +15716,7 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
             kind: transport.kind,
             title: transport.title,
             detail: index === 0 ? (path.name || root.name || `路径 ${path.id}`) : `第 ${step.position} 跳`,
+            edgeLabel,
 			pathIDs: stepPathIDs,
             routingClass: 'primary',
             unhealthy: cfMeshBadge ? !cfMeshBadge.healthy : undefined,
@@ -15638,6 +15743,7 @@ function editableProxyFlow(data: any, positions: Record<string, { x: number; y: 
           kind: 'direct',
           title: '直接出口',
           detail: path.name || root.name || `入口 ${root.id}`,
+          edgeLabel: '本机直出',
 			  pathIDs: [path.id],
               routingClass: 'primary',
         },
@@ -15846,6 +15952,7 @@ function GraphNode({
   entryHandles = [], 
   pathHandles = [],
   role,
+  roleBadge,
   entryPathInfo,
   entryDetails,
   status,
@@ -15860,6 +15967,7 @@ function GraphNode({
   entryHandles?: GraphEntryHandle[]; 
   pathHandles?: GraphPathHandle[];
   role?: GraphServerRole;
+  roleBadge?: GraphNodeRoleBadge;
   entryPathInfo?: GraphEntryPathInfo;
   entryDetails?: GraphEntryDetails;
   status?: string;
@@ -15886,25 +15994,40 @@ function GraphNode({
       ? 'imported'
       : role?.isRoot
         ? 'gateway'
-        : (role?.processingPaths || 0) > 0 || (role?.relayPaths || 0) > 0
-            ? 'relay'
-            : 'server'
+        : roleBadge
+          ? 'relay'
+          : 'server'
+  const roleModifier = isServer && roleBadge
+    ? roleBadge.kind === 'protocol_processor' && (!role?.isRoot || roleBadge.scoped)
+      ? ' is-role-processing'
+      : roleBadge.kind === 'transparent_relay'
+        ? ' is-role-transparent'
+        : ''
+    : ''
   const headerLabel = isEntry
-    ? '代理入口'
+    ? '逻辑入口'
     : isImported
       ? '第三方代理'
       : role?.isRoot
         ? '一级服务器'
-        : (role?.processingPaths || 0) > 0 || (role?.relayPaths || 0) > 0
-            ? '链路服务器'
-            : '可控服务器'
+        : roleBadge?.kind === 'protocol_processor'
+          ? '协议处理节点'
+          : roleBadge?.kind === 'transparent_relay'
+            ? 'L4 透明中继'
+            : roleBadge
+              ? '链路服务器'
+              : '可控服务器'
   const Icon = isEntry
     ? <Globe size={15} />
     : isImported
       ? <LinkIcon size={15} />
-      : role?.isRoot
-          ? <ServerIcon size={15} />
-          : <Workflow size={15} />
+      : roleBadge?.kind === 'protocol_processor' && !role?.isRoot
+        ? <ShieldCheck size={15} />
+        : roleBadge?.kind === 'transparent_relay' && !role?.isRoot
+          ? <ArrowLeftRight size={15} />
+          : role?.isRoot
+            ? <ServerIcon size={15} />
+            : <Workflow size={15} />
   const entryProtocol = entryDetails?.protocol || subtitle1
   const entryAddress = entryDetails?.address || subtitle2
   const entryProbe = entryDetails?.probe || subtitle3
@@ -15912,8 +16035,9 @@ function GraphNode({
   const entryProbeTone = /正常|可用|成功|在线/.test(entryProbe) ? 'ok' : /异常|失败|不可用/.test(entryProbe) ? 'danger' : 'neutral'
   const independentSourceCount = entryHandles.length + pathHandles.length
   const showSourceLabels = independentSourceCount <= 6
+  const hasRoleChips = Boolean(role?.foreignPaths?.length || roleBadge)
   return (
-    <div className={`rf-node-custom graph-card-${variant}`}>
+    <div className={`rf-node-custom graph-card-${variant}${roleModifier}`}>
       {/* Handles */}
       <Handle id="target-top" className="connect-handle connect-target connect-target-top" type="target" position={Position.Top} />
 
@@ -15921,8 +16045,8 @@ function GraphNode({
         const left = graphEntryHandleLeft(index, independentSourceCount)
         return <React.Fragment key={entry.id}>
           <Handle id={serverEntryTargetHandleID(entry.id)} className="connect-handle connect-target server-entry-target-handle" type="target" position={Position.Top} style={{ left }} />
-          <Handle id={serverEntryHandleID(entry.id)} className="connect-handle connect-source server-entry-source-handle" type="source" position={Position.Bottom} style={{ left }} title={`${entry.title} / ${entry.label}`} />
-          {showSourceLabels && <span className="server-entry-source-label" style={{ left }} title={`${entry.title} / ${entry.label}`}>{entry.label}</span>}
+          <Handle id={serverEntryHandleID(entry.id)} className="connect-handle connect-source server-entry-source-handle" type="source" position={Position.Bottom} style={{ left }} title={entry.title} />
+          {showSourceLabels && <span className={`server-entry-source-label${entry.transparent ? ' is-transparent' : ''}`} style={{ left }} title={entry.title}>{entry.label}</span>}
         </React.Fragment>
       })}
       {pathHandles.map((path, index) => {
@@ -15949,7 +16073,7 @@ function GraphNode({
         </span>
         {isServer
           ? <span className={`rf-node-status ${isOnline ? 'online' : 'offline'}`}><i />{isOnline ? '在线' : '离线'}</span>
-          : <span className="rf-node-protocol">{isEntry ? entryProtocol : subtitle1 || '代理'}</span>}
+          : <span className="rf-node-protocol" title={isEntry ? `客户端协议：${entryProtocol}` : undefined}>{isEntry ? entryProtocol : subtitle1 || '代理'}</span>}
       </div>
 
       {/* Body */}
@@ -15960,13 +16084,23 @@ function GraphNode({
           <>
             <div className="rf-node-detail"><span>公网地址</span><code>{ipv4 || subtitle2 || '未检测'}</code></div>
             {isOnline && <div className="rf-node-metrics"><span>CPU {cpu || 0}%</span><span>内存 {memory || 0}%</span></div>}
-            {Boolean(role?.foreignPaths?.length || role?.transparentPaths || role?.relayPaths) && <div className="graph-role-chips">
+            {hasRoleChips && <div className="graph-role-chips">
+              {roleBadge?.kind === 'mixed' ? (
+                <>
+                  <span className="role-chip role-processing" title={roleBadge.tooltip}><ShieldCheck size={10} />协议处理 ×{roleBadge.processingCount}</span>
+                  <span className="role-chip role-transparent" title={roleBadge.tooltip}><ArrowLeftRight size={10} />L4 透明 ×{roleBadge.transparentCount}</span>
+                </>
+              ) : roleBadge?.kind === 'protocol_processor' ? (
+                <span className="role-chip role-processing" title={roleBadge.tooltip}><ShieldCheck size={10} />{roleBadge.label}</span>
+              ) : roleBadge?.kind === 'transparent_relay' ? (
+                <span className="role-chip role-transparent" title={roleBadge.tooltip}><ArrowLeftRight size={10} />{roleBadge.label}{roleBadge.detail ? ` · ${roleBadge.detail}` : ''}</span>
+              ) : roleBadge ? (
+                <span className="role-chip role-relay" title={roleBadge.tooltip}><Workflow size={10} />{roleBadge.label}</span>
+              ) : null}
               {(role?.foreignPaths?.length || 0) > 0 && <span
                 className="role-chip role-foreign"
                 title={`来自其他入口服务器的链路也经过这里：\n${role!.foreignPaths.join('\n')}`}
               ><Workflow size={10} />其他入口 {role!.foreignPaths.length} 条</span>}
-              {(role?.transparentPaths || 0) > 0 && <span className="role-chip role-transparent"><ArrowLeftRight size={10} />透明传递{role!.transparentPaths > 1 ? ` ×${role!.transparentPaths}` : ''}</span>}
-              {(role?.relayPaths || 0) > 0 && <span className="role-chip role-relay"><Workflow size={10} />中继{role!.relayPaths > 1 ? ` ×${role!.relayPaths}` : ''}</span>}
             </div>}
           </>
         ) : isImported ? (
@@ -15976,7 +16110,50 @@ function GraphNode({
           </>
         ) : (
           <>
-            <div className="rf-node-detail"><span>客户端连接</span><code>{entryAddress || '地址待检测'}</code></div>
+            {entryDetails?.isRemoteTermination ? (
+              <div className="rf-entry-layers">
+                <div className="rf-node-detail">
+                  <span>客户端接入</span>
+                  <span className="rf-entry-value">
+                    <code>{entryDetails.clientEndpoint || entryAddress || '地址待检测'}</code>
+                    {entryDetails.hasExternalForward && <em className="entry-inline-tag tag-external">外部转发</em>}
+                  </span>
+                </div>
+                <div className="rf-node-detail">
+                  <span>入口归属</span>
+                  <span className="rf-entry-value">
+                    <code>{entryDetails.ownerEndpoint}</code>
+                    <em className="entry-inline-tag tag-transparent">L4 透传</em>
+                  </span>
+                </div>
+                <div className="rf-node-detail">
+                  <span>协议终止</span>
+                  <span className="rf-entry-value">
+                    <code>{entryDetails.terminationEndpoint}</code>
+                    <em className="entry-inline-tag tag-processing">{entryProtocol} 解密</em>
+                  </span>
+                </div>
+              </div>
+            ) : entryDetails?.hasExternalForward ? (
+              <div className="rf-entry-layers">
+                <div className="rf-node-detail">
+                  <span>客户端接入</span>
+                  <span className="rf-entry-value">
+                    <code>{entryDetails.clientEndpoint || entryAddress || '地址待检测'}</code>
+                    <em className="entry-inline-tag tag-external">外部转发</em>
+                  </span>
+                </div>
+                <div className="rf-node-detail">
+                  <span>归属与终止</span>
+                  <span className="rf-entry-value">
+                    <code>{entryDetails.ownerEndpoint}</code>
+                    <em className="entry-inline-tag tag-processing">{entryProtocol} 解密</em>
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="rf-node-detail"><span>客户端接入</span><code>{entryDetails?.clientEndpoint || entryAddress || '地址待检测'}</code></div>
+            )}
             <div className="rf-node-entry-state">
               <span className={`entry-probe entry-probe-${entryProbeTone}`}>{entryProbe || '待探测'}</span>
               <span><UsersIcon size={10} />{entryAccess || '未授权用户'}</span>
@@ -20560,6 +20737,7 @@ function labelProtocol(p: Protocol | string) {
 	if (p === 'hy2') return 'HY2'
 	if (p === 'anytls') return 'AnyTLS'
 	if (p === 'mieru') return 'Mieru'
+	if (p === 'snell') return 'Snell'
 	if (p === 'vless') return 'VLESS'
 	if (p === 'ssh') return 'SSH'
 	if (p === 'socks') return 'SOCKS'

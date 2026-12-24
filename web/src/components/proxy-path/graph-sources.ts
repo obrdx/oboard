@@ -19,7 +19,7 @@ export function inboundIDFromServerHandle(handle?: string | null) {
   return match ? Number(match[1]) : 0
 }
 
-export type GraphEntrySource = { id: number; label: string; title: string }
+export type GraphEntrySource = { id: number; label: string; title: string; transparent?: boolean }
 export type GraphPathSource = { step_id: number; label: string; title: string }
 export type GraphSourceOption = { key: string; label: string; detail: string; source: ProxyPathReuseSource }
 

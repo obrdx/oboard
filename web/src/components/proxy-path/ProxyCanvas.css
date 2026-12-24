@@ -75,8 +75,12 @@
 .flow.proxy-flow .rf-node-kind-icon { border-color: transparent; background: var(--surface-2); border-radius: var(--radius-md); }
 .flow.proxy-flow .rf-node-status { border-color: transparent; background: transparent; font-weight: 500; }
 .flow.proxy-flow .rf-node-protocol { color: var(--muted); background: var(--surface-2); border-color: transparent; font-weight: 550; }
-.flow.proxy-flow .role-chip { color: var(--muted); background: var(--surface-2); border-color: transparent; font-weight: 500; }
+.flow.proxy-flow .role-chip { color: var(--muted); background: var(--surface-2); border-color: transparent; font-weight: 550; }
+.flow.proxy-flow .role-chip.role-processing { color: var(--graph-chain); background: color-mix(in srgb, var(--graph-chain) 11%, var(--surface-solid)); border-color: color-mix(in srgb, var(--graph-chain) 30%, var(--border)); }
+.flow.proxy-flow .role-chip.role-transparent { color: var(--graph-forward); background: color-mix(in srgb, var(--graph-forward) 11%, var(--surface-solid)); border-color: color-mix(in srgb, var(--graph-forward) 30%, var(--border)); }
 .flow.proxy-flow .role-foreign { color: var(--primary); }
+.flow.proxy-flow .rf-node-custom.is-role-processing { border-color: color-mix(in srgb, var(--graph-chain) 52%, var(--border-strong)); box-shadow: inset 0 2px 0 var(--graph-chain), 0 2px 5px rgb(15 23 42 / 4%), 0 10px 24px rgb(15 23 42 / 4%); }
+.flow.proxy-flow .rf-node-custom.is-role-transparent { border-style: dashed; border-color: color-mix(in srgb, var(--graph-forward) 48%, var(--border-strong)); }
 .flow.proxy-flow .rf-node-detail code { background: none; border: none; color: var(--text-primary); font-weight: 450; }
 /* Long addresses (bracketed IPv6 with a port) wrap inside the card instead of
    running over its label and edge; the label keeps its own column. */
