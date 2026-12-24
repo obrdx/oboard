@@ -166,32 +166,32 @@ export function TrafficForwardingPage({
 
   const switchClusterTarget = async (forwardID: number, targetID: string) => {
     await request(`/port-forwards/${forwardID}/switch-target`, { method: 'POST', body: JSON.stringify({ target_id: targetID }) })
-    notify?.('已切换转发簇激活目标，正在同步', 'success')
+    notify?.('已锁定目标成员，配置正在同步', 'success')
     await load()
   }
 
   const setClusterTargetState = async (forwardID: number, targetID: string, state: 'active' | 'degraded') => {
     await request(`/port-forwards/${forwardID}/target-state`, { method: 'POST', body: JSON.stringify({ target_id: targetID, state }) })
-    notify?.(state === 'degraded' ? '已手动降级目标成员，正在同步' : '已恢复目标成员，正在同步', 'success')
+    notify?.(state === 'degraded' ? '已降级目标成员，配置正在同步' : '已解除目标成员降级状态，配置正在同步', 'success')
     await load()
   }
 
   const clearClusterOverride = async (forwardID: number) => {
     await request(`/port-forwards/${forwardID}/clear-override`, { method: 'POST', body: '{}' })
-    notify?.('已恢复转发簇自动调度，正在同步', 'success')
+    notify?.('已清除手动覆盖并恢复自动调度，配置正在同步', 'success')
     await load()
   }
 
   const probe = (entry: ForwardingItem) => withBusy(entry.key, async () => {
     await request(`/port-forwards/${entry.item.id}/probe`, { method: 'POST', body: '{}' })
-    notify?.(`已开始检查「${entry.item.name}」，结果稍后更新`, 'success')
+    notify?.(`已触发「${entry.item.name}」连通性检查，结果将随后更新`, 'success')
   })
 
   const resetTraffic = (entry: ForwardingItem) => {
     if (entry.kind !== 'forward') return
     void dialogs.confirm({
       title: '清零转发流量',
-      message: `确认清零「${entry.item.name}」的累计流量记录？这不会中断正在转发的连接。`,
+      message: `确认清零「${entry.item.name}」的累计流量记录？此操作不会中断现有转发连接。`,
       confirmText: '清零',
       pendingText: '清零中…',
       onConfirm: async () => {
@@ -205,8 +205,8 @@ export function TrafficForwardingPage({
   const remove = (entry: ForwardingItem) => dialogs.confirm({
     title: entry.kind === 'forward' ? '删除端口转发' : '删除服务器隧道',
     message: entry.kind === 'forward'
-      ? `确认删除「${entry.item.name}」？入口服务器会停止监听该端口，检查记录一并删除。`
-      : `确认删除「${entry.item.name}」？两端服务器之间的隧道会被拆除。`,
+      ? `确认删除「${entry.item.name}」？入口服务器将停止监听该端口，关联检查记录将一并清除。`
+      : `确认删除「${entry.item.name}」？两端服务器间的隧道配置将被移除。`,
     tone: 'danger',
     confirmText: '删除',
     pendingText: '删除中…',
@@ -221,9 +221,9 @@ export function TrafficForwardingPage({
       <section className="tf-summary" aria-label="转发概况">
         <SummaryTile label="全部转发" value={counts.all} detail={`端口转发 ${counts.forward} · 隧道 ${counts.tunnel}`} icon={<Network size={16} />} tone="primary" active={statusFilter === 'all'} onClick={() => setStatusFilter('all')} />
         <SummaryTile label="累计流量" value={formatBytes(trafficTotals.total)} detail={`↑ ${formatBytes(trafficTotals.upload)} · ↓ ${formatBytes(trafficTotals.download)}`} icon={<ArrowUpDown size={16} />} tone={trafficTotals.total > 0 ? 'primary' : 'muted'} />
-        <SummaryTile label="检查正常" value={counts.healthy} detail="最近一次检查可达" icon={<CheckCircle2 size={16} />} tone="success" />
-        <SummaryTile label="需要处理" value={counts.attention} detail={counts.attention ? '点击只看异常项' : '没有异常'} icon={<CircleAlert size={16} />} tone="danger" active={statusFilter === 'attention'} onClick={counts.attention ? () => setStatusFilter(statusFilter === 'attention' ? 'all' : 'attention') : undefined} />
-        <SummaryTile label="已停用" value={counts.off} detail={counts.off ? '点击只看停用项' : '全部在运行'} icon={<Power size={16} />} tone="muted" active={statusFilter === 'off'} onClick={counts.off ? () => setStatusFilter(statusFilter === 'off' ? 'all' : 'off') : undefined} />
+        <SummaryTile label="检查正常" value={counts.healthy} detail="最近一次连通性检查正常" icon={<CheckCircle2 size={16} />} tone="success" />
+        <SummaryTile label="异常项" value={counts.attention} detail={counts.attention ? '点击筛选异常项' : '当前无异常'} icon={<CircleAlert size={16} />} tone="danger" active={statusFilter === 'attention'} onClick={counts.attention ? () => setStatusFilter(statusFilter === 'attention' ? 'all' : 'attention') : undefined} />
+        <SummaryTile label="已停用" value={counts.off} detail={counts.off ? '点击筛选停用项' : '全部规则已启用'} icon={<Power size={16} />} tone="muted" active={statusFilter === 'off'} onClick={counts.off ? () => setStatusFilter(statusFilter === 'off' ? 'all' : 'off') : undefined} />
       </section>
 
       <div className="tf-toolbar">
@@ -280,8 +280,8 @@ export function TrafficForwardingPage({
       ) : (
         <div className="tf-empty">
           <span aria-hidden="true">{filtered ? <Search size={22} /> : <ArrowLeftRight size={22} />}</span>
-          <strong>{filtered ? '没有符合条件的转发' : servers.length ? '还没有转发' : '需要先添加服务器'}</strong>
-          <p>{filtered ? '换个关键字，或清除筛选条件。' : servers.length ? '端口转发把入口端口的流量送到目标地址；服务器隧道在两台服务器之间建立加密链路。' : '添加服务器后即可配置端口转发和服务器隧道。'}</p>
+          <strong>{filtered ? '无匹配转发规则' : servers.length ? '暂无转发规则' : '尚未配置服务器'}</strong>
+          <p>{filtered ? '请调整搜索关键字或清除筛选条件。' : servers.length ? '端口转发将入口服务器端口流量转发至目标地址或转发簇；服务器隧道在受管服务器之间建立加密互联链路。' : '添加服务器后即可配置端口转发与服务器隧道。'}</p>
           {filtered ? <button type="button" className="ghost" onClick={clearFilters}>清除筛选</button> : servers.length > 0 && <button type="button" onClick={() => openCreate()}><Plus size={15} aria-hidden="true" />新建转发</button>}
         </div>
       )}
@@ -343,17 +343,17 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onCont
         from: `:${entry.item.listen_port}`,
         fromDetail: listenLabel(entry.item.listen_ip) === '*' ? '全部地址' : entry.item.listen_ip,
         to: clusterStatus?.paused
-          ? '已暂停转发'
+          ? '转发已暂停'
           : activeTargets.length
             ? activeTargets.map(item => item.name).join(' / ')
             : (entry.item.cluster_config?.targets || []).map(item => item.name || servers.find(s => s.id === item.target_server_id)?.name || item.target_address || item.id).join(' / ') || '转发簇',
         toDetail: clusterStatus
           ? [
             clusterModeLabel(clusterStatus.mode),
-            clusterStatus.override_target_id ? `固定 ${clusterStatus.override_target_id}` : `激活 ${clusterStatus.active_target_ids.length}/${clusterStatus.targets.length}`,
-            clusterStatus.all_exhausted ? '全部达限额' : '',
+            clusterStatus.override_target_id ? `已锁定 ${clusterStatus.override_target_id}` : `生效 ${clusterStatus.active_target_ids.length}/${clusterStatus.targets.length}`,
+            clusterStatus.all_exhausted ? '配额耗尽' : '',
           ].filter(Boolean).join(' · ')
-          : `${clusterModeLabel(entry.item.cluster_mode)} · ${entry.item.cluster_config?.targets?.length || 0} 目标`,
+          : `${clusterModeLabel(entry.item.cluster_mode)} · ${entry.item.cluster_config?.targets?.length || 0} 个目标`,
       }
       : {
         from: `:${entry.item.listen_port}`,
@@ -384,7 +384,7 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onCont
         <span className="tf-row-kind" aria-hidden="true">{isForward ? (cluster ? <GitBranch size={15} /> : <Network size={15} />) : <Cable size={15} />}</span>
         <span className="tf-row-title">
           <strong title={entry.item.name}>{entry.item.name}</strong>
-          <small>{isForward ? `${cluster ? clusterModeLabel(entry.item.cluster_mode) : '端口转发'} · ${protocolLabel(entry.item.protocol)}` : `隧道 · ${tunnelTypeLabel(entry.item.type)}`}</small>
+          <small>{isForward ? `${cluster ? `转发簇 · ${clusterModeLabel(entry.item.cluster_mode)}` : '端口转发'} · ${protocolLabel(entry.item.protocol)}` : `隧道 · ${tunnelTypeLabel(entry.item.type)}`}</small>
         </span>
       </button>
       <div className="tf-row-route">
@@ -406,7 +406,7 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onCont
       <div className="tf-row-actions">
         <Switch checked={entry.item.enabled} disabled={busy} onChange={onToggle} ariaLabel={`${entry.item.enabled ? '停用' : '启用'} ${entry.item.name}`} size="sm" />
         {!isForward && <span className="tf-action-spacer" aria-hidden="true" />}
-        {onControlCluster && <button type="button" className="ghost icon-button" onClick={onControlCluster} disabled={busy} aria-label={`调度控制 ${entry.item.name}`} title="调度控制"><SlidersHorizontal size={14} /></button>}
+        {onControlCluster && <button type="button" className="ghost icon-button" onClick={onControlCluster} disabled={busy} aria-label={`调度管理 ${entry.item.name}`} title="调度管理"><SlidersHorizontal size={14} /></button>}
         {isForward && <button type="button" className="ghost icon-button" onClick={onProbe} disabled={busy || !entry.item.enabled} aria-label={`立即检查 ${entry.item.name}`} title="立即检查"><Play size={14} /></button>}
         <OverflowMenu
           label={`${entry.item.name} 的更多操作`}
@@ -415,7 +415,7 @@ function ForwardingRow({ entry, servers, busy, onEdit, onToggle, onProbe, onCont
               key: 'edit',
               items: [
                 { key: 'edit', label: '编辑', icon: Edit3, onSelect: onEdit },
-                ...(onControlCluster ? [{ key: 'cluster-control', label: '调度控制', icon: SlidersHorizontal, disabled: busy, onSelect: onControlCluster }] : []),
+                ...(onControlCluster ? [{ key: 'cluster-control', label: '调度管理', icon: SlidersHorizontal, disabled: busy, onSelect: onControlCluster }] : []),
                 ...(isForward ? [{ key: 'reset-traffic', label: '清零流量', icon: RotateCcw, disabled: busy, onSelect: onResetTraffic }] : []),
               ],
             },

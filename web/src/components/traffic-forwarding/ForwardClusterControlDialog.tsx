@@ -60,10 +60,10 @@ export function ForwardClusterControlDialog({
       <div className="tf-editor" aria-busy={Boolean(busyKey)}>
         <header className="tf-editor-head">
           <div>
-            <h2 id="tf-cluster-control-title">转发簇调度控制 · {forward.name}</h2>
+            <h2 id="tf-cluster-control-title">转发簇调度管理 · {forward.name}</h2>
             <p>
               {clusterModeLabel(status?.mode || forward.cluster_mode)}
-              {status ? ` · 阈值 ${status.quota_threshold_percent}% · ${status.auto_recover ? '重置后自动恢复' : '保持当前目标'} · 全部耗尽时${status.exhausted_policy === 'pause' ? '暂停转发' : '保底继续转发'}` : ''}
+              {status ? ` · 触发阈值 ${status.quota_threshold_percent}% · ${status.auto_recover ? '配额重置后自动回切' : '保持当前生效目标'} · 配额耗尽时${status.exhausted_policy === 'pause' ? '暂停转发' : '维持转发'}` : ''}
             </p>
           </div>
           <button type="button" className="ghost icon-button dialog-close" onClick={onClose} disabled={Boolean(busyKey)} aria-label="关闭" title="关闭"><X size={17} /></button>
@@ -74,11 +74,11 @@ export function ForwardClusterControlDialog({
             <div className="tf-cluster-state-line">
               <span className="tf-cluster-badge" data-tone={status?.paused ? 'danger' : status?.all_exhausted ? 'warning' : 'success'}>
                 {status?.paused ? <PauseCircle size={13} aria-hidden="true" /> : status?.all_exhausted ? <ShieldAlert size={13} aria-hidden="true" /> : <GitBranch size={13} aria-hidden="true" />}
-                {status?.paused ? '已暂停转发' : status?.override_target_id ? `手动固定：${status.override_target_id}` : `激活 ${status?.active_target_ids?.length || 0}/${targets.length}`}
+                {status?.paused ? '转发已暂停' : status?.override_target_id ? `已锁定目标：${status.override_target_id}` : `生效中 ${status?.active_target_ids?.length || 0}/${targets.length}`}
               </span>
               {status?.last_switch_reason && (
                 <small className="tf-cluster-reason">
-                  最近调度：{clusterSwitchReasonLabel(status.last_switch_reason)}
+                  最近变更：{clusterSwitchReasonLabel(status.last_switch_reason)}
                   {status.last_switched_at ? ` · ${formatDate(status.last_switched_at)}` : ''}
                 </small>
               )}
@@ -102,7 +102,7 @@ export function ForwardClusterControlDialog({
                         {target.active && <CheckCircle2 size={12} aria-hidden="true" />}
                         {clusterTargetStatusLabel(target.status)}
                       </span>
-                      {pinned && <span className="tf-cluster-badge" data-tone="primary">已固定</span>}
+                      {pinned && <span className="tf-cluster-badge" data-tone="primary">已锁定</span>}
                     </div>
                     <small className="tf-cluster-member-meta">
                       {target.target_address || '自动解析'}:{target.target_port}
@@ -114,7 +114,7 @@ export function ForwardClusterControlDialog({
                   {target.target_server_id ? (
                     <div className="tf-cluster-quota">
                       <div className="tf-cluster-quota-text">
-                        <span>服务器配额：{limit > 0 ? `${formatBytes(used)} / ${formatBytes(limit)} (${target.traffic_percent || 0}%)` : `${formatBytes(used)} / 不限`}</span>
+                        <span>服务器周期配额：{limit > 0 ? `${formatBytes(used)} / ${formatBytes(limit)} (${target.traffic_percent || 0}%)` : `${formatBytes(used)} / 无限制`}</span>
                       </div>
                       {limit > 0 && (
                         <div className="tf-cluster-quota-bar" aria-hidden="true">
@@ -124,7 +124,7 @@ export function ForwardClusterControlDialog({
                     </div>
                   ) : (
                     <div className="tf-cluster-quota">
-                      <div className="tf-cluster-quota-text"><span>外部地址目标（无服务器周期流量配额，可通过手动或插件接口切换）</span></div>
+                      <div className="tf-cluster-quota-text"><span>外部地址目标：不参与服务器配额自动评估，可通过手动操作、MCP 或插件接口控制切换。</span></div>
                     </div>
                   )}
 
@@ -135,7 +135,7 @@ export function ForwardClusterControlDialog({
                       disabled={Boolean(busyKey) || !target.enabled || pinned}
                       onClick={() => void run(`switch-${target.id}`, () => onSwitchTarget(target.id))}
                     >
-                      {busyKey === `switch-${target.id}` ? '切换中…' : pinned ? '当前已固定' : '切换并固定至此'}
+                      {busyKey === `switch-${target.id}` ? '切换中…' : pinned ? '当前已锁定' : '锁定为目标'}
                     </button>
                     {isDegraded ? (
                       <button
@@ -175,7 +175,7 @@ export function ForwardClusterControlDialog({
                 {busyKey === 'clear' ? '恢复中…' : '恢复自动调度'}
               </button>
             )}
-            <button type="button" onClick={onClose} disabled={Boolean(busyKey)}>完成</button>
+            <button type="button" onClick={onClose} disabled={Boolean(busyKey)}>关闭</button>
           </div>
         </footer>
       </div>

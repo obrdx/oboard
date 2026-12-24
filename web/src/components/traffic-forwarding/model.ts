@@ -173,10 +173,10 @@ export const protocolOptions: Array<{ value: ForwardProtocol; label: string }> =
 ]
 
 export const clusterModeOptions: Array<{ value: ForwardClusterMode; label: string; description: string }> = [
-  { value: 'single', label: '单目标', description: '转发到单个服务器或固定地址。' },
-  { value: 'roundrobin', label: '轮询簇', description: 'Realm 加权轮询多目标，耗尽成员自动剔除。' },
-  { value: 'iphash', label: 'IP 哈希簇', description: 'Realm 按源 IP 哈希会话保持，耗尽成员自动剔除。' },
-  { value: 'failover', label: '自动降级簇', description: '按优先级走主目标，流量用完后自动切至备用目标。' },
+  { value: 'single', label: '单目标', description: '转发至单个受管服务器或指定目标地址。' },
+  { value: 'roundrobin', label: '加权轮询', description: '基于 Realm 加权轮询多目标，配额耗尽的成员自动移出活动集。' },
+  { value: 'iphash', label: 'IP 哈希', description: '基于 Realm 源 IP 哈希保持会话，配额耗尽的成员自动移出活动集。' },
+  { value: 'failover', label: '主备降级', description: '按优先级选择主目标，配额耗尽后自动切换至备用目标。' },
 ]
 
 export function isForwardCluster(forward: Pick<TrafficForward, 'cluster_mode'>) {
@@ -189,30 +189,30 @@ export function clusterModeLabel(mode?: ForwardClusterMode) {
 
 export function clusterTargetStatusLabel(status: ForwardClusterTargetStatus['status']) {
   switch (status) {
-    case 'active': return '激活中'
-    case 'active_exhausted': return '保底激活（已达限额）'
+    case 'active': return '生效中'
+    case 'active_exhausted': return '维持生效（已达配额）'
     case 'standby': return '待命'
-    case 'traffic_exhausted': return '流量已用完'
-    case 'manual_degraded': return '已手动降级'
-    case 'latched_degraded': return '已降级（等待恢复）'
+    case 'traffic_exhausted': return '配额已耗尽'
+    case 'manual_degraded': return '手动降级'
+    case 'latched_degraded': return '已降级（待恢复）'
     case 'disabled': return '已停用'
-    case 'missing_server': return '服务器不存在'
+    case 'missing_server': return '关联服务器缺失'
     default: return status
   }
 }
 
 export function clusterSwitchReasonLabel(reason?: string) {
   switch (reason) {
-    case 'target_traffic_exhausted': return '目标服务器流量用完，自动降级'
-    case 'target_traffic_recovered': return '目标服务器流量恢复，自动切回'
-    case 'all_targets_exhausted_fallback': return '全部目标流量已达限额，启用保底目标'
-    case 'all_targets_exhausted_paused': return '全部目标流量已达限额，已暂停转发'
-    case 'no_eligible_targets_paused': return '无可用目标，已暂停转发'
-    case 'manual_switch': return '手动切换并固定激活目标'
-    case 'manual_degrade': return '手动降级成员'
-    case 'manual_recover': return '手动恢复成员'
-    case 'clear_override': return '清除手动覆盖，恢复自动调度'
-    case 'cluster_initialized': return '转发簇已初始化'
+    case 'target_traffic_exhausted': return '目标服务器配额耗尽，已自动降级'
+    case 'target_traffic_recovered': return '目标服务器配额重置，已自动回切'
+    case 'all_targets_exhausted_fallback': return '全部目标已达配额上限，维持转发'
+    case 'all_targets_exhausted_paused': return '全部目标已达配额上限，已暂停转发'
+    case 'no_eligible_targets_paused': return '无可用目标成员，已暂停转发'
+    case 'manual_switch': return '已手动锁定目标成员'
+    case 'manual_degrade': return '已手动降级目标成员'
+    case 'manual_recover': return '已解除目标成员降级状态'
+    case 'clear_override': return '已清除手动覆盖，恢复自动调度'
+    case 'cluster_initialized': return '转发簇已完成初始化'
     default: return reason || ''
   }
 }
@@ -288,7 +288,7 @@ export function latestProbes(probes: TrafficForwardProbe[], forwards: TrafficFor
 export function forwardHealth(forward: TrafficForward, probe?: TrafficForwardProbe): ForwardingHealth {
   if (!forward.enabled) return { tone: 'off', label: '已停用', detail: '不再监听端口' }
   if (!probe) return { tone: 'neutral', label: '等待检查', detail: forward.probe_mode === 'never' ? '可手动检查' : '同步后自动检查' }
-  if (!probe.available) return { tone: 'danger', label: '不可达', detail: probe.error || '目标没有响应' }
+  if (!probe.available) return { tone: 'danger', label: '不可达', detail: probe.error || '目标无响应' }
   const details = parseProbeDetails(probe)
   return { tone: 'success', label: `${probe.latency_ms || 0} ms`, detail: details.p95 ? `P95 ${details.p95} ms · 抖动 ${details.jitter} ms` : '最近检查正常' }
 }
@@ -536,7 +536,7 @@ export function trafficForwardFieldErrors(draft: TrafficForwardDraft): Partial<R
   if (!validPort(draft.listen_port)) errors.listen_port = '监听端口必须是 1–65535。'
   if (draft.cluster_mode !== 'single') {
     const pct = draft.cluster_config.quota_threshold_percent
-    if (!Number.isInteger(pct) || pct < 1 || pct > 100) errors.quota_threshold_percent = '流量触发阈值必须是 1–100 的整数。'
+    if (!Number.isInteger(pct) || pct < 1 || pct > 100) errors.quota_threshold_percent = '配额触发阈值必须是 1–100 的整数。'
     const targets = draft.cluster_config.targets || []
     if (targets.length === 0) {
       errors.cluster_targets = '请至少添加一个转发目标。'
@@ -553,12 +553,12 @@ export function trafficForwardFieldErrors(draft: TrafficForwardDraft): Partial<R
           break
         }
         if (seenIDs.has(id)) {
-          errors.cluster_targets = `目标标识「${id}」重复，请修改。`
+          errors.cluster_targets = `目标标识「${id}」重复。`
           break
         }
         seenIDs.add(id)
         if (target.target_server_id && target.target_server_id === draft.source_server_id) {
-          errors.cluster_targets = `${label} 不能选择入口服务器本身。`
+          errors.cluster_targets = `${label} 不可与入口服务器相同。`
           break
         }
         if (!target.target_server_id && !target.target_address.trim()) {
@@ -584,7 +584,7 @@ export function trafficForwardFieldErrors(draft: TrafficForwardDraft): Partial<R
       }
     }
   } else {
-    if (draft.target_server_id && draft.source_server_id === draft.target_server_id) errors.target_server_id = '入口和目标不能是同一台服务器。'
+    if (draft.target_server_id && draft.source_server_id === draft.target_server_id) errors.target_server_id = '入口服务器与目标服务器不可相同。'
     if (!draft.target_server_id && !draft.target_address.trim()) errors.target_address = '请填写目标地址，或选择一台目标服务器。'
     else if (/\s/.test(draft.target_address.trim())) errors.target_address = '目标地址不能包含空格。'
     if (!validPort(draft.target_port)) errors.target_port = '目标端口必须是 1–65535。'
@@ -692,7 +692,7 @@ export function tunnelFieldErrors(draft: TunnelDraft): Partial<Record<TunnelFiel
   if (draft.name.trim().length > 128) errors.name = '名称不能超过 128 个字符。'
   if (!draft.source_server_id) errors.source_server_id = '请选择源服务器。'
   if (!draft.target_server_id) errors.target_server_id = '请选择目标服务器。'
-  else if (draft.source_server_id === draft.target_server_id) errors.target_server_id = '源和目标不能是同一台服务器。'
+  else if (draft.source_server_id === draft.target_server_id) errors.target_server_id = '源服务器与目标服务器不可相同。'
   if (draft.type === 'wireguard') {
     if (!draft.generate_keys && !tunnelHasManagedKeys(draft)) {
       if (!draft.private_key.trim()) errors.private_key = '请填写本机私钥。'

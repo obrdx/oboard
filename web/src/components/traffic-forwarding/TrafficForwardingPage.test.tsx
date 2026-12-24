@@ -83,7 +83,7 @@ describe('TrafficForwardingPage', () => {
     expect(container.textContent).toContain('隧道-B')
     expect(container.textContent).not.toContain('转发-A')
     act(() => setInput(container.querySelector<HTMLInputElement>('[aria-label="搜索转发"]'), 'nothing-matches'))
-    expect(container.textContent).toContain('没有符合条件的转发')
+    expect(container.textContent).toContain('无匹配转发规则')
   })
 
   it('creates a port forward to an arbitrary address with an automatic name', async () => {
@@ -228,13 +228,13 @@ describe('TrafficForwardingPage', () => {
     ))
 
     expect(container.textContent).toContain('A-IX1/2-B')
-    expect(container.textContent).toContain('自动降级簇')
-    expect(container.textContent).toContain('激活 1/2')
+    expect(container.textContent).toContain('转发簇 · 主备降级')
+    expect(container.textContent).toContain('生效 1/2')
 
     // Open cluster control dialog and switch to IX2.
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="调度控制 A-IX1/2-B"]')?.click())
-    expect(container.textContent).toContain('转发簇调度控制 · A-IX1/2-B')
-    const switchButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(btn => btn.textContent?.includes('切换并固定至此'))
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="调度管理 A-IX1/2-B"]')?.click())
+    expect(container.textContent).toContain('转发簇调度管理 · A-IX1/2-B')
+    const switchButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(btn => btn.textContent?.includes('锁定为目标'))
     expect(switchButtons.length).toBe(2)
     await act(async () => {
       switchButtons[1].click()
@@ -246,8 +246,8 @@ describe('TrafficForwardingPage', () => {
     // Close control dialog and create a roundrobin cluster from the editor.
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="关闭"]')?.click())
     act(() => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('新建转发'))?.click())
-    act(() => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="转发模式"] button[role="radio"]')).find(btn => btn.textContent === '轮询簇')?.click())
-    expect(container.textContent).toContain('转发簇目标节点（2/16）')
+    act(() => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="转发模式"] button[role="radio"]')).find(btn => btn.textContent === '加权轮询')?.click())
+    expect(container.textContent).toContain('转发簇成员（2/16）')
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click()
       await Promise.resolve()

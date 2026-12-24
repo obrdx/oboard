@@ -40,8 +40,8 @@ export type ForwardingEditorState =
   | { kind: 'tunnel'; id?: number; draft: TunnelDraft }
 
 const kindChoices: Array<{ kind: ForwardingKind; title: string; description: string; icon: React.ReactNode }> = [
-  { kind: 'forward', title: '端口转发', description: '入口服务器监听端口，把流量转到服务器或任意地址', icon: <Network size={18} aria-hidden="true" /> },
-  { kind: 'tunnel', title: '服务器隧道', description: '在两台服务器之间建立 WireGuard 加密链路', icon: <Cable size={18} aria-hidden="true" /> },
+  { kind: 'forward', title: '端口转发', description: '在入口服务器监听端口，将流量转发至指定服务器、外部地址或转发簇', icon: <Network size={18} aria-hidden="true" /> },
+  { kind: 'tunnel', title: '服务器隧道', description: '在受管服务器之间建立 WireGuard 加密互联链路', icon: <Cable size={18} aria-hidden="true" /> },
 ]
 
 function FieldError({ message, id }: { message?: string; id?: string }) {
@@ -107,7 +107,7 @@ export function ForwardingEditorDialog({
         <header className="tf-editor-head">
           <div>
             <h2 id="tf-editor-title">{title}</h2>
-            <p>保存后自动同步到相关服务器，离线服务器会在重新连接后同步。</p>
+            <p>保存后自动下发至关联服务器；离线服务器将在恢复连接后同步。</p>
           </div>
           <button type="button" className="ghost icon-button dialog-close" onClick={onCancel} disabled={saving} aria-label="关闭" title="关闭"><X size={17} /></button>
         </header>
@@ -264,7 +264,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
       />
 
       <section className="tf-form-section">
-        <h3>从哪里进</h3>
+        <h3>入口配置</h3>
         <div className="tf-form-grid">
           <FormField label="入口服务器" required>
             <><ServerPickerSelect required ariaLabel="入口服务器" servers={servers} value={draft.source_server_id} onChange={sourceID => {
@@ -278,14 +278,14 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
               })
             }} /><FieldError message={errors.source_server_id} /></>
           </FormField>
-          <FormField label="监听端口" required hint={source ? `推荐范围 ${source.port_range_start || 1}–${source.port_range_end || 65535}` : undefined}>
+          <FormField label="监听端口" required hint={source ? `建议范围 ${source.port_range_start || 1}–${source.port_range_end || 65535}` : undefined}>
             <>{numberInput(draft.listen_port, listen_port => update({ listen_port }), { min: 1, max: 65535, required: true, 'aria-label': '监听端口', invalid: Boolean(errors.listen_port) })}<FieldError message={errors.listen_port} /></>
           </FormField>
         </div>
       </section>
 
       <section className="tf-form-section">
-        <h3>转到哪里</h3>
+        <h3>目标配置</h3>
         <FormField label="转发模式" full hint={clusterModeOptions.find(option => option.value === draft.cluster_mode)?.description}>
           <Select variant="segmented" value={draft.cluster_mode} aria-label="转发模式" onChange={event => changeClusterMode(event.target.value as ForwardClusterMode)}>
             {clusterModeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -295,15 +295,15 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
         {!isCluster ? (
           <>
             <Select variant="segmented" value={targetMode} aria-label="目标类型" onChange={event => changeTargetMode(event.target.value as 'server' | 'address')}>
-              <option value="address">任意地址</option>
+              <option value="address">自定义地址</option>
               <option value="server">受管服务器</option>
             </Select>
             <div className="tf-form-grid">
               {targetMode === 'server'
-                ? <FormField label="目标服务器" required hint="目标地址按服务器地址和入口 IP 栈自动解析。">
+                ? <FormField label="目标服务器" required hint="目标地址按目标服务器配置及入口 IP 栈自动解析。">
                   <><ServerPickerSelect required ariaLabel="目标服务器" servers={servers.filter(server => server.id !== draft.source_server_id)} value={draft.target_server_id} onChange={target_server_id => update({ target_server_id })} /><FieldError message={errors.target_server_id || errors.target_address} /></>
                 </FormField>
-                : <FormField label="目标地址" required hint="IPv4、IPv6 或域名。">
+                : <FormField label="目标地址" required hint="支持 IPv4、IPv6 或域名。">
                   <><input required aria-label="目标地址" aria-invalid={Boolean(errors.target_address) || undefined} value={draft.target_address} onChange={event => update({ target_address: event.target.value })} placeholder="例如 203.0.113.10" /><FieldError message={errors.target_address} /></>
                 </FormField>}
               <FormField label="目标端口" required>
@@ -314,9 +314,9 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
         ) : (
           <div className="tf-cluster-editor">
             <div className="tf-cluster-editor-head">
-              <strong>转发簇目标节点（{draft.cluster_config.targets.length}/16）</strong>
+              <strong>转发簇成员（{draft.cluster_config.targets.length}/16）</strong>
               <button type="button" className="ghost" disabled={draft.cluster_config.targets.length >= 16} onClick={addClusterTarget}>
-                <Plus size={14} aria-hidden="true" />添加目标
+                <Plus size={14} aria-hidden="true" />添加成员
               </button>
             </div>
             <FieldError message={errors.cluster_targets} />
@@ -351,7 +351,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
                         }}
                       >
                         <option value="server">受管服务器</option>
-                        <option value="address">任意地址</option>
+                        <option value="address">自定义地址</option>
                       </Select>
                       <div className="tf-cluster-target-tools">
                         <Switch checked={member.enabled} size="sm" ariaLabel={`启用目标 ${index + 1}`} onChange={enabled => updateClusterTarget(index, { enabled })} />
@@ -363,7 +363,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
 
                     <div className="tf-form-grid tf-cluster-target-grid">
                       {isServerTarget ? (
-                        <FormField label="目标服务器" hint={memberServer ? (limitBytes > 0 ? `服务器周期限额 ${formatBytes(limitBytes)}` : '该服务器未设置周期流量限额') : undefined}>
+                        <FormField label="目标服务器" hint={memberServer ? (limitBytes > 0 ? `当前服务器周期配额：${formatBytes(limitBytes)}` : '该服务器未配置周期流量配额') : undefined}>
                           <ServerPickerSelect
                             ariaLabel={`目标 ${index + 1} 服务器`}
                             servers={servers.filter(server => server.id !== draft.source_server_id)}
@@ -372,7 +372,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
                           />
                         </FormField>
                       ) : (
-                        <FormField label="目标地址" hint="IPv4、IPv6 或域名。">
+                        <FormField label="目标地址" hint="支持 IPv4、IPv6 或域名。">
                           <input
                             aria-label={`目标 ${index + 1} 地址`}
                             value={member.target_address}
@@ -384,21 +384,21 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
                       <FormField label="目标端口">
                         {numberInput(member.target_port, target_port => updateClusterTarget(index, { target_port }), { min: 1, max: 65535, 'aria-label': `目标 ${index + 1} 端口` })}
                       </FormField>
-                      <FormField label="备注名（可选）">
+                      <FormField label="显示名称（可选）">
                         <input
                           aria-label={`目标 ${index + 1} 名称`}
                           value={member.name}
                           maxLength={128}
-                          placeholder={memberServer?.name || '默认使用服务器名'}
+                          placeholder={memberServer?.name || '留空则使用服务器名称'}
                           onChange={event => updateClusterTarget(index, { name: event.target.value })}
                         />
                       </FormField>
                       {draft.cluster_mode === 'failover' ? (
-                        <FormField label="优先级" hint="越小越优先使用。">
+                        <FormField label="优先级" hint="数值越小，优先级越高。">
                           {numberInput(member.priority, priority => updateClusterTarget(index, { priority }), { min: 1, max: 10000, 'aria-label': `目标 ${index + 1} 优先级` })}
                         </FormField>
                       ) : (
-                        <FormField label="权重" hint="Realm 轮询 / 哈希权重。">
+                        <FormField label="权重" hint="Realm 负载均衡权重（1–1000）。">
                           {numberInput(member.weight, weight => updateClusterTarget(index, { weight }), { min: 1, max: 1000, 'aria-label': `目标 ${index + 1} 权重` })}
                         </FormField>
                       )}
@@ -409,25 +409,25 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
             </div>
 
             <div className="tf-form-grid tf-cluster-policy-grid">
-              <FormField label="配额降级阈值（%）" hint="受管目标服务器流量达到此比例时自动降级/剔除。">
-                <>{numberInput(draft.cluster_config.quota_threshold_percent, quota_threshold_percent => updateClusterConfig({ quota_threshold_percent }), { min: 1, max: 100, 'aria-label': '配额降级阈值', invalid: Boolean(errors.quota_threshold_percent) })}<FieldError message={errors.quota_threshold_percent} /></>
+              <FormField label="配额触发阈值（%）" hint="当受管目标服务器周期流量达到该阈值比例时，触发自动降级或移出活动集。">
+                <>{numberInput(draft.cluster_config.quota_threshold_percent, quota_threshold_percent => updateClusterConfig({ quota_threshold_percent }), { min: 1, max: 100, 'aria-label': '配额触发阈值', invalid: Boolean(errors.quota_threshold_percent) })}<FieldError message={errors.quota_threshold_percent} /></>
               </FormField>
-              <FormField label="全部耗尽时策略" hint="所有目标均达到流量限额时的保底行为。">
+              <FormField label="配额耗尽策略" hint="全部目标均达配额上限时的处理方式。">
                 <Select
                   variant="segmented"
-                  aria-label="全部耗尽策略"
+                  aria-label="配额耗尽策略"
                   value={draft.cluster_config.exhausted_policy}
                   onChange={event => updateClusterConfig({ exhausted_policy: event.target.value as ForwardClusterExhaustedPolicy })}
                 >
-                  <option value="fallback">保底继续转发</option>
+                  <option value="fallback">维持转发</option>
                   <option value="pause">暂停转发</option>
                 </Select>
               </FormField>
-              <FormField label="流量重置后自动恢复" full hint="关闭后切至备用目标将保持不回切，直到手动恢复或备用目标也耗尽。">
+              <FormField label="配额重置后自动回切" full hint="关闭时，切换至备用目标后将保持当前目标，直至手动恢复或当前目标亦达配额上限。">
                 <Switch
                   checked={draft.cluster_config.auto_recover}
                   onChange={auto_recover => updateClusterConfig({ auto_recover })}
-                  ariaLabel="流量重置后自动恢复"
+                  ariaLabel="配额重置后自动回切"
                 />
               </FormField>
             </div>
@@ -463,7 +463,7 @@ function ForwardFields({ servers, draft, errors, onChange }: { servers: Server[]
           {draft.probe_mode === 'periodic' && <FormField label="检查间隔（秒）" hint="最短 300 秒。">
             <>{numberInput(draft.probe_interval_seconds, probe_interval_seconds => update({ probe_interval_seconds }), { min: 300, step: 60, 'aria-label': '检查间隔', invalid: Boolean(errors.probe_interval_seconds) })}<FieldError message={errors.probe_interval_seconds} /></>
           </FormField>}
-          <FormField label="优先级" hint="数值越小越先生效。">
+          <FormField label="优先级" hint="数值越小，优先级越高。">
             <>{numberInput(draft.priority, priority => update({ priority }), { min: 1, step: 1, 'aria-label': '优先级', invalid: Boolean(errors.priority) })}<FieldError message={errors.priority} /></>
           </FormField>
           <FormField label="JSON 配置" full hint="仅用于 OBoard 已支持的参数，通常保持 {}。转发由入口服务器上随 Agent 安装的 OBoard Realm 执行。">
@@ -533,7 +533,7 @@ function TunnelFields({ servers, draft, editing, errors, onChange }: { servers: 
       />
 
       <section className="tf-form-section">
-        <h3>连接哪两台服务器</h3>
+        <h3>隧道端点</h3>
         <div className="tf-form-grid tf-pair-grid">
           <FormField label="源服务器" required>
             <><ServerPickerSelect required ariaLabel="源服务器" servers={servers} value={draft.source_server_id} onChange={sourceID => {
@@ -598,7 +598,7 @@ function TunnelFields({ servers, draft, editing, errors, onChange }: { servers: 
           {wireguard && <FormField label="隧道 MTU" hint="留空默认 1420（1280–9000），不依赖网卡 Jumbo MTU。">
             <>{numberInput(draft.mtu, mtu => update({ mtu }), { min: 1280, max: 9000, placeholder: '默认 1420', 'aria-label': '隧道 MTU', invalid: Boolean(errors.mtu) })}<FieldError message={errors.mtu} /></>
           </FormField>}
-          <FormField label="优先级" hint="数值越小越先生效。">
+          <FormField label="优先级" hint="数值越小，优先级越高。">
             <>{numberInput(draft.priority, priority => update({ priority }), { min: 1, step: 1, 'aria-label': '隧道优先级', invalid: Boolean(errors.priority) })}<FieldError message={errors.priority} /></>
           </FormField>
         </div>
