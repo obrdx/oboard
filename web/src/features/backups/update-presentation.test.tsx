@@ -21,7 +21,10 @@ const dependencies = {
   Dialog: ({ isOpen, children, title }: any) => isOpen ? <div role="dialog" aria-label={title}>{children}</div> : null,
   ControllerUpdateInstallDialog: ({ phase }: any) => <div role="dialog">{phase}</div>,
   CopyBlock: ({ value }: any) => <div className="copy-block"><code>{value}</code><button className="copy-block-button">复制</button></div>,
-  FormField: ({ children }: any) => <div>{children}</div>, Select: 'select', Switch: Icon,
+  FormField: ({ children }: any) => <div>{children}</div>, Select: 'select',
+  controllerUpdateIntervalOptions: [{ hours: 1, label: '1 小时' }, { hours: 24, label: '24 小时' }],
+  controllerUpdateIntervalLabel: (hours: number) => `${hours} 小时`,
+  Switch: ({ checked, disabled, onChange, ariaLabel }: any) => <button type="button" role="switch" aria-label={ariaLabel} aria-checked={Boolean(checked)} disabled={Boolean(disabled)} onClick={() => onChange?.(!checked)} />,
   FileText: Icon, Sliders: Icon, RefreshCw: Icon, X: Icon, Download: Icon,
 }
 const Panel = new Function(...Object.keys(dependencies), compiled + ';return ControllerUpdatePanel')(...Object.values(dependencies))
@@ -156,4 +159,38 @@ it('omits empty segments when the fleet finishes or has no enrolled agents', asy
   props.realtimeRevision++
   await render()
   expect(container.querySelectorAll('.agent-update-summary [role="progressbar"] > span')).toHaveLength(0)
+})
+it('toggles pre-update backup for controller automatic updates', async () => {
+  snapshot = { ...snapshot, auto_update_enabled: true, auto_update_interval_hours: 24, auto_update_backup_enabled: false }
+  props.load = vi.fn(async () => {})
+  props.client.request = vi.fn(async (path: string, init?: any) => {
+    if (path === '/agent-updates/status') return fleet
+    if (path === '/settings') return { settings: JSON.parse(init?.body || '{}') }
+    return snapshot
+  })
+  await render()
+  await click('自动更新设置')
+  const toggle = container.querySelector('[role="switch"][aria-label="自动更新前备份数据库"]') as HTMLButtonElement
+  expect(toggle).not.toBeNull()
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  await act(async () => toggle.click())
+  expect(props.client.request).toHaveBeenCalledWith('/settings', { method: 'POST', body: JSON.stringify({ controller_auto_update_backup_enabled: true }) })
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  await act(async () => toggle.click())
+  expect(props.client.request).toHaveBeenCalledWith('/settings', { method: 'POST', body: JSON.stringify({ controller_auto_update_backup_enabled: false }) })
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+})
+it('keeps auto-update backup toggle off when recovery password is missing', async () => {
+  snapshot = { ...snapshot, auto_update_enabled: true, auto_update_interval_hours: 24, auto_update_backup_enabled: false }
+  props.client.request = vi.fn(async (path: string) => {
+    if (path === '/agent-updates/status') return fleet
+    if (path === '/settings') throw new Error('请先设置备份恢复密码')
+    return snapshot
+  })
+  await render()
+  await click('自动更新设置')
+  const toggle = container.querySelector('[role="switch"][aria-label="自动更新前备份数据库"]') as HTMLButtonElement
+  await act(async () => toggle.click())
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(props.notify).toHaveBeenCalledWith('请先设置备份恢复密码', 'error')
 })

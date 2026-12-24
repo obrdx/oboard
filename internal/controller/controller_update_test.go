@@ -110,11 +110,15 @@ func TestControllerUpdateAPIAndBackupCleanup(t *testing.T) {
 	if status["auto_update_interval_hours"] != float64(controllerUpdateDefaultIntervalHours) {
 		t.Fatalf("unexpected default update interval: %#v", status["auto_update_interval_hours"])
 	}
+	if status["auto_update_backup_enabled"] != false {
+		t.Fatalf("unexpected default auto update backup flag: %#v", status["auto_update_backup_enabled"])
+	}
 	settingsResponse := request(t, handler, http.MethodGet, "/api/v1/ui/settings", adminToken, nil, http.StatusOK)
 	defaults := settingsResponse["settings"].(map[string]any)
-	if defaults[resourceDownloadCNControllerSetting] != true || defaults[resourceDownloadSourceSetting] != "controller" || defaults[agentAutoUpdateSetting] != false || defaults[subscriptionRelayAutoUpdateSetting] != false || defaults[updateWindowEnabledSetting] != false || defaults[updateWindowStartHourSetting] != float64(3) || defaults[updateWindowEndHourSetting] != float64(7) {
+	if defaults[controllerAutoUpdateBackupSetting] != false || defaults[resourceDownloadCNControllerSetting] != true || defaults[resourceDownloadSourceSetting] != "controller" || defaults[agentAutoUpdateSetting] != false || defaults[subscriptionRelayAutoUpdateSetting] != false || defaults[updateWindowEnabledSetting] != false || defaults[updateWindowStartHourSetting] != float64(3) || defaults[updateWindowEndHourSetting] != float64(7) {
 		t.Fatalf("unexpected managed update defaults: %#v", defaults)
 	}
+	request(t, handler, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{controllerAutoUpdateBackupSetting: true}, http.StatusConflict)
 	settingsResponse = request(t, handler, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{
 		resourceDownloadCNControllerSetting: true, resourceDownloadSourceSetting: "github", agentAutoUpdateSetting: true, subscriptionRelayAutoUpdateSetting: true,
 		updateWindowEnabledSetting: true, updateWindowStartHourSetting: 22, updateWindowEndHourSetting: 4,
@@ -157,6 +161,18 @@ func TestControllerUpdateAPIAndBackupCleanup(t *testing.T) {
 	request(t, handler, http.MethodPost, "/api/v1/ui/controller-update/force-finish", viewerLogin["token"].(string), map[string]any{"confirmation": controllerUpdateForceFinishPhrase}, http.StatusForbidden)
 
 	configureTestControllerBackup(t, app, db, dbPath, "test-secret")
+	enabledAutoBackup := request(t, handler, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{controllerAutoUpdateBackupSetting: true}, http.StatusOK)
+	if got := enabledAutoBackup["settings"].(map[string]any)[controllerAutoUpdateBackupSetting]; got != true {
+		t.Fatalf("expected controller_auto_update_backup_enabled=true, got %#v", got)
+	}
+	statusAfterBackupToggle := request(t, handler, http.MethodGet, "/api/v1/ui/controller-update", adminToken, nil, http.StatusOK)
+	if statusAfterBackupToggle["auto_update_backup_enabled"] != true {
+		t.Fatalf("expected auto_update_backup_enabled=true in controller-update status, got %#v", statusAfterBackupToggle["auto_update_backup_enabled"])
+	}
+	disabledAutoBackup := request(t, handler, http.MethodPost, "/api/v1/ui/settings", adminToken, map[string]any{controllerAutoUpdateBackupSetting: false}, http.StatusOK)
+	if got := disabledAutoBackup["settings"].(map[string]any)[controllerAutoUpdateBackupSetting]; got != false {
+		t.Fatalf("expected controller_auto_update_backup_enabled=false, got %#v", got)
+	}
 	firstBackup, err := app.createControllerBackup(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -686,8 +702,8 @@ func TestScheduledControllerUpdateSkipsBackup(t *testing.T) {
 	}()
 	select {
 	case <-installStarted:
-		t.Fatal("automatic update should not reach updater when backup cannot be created")
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
+		t.Fatal("automatic update with default backup-disabled setting should reach updater without backup password or backup dir")
 	}
 	unblockInstall()
 	select {
@@ -700,12 +716,146 @@ func TestScheduledControllerUpdateSkipsBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(settings[controllerBackupSetting]) != "" {
-		t.Fatalf("automatic update should not record backup when preflight failed: %q", settings[controllerBackupSetting])
+		t.Fatalf("automatic update recorded a database backup when disabled: %q", settings[controllerBackupSetting])
 	}
-	// Verify run failed due to preflight
-	if run, _ := db.LatestControllerUpdateRun(context.Background()); run == nil || run.Phase != store.ControllerUpdatePhaseFailed {
-		t.Fatalf("automatic update run should be failed due to disk/backup preflight, got %#v", run)
+	if run, _ := db.LatestControllerUpdateRun(context.Background()); run == nil || run.Phase == store.ControllerUpdatePhaseFailed {
+		t.Fatalf("automatic update should not fail when backup is disabled, got %#v", run)
 	}
+}
+
+func TestScheduledControllerUpdateBackupWhenEnabled(t *testing.T) {
+	t.Run("fails without recovery password when enabled", func(t *testing.T) {
+		root := t.TempDir()
+		socketDir, err := os.MkdirTemp("/tmp", "obu-auto-backup-nopw-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+		socketPath := filepath.Join(socketDir, "updater.sock")
+		listener, err := net.Listen("unix", socketPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installStarted := make(chan struct{})
+		status := controllerupdate.Status{
+			Channel:         "dev",
+			State:           "available",
+			UpdateAvailable: true,
+			Available:       controllerupdate.BuildInfo{Version: "dev-next", Build: "20260828000010"},
+		}
+		updater := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reply := status
+			switch r.URL.Path {
+			case "/v1/prepare":
+				reply.State = "downloading"
+				reply.CanCancel = true
+			case "/v1/install":
+				close(installStarted)
+				reply.State = "installing"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(reply)
+		})}
+		serveDone := make(chan error, 1)
+		go func() { serveDone <- updater.Serve(listener) }()
+		t.Cleanup(func() { _ = updater.Close(); <-serveDone })
+
+		dbPath := filepath.Join(root, "oboard.sqlite")
+		db, err := store.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		app := newTestServer(db, "test-secret", "")
+		app.ConfigureControllerUpdates(dbPath, "127.0.0.1:8080")
+		app.controllerUpdater = controllerupdate.NewClient(socketPath)
+		if err := db.SetSetting(context.Background(), controllerAutoUpdateBackupSetting, "true"); err != nil {
+			t.Fatal(err)
+		}
+
+		app.installScheduledControllerUpdate(context.Background(), status)
+		select {
+		case <-installStarted:
+			t.Fatal("automatic update with backup enabled must not reach updater without backup recovery password")
+		default:
+		}
+		run, _ := db.LatestControllerUpdateRun(context.Background())
+		if run == nil || run.Phase != store.ControllerUpdatePhaseFailed {
+			t.Fatalf("expected failed update run, got %#v", run)
+		}
+		if !strings.Contains(run.Error, errBackupRecoveryPasswordRequired.Error()) {
+			t.Fatalf("expected recovery password error, got %q", run.Error)
+		}
+	})
+
+	t.Run("creates backup and installs when enabled with recovery password", func(t *testing.T) {
+		root := t.TempDir()
+		socketDir, err := os.MkdirTemp("/tmp", "obu-auto-backup-ok-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+		socketPath := filepath.Join(socketDir, "updater.sock")
+		listener, err := net.Listen("unix", socketPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installStarted := make(chan struct{})
+		status := controllerupdate.Status{
+			Channel:         "dev",
+			State:           "available",
+			UpdateAvailable: true,
+			Available:       controllerupdate.BuildInfo{Version: "dev-next", Build: "20260828000011"},
+		}
+		updater := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reply := status
+			switch r.URL.Path {
+			case "/v1/prepare":
+				reply.State = "downloading"
+				reply.CanCancel = true
+			case "/v1/install":
+				close(installStarted)
+				reply.State = "installing"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(reply)
+		})}
+		serveDone := make(chan error, 1)
+		go func() { serveDone <- updater.Serve(listener) }()
+		t.Cleanup(func() { _ = updater.Close(); <-serveDone })
+
+		dbPath := filepath.Join(root, "oboard.sqlite")
+		db, err := store.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		app := newTestServer(db, "test-secret", "")
+		app.ConfigureControllerUpdates(dbPath, "127.0.0.1:8080")
+		app.controllerUpdater = controllerupdate.NewClient(socketPath)
+		configureTestControllerBackup(t, app, db, dbPath, "test-secret")
+		if err := db.SetSetting(context.Background(), controllerAutoUpdateBackupSetting, "true"); err != nil {
+			t.Fatal(err)
+		}
+
+		app.installScheduledControllerUpdate(context.Background(), status)
+		select {
+		case <-installStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("automatic update with backup enabled and recovery password did not reach updater")
+		}
+		settings, err := db.ListSettings(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupPath := strings.TrimSpace(settings[controllerBackupSetting])
+		if backupPath == "" {
+			t.Fatal("expected pre-update backup path to be recorded")
+		}
+		if _, err := os.Stat(backupPath); err != nil {
+			t.Fatalf("expected backup file at %q: %v", backupPath, err)
+		}
+	})
 }
 
 func TestScheduledControllerUpdateWithExplicitSkipBackupReachesUpdater(t *testing.T) {
@@ -828,10 +978,26 @@ func TestControllerUpdateCapabilitiesAndPublicView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if viewMap, _ := view.(map[string]any); viewMap["auto_update_backup_enabled"] != false {
+		t.Fatalf("controller_update.status expected auto_update_backup_enabled=false, got %#v", view)
+	}
 	encoded, _ := json.Marshal(view)
 	if strings.Contains(string(encoded), "backup_path") || strings.Contains(string(encoded), "manual_command") || strings.Contains(string(encoded), "/private/") || strings.Contains(string(encoded), "sudo updater") {
 		t.Fatalf("controller update public view leaked local details: %s", encoded)
 	}
+	if _, err := server.settingsUpdateCandidate(t.Context(), json.RawMessage(`{"changes":{"controller_auto_update_backup_enabled":true}}`), false); !errors.Is(err, errBackupRecoveryPasswordRequired) {
+		t.Fatalf("expected recovery password requirement via settings.update, got %v", err)
+	}
+	configureTestControllerBackup(t, server, db, db.Path(), "test-secret")
+	applyAutomationChangeset(t, server, principal, "enable-auto-update-backup", automation.OperationRequest{Capability: "settings.update", Input: json.RawMessage(`{"changes":{"controller_auto_update_backup_enabled":true}}`)})
+	viewAfterEnable, err := server.queryManagementCapability(t.Context(), principal, "controller_update.status", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewMap, _ := viewAfterEnable.(map[string]any); viewMap["auto_update_backup_enabled"] != true {
+		t.Fatalf("controller_update.status expected auto_update_backup_enabled=true after settings.update, got %#v", viewAfterEnable)
+	}
+	applyAutomationChangeset(t, server, principal, "disable-auto-update-backup", automation.OperationRequest{Capability: "settings.update", Input: json.RawMessage(`{"changes":{"controller_auto_update_backup_enabled":false}}`)})
 
 	applyAutomationChangeset(t, server, principal, "controller-check", automation.OperationRequest{Capability: "controller_update.check", Input: json.RawMessage(`{}`)})
 	applyAutomationChangeset(t, server, principal, "controller-channel", automation.OperationRequest{Capability: "controller_update.set_channel", Input: json.RawMessage(`{"channel":"dev"}`)})

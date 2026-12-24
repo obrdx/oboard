@@ -1154,6 +1154,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			ControllerLogBackups                      *int               `json:"controller_log_backups"`
 			ControllerAutoUpdate                      *bool              `json:"controller_auto_update_enabled"`
 			ControllerAutoUpdateInterval              *int               `json:"controller_auto_update_interval_hours"`
+			ControllerAutoUpdateBackup                *bool              `json:"controller_auto_update_backup_enabled"`
 			ResourceDownloadCNController              *bool              `json:"resource_download_cn_controller"`
 			ResourceDownloadSource                    *string            `json:"resource_download_source"`
 			AgentAutoUpdate                           *bool              `json:"agent_auto_update_enabled"`
@@ -1541,6 +1542,24 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			changed = append(changed, controllerAutoUpdateIntervalSetting)
+		}
+		if req.ControllerAutoUpdateBackup != nil {
+			if *req.ControllerAutoUpdateBackup {
+				configured, err := s.controllerBackupRecoveryPasswordConfigured(r.Context())
+				if err != nil {
+					fail(w, localizeBackupError(err), http.StatusInternalServerError)
+					return
+				}
+				if !configured {
+					fail(w, errBackupRecoveryPasswordRequired, http.StatusConflict)
+					return
+				}
+			}
+			if err := s.store.SetSetting(r.Context(), controllerAutoUpdateBackupSetting, strconv.FormatBool(*req.ControllerAutoUpdateBackup)); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, controllerAutoUpdateBackupSetting)
 		}
 		if req.ResourceDownloadSource != nil {
 			if err := validateResourceDownloadSource(*req.ResourceDownloadSource); err != nil {
@@ -2014,6 +2033,7 @@ func (s *Server) publicSettingsValues(ctx context.Context, items map[string]stri
 		"controller_log_backups":                         settingInt(items, "controller_log_backups", 5, 0, 20),
 		controllerAutoUpdateSetting:                      settingBool(items, controllerAutoUpdateSetting, false),
 		controllerAutoUpdateIntervalSetting:              controllerUpdateIntervalHours(items),
+		controllerAutoUpdateBackupSetting:                settingBool(items, controllerAutoUpdateBackupSetting, false),
 		settingServerDefaultMTUMode:                      settingStringValue(items, settingServerDefaultMTUMode, string(model.MTUModeDetect)),
 		settingServerDefaultBBRQdisc:                     bbrQdisc,
 		settingServerDefaultCakeBandwidth:                cakeBandwidth,

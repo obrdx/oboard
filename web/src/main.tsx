@@ -408,6 +408,7 @@ type ControllerUpdateStatus = {
   update_available: boolean
   auto_update_enabled: boolean
   auto_update_interval_hours: ControllerUpdateIntervalHours
+  auto_update_backup_enabled?: boolean
   can_cancel: boolean
   status: string
   last_checked_at?: string
@@ -3861,7 +3862,7 @@ function ControllerUpdatePrompt({ client, tab, notify, realtimeStatus, realtimeR
 function ControllerUpdatePanel({ data, client, load, notify, dialogs, realtimeStatus, realtimeRevision, realtimeResources, onControllerUpdateInProgressChange }: any) {
   const emptyStatus: ControllerUpdateStatus = {
     channel: '', current: { version: data.version?.version || '', build: data.version?.build || '', commit: data.version?.commit || '', date: data.version?.built_at || '' },
-    available: { version: '', build: '', commit: '', date: '' }, update_available: false, auto_update_enabled: false, auto_update_interval_hours: 24, can_cancel: false, status: 'loading',
+    available: { version: '', build: '', commit: '', date: '' }, update_available: false, auto_update_enabled: false, auto_update_interval_hours: 24, auto_update_backup_enabled: false, can_cancel: false, status: 'loading',
   }
   const [snapshot, setSnapshot] = useState<ControllerUpdateStatus>(emptyStatus)
   const [working, setWorking] = useState('')
@@ -4177,8 +4178,25 @@ function ControllerUpdatePanel({ data, client, load, notify, dialogs, realtimeSt
     try {
       await client.request('/settings', { method: 'POST', body: JSON.stringify({ controller_auto_update_interval_hours: intervalHours }) })
       setSnapshot(previous => ({ ...previous, auto_update_interval_hours: intervalHours }))
-      await load('settings', { background: true })
+      await load?.('settings', { background: true })
       notify?.(`自动更新间隔已设为 ${controllerUpdateIntervalLabel(intervalHours)}`, 'success')
+    } catch (error: any) {
+      notify?.(localizeErrorMessage(error?.message || error), 'error')
+    } finally {
+      setWorking('')
+    }
+  }
+  const autoUpdateBackupEnabled = typeof snapshot.auto_update_backup_enabled === 'boolean'
+    ? snapshot.auto_update_backup_enabled
+    : Boolean(updateSettings.controller_auto_update_backup_enabled)
+  const saveAutoUpdateBackup = async (enabled: boolean) => {
+    if (working || snapshot.channel === 'pinned' || autoUpdateBackupEnabled === enabled) return
+    setWorking('auto')
+    try {
+      await client.request('/settings', { method: 'POST', body: JSON.stringify({ controller_auto_update_backup_enabled: enabled }) })
+      setSnapshot(previous => ({ ...previous, auto_update_backup_enabled: enabled }))
+      await load?.('settings', { background: true })
+      notify?.(enabled ? '已开启自动更新前备份数据库' : '已关闭自动更新前备份数据库', 'success')
     } catch (error: any) {
       notify?.(localizeErrorMessage(error?.message || error), 'error')
     } finally {
@@ -4252,21 +4270,35 @@ function ControllerUpdatePanel({ data, client, load, notify, dialogs, realtimeSt
               <Switch checked={snapshot.auto_update_enabled} disabled={Boolean(working) || snapshot.status === 'unavailable' || updateInProgress} onChange={checked => void saveAutoUpdate(checked)} ariaLabel="启用定时自动更新" />
             </div>
             {snapshot.auto_update_enabled && (
-              <div className="controller-update-interval" role="radiogroup" aria-label="自动更新检查间隔" style={{ marginTop: 8 }}>
-                {controllerUpdateIntervalOptions.map(option => (
-                  <button
-                    key={option.hours}
-                    type="button"
-                    role="radio"
-                    aria-checked={snapshot.auto_update_interval_hours === option.hours}
-                    className={snapshot.auto_update_interval_hours === option.hours ? 'active' : ''}
+              <>
+                <div className="controller-update-interval" role="radiogroup" aria-label="自动更新检查间隔" style={{ marginTop: 8 }}>
+                  {controllerUpdateIntervalOptions.map(option => (
+                    <button
+                      key={option.hours}
+                      type="button"
+                      role="radio"
+                      aria-checked={snapshot.auto_update_interval_hours === option.hours}
+                      className={snapshot.auto_update_interval_hours === option.hours ? 'active' : ''}
+                      disabled={Boolean(working) || snapshot.status === 'unavailable' || updateInProgress}
+                      onClick={() => void setAutoUpdateInterval(option.hours)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="auto-update-switch-row" style={{ marginTop: 4 }}>
+                  <div>
+                    <strong>自动更新前备份数据库</strong>
+                    <p>开启后自动更新前先创建加密备份，需先在备份设置中配置恢复密码</p>
+                  </div>
+                  <Switch
+                    checked={autoUpdateBackupEnabled}
                     disabled={Boolean(working) || snapshot.status === 'unavailable' || updateInProgress}
-                    onClick={() => void setAutoUpdateInterval(option.hours)}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+                    onChange={checked => void saveAutoUpdateBackup(checked)}
+                    ariaLabel="自动更新前备份数据库"
+                  />
+                </div>
+              </>
             )}
           </div>
 

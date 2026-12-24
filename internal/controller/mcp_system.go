@@ -299,6 +299,7 @@ var settingsAutomationFields = map[string]bool{
 	settingBillingDisplayCurrency:               true,
 	settingBillingExchangeRates:                 true,
 	"trusted_proxy_cidrs":                       true, "controller_log_max_mb": true, "controller_log_backups": true,
+	controllerAutoUpdateBackupSetting:        true,
 	"agent_auto_update_enabled":              true,
 	"subscription_relay_auto_update_enabled": true, "update_window_enabled": true,
 	"update_window_start_hour": true, "update_window_end_hour": true,
@@ -646,6 +647,22 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 			return nil, errors.New("resource_download_cn_controller must be a boolean")
 		}
 		updates[resourceDownloadCNControllerSetting] = strconv.FormatBool(*enabled)
+	}
+	if value, ok := fields[controllerAutoUpdateBackupSetting]; ok {
+		var enabled *bool
+		if err := json.Unmarshal(value, &enabled); err != nil || enabled == nil {
+			return nil, errors.New("controller_auto_update_backup_enabled must be a boolean")
+		}
+		if *enabled {
+			configured, err := s.controllerBackupRecoveryPasswordConfigured(ctx)
+			if err != nil {
+				return nil, localizeBackupError(err)
+			}
+			if !configured {
+				return nil, errBackupRecoveryPasswordRequired
+			}
+		}
+		updates[controllerAutoUpdateBackupSetting] = strconv.FormatBool(*enabled)
 	}
 	for _, key := range []string{agentAutoUpdateSetting, subscriptionRelayAutoUpdateSetting, updateWindowEnabledSetting} {
 		if value, ok := fields[key]; ok {

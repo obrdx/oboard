@@ -60,5 +60,7 @@ describe('backup and update localization', () => {
     expect(main).not.toContain('没有可用备份？请选择“备份并更新”；“安装更新”会跳过备份。')
     expect(main).not.toContain('重新加载面板')
     expect(main).toContain('默认不备份数据库')
+    expect(main).toContain('自动更新前备份数据库')
+    expect(main).toContain('controller_auto_update_backup_enabled')
   })
 })

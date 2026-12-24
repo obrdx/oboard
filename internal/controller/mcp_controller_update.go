@@ -518,6 +518,7 @@ func (s *Server) controllerUpdateAutomationView(ctx context.Context, status cont
 	if settings, err := s.store.ListSettings(ctx); err == nil {
 		status.AutoUpdateEnabled = settingBool(settings, controllerAutoUpdateSetting, false)
 		status.AutoUpdateIntervalHours = controllerUpdateIntervalHours(settings)
+		status.AutoUpdateBackupEnabled = settingBool(settings, controllerAutoUpdateBackupSetting, false)
 		backupConfigured = backupConfigured || strings.TrimSpace(settings[controllerBackupSetting]) != ""
 		if status.LastError == "" {
 			status.LastError = settings[controllerUpdateErrorSetting]
@@ -530,7 +531,7 @@ func (s *Server) controllerUpdateAutomationView(ctx context.Context, status cont
 	view := map[string]any{
 		"channel": status.Channel, "current": buildView(status.Current), "available": buildView(status.Available),
 		"update_available": status.UpdateAvailable, "auto_update_enabled": status.AutoUpdateEnabled,
-		"auto_update_interval_hours": status.AutoUpdateIntervalHours, "can_cancel": status.CanCancel,
+		"auto_update_interval_hours": status.AutoUpdateIntervalHours, "auto_update_backup_enabled": status.AutoUpdateBackupEnabled, "can_cancel": status.CanCancel,
 		"status": status.State, "last_checked_at": status.LastCheckedAt, "last_error": status.LastError,
 		"backup_configured": backupConfigured,
 	}

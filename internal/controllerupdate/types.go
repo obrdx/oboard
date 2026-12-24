@@ -45,6 +45,7 @@ type Status struct {
 	UpdateAvailable         bool              `json:"update_available"`
 	AutoUpdateEnabled       bool              `json:"auto_update_enabled"`
 	AutoUpdateIntervalHours int               `json:"auto_update_interval_hours"`
+	AutoUpdateBackupEnabled bool              `json:"auto_update_backup_enabled"`
 	CanCancel               bool              `json:"can_cancel"`
 	State                   string            `json:"status"`
 	LastCheckedAt           string            `json:"last_checked_at,omitempty"`

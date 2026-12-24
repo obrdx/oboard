@@ -25,6 +25,7 @@ import (
 const (
 	controllerAutoUpdateSetting            = "controller_auto_update_enabled"
 	controllerAutoUpdateIntervalSetting    = "controller_auto_update_interval_hours"
+	controllerAutoUpdateBackupSetting      = "controller_auto_update_backup_enabled"
 	agentAutoUpdateSetting                 = "agent_auto_update_enabled"
 	subscriptionRelayAutoUpdateSetting     = "subscription_relay_auto_update_enabled"
 	updateWindowEnabledSetting             = "update_window_enabled"
@@ -342,7 +343,8 @@ func (s *Server) installScheduledControllerUpdate(ctx context.Context, status co
 	if syncControllerUpdateRunTarget(run, status) {
 		_ = s.store.UpdateControllerUpdateRun(installCtx, run)
 	}
-	s.applyPreparedControllerUpdate(installCtx, status, prepared, run, false)
+	skipBackup := !settingBool(s.runtimeSettings(installCtx), controllerAutoUpdateBackupSetting, false)
+	s.applyPreparedControllerUpdate(installCtx, status, prepared, run, skipBackup)
 }
 
 func (s *Server) cancelPreparedControllerUpdate() {
@@ -956,6 +958,7 @@ func (s *Server) writeControllerUpdateStatus(w http.ResponseWriter, r *http.Requ
 	if err == nil {
 		status.AutoUpdateEnabled = settingBool(settings, controllerAutoUpdateSetting, false)
 		status.AutoUpdateIntervalHours = controllerUpdateIntervalHours(settings)
+		status.AutoUpdateBackupEnabled = settingBool(settings, controllerAutoUpdateBackupSetting, false)
 		if status.BackupPath == "" {
 			status.BackupPath = settings[controllerBackupSetting]
 		}
@@ -966,6 +969,14 @@ func (s *Server) writeControllerUpdateStatus(w http.ResponseWriter, r *http.Requ
 	status.LastError = localizeBackupErrorMessage(status.LastError)
 	s.attachControllerUpdateOperation(r.Context(), &status)
 	write(w, http.StatusOK, status)
+}
+
+func (s *Server) controllerBackupRecoveryPasswordConfigured(ctx context.Context) (bool, error) {
+	settings, err := s.loadControllerBackupSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(settings.Secrets.RecoveryPassword) != "", nil
 }
 
 func (s *Server) createControllerBackup(ctx context.Context) (string, error) {

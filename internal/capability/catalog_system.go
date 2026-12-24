@@ -134,7 +134,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 	controllerUpdate := closedObject(map[string]any{
 		"channel": stringValue, "current": controllerBuild, "available": controllerBuild,
 		"update_available": boolValue, "auto_update_enabled": boolValue,
-		"auto_update_interval_hours": map[string]any{"type": "integer"}, "can_cancel": boolValue,
+		"auto_update_interval_hours": map[string]any{"type": "integer"}, "auto_update_backup_enabled": boolValue, "can_cancel": boolValue,
 		"status": stringValue, "last_checked_at": stringValue, "last_error": stringValue,
 		"backup_configured":   boolValue,
 		"install_duration_ms": map[string]any{"type": "integer"},
@@ -248,6 +248,7 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 			"remote_terminal_enabled": boolValue, "mcp_enabled": boolValue, "proxy_dscp_enabled": boolValue,
 			"resource_download_cn_controller":        boolValue,
 			"resource_download_source":               map[string]any{"type": "string", "enum": []string{"controller", "github"}},
+			"controller_auto_update_backup_enabled":  map[string]any{"type": "boolean", "description": "默认 false。开启后，主控定时自动更新前先创建加密备份（需已设置备份恢复密码）；关闭时自动更新跳过备份直接升级。"},
 			"agent_auto_update_enabled":              boolValue,
 			"subscription_relay_auto_update_enabled": boolValue, "update_window_enabled": boolValue,
 			"update_window_start_hour":             map[string]any{"type": "integer", "minimum": 0, "maximum": 23},
@@ -263,9 +264,9 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 		}, "enabled"), schemaObject(map[string]any{"telegram_bot": telegramBot}, "telegram_bot"), 3, false),
 		adminWrite("controller_update.check", "检查主控更新通道是否有可用版本", schemaObject(nil), controllerUpdateResult, 1, false),
 		adminWrite("controller_update.set_channel", "切换主控更新通道并刷新可用版本", schemaObject(map[string]any{"channel": map[string]any{"type": "string", "enum": []string{"stable", "dev"}}}, "channel"), controllerUpdateResult, 3, false),
-		adminWrite("controller_update.install", "接受主控更新请求；下载和安装在后台继续。默认跳过更新前备份；skip_backup=false 时先备份数据库。自动更新同样默认不备份", schemaObject(map[string]any{
+		adminWrite("controller_update.install", "接受主控更新请求；下载和安装在后台继续。默认跳过更新前备份；skip_backup=false 时先备份数据库。自动更新同样默认不备份，可通过 settings.update 开启 controller_auto_update_backup_enabled", schemaObject(map[string]any{
 			"confirm":     map[string]any{"type": "boolean", "const": true},
-			"skip_backup": map[string]any{"type": "boolean", "description": "默认 true。true 或省略时跳过更新前数据库备份。false 时先备份。自动更新默认不备份。"},
+			"skip_backup": map[string]any{"type": "boolean", "description": "默认 true。true 或省略时跳过更新前数据库备份。false 时先备份。自动更新默认不备份，可通过 controller_auto_update_backup_enabled 开关控制。"},
 		}, "confirm"), controllerUpdateResult, 4, false),
 		adminWrite("controller_update.cancel", "取消当前可中断的主控更新", schemaObject(map[string]any{"confirm": map[string]any{"type": "boolean", "const": true}}, "confirm"), controllerUpdateResult, 2, false),
 		adminWrite("controller_update.force_finish", "不检查当前阶段，强制结束主控更新任务的状态追踪；不会回滚已安装的文件", schemaObject(map[string]any{
