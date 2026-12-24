@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/OboardProject/oboard/internal/core"
 	"github.com/OboardProject/oboard/internal/model"
 	"github.com/lionsoul2014/ip2region/binding/golang/xdb"
 )
@@ -141,6 +142,10 @@ func (d *Database) Lookup(raw string) (model.IPGeography, error) {
 	if err != nil {
 		return model.IPGeography{}, err
 	}
+	return parseRegionRecord(region, d.status.Revision), nil
+}
+
+func parseRegionRecord(region, revision string) model.IPGeography {
 	parts := strings.Split(region, "|")
 	for len(parts) < 5 {
 		parts = append(parts, "")
@@ -151,12 +156,10 @@ func (d *Database) Lookup(raw string) (model.IPGeography, error) {
 		City:        cleanRegionPart(parts[2]),
 		ISP:         cleanRegionPart(parts[3]),
 		CountryCode: strings.ToUpper(cleanRegionPart(parts[4])),
-		Revision:    d.status.Revision,
+		Revision:    revision,
 	}
-	if len(geo.CountryCode) != 2 {
-		geo.CountryCode = ""
-	}
-	return geo, nil
+	geo.CountryCode, geo.Country = core.NormalizeGeographyRegion(geo.CountryCode, geo.Country, geo.Province, geo.City)
+	return geo
 }
 
 func (d *Database) Status() model.GeoDatabaseStatus {

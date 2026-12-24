@@ -36,6 +36,112 @@ func NormalizeRegionCode(code string) string {
 	return code
 }
 
+// NormalizeGeographyRegion normalizes ISO 3166-1 alpha-2 country/region codes
+// and splits Hong Kong (HK), Macao (MO), and Taiwan (TW) out when a database
+// or provider reports them under CN or omits the code while naming the
+// territory in country/region/city.
+func NormalizeGeographyRegion(countryCode, country, region, city string) (string, string) {
+	code := NormalizeRegionCode(countryCode)
+	country = strings.TrimSpace(country)
+	if code != "" && code != "CN" {
+		return code, country
+	}
+	territory := matchGreaterChinaTerritory(country, false)
+	if territory == "" && (code == "CN" || isChinaCountryName(country)) {
+		if territory = matchGreaterChinaTerritory(region, true); territory == "" {
+			territory = matchGreaterChinaTerritory(city, true)
+		}
+	}
+	if territory == "" {
+		return code, country
+	}
+	if isChinaCountryName(country) {
+		country = territoryCountryName(territory, hasHanRune(country))
+	}
+	return territory, country
+}
+
+func matchGreaterChinaTerritory(raw string, includeCities bool) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return ""
+	}
+	switch lower {
+	case "hk", "cn-hk", "hk-sar":
+		return "HK"
+	case "mo", "cn-mo", "mo-sar":
+		return "MO"
+	case "tw", "cn-tw":
+		return "TW"
+	}
+	switch {
+	case strings.Contains(lower, "香港"),
+		strings.Contains(lower, "hong kong"),
+		strings.Contains(lower, "hongkong"):
+		return "HK"
+	case strings.Contains(lower, "澳门"),
+		strings.Contains(lower, "澳門"),
+		strings.Contains(lower, "macau"),
+		strings.Contains(lower, "macao"):
+		return "MO"
+	case strings.Contains(lower, "台湾"),
+		strings.Contains(lower, "台灣"),
+		strings.Contains(lower, "臺灣"),
+		strings.Contains(lower, "taiwan"):
+		return "TW"
+	}
+	if includeCities {
+		switch {
+		case strings.Contains(lower, "台北"),
+			strings.Contains(lower, "臺北"),
+			strings.Contains(lower, "taipei"),
+			strings.Contains(lower, "高雄"),
+			strings.Contains(lower, "kaohsiung"):
+			return "TW"
+		}
+	}
+	return ""
+}
+
+func isChinaCountryName(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "中国", "中國", "中华人民共和国", "中華人民共和國", "中国大陆", "中國大陸",
+		"china", "cn", "chn", "people's republic of china", "peoples republic of china", "prc", "p.r.c", "p.r.c.", "mainland china":
+		return true
+	}
+	return false
+}
+
+func hasHanRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+func territoryCountryName(code string, chinese bool) string {
+	switch code {
+	case "HK":
+		if chinese {
+			return "香港"
+		}
+		return "Hong Kong"
+	case "MO":
+		if chinese {
+			return "澳门"
+		}
+		return "Macao"
+	case "TW":
+		if chinese {
+			return "台湾"
+		}
+		return "Taiwan"
+	}
+	return ""
+}
+
 func EffectiveServerRegion(server model.Server) (string, string) {
 	if strings.EqualFold(strings.TrimSpace(server.RegionMode), "manual") {
 		if code := NormalizeRegionCode(server.RegionCode); code != "" {

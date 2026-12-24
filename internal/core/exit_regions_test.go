@@ -21,6 +21,44 @@ func TestRegionFlagEmojiUsesAntarcticaForUnresolvedRegion(t *testing.T) {
 	}
 }
 
+func TestNormalizeGeographyRegionSplitsGreaterChinaTerritories(t *testing.T) {
+	tests := []struct {
+		name                             string
+		code, country, region, city      string
+		wantCode, wantCountry            string
+	}{
+		{"ip2region hk", "CN", "中国", "香港", "", "HK", "香港"},
+		{"ip2region hk sar", "CN", "中国", "香港特别行政区", "香港", "HK", "香港"},
+		{"ip2region mo", "CN", "中国", "澳门", "", "MO", "澳门"},
+		{"ip2region mo traditional", "CN", "中國", "澳門", "", "MO", "澳门"},
+		{"ip2region tw", "CN", "中国", "台湾", "台北市", "TW", "台湾"},
+		{"ip2region tw traditional", "CN", "中国", "臺灣", "臺北", "TW", "台湾"},
+		{"english cn hk", "CN", "China", "Hong Kong", "Kowloon", "HK", "Hong Kong"},
+		{"english cn mo", "CN", "China", "Macau", "", "MO", "Macao"},
+		{"english cn tw", "CN", "China", "Taiwan", "Taipei", "TW", "Taiwan"},
+		{"english cn taipei city only", "CN", "China", "", "Taipei", "TW", "Taiwan"},
+		{"keyless empty country cn hk", "CN", "", "Hong Kong", "Hong Kong", "HK", ""},
+		{"empty code hong kong country", "", "Hong Kong", "Kowloon", "Kowloon", "HK", "Hong Kong"},
+		{"explicit cn hk country name", "CN", "中国香港", "", "", "HK", "中国香港"},
+		{"explicit taiwan province of china", "CN", "Taiwan, Province of China", "Taipei", "", "TW", "Taiwan, Province of China"},
+		{"mainland lianyungang stays cn", "CN", "中国", "江苏", "连云港", "CN", "中国"},
+		{"mainland taizhou stays cn", "CN", "中国", "浙江", "台州", "CN", "中国"},
+		{"mainland yantai stays cn", "CN", "中国", "山东", "烟台", "CN", "中国"},
+		{"mainland xiamen stays cn", "CN", "中国", "福建", "厦门", "CN", "中国"},
+		{"mainland nanaodao stays cn", "CN", "中国", "广东", "南澳", "CN", "中国"},
+		{"mainland chongqing jiulongpo stays cn", "CN", "中国", "重庆", "九龙坡", "CN", "中国"},
+		{"us missouri empty code untouched", "", "United States", "MO", "Kansas City", "", "United States"},
+		{"us code untouched", "US", "United States", "California", "Los Angeles", "US", "United States"},
+	}
+	for _, tc := range tests {
+		gotCode, gotCountry := NormalizeGeographyRegion(tc.code, tc.country, tc.region, tc.city)
+		if gotCode != tc.wantCode || gotCountry != tc.wantCountry {
+			t.Errorf("%s: NormalizeGeographyRegion(%q, %q, %q, %q) = (%q, %q), want (%q, %q)",
+				tc.name, tc.code, tc.country, tc.region, tc.city, gotCode, gotCountry, tc.wantCode, tc.wantCountry)
+		}
+	}
+}
+
 func TestResolveProxyPathExitRegionsUsesFinalControlledServerForDirectAndWARP(t *testing.T) {
 	serverBID := int64(2)
 	servers := []model.Server{

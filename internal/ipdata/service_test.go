@@ -284,3 +284,35 @@ func TestCanonicalIPv6LookupAndEphemeralTestIsolation(t *testing.T) {
 		t.Fatalf("ephemeral test polluted saved provider state: cooling=%v last=%+v", stillCooling, afterLast)
 	}
 }
+
+type staticOffline struct{ geo model.IPGeography }
+
+func (s staticOffline) Lookup(string) (model.IPGeography, error) { return s.geo, nil }
+
+func TestAttributionNormalizesHKMOTWReportedAsCN(t *testing.T) {
+	fake := &fakeUpstream{calls: map[string]int{}, status: map[string]int{}, bodies: map[string]string{
+		"api.ipinfo.io": `{"ip":"203.218.223.172","asn":"AS4760","as_name":"HKT Limited","country_code":"HK","country":"Hong Kong"}`,
+		"api.ipapi.is":  `{"ip":"203.218.223.172","is_proxy":false,"is_vpn":false,"is_tor":false,"is_datacenter":false,"is_abuser":false,"asn":{"asn":4760,"org":"PCCW IMS Limited"},"location":{"country_code":"HK","country":"Hong Kong","state":"Kowloon","city":"Kowloon"}}`,
+		"ipwho.is":      `{"ip":"203.218.223.172","success":true,"country_code":"CN","country":"China","region":"Hong Kong","city":"Hong Kong","connection":{"asn":4760,"org":"PCCW IMS Limited"}}`,
+		"proxycheck.io": `{"status":"ok","203.218.223.172":{"network":{"asn":"AS4760","provider":"PCCW IMS Limited"},"location":{"country_code":"HK","country_name":"Hong Kong","region_name":"Sha Tin","city_name":"Nai Chung"},"detections":{"proxy":false,"vpn":false,"tor":false,"hosting":false,"risk":0,"confidence":99}}}`,
+	}}
+	svc := New(func() Offline {
+		return staticOffline{model.IPGeography{CountryCode: "CN", Country: "中国", Province: "香港", ISP: "电讯盈科"}}
+	})
+	svc.HTTP.Transport = fake.transport()
+	svc.SetKeys(Keys{ProviderIPinfo: "token"})
+
+	a := svc.Lookup(context.Background(), "203.218.223.172", Scope{Attribution: true, Quality: true}).Attribution
+	if a.CountryCode != "HK" || a.CountryCheck.Agree != 5 || a.CountryCheck.Total != 5 || len(a.Conflicts) != 0 {
+		t.Fatalf("expected 5/5 HK agreement without false CN conflicts, got code=%q check=%+v conflicts=%+v sources=%+v",
+			a.CountryCode, a.CountryCheck, a.Conflicts, a.Sources)
+	}
+	for _, src := range a.Sources {
+		if src.Provider == ProviderOffline && (src.CountryCode != "HK" || src.Country != "香港") {
+			t.Fatalf("offline source not normalized: %+v", src)
+		}
+		if src.Provider == ProviderIPWhois && (src.CountryCode != "HK" || src.Country != "Hong Kong") {
+			t.Fatalf("online CN/Hong Kong source not normalized: %+v", src)
+		}
+	}
+}

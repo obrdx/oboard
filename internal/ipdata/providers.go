@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/OboardProject/oboard/internal/core"
 )
 
 const (
@@ -488,15 +490,15 @@ func normalizeAttribution(out *Source) {
 	if !asnPattern.MatchString(out.ASN) {
 		out.ASN = ""
 	}
-	out.CountryCode = strings.ToUpper(strings.TrimSpace(out.CountryCode))
-	if !countryPattern.MatchString(out.CountryCode) {
-		out.CountryCode = ""
-	}
 	for _, field := range []*string{&out.ASName, &out.Organization, &out.Country, &out.Region, &out.City} {
 		*field = strings.TrimSpace(*field)
 		if runes := []rune(*field); len(runes) > 120 {
 			*field = string(runes[:120])
 		}
+	}
+	out.CountryCode, out.Country = core.NormalizeGeographyRegion(out.CountryCode, out.Country, out.Region, out.City)
+	if !countryPattern.MatchString(out.CountryCode) {
+		out.CountryCode = ""
 	}
 }
 
