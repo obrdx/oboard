@@ -39,19 +39,81 @@ export function auditScoreText(score: AuditScore | null | undefined): string {
   if (!Number.isFinite(score.lower) || !Number.isFinite(score.upper)) return '不可评估'
   return score.lower === score.upper ? `${score.lower} 分` : `${score.lower}～${score.upper} 分（可能范围）`
 }
+function scoreTone(score: AuditScore | null | undefined): 'neutral' | 'warning' | 'danger' | 'muted' {
+  if (!score || !['complete', 'range'].includes(score.status) || !Number.isFinite(score.lower) || !Number.isFinite(score.upper)) return 'muted'
+  if (score.level === 'high' || score.level === 'critical') return 'danger'
+  if (score.level === 'medium' || score.level === 'watch' || score.level === 'alert' || score.status === 'range') return 'warning'
+  return 'neutral'
+}
 function SnapshotFacts({ snapshot }: { snapshot: AccountSnapshot | null | undefined }) {
-  if (!snapshot) return <p className="muted">待评估：尚无账号风险快照。缺少数据不代表没有风险。</p>
+  if (!snapshot) return <section className="audit-config-section"><p className="audit-config-empty">待评估：尚无账号风险快照。缺少数据不代表没有风险。</p></section>
+  const statusLabel = snapshot.status === 'evaluated' ? '已评估（质量各项独立核实）' : snapshot.status === 'stale' ? '数据过期' : '不可评估'
+  const statusTone = snapshot.status === 'evaluated' ? 'ok' : snapshot.status === 'stale' ? 'warning' : 'unknown'
+  const qualityEntries = Object.entries(snapshot.quality || {})
+  const satisfiedCount = qualityEntries.filter(([, value]) => value.state === 'satisfied').length
+  const metaRows: Array<[string, string, boolean?]> = [
+    ['计算时间', snapshot.as_of || '未知', true],
+    ['证据截止', snapshot.features?.evidence_cutoff || '未知', true],
+    ['模型', snapshot.versions?.model || '未知', true],
+    ['策略', snapshot.policy?.version || '未知', true],
+    ['基线', snapshot.versions?.baseline || '未知', true],
+    ['数据修订', String(snapshot.features?.data_revision ?? '未知'), true],
+    ['来源归并', snapshot.versions?.source || '未知', true],
+  ]
   return <>
-    <p>评估状态：{snapshot.status === 'evaluated' ? '已评估（质量各项独立核实）' : snapshot.status === 'stale' ? '数据过期' : '不可评估'}</p>
-    <p>证据窗口：{snapshot.window_start || '未知'} — {snapshot.window_end || '未知'}</p>
-    <dl>{(['activity', 'exposure', 'resource'] as const).map(kind => <div key={kind}><dt>{riskNames[kind]}</dt><dd>{auditScoreText(snapshot[kind])}</dd></div>)}</dl>
-    {snapshot.activity?.lower_contribution && <p>活动依据：至少 {snapshot.activity.lower_contribution.sources} 个来源达到共同活跃规模的分钟，累计 {snapshot.activity.lower_contribution.minutes} 分钟。规模开始计分 {snapshot.activity.lower_contribution.source_thresholds.start}、贡献上限 {snapshot.activity.lower_contribution.source_thresholds.full}；时长开始计分 {snapshot.activity.lower_contribution.duration_thresholds.start} 分钟、贡献上限 {snapshot.activity.lower_contribution.duration_thresholds.full} 分钟。此结果不证明固定一组来源持续在线。</p>}
-    <p>计算时间：{snapshot.as_of || '未知'} · 证据截止：{snapshot.features?.evidence_cutoff || '未知'}</p>
-    <p>模型 {snapshot.versions?.model || '未知'} · 策略 {snapshot.policy?.version || '未知'} · 基线 {snapshot.versions?.baseline || '未知'} · 来源归并 {snapshot.versions?.source || '未知'} · 数据修订 {snapshot.features?.data_revision ?? '未知'}</p>
-    <h3>数据质量</h3>
-    {!Object.keys(snapshot.quality || {}).length && <p>质量明细不可用，不代表采集完整。</p>}
-    {Object.entries(snapshot.quality || {}).map(([key, value]) => <p key={key}>{qualityNames[key] || key}：{value.state === 'satisfied' ? '满足' : value.state === 'unsatisfied' ? '不满足' : '未知'}{value.reason_code ? `（${value.reason_code}）` : ''}</p>)}
-    <p className="muted">分数表示规则定义的异常强度，不是违规概率。来源组不代表设备；资源压力不参与行为风险相加。</p>
+    <section className="audit-config-section audit-facts-section" aria-labelledby="audit-snapshot-summary-title">
+      <header className="audit-config-head">
+        <div>
+          <h3 id="audit-snapshot-summary-title">风险快照</h3>
+          <p className="audit-facts-window"><span>证据窗口：</span><span className="audit-facts-mono">{snapshot.window_start || '未知'} — {snapshot.window_end || '未知'}</span></p>
+        </div>
+        <span className={`audit-facts-badge is-${statusTone}`} title={`评估状态：${statusLabel}`}>{statusLabel}</span>
+      </header>
+      <dl className="audit-facts-scores">
+        {(['activity', 'exposure', 'resource'] as const).map(kind => (
+          <div key={kind} className={`audit-facts-score-cell is-${scoreTone(snapshot[kind])}`}>
+            <dt>{riskNames[kind]}</dt>
+            <dd>{auditScoreText(snapshot[kind])}</dd>
+          </div>
+        ))}
+      </dl>
+      {snapshot.activity?.lower_contribution && <p className="audit-config-callout">活动依据：至少 {snapshot.activity.lower_contribution.sources} 个来源达到共同活跃规模的分钟，累计 {snapshot.activity.lower_contribution.minutes} 分钟。规模开始计分 {snapshot.activity.lower_contribution.source_thresholds.start}、贡献上限 {snapshot.activity.lower_contribution.source_thresholds.full}；时长开始计分 {snapshot.activity.lower_contribution.duration_thresholds.start} 分钟、贡献上限 {snapshot.activity.lower_contribution.duration_thresholds.full} 分钟。此结果不证明固定一组来源持续在线。</p>}
+      <dl className="audit-facts-meta">
+        {metaRows.map(([label, value, mono]) => (
+          <div key={label} className={label === '来源归并' ? 'is-wide' : undefined}>
+            <dt>{label}</dt>
+            <dd className={mono ? 'audit-facts-mono' : undefined}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="audit-config-muted">分数表示规则定义的异常强度，不是违规概率。来源组不代表设备；资源压力不参与行为风险相加。</p>
+    </section>
+    <section className="audit-config-section audit-facts-section" aria-labelledby="audit-quality-title">
+      <header className="audit-config-head">
+        <div>
+          <h3 id="audit-quality-title">数据质量</h3>
+          <p>各项核实结果独立展示，未知或不满足不代表采集完整。</p>
+        </div>
+        {qualityEntries.length > 0 && <span className="audit-config-tag">已满足 {satisfiedCount} / {qualityEntries.length}</span>}
+      </header>
+      {!qualityEntries.length ? <p className="audit-config-empty">质量明细不可用，不代表采集完整。</p> : (
+        <ul className="audit-quality-grid">
+          {qualityEntries.map(([key, value]) => {
+            const stateLabel = value.state === 'satisfied' ? '满足' : value.state === 'unsatisfied' ? '不满足' : '未知'
+            const stateTone = value.state === 'satisfied' ? 'ok' : value.state === 'unsatisfied' ? 'danger' : 'unknown'
+            return (
+              <li key={key} className="audit-quality-item">
+                <div className="audit-quality-item-head">
+                  <strong>{qualityNames[key] || key}</strong>
+                  <span className={`audit-facts-badge is-${stateTone}`}>{stateLabel}</span>
+                </div>
+                {value.reason_code && <code className="audit-quality-reason">{value.reason_code}</code>}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   </>
 }
 export function AuditCenter({ client, isAdmin, settings, renderLogs }: {
@@ -113,6 +175,19 @@ export function AuditCenter({ client, isAdmin, settings, renderLogs }: {
     </tr>)}</tbody></table></div>}
     <div className="settings-actions"><button type="button" className="ghost" disabled={!offset || loading} onClick={() => setOffset(value => Math.max(0, value - limit))}>上一页</button><span>第 {Math.floor(offset / limit) + 1} 页</span><button type="button" className="ghost" disabled={loading || Boolean(error) || (view === 'operations' ? count < limit : page?.next_offset == null)} onClick={() => setOffset(value => view === 'operations' ? value + limit : page?.next_offset ?? value)}>下一页</button></div>
     {settingsOpen && <MotionDialogPanel onCancel={() => setSettingsOpen(false)} placement="right" drawerSize="wide" className="audit-detail-dialog" aria-labelledby="audit-settings-title"><header className="dialog-head"><h2 id="audit-settings-title">审计配置</h2><button type="button" className="ghost icon-button" aria-label="关闭审计配置" onClick={() => setSettingsOpen(false)}><X /></button></header><div className="dialog-body audit-settings-body">{settings}</div></MotionDialogPanel>}
-    {selected && <MotionDialogPanel onCancel={() => setSelected(null)} placement="right" drawerSize="wide" className="audit-detail-dialog"><header className="dialog-head"><h2>事实与判断边界</h2><button type="button" className="ghost icon-button" aria-label="关闭详情" onClick={() => setSelected(null)}><X /></button></header>{view === 'events' ? detailLoading ? <p role="status">正在加载详情…</p> : detailError ? <p role="alert">{detailError}</p> : <><SnapshotFacts snapshot={detail?.snapshot} />{detail?.id && <><AuditEventTimeline key={detail.id} client={client} eventID={detail.id} revision={detail.revision || 0} /><AuditEventEvidence key={`evidence:${detail.id}`} client={client} eventID={detail.id} revision={detail.revision || 0} isAdmin={isAdmin} /></>}</> : <SnapshotFacts snapshot={selected.snapshot} />}{view === 'events' && !detailLoading && !detailError && isAdmin && detail?.id && detail.user_id && detail.revision && <><AuditEventReview key={`${detail.id}:${detail.revision}`} client={client} event={{ id: detail.id, user_id: detail.user_id, revision: detail.revision, review_status: detail.review_status }} onSaved={() => setRevision(n => n + 1)} /><AuditAssistance client={client} event={{ id: detail.id, user_id: detail.user_id, revision: detail.revision }} saved={detail.assistance} onRefresh={() => setRevision(n => n + 1)} /></>}<p className="muted">展示保存的快照，不在查看时重新计算风险。</p></MotionDialogPanel>}
+    {selected && <MotionDialogPanel onCancel={() => setSelected(null)} placement="right" drawerSize="wide" className="audit-detail-dialog" aria-labelledby="audit-detail-title">
+      <header className="dialog-head">
+        <div>
+          <h2 id="audit-detail-title">事实与判断边界</h2>
+          {(selected.nickname || selected.username || selected.account_id || selected.user_id) && <p className="muted">{selected.nickname || selected.username || `账号 #${selected.account_id ?? selected.user_id}`}</p>}
+        </div>
+        <button type="button" className="ghost icon-button" aria-label="关闭详情" onClick={() => setSelected(null)}><X /></button>
+      </header>
+      <div className="dialog-body audit-facts-body">
+        {view === 'events' ? detailLoading ? <p role="status" className="audit-detail-state">正在加载详情…</p> : detailError ? <p role="alert" className="form-error">{detailError}</p> : <><SnapshotFacts snapshot={detail?.snapshot} />{detail?.id && <><AuditEventTimeline key={detail.id} client={client} eventID={detail.id} revision={detail.revision || 0} /><AuditEventEvidence key={`evidence:${detail.id}`} client={client} eventID={detail.id} revision={detail.revision || 0} isAdmin={isAdmin} /></>}</> : <SnapshotFacts snapshot={selected.snapshot} />}
+        {view === 'events' && !detailLoading && !detailError && isAdmin && detail?.id && detail.user_id && detail.revision && <><AuditEventReview key={`${detail.id}:${detail.revision}`} client={client} event={{ id: detail.id, user_id: detail.user_id, revision: detail.revision, review_status: detail.review_status }} onSaved={() => setRevision(n => n + 1)} /><AuditAssistance client={client} event={{ id: detail.id, user_id: detail.user_id, revision: detail.revision }} saved={detail.assistance} onRefresh={() => setRevision(n => n + 1)} /></>}
+        <p className="audit-facts-footnote">展示保存的快照，不在查看时重新计算风险。</p>
+      </div>
+    </MotionDialogPanel>}
   </div></section>
 }

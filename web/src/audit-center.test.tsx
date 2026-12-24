@@ -143,6 +143,41 @@ it('renders errors explicitly instead of empty healthy state', async () => {
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('加载失败')
   expect(container.textContent).not.toContain('暂无待处理事件')
 })
+it('renders snapshot facts inside a scrollable dialog body with structured scores and quality items', async () => {
+  await click('用户活动')
+  await act(async () => pending[1].resolve({
+    items: [{
+      account_id: 12,
+      username: 'bob',
+      snapshot: {
+        account_id: 12,
+        status: 'evaluated',
+        as_of: '2026-12-24T16:06:11Z',
+        window_start: '2026-12-24T15:36:00Z',
+        window_end: '2026-12-24T16:06:00Z',
+        activity: { lower: 0, upper: 100, status: 'range', level: 'uncertain' },
+        exposure: { lower: 0, upper: 0, status: 'complete', level: 'low' },
+        resource: null,
+        quality: {
+          identity_trusted: { state: 'satisfied', reason_code: 'validated_report' },
+          coverage_complete: { state: 'unknown', reason_code: 'expected_stream_missing' },
+        },
+        versions: { model: 'account-risk-v1', baseline: 'histogram-v1:3:8', source: 'prefix-v2:24:56:1:abc' },
+        policy: { version: 'account-risk-policy-v1:1' },
+        features: { evidence_cutoff: '2026-12-24T16:06:00Z', data_revision: 694167 },
+      },
+    }],
+    next_offset: null,
+  }))
+  await click('查看依据')
+  const body = container.querySelector('[role="dialog"] .dialog-body.audit-facts-body')
+  expect(body).toBeTruthy()
+  expect(body?.querySelectorAll('.audit-facts-score-cell')).toHaveLength(3)
+  expect(body?.querySelectorAll('.audit-quality-item')).toHaveLength(2)
+  expect(body?.textContent).toContain('已满足 1 / 2')
+  expect(body?.textContent).toContain('expected_stream_missing')
+  expect(body?.textContent).toContain('展示保存的快照，不在查看时重新计算风险。')
+})
 it('keeps score ranges and unknown values distinct without recalculation', () => {
   expect(auditScoreText(null)).toBe('不可评估')
   expect(auditScoreText({ lower: 0, upper: 100, status: 'not_evaluable', level: 'unknown' })).toBe('不可评估')

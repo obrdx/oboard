@@ -23,9 +23,40 @@ export function AuditAssistance({ client, event, saved, onRefresh }: { client: A
     try { await applyAuditChange(client, prepared, '确认仅发送本事件脱敏证据给所选服务'); onRefresh(); setPrepared(null) }
     catch (e) { setError(e instanceof Error ? e.message : '分析请求失败') } finally { setBusy(false) }
   }
-  return <section className="settings-card"><h3>辅助分析</h3><p className="muted">根据当前事件的证据整理说明和排查建议，不直接执行限制。仅显式请求时向所选服务发送有界脱敏快照；同一证据复用结果。</p>
-    {saved && <><p>状态：{({ queued: '排队中', running: '分析中', succeeded: '已完成', failed: '失败', unavailable: '服务不可用', cancelled: '已取消' } as Record<string, string>)[saved.status] || '未知'}</p>{saved.result && <><p>{saved.result.behavior_profile?.usual_pattern?.join('；')}</p><p>{saved.result.behavior_profile?.current_pattern?.join('；')}</p>{saved.result.behavior_profile?.key_changes?.map((v, i) => <p key={i}>{v}</p>)}{saved.result.findings?.map((v, i) => <div key={i}><strong>{v.title}</strong><p>{v.observation}</p><p>{v.interpretation}</p>{v.verification_steps?.map((step, j) => <p key={j}>{step}</p>)}</div>)}<p className="muted">以上为辅助说明，不是事实确认或执行指令。以评分证据与人工核实为准。</p></>}<button type="button" className="ghost" onClick={onRefresh}>刷新分析状态</button></>}
-    {error && <p role="alert">{error}</p>}
-    {!open ? <button type="button" className="ghost" onClick={() => setOpen(true)}>选择分析服务</button> : <><label>分析服务<select aria-label="辅助分析服务" value={provider} onChange={e => { setProvider(e.target.value); setPrepared(null) }}><option value="">请选择已配置服务</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select></label>{!providers.length && <p className="muted">暂无可用分析服务，不影响审计工作。</p>}{prepared ? <button type="button" disabled={busy} onClick={() => void apply()}>确认请求辅助分析</button> : <button type="button" disabled={busy || !provider} onClick={() => void prepare()}>校验分析请求</button>}</>}
+  const statusLabel = saved ? ({ queued: '排队中', running: '分析中', succeeded: '已完成', failed: '失败', unavailable: '服务不可用', cancelled: '已取消' } as Record<string, string>)[saved.status] || '未知' : ''
+  return <section className="audit-config-section audit-detail-section" aria-labelledby={`audit-assistance-title-${event.id}`}>
+    <header className="audit-config-head">
+      <div>
+        <h3 id={`audit-assistance-title-${event.id}`}>辅助分析</h3>
+        <p>根据当前事件的证据整理说明和排查建议，不直接执行限制。仅显式请求时向所选服务发送有界脱敏快照；同一证据复用结果。</p>
+      </div>
+      {saved && <span className="audit-config-tag">{statusLabel}</span>}
+    </header>
+    {saved && <div className="audit-assistance-result">
+      <p className="audit-config-muted">状态：{statusLabel}</p>
+      {saved.result && <div className="audit-assistance-findings">
+        {saved.result.behavior_profile?.usual_pattern?.length ? <p>{saved.result.behavior_profile.usual_pattern.join('；')}</p> : null}
+        {saved.result.behavior_profile?.current_pattern?.length ? <p>{saved.result.behavior_profile.current_pattern.join('；')}</p> : null}
+        {saved.result.behavior_profile?.key_changes?.map((v, i) => <p key={i}>{v}</p>)}
+        {saved.result.findings?.map((v, i) => (
+          <div key={i} className="audit-assistance-finding">
+            <strong>{v.title}</strong>
+            {v.observation && <p>{v.observation}</p>}
+            {v.interpretation && <p className="audit-config-muted">{v.interpretation}</p>}
+            {v.verification_steps?.map((step, j) => <p key={j}>{step}</p>)}
+          </div>
+        ))}
+        <p className="audit-config-muted">以上为辅助说明，不是事实确认或执行指令。以评分证据与人工核实为准。</p>
+      </div>}
+    </div>}
+    {error && <p role="alert" className="form-error">{error}</p>}
+    {open && <div className="audit-detail-form">
+      <label>分析服务<select aria-label="辅助分析服务" value={provider} onChange={e => { setProvider(e.target.value); setPrepared(null) }}><option value="">请选择已配置服务</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select></label>
+      {!providers.length && <p className="audit-config-muted">暂无可用分析服务，不影响审计工作。</p>}
+    </div>}
+    <footer className="audit-config-actions">
+      {saved && <button type="button" className="ghost" onClick={onRefresh}>刷新分析状态</button>}
+      {!open ? <button type="button" className="ghost" onClick={() => setOpen(true)}>选择分析服务</button> : prepared ? <button type="button" disabled={busy} onClick={() => void apply()}>确认请求辅助分析</button> : <button type="button" disabled={busy || !provider} onClick={() => void prepare()}>校验分析请求</button>}
+    </footer>
   </section>
 }
