@@ -533,6 +533,15 @@ function RouteHistory({ detail, versions, loading, more, onMore }: { detail: Mon
 const verdictText: Record<string, string> = { yes: "是", no: "否", conflict: "来源不一致", unknown: "未知" }
 const verdictTone: Record<string, string> = { yes: "offline", no: "online", conflict: "warning" }
 const agreementText = (value?: Agreement) => value && value.total > 0 ? `${value.agree}/${value.total} 来源一致` : "无可比来源"
+const agreementClass = (value?: Agreement) => value && value.total > 0 && value.agree < value.total ? "probe-quality-value is-warning" : "probe-quality-value"
+const qualityScoreClass = (value?: number) => typeof value !== "number" ? "probe-quality-value muted" : value >= 67 ? "probe-quality-value probe-quality-num is-danger" : value >= 34 ? "probe-quality-value probe-quality-num is-warning" : "probe-quality-value probe-quality-num"
+
+function formatLocation(region?: string, city?: string) {
+  const r = region?.trim() || ""
+  const c = city?.trim() || ""
+  if (r && c) return r.toLowerCase() === c.toLowerCase() ? r : `${r} · ${c}`
+  return r || c
+}
 
 function SourceBadge({ status }: { status: string }) {
   return <span className={`probe-task-badge ${ipDataStatusTone[status] || ""}`.trim()}>{ipDataStatusText[status] || statusText[status] || status}</span>
@@ -541,14 +550,20 @@ function SourceBadge({ status }: { status: string }) {
 function SourceList({ sources, quality }: { sources?: Source[]; quality?: boolean }) {
   if (!sources?.length) return null
   return <details className="probe-quality-sources">
-    <summary>各来源原始结果</summary>
+    <summary>
+      <ChevronRight size={14} className="probe-quality-caret" aria-hidden="true" />
+      <span>各来源原始结果</span>
+      <span className="probe-quality-source-count">{sources.length}</span>
+    </summary>
     <ul>{sources.map(source => <li key={source.provider}>
-      <strong>{providerName[source.provider] || source.provider}</strong>
-      <SourceBadge status={source.status} />
-      <span className="muted">{source.status === "ok"
+      <div className="probe-quality-source-head">
+        <strong>{providerName[source.provider] || source.provider}</strong>
+        <SourceBadge status={source.status} />
+      </div>
+      <span className="muted probe-quality-source-detail">{source.status === "ok"
         ? quality
           ? [source.proxy !== undefined && `代理 ${flag(source.proxy)}`, source.vpn !== undefined && `VPN ${flag(source.vpn)}`, source.tor !== undefined && `Tor ${flag(source.tor)}`, source.hosting !== undefined && `机房 ${flag(source.hosting)}`, source.abuser !== undefined && `滥用 ${flag(source.abuser)}`, source.risk !== undefined && `风险 ${source.risk}`, source.abuse_score !== undefined && `滥用置信度 ${source.abuse_score}`].filter(Boolean).join(" · ") || "无质量字段"
-          : [source.asn, source.as_name || source.organization, source.country_code || source.country, source.region, source.city].filter(Boolean).join(" · ")
+          : [source.asn, source.as_name || source.organization, source.country_code || source.country, formatLocation(source.region, source.city)].filter(Boolean).join(" · ")
         : source.error || ""}</span>
     </li>)}</ul>
   </details>
@@ -558,53 +573,121 @@ const googleStatusText: Record<string, string> = { offline: "服务器离线", u
 
 function GoogleRegionCard({ google }: { google: GoogleRegion }) {
   const known = google.status === "ok" && google.country_code
-  return <section className="probe-quality-card" aria-label="Google 送中检测">
-    <header><h4>Google 送中检测</h4>{known ? <span className={`probe-task-badge ${google.sent_to_china ? "offline" : "online"}`}>{google.sent_to_china ? "已送中" : "未送中"}</span> : <span className="probe-task-badge">{googleStatusText[google.status] || google.status}</span>}</header>
-    <dl className="probe-quality-metrics">
-      <div><dt>Google 判定地区</dt><dd>{known ? <span className="probe-monitor-server"><RegionFlag code={google.country_code} size={16} />{regionLabel(google.country_code)} {google.country_code}</span> : "未知"}</dd></div>
-    </dl>
-    {!known && google.error && <p className="muted">{google.error}</p>}
-    {google.sent_to_china && <p className="muted">Google 将该 IP 视为中国大陆，Google 搜索、YouTube 等服务可能跳转到 google.cn 或不可用。</p>}
+  return <section className="probe-quality-card probe-quality-card-wide" aria-label="Google 送中检测">
+    <div className="probe-quality-google-row">
+      <header>
+        <h4>Google 送中检测</h4>
+        {known ? <span className={`probe-task-badge ${google.sent_to_china ? "offline" : "online"}`}>{google.sent_to_china ? "已送中" : "未送中"}</span> : <span className="probe-task-badge">{googleStatusText[google.status] || google.status}</span>}
+      </header>
+      <dl className="probe-quality-metrics probe-quality-google-metrics">
+        <div>
+          <dt>Google 判定地区</dt>
+          <dd>{known ? <span className="probe-monitor-server"><RegionFlag code={google.country_code} size={16} />{regionLabel(google.country_code)} {google.country_code}</span> : <span className="muted">未知</span>}</dd>
+        </div>
+      </dl>
+    </div>
+    {!known && google.error && <p className="probe-quality-notice">{google.error}</p>}
+    {google.sent_to_china && <p className="probe-quality-notice is-danger">Google 将该 IP 视为中国大陆，Google 搜索、YouTube 等服务可能跳转到 google.cn 或不可用。</p>}
   </section>
 }
 
 function QualityResult({ result }: { result?: { ip?: string; attribution?: Attribution; quality?: Quality; google?: GoogleRegion } }) {
   const a = result?.attribution, q = result?.quality, google = result?.google
   if (!a && !q) return <p className="muted">尚无检测结果。</p>
-  const sourceOf = (field: string) => a?.field_sources?.[field] ? `（${providerName[a.field_sources[field]] || a.field_sources[field]}）` : ""
+  const sourceLabel = (field: string) => {
+    const provider = a?.field_sources?.[field]
+    return provider ? <span className="probe-quality-source"> {providerName[provider] || provider}</span> : null
+  }
+  const countryText = a ? [a.country_code, a.country].filter(Boolean).join(" ") : ""
+  const locationText = a ? formatLocation(a.region, a.city) : ""
   return <div className="probe-quality-results">
-    <p>检测 IP：<strong>{result?.ip}</strong></p>
+    {result?.ip && <div className="probe-quality-ip">
+      <span className="muted">检测 IP</span>
+      <code>{result.ip}</code>
+    </div>}
     <div className="probe-quality-grid">
       {a && <section className="probe-quality-card" aria-label="IP 归属信息">
         <header><h4>归属信息</h4><SourceBadge status={a.status} /></header>
-        <dl className="probe-quality-metrics">
-          <div><dt>ASN</dt><dd>{a.asn ? `${a.asn}${sourceOf("asn")}` : "未知"}</dd></div>
-          <div><dt>组织</dt><dd>{a.as_name || "未知"}</dd></div>
-          <div><dt>国家 / 地区</dt><dd>{[a.country_code, a.country].filter(Boolean).join(" ") || "未知"}{a.country_code ? sourceOf("country") : ""}</dd></div>
-          <div><dt>位置</dt><dd>{[a.region, a.city].filter(Boolean).join(" · ") || "未知"}{a.region || a.city ? sourceOf("region") : ""}</dd></div>
-          <div><dt>ASN 校验</dt><dd>{agreementText(a.asn_agreement)}</dd></div>
-          <div><dt>国家校验</dt><dd>{agreementText(a.country_agreement)}</dd></div>
+        <dl className="probe-quality-metrics probe-quality-kv">
+          <div>
+            <dt>ASN</dt>
+            <dd>
+              <span className={a.asn ? "probe-quality-value probe-quality-mono" : "probe-quality-value muted"}>{a.asn || "未知"}</span>
+              {a.asn ? sourceLabel("asn") : null}
+            </dd>
+          </div>
+          <div>
+            <dt>组织</dt>
+            <dd><span className={a.as_name ? "probe-quality-value" : "probe-quality-value muted"}>{a.as_name || "未知"}</span></dd>
+          </div>
+          <div>
+            <dt>国家 / 地区</dt>
+            <dd>
+              {countryText
+                ? <span className="probe-quality-value probe-monitor-server">{a.country_code ? <RegionFlag code={a.country_code} size={15} /> : null}<span>{countryText}</span></span>
+                : <span className="probe-quality-value muted">未知</span>}
+              {a.country_code ? sourceLabel("country") : null}
+            </dd>
+          </div>
+          <div>
+            <dt>位置</dt>
+            <dd>
+              <span className={locationText ? "probe-quality-value" : "probe-quality-value muted"}>{locationText || "未知"}</span>
+              {locationText ? sourceLabel("region") : null}
+            </dd>
+          </div>
+          <div>
+            <dt>ASN 校验</dt>
+            <dd><span className={agreementClass(a.asn_agreement)}>{agreementText(a.asn_agreement)}</span></dd>
+          </div>
+          <div>
+            <dt>国家校验</dt>
+            <dd><span className={agreementClass(a.country_agreement)}>{agreementText(a.country_agreement)}</span></dd>
+          </div>
         </dl>
-        {a.status === "degraded" && <p className="muted">IPinfo 暂不可用，结果由其余来源投票得出。</p>}
-        {a.status === "offline" && <p className="muted">在线来源均不可用，仅有离线库的国家与地区，无 ASN。</p>}
-        {!!a.conflicts?.length && <p className="muted">不一致：{a.conflicts.map(c => `${providerName[c.provider] || c.provider} ${c.field === "asn" ? "ASN" : "国家"} ${c.value}`).join("；")}</p>}
+        {a.status === "degraded" && <p className="probe-quality-notice is-warning">IPinfo 暂不可用，结果由其余来源投票得出。</p>}
+        {a.status === "offline" && <p className="probe-quality-notice">在线来源均不可用，仅有离线库的国家与地区，无 ASN。</p>}
+        {!!a.conflicts?.length && <p className="probe-quality-notice is-warning">不一致：{a.conflicts.map(c => `${providerName[c.provider] || c.provider} ${c.field === "asn" ? "ASN" : "国家"} ${c.value}`).join("；")}</p>}
         <SourceList sources={a.sources} />
       </section>}
       {q && <section className="probe-quality-card" aria-label="IP 质量信息">
         <header><h4>质量信息</h4><SourceBadge status={q.status} /></header>
-        <dl className="probe-quality-metrics">
+        <dl className="probe-quality-metrics probe-quality-flags">
           {([["proxy", "代理"], ["vpn", "VPN"], ["tor", "Tor"], ["hosting", "机房"], ["abuser", "滥用"]] as const).map(([key, label]) => {
             const v = q[key]
-            return <div key={key}><dt>{label}</dt><dd><span className={`probe-task-badge ${verdictTone[v?.state || ""] || ""}`.trim()} title={v && v.positive + v.negative > 0 ? `${v.positive} 个来源判定是，${v.negative} 个判定否` : undefined}>{verdictText[v?.state || "unknown"]}</span>{v && v.positive + v.negative > 1 ? <small className="muted"> {v.positive}/{v.positive + v.negative}</small> : null}</dd></div>
+            return <div key={key}>
+              <dt>{label}</dt>
+              <dd>
+                <span className={`probe-task-badge ${verdictTone[v?.state || ""] || ""}`.trim()} title={v && v.positive + v.negative > 0 ? `${v.positive} 个来源判定是，${v.negative} 个判定否` : undefined}>{verdictText[v?.state || "unknown"]}</span>
+                {v && v.positive + v.negative > 1 ? <small className="probe-quality-vote"> {v.positive}/{v.positive + v.negative}</small> : null}
+              </dd>
+            </div>
           })}
-          <div><dt>风险分</dt><dd>{score(q.risk)}{q.risk_source ? <small className="muted">（{providerName[q.risk_source] || q.risk_source}）</small> : null}</dd></div>
-          <div><dt>滥用置信度</dt><dd>{score(q.abuse_score)}{q.reports !== undefined ? <small className="muted">（30 天 {q.reports} 次举报）</small> : null}</dd></div>
+        </dl>
+        <dl className="probe-quality-metrics probe-quality-kv probe-quality-scores">
+          <div>
+            <dt>风险分</dt>
+            <dd>
+              <span className={qualityScoreClass(q.risk)}>{score(q.risk)}</span>
+              {q.risk_source ? <span className="probe-quality-source"> {providerName[q.risk_source] || q.risk_source}</span> : null}
+            </dd>
+          </div>
+          <div>
+            <dt>滥用置信度</dt>
+            <dd>
+              <span className={qualityScoreClass(q.abuse_score)}>{score(q.abuse_score)}</span>
+              {q.reports !== undefined
+                ? <span className="probe-quality-source"> 30 天 {q.reports} 次举报</span>
+                : q.abuse_score !== undefined && q.abuse_source
+                  ? <span className="probe-quality-source"> {providerName[q.abuse_source] || q.abuse_source}</span>
+                  : null}
+            </dd>
+          </div>
         </dl>
         <SourceList sources={q.sources} quality />
       </section>}
       {google && <GoogleRegionCard google={google} />}
     </div>
-    <p className="muted">每项按各来源投票；机房不等于滥用，未查询到的数据显示为未知，不合成纯净度总分。</p>
   </div>
 }
 

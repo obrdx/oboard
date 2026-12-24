@@ -27,7 +27,7 @@ it("shows attribution and quality separately, with votes and degraded sources", 
   const unknown = { state: "unknown", positive: 0, negative: 0, flagged_by: [] }
   const result = {
     ip: "1.1.1.1",
-    attribution: { status: "degraded", primary: "ipapi_is", asn: "AS13335", as_name: "Cloudflare", country_code: "US", field_sources: { asn: "ipapi_is", country: "ipapi_is" }, asn_agreement: { agree: 2, total: 2 }, country_agreement: { agree: 2, total: 3 }, conflicts: [{ provider: "ipwhois", field: "country", value: "AU" }], sources: [{ provider: "ipinfo", status: "invalid_key", error: "API Key 无效或无权限" }] },
+    attribution: { status: "degraded", primary: "ipapi_is", asn: "AS13335", as_name: "Cloudflare", country_code: "US", region: "Kowloon", city: "Kowloon", field_sources: { asn: "ipapi_is", country: "ipapi_is", region: "ipapi_is" }, asn_agreement: { agree: 2, total: 2 }, country_agreement: { agree: 2, total: 3 }, conflicts: [{ provider: "ipwhois", field: "country", value: "AU" }], sources: [{ provider: "ipinfo", status: "invalid_key", error: "API Key 无效或无权限" }] },
     quality: { status: "partial", proxy: { state: "no", positive: 0, negative: 2, flagged_by: [] }, vpn: unknown, tor: unknown, hosting: { state: "yes", positive: 2, negative: 0, flagged_by: ["proxycheck", "ipapi_is"] }, abuser: { state: "conflict", positive: 1, negative: 1, flagged_by: ["ipapi_is"] }, risk: 33, risk_source: "proxycheck", sources: [{ provider: "abuseipdb", status: "not_configured", error: "未配置 API Key" }] },
   }
   const requestV2 = vi.fn(async () => ({ monitors: [{ ...task, kind: "ip_quality", result }], providers: { ipinfo: false } }))
@@ -36,15 +36,17 @@ it("shows attribution and quality separately, with votes and degraded sources", 
   expect(document.body.textContent).toContain("IPinfo 未填写 Key")
   await act(async () => button("结果").click())
   const metric = (label: string) => [...document.body.querySelectorAll(".probe-quality-metrics div")].find(item => item.querySelector("dt")?.textContent === label)?.querySelector("dd")?.textContent
-  expect(metric("ASN")).toBe("AS13335（ipapi.is）")
+  expect(metric("ASN")).toBe("AS13335 ipapi.is")
+  expect(metric("位置")).toBe("Kowloon ipapi.is")
   expect(metric("国家校验")).toBe("2/3 来源一致")
   expect(metric("VPN")).toBe("未知")
   expect(metric("机房")).toBe("是 2/2")
   expect(metric("滥用")).toBe("来源不一致 1/2")
-  expect(metric("风险分")).toBe("33 / 100（Proxycheck）")
+  expect(metric("风险分")).toBe("33 / 100 Proxycheck")
   expect(document.body.textContent).toContain("IPinfo 暂不可用")
   expect(document.body.textContent).toContain("IPWhois 国家 AU")
   expect(document.body.textContent).toContain("未配置 API Key")
+  expect(document.body.textContent).not.toContain("不合成纯净度总分")
 })
 it("scores the latest IP quality result and flags the server without describing sources", async () => {
   const quality = { status: "partial", risk: 72, risk_source: "proxycheck", abuse_score: 0, abuse_source: "abuseipdb" }
