@@ -44,6 +44,7 @@ func (s *Server) registerAPIV1Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/query", s.apiAuth(s.apiV1Query, model.RoleViewer))
 	mux.HandleFunc("/api/v1/servers", s.apiAuth(s.apiV1Servers, model.RoleOperator))
 	mux.HandleFunc("/api/v1/servers/", s.apiAuth(s.apiV1Server, model.RoleOperator))
+	mux.HandleFunc("/api/v1/billing/summary", s.apiAuth(s.apiV1BillingSummary, model.RoleOperator))
 	mux.HandleFunc("/api/v1/latency-probes", s.apiAuth(s.apiV1LatencyProbes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/users", s.apiAuth(s.apiV1Users, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/topology", s.apiAuth(s.apiV1Topology, model.RoleOperator))

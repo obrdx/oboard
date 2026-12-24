@@ -37,6 +37,8 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 		ExpiresAt                   string                   `json:"expires_at"`
 		AutoRenewEnabled            *bool                    `json:"auto_renew_enabled"`
 		RenewalCycle                model.ServerRenewalCycle `json:"renewal_cycle"`
+		BillingPrice                *float64                 `json:"billing_price,omitempty"`
+		BillingCurrency             string                   `json:"billing_currency,omitempty"`
 		LatencyProbeEnabled         *bool                    `json:"latency_probe_enabled"`
 		LatencyProbeMode            model.LatencyProbeMode   `json:"latency_probe_mode"`
 		LatencyProbePublicTarget    model.ConnectivityTarget `json:"latency_probe_public_target"`
@@ -197,6 +199,20 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 	}
 	if expires := strings.TrimSpace(input.ExpiresAt); expires != "" {
 		server["expires_at"] = expires
+	}
+	if input.BillingPrice != nil {
+		normalizedPrice, err := model.NormalizeBillingPrice(input.BillingPrice)
+		if err != nil {
+			return PlanResult{Kind: "server_onboarding", Valid: false, Warnings: []string{err.Error()}}, nil
+		}
+		server["billing_price"] = *normalizedPrice
+	}
+	if strings.TrimSpace(input.BillingCurrency) != "" {
+		normalizedCurrency, err := model.NormalizeBillingCurrency(input.BillingCurrency)
+		if err != nil {
+			return PlanResult{Kind: "server_onboarding", Valid: false, Warnings: []string{err.Error()}}, nil
+		}
+		server["billing_currency"] = normalizedCurrency
 	}
 	suggested := map[string]any{
 		"base_revisions": map[string]string{},

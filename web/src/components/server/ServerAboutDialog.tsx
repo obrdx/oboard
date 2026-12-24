@@ -4,6 +4,7 @@ import { MotionDialogPanel } from '../ui/motion'
 import { RegionFlag, normalizeRegionCode } from '../ui/RegionFlag'
 import { copyText } from '../../shared/browser-utils'
 import { formatBytes, formatTableTime } from '../../shared/presentation'
+import { billingCycleLabel, formatServerPriceTag } from '../../billing'
 import { compactBuildLabel } from './fleet/fleet-format'
 import type { Server } from '../proxy-path/types'
 
@@ -68,6 +69,8 @@ export function ServerAboutDialog({ server, onClose }: { server: Server; onClose
             <DetailItem label="状态" value={isOnline ? '在线' : '离线'} />
             <DetailItem label="创建时间" value={server.created_at ? formatTableTime(server.created_at) : '—'} />
             <DetailItem label="到期时间" value={server.expires_at ? formatTableTime(server.expires_at) : '未设置'} />
+            <DetailItem label="实例价格" value={formatServerPriceTag(server.billing_price, server.billing_currency, server.renewal_cycle) || '未设置'} />
+            <DetailItem label="计费周期" value={billingCycleLabel(server.renewal_cycle)} />
           </div>
         </section>
 

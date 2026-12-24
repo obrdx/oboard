@@ -26,6 +26,7 @@ const Tasks = lazySurface(() => import('./features/tasks/Tasks').then(module => 
 const ServerMonitoringTargetDialog = lazySurface(() => import('./components/server/ServerMonitoringTargetDialog').then(module => ({ default: module.ServerMonitoringTargetDialog })))
 const ReturnLatencyPage = lazySurface(() => import('./components/server/ReturnLatencyPage').then(module => ({ default: module.ReturnLatencyPage })))
 const VPNGatePage = lazySurface(() => import('./components/vpngate/VPNGatePage').then(module => ({ default: module.VPNGatePage })))
+const BillingPage = lazySurface(() => import('./components/billing/BillingPage').then(module => ({ default: module.BillingPage })))
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createPopoverPortal, ModalSurface } from './components/ui/modal-layer'
@@ -163,7 +164,7 @@ import {
   PanelLeftClose, PanelLeftOpen, RotateCcw, Bot, Cable, Key, Play, AlertTriangle, Star, Loader2, Terminal,
   GripVertical, Layers, LocateFixed, Network, Package,
   ArrowUpCircle, SlidersHorizontal, SquareTerminal, Unlink, GitBranch, Save,
-  Code,
+  Code, Coins,
   MonitorCog, ServerCog
 } from 'lucide-react'
 
@@ -251,6 +252,7 @@ import { TopologyImpactDetail, type TopologyRemovalImpact } from './topology-imp
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
 import { applyBillingAnchorReset, applyServerExpiryExtension, billingAnchorResetDay, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, serverTrafficCycleChanged, serverTrafficCycleLabel, type ServerExpiryExtension } from './server-expiry'
+import { BILLING_CURRENCIES, billingCurrencySymbol, billingCycleMonths, billingPriceInputValue, formatBillingMoney, normalizeBillingCurrencyCode, parseBillingPriceInput } from './billing'
 import { TrafficCycleChangeConfirmDialog } from './components/server/TrafficCycleChangeConfirmDialog'
 import { collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, sortByRegionOrder } from './region-order'
 import {
@@ -876,6 +878,7 @@ const tabMeta: Record<string, { label: string; desc: string; group: string }> = 
   vpngate: { label: 'VPNGate', desc: '按地区和运营商自动挑选 VPNGate 节点作为链路出口。', group: '网络' },
   notifications: { label: '通知中心', desc: '', group: '' },
   tasks: { label: '任务', desc: '查询配置下发、Agent 任务和部署回执。', group: '运维' },
+  billing: { label: '费用统计', desc: '查看实例周期消费、消费占比图表与未来续费预测。', group: '运维' },
   audit: { label: '审计中心', desc: '汇总订阅更新、连接活动和管理操作，识别异常并提供可追溯的处理依据。', group: '运维' },
   automation: { label: '自动化', desc: '管理插件、MCP、审批策略、变更集与内置 AI。', group: '系统' },
   plugins: { label: '插件', desc: '安装、配置和授权基于能力的插件。', group: '系统' },
@@ -886,7 +889,7 @@ const navGroups = [
   { label: '', tabs: ['dashboard'] },
   { label: '网络', tabs: ['servers', 'proxy-paths', 'traffic-forwarding', 'vpngate', 'return-latency', 'dns', 'dns-records'] },
   { label: '访问', tabs: ['users', 'plans', 'nodes'] },
-  { label: '运维', tabs: ['tasks', 'audit', 'notifications', 'automation'] },
+  { label: '运维', tabs: ['billing', 'tasks', 'audit', 'notifications', 'automation'] },
   { label: '', tabs: ['settings', 'account'] },
 ]
 
@@ -897,7 +900,7 @@ function navTabVisible(tab: string, role: Role) {
 const roleRanks: Record<Role, number> = { none: -1, viewer: 0, operator: 2, admin: 2 }
 const tabMinimumRole: Record<string, Role> = {
 	account: 'none', dashboard: 'none', tasks: 'operator', audit: 'operator',
-  'return-latency': 'operator', servers: 'operator', 'proxy-paths': 'operator', 'traffic-forwarding': 'operator', vpngate: 'operator',
+  'return-latency': 'operator', servers: 'operator', billing: 'operator', 'proxy-paths': 'operator', 'traffic-forwarding': 'operator', vpngate: 'operator',
   users: 'admin', plans: 'admin', notifications: 'viewer', automation: 'admin', settings: 'admin',
   plugins: 'operator', 'plugin-runs': 'operator',
   nodes: 'none',
@@ -992,6 +995,7 @@ function getTabIcon(x: string) {
   if (x === 'dashboard') return <LayoutDashboard size={18} />
   if (x === 'return-latency') return <Gauge size={18} />
   if (x === 'servers') return <ServerIcon size={18} />
+  if (x === 'billing') return <Coins size={18} />
   if (x === 'proxy-paths') return <Workflow size={18} />
   if (x === 'traffic-forwarding') return <Network size={18} />
   if (x === 'vpngate') return <ShieldCheck size={18} />
@@ -2003,6 +2007,7 @@ export function App() {
   const tabTitles: { [key: string]: string } = {
     dashboard: '总览',
     servers: '服务器管理',
+    billing: '费用统计',
     'return-latency': '拨测任务',
     vpngate: 'VPNGate',
     'proxy-paths': '代理拓扑',
@@ -2539,6 +2544,7 @@ function renderTab(tab: string, data: any, client: ReturnType<typeof api>, load:
   }
   if (tab === 'return-latency') return <ReturnLatencyPage notify={notify} servers={data.servers || []} credentials={data.dns_credentials || []} client={client} loading={loading} canManage={hasManagementAccess(data.session?.role || sessionUser?.role || 'viewer')} onRefresh={load} renderHistory={(server, onClose) => <ServerConnectivityDialog server={server} client={client} initialView="latency" onClose={onClose} onUpdated={() => void load()} />} />
   if (tab === 'servers') return <Servers data={data} client={client} load={load} loading={loading} notify={notify} realtimeStatus={serverTelemetryStatus} patchPageData={patchPageData} />
+  if (tab === 'billing') return <BillingPage initialSummary={data.billing} client={client} loading={loading} canManage={hasManagementAccess(data.session?.role || sessionUser?.role || 'viewer')} isAdmin={(data.session?.role || sessionUser?.role) === 'admin'} notify={notify} onNavigateServers={() => goTab('servers')} />
   if (tab === 'proxy-paths') return <ProxyPathsWorkspace notify={notify} data={data} client={client} load={load} loading={loading} topbarTarget={proxyPathTopbarTarget} patchPageData={patchPageData} focusRequest={proxyInboundFocus} />
   if (tab === 'inbounds') return <Inbounds data={data} client={client} load={load} />
   if (tab === 'outbounds') return <Outbounds data={data} client={client} load={load} />
@@ -5881,6 +5887,10 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
           <h1>欢迎回来，{displayName}</h1>
         </div>
         <div className="dash-welcome-actions">
+          <button type="button" className="ghost" onClick={() => goTab('billing')}>
+            <Coins size={15} />
+            <span>费用统计</span>
+          </button>
           <button type="button" className="dash-manage-btn" onClick={() => goTab('servers')}>
             <HardDrive size={15} />
             <span>管理服务器</span>
@@ -5982,7 +5992,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
 }
 
 function defaultServerDraft(defaults?: { mtu_mode?: string; time_correction_mode?: TimeCorrectionMode; public_port_range_start?: number; public_port_range_end?: number; internal_port_range_start?: number; internal_port_range_end?: number; latency_probe_interval_seconds?: number }): any {
-  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual', expiry_notify_enabled: true, display_tags: [] }
+  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual', expiry_notify_enabled: true, billing_price: '', billing_currency: 'CNY', display_tags: [] }
 }
 
 const serverSettingTabs = [
@@ -6315,11 +6325,14 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     const submitted = draft
     setCreateOpen(false)
     try {
+      const parsedPrice = parseBillingPriceInput(submitted.billing_price)
       const payload = {
         ...submitted,
         ...(submitted.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
         service_start_at: submitted.service_start_at ? serverExpiryOutputValue(submitted.service_start_at) : null,
         expires_at: submitted.expires_at ? serverExpiryOutputValue(submitted.expires_at) : null,
+        billing_price: parsedPrice,
+        billing_currency: normalizeBillingCurrencyCode(submitted.billing_currency),
       }
       const result = await createServerRecord<Server>(client, payload, servers)
       localServerSnapshotsRef.current.set(result.server.id, result.server as Server)
@@ -6339,6 +6352,7 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
     try {
       const previous = previousServer ?? editServer ?? servers.find(item => item.id === next.id) ?? null
       const modeChanged = Boolean(next.time_correction_mode) && previous?.time_correction_mode !== next.time_correction_mode
+      const parsedPrice = parseBillingPriceInput(next.billing_price)
       const payload = {
         ...next,
         ...(next.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
@@ -6346,6 +6360,9 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         clear_service_start_at: !next.service_start_at,
         expires_at: next.expires_at ? serverExpiryOutputValue(next.expires_at) : null,
         clear_expires_at: !next.expires_at,
+        billing_price: parsedPrice,
+        clear_billing_price: parsedPrice === null,
+        billing_currency: normalizeBillingCurrencyCode(next.billing_currency),
       }
       const result = await client.request(`/servers/${next.id}`, { method: 'PATCH', body: JSON.stringify(payload) }) as { server?: Server; time_check_error?: string; traffic_cycle_action?: 'reset' | 'recalculate'; port_migration?: { moves?: Array<{ from_port: number; to_port: number }> } }
       if (!result.server?.id) throw new Error('服务器设置已保存，但接口未返回服务器数据')
@@ -6756,6 +6773,16 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         {serverPageCount === 1 && <span className="fleet-count" role="status">{serverResultCount}</span>}
       </div>}
       <div className="fleet-toolbar-actions">
+        <button
+          type="button"
+          className="ghost fleet-tool-button"
+          onClick={() => goTab('billing')}
+          aria-label="查看费用统计"
+          title="查看实例周期消费、消费占比与续费预测"
+        >
+          <Coins size={15} aria-hidden="true" />
+          <span className="fleet-tool-label">费用统计</span>
+        </button>
         {manage && <>
           <button
             type="button"
@@ -7266,7 +7293,7 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
               <SettingRow label="自动续期" description="到期后保留 3 天宽限期，第 3 天自动按周期顺延。">
                 <Switch checked={Boolean(draft.auto_renew_enabled)} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
               </SettingRow>
-              {Boolean(draft.auto_renew_enabled) && <SettingRow label="续期周期" description={draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '填写到期日后才会按周期续期，现在可以先不选。'}>
+              <SettingRow label="续期周期" description={draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '填写到期日后才会按周期续期，也用于折算实例月度费用。') : '用于折算实例月度费用与续费预测。'}>
                 <Select value={draft.renewal_cycle || ''} onChange={e => { update({ renewal_cycle: e.target.value as 'monthly' | 'quarterly' | 'semiannual' | 'annual' }); setCycleMissing(false) }} aria-label="续期周期" aria-invalid={cycleMissing} aria-describedby={cycleMissing ? 'server-renewal-cycle-error' : undefined}>
                   <option value="" disabled>请选择续期周期</option>
                   <option value="monthly">月付（下月同日）</option>
@@ -7275,7 +7302,35 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                   <option value="annual">年付（次年同日）</option>
                 </Select>
                 {cycleMissing && Boolean(draft.expires_at) && <p id="server-renewal-cycle-error" className="ss-error" role="alert">开启自动续期并设置到期日时，必须选择续期周期。</p>}
-              </SettingRow>}
+              </SettingRow>
+              <SettingRow
+                label="实例价格"
+                description={(() => {
+                  const p = parseBillingPriceInput(draft.billing_price)
+                  if (p === null) return '每周期实例价格，留空表示未设置，填 0 表示免费实例。'
+                  if (p === 0) return '当前设为免费实例（¥0）。'
+                  const months = billingCycleMonths(draft.renewal_cycle)
+                  return months > 1
+                    ? `按当前周期折合 ${formatBillingMoney(p / months, draft.billing_currency)} / 月。`
+                    : `每周期 ${formatBillingMoney(p, draft.billing_currency)}。`
+                })()}
+              >
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+                  <Select value={normalizeBillingCurrencyCode(draft.billing_currency)} onChange={e => update({ billing_currency: e.target.value })} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
+                    {BILLING_CURRENCIES.map(item => <option key={item.code} value={item.code}>{item.code} ({item.symbol})</option>)}
+                  </Select>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step="0.01"
+                    value={draft.billing_price ?? ''}
+                    onChange={e => update({ billing_price: e.target.value })}
+                    placeholder={`留空不计费，如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
+                    aria-label="实例价格"
+                  />
+                </div>
+              </SettingRow>
               <SettingRow label="到期提醒" description="提前天数与发送时间在系统通知设置中配置，频道需勾选“服务器到期”。">
                 <Switch checked={draft.expiry_notify_enabled !== false} onChange={checked => update({ expiry_notify_enabled: checked })} ariaLabel="到期提醒" />
               </SettingRow>
@@ -7468,6 +7523,8 @@ function serverToDraft(server: Server) {
     renewal_cycle: (server.renewal_cycle || 'monthly') as 'monthly' | 'quarterly' | 'semiannual' | 'annual',
     auto_renew_enabled: Boolean(server.auto_renew_enabled),
     expiry_notify_enabled: server.expiry_notify_enabled !== false,
+    billing_price: billingPriceInputValue(server.billing_price),
+    billing_currency: normalizeBillingCurrencyCode(server.billing_currency),
     display_tags: Array.isArray(server.display_tags) ? server.display_tags.map(tag => ({ text: String(tag.text || ''), tone: tag.tone || 'blue' })) : [],
   }
 }

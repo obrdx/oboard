@@ -241,6 +241,8 @@ func systemDescriptors(positiveID map[string]any, stringValue, boolValue map[str
 			"notification_server_online_after_seconds":  map[string]any{"type": "integer", "minimum": 0, "maximum": 86400},
 			"server_expiry_notify_lead_days":            map[string]any{"type": "array", "minItems": 1, "maxItems": 10, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 365}},
 			"server_expiry_notify_time":                 stringValue,
+			"billing_display_currency":                  map[string]any{"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "费用统计默认结算币种（3 位 ISO-4217，默认 CNY）"},
+			"billing_exchange_rates":                    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1000000}, "description": "自定义对 CNY 的汇率映射，如 {\"USD\": 7.25}"},
 			"trusted_proxy_cidrs":                       stringArray(0, 64), "controller_log_max_mb": map[string]any{"type": "integer"},
 			"controller_log_backups": map[string]any{"type": "integer"}, "registration_enabled": boolValue,
 			"remote_terminal_enabled": boolValue, "mcp_enabled": boolValue, "proxy_dscp_enabled": boolValue,

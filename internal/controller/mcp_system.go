@@ -296,6 +296,8 @@ var settingsAutomationFields = map[string]bool{
 	"notification_server_online_after_seconds":  true,
 	"server_expiry_notify_lead_days":            true,
 	"server_expiry_notify_time":                 true,
+	settingBillingDisplayCurrency:               true,
+	settingBillingExchangeRates:                 true,
 	"trusted_proxy_cidrs":                       true, "controller_log_max_mb": true, "controller_log_backups": true,
 	"agent_auto_update_enabled":              true,
 	"subscription_relay_auto_update_enabled": true, "update_window_enabled": true,
@@ -708,6 +710,32 @@ func (s *Server) settingsUpdateCandidate(ctx context.Context, input json.RawMess
 			return nil, fmt.Errorf("server_default_bbr_cake_bandwidth_mbit must be between 0 and %d", agentInstallCakeBandwidthMaxMbit)
 		}
 		updates[settingServerDefaultCakeBandwidth] = strconv.Itoa(mbit)
+	}
+	if value, ok := fields[settingBillingDisplayCurrency]; ok {
+		var raw string
+		if err := json.Unmarshal(value, &raw); err != nil {
+			return nil, fmt.Errorf("billing_display_currency: %w", err)
+		}
+		normalized, err := model.NormalizeBillingCurrency(raw)
+		if err != nil {
+			return nil, err
+		}
+		updates[settingBillingDisplayCurrency] = normalized
+	}
+	if value, ok := fields[settingBillingExchangeRates]; ok {
+		var raw map[string]float64
+		if err := json.Unmarshal(value, &raw); err != nil {
+			return nil, fmt.Errorf("billing_exchange_rates: %w", err)
+		}
+		normalized, err := normalizeBillingExchangeRates(raw)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return nil, err
+		}
+		updates[settingBillingExchangeRates] = string(encoded)
 	}
 	if value, ok := fields[settingAgentContinueWhenDisconnected]; ok {
 		var enabled *bool

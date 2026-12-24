@@ -1095,6 +1095,8 @@ type Server struct {
 	AutoRenewEnabled            bool               `json:"auto_renew_enabled"`
 	ExpiryNotifyEnabled         bool               `json:"expiry_notify_enabled"`
 	LastAutoRenewedAt           *time.Time         `json:"last_auto_renewed_at,omitempty"`
+	BillingPrice                *float64           `json:"billing_price,omitempty"`
+	BillingCurrency             string             `json:"billing_currency,omitempty"`
 	TimeCorrectionMode          TimeCorrectionMode `json:"time_correction_mode"`
 	TimeCheckStatus             string             `json:"time_check_status"`
 	TimeOffsetMS                int64              `json:"time_offset_ms"`

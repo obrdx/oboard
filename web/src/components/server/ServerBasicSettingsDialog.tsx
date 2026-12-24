@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
 import { applyBillingAnchorReset, applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverTrafficCycleChanged, serverTrafficCycleLabel } from '../../server-expiry'
+import { BILLING_CURRENCIES, billingCurrencySymbol, billingCycleMonths, billingPriceInputValue, formatBillingMoney, normalizeBillingCurrencyCode, parseBillingPriceInput } from '../../billing'
 import { TrafficCycleChangeConfirmDialog } from './TrafficCycleChangeConfirmDialog'
 import { FormField } from '../ui/form-field'
 import type { Server, RegionMode } from '../proxy-path/types'
@@ -89,6 +90,8 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
     renewal_cycle: (server as any).renewal_cycle||'monthly',
     auto_renew_enabled: Boolean(server.auto_renew_enabled),
     expiry_notify_enabled: server.expiry_notify_enabled!==false,
+    billing_price: billingPriceInputValue(server.billing_price),
+    billing_currency: normalizeBillingCurrencyCode(server.billing_currency),
     display_tags: Array.isArray(server.display_tags)? server.display_tags: [],
   }))
   const [saving, setSaving]=useState(false)
@@ -103,6 +106,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
       const manualRegionCode = draft.region_mode === 'manual'
         ? (normalizeRegionCode(draft.region_code) || normalizeRegionCode(draft.detected_region_code) || 'US')
         : draft.region_code
+      const parsedPrice = parseBillingPriceInput(draft.billing_price)
       const payload: Record<string, any> = {
         ...draft,
         region_code: manualRegionCode,
@@ -110,6 +114,9 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
         clear_service_start_at: !draft.service_start_at,
         expires_at: draft.expires_at ? (serverExpiryOutputValue(draft.expires_at) ?? null) : null,
         clear_expires_at: !draft.expires_at,
+        billing_price: parsedPrice,
+        clear_billing_price: parsedPrice === null,
+        billing_currency: normalizeBillingCurrencyCode(draft.billing_currency),
       }
       if (resetTrafficOnCycleChange !== undefined) {
         payload.reset_traffic_on_cycle_change = resetTrafficOnCycleChange
@@ -166,21 +173,42 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
               <span>将由「{serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}」变更为「{serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}」，保存时将询问是否重置当前周期流量。</span>
             </div>
           ) : null}
-          <FormField label="自动续期" hint="到期后保留 3 天宽限期，第 3 天自动顺延">
+          <FormField label="计费周期" hint="自动续期与实例价格共用该周期">
+            <Select value={draft.renewal_cycle || 'monthly'} onChange={e=>update({renewal_cycle: e.target.value})}>
+              <option value="monthly">月付</option>
+              <option value="quarterly">季付</option>
+              <option value="semiannual">半年付</option>
+              <option value="annual">年付</option>
+            </Select>
+          </FormField>
+          <FormField label="实例价格" hint={(() => {
+            const p = parseBillingPriceInput(draft.billing_price)
+            if (p === null) return '每周期价格，留空表示未设置，填 0 表示免费'
+            if (p === 0) return '当前设为免费实例'
+            const months = billingCycleMonths(draft.renewal_cycle)
+            return months > 1 ? `折合 ${formatBillingMoney(p / months, draft.billing_currency)} / 月` : `每周期 ${formatBillingMoney(p, draft.billing_currency)}`
+          })()}>
             <div style={{ display:'flex', gap:8, alignItems:'center' }}>
-              <label style={{display:'inline-flex', alignItems:'center', gap:6}}>
-                <input type="checkbox" checked={Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
-                <span>开启自动续期</span>
-              </label>
-              {draft.auto_renew_enabled && (
-                <Select value={draft.renewal_cycle} onChange={e=>update({renewal_cycle: e.target.value})}>
-                  <option value="monthly">月付</option>
-                  <option value="quarterly">季付</option>
-                  <option value="semiannual">半年付</option>
-                  <option value="annual">年付</option>
-                </Select>
-              )}
+              <Select value={normalizeBillingCurrencyCode(draft.billing_currency)} onChange={e=>update({billing_currency: e.target.value})} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
+                {BILLING_CURRENCIES.map(item => <option key={item.code} value={item.code}>{item.code} ({item.symbol})</option>)}
+              </Select>
+              <input
+                type="number"
+                min={0}
+                max={10000000}
+                step="0.01"
+                value={draft.billing_price ?? ''}
+                onChange={e=>update({billing_price: e.target.value})}
+                placeholder={`例如 ${billingCurrencySymbol(draft.billing_currency)}29.90`}
+                aria-label="实例价格"
+              />
             </div>
+          </FormField>
+          <FormField label="自动续期" hint="到期后保留 3 天宽限期，第 3 天自动顺延">
+            <label style={{display:'inline-flex', alignItems:'center', gap:6}}>
+              <input type="checkbox" checked={Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
+              <span>开启自动续期</span>
+            </label>
           </FormField>
           <FormField label="到期提醒">
             <label style={{display:'inline-flex', alignItems:'center', gap:6}}>

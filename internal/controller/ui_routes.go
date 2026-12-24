@@ -10,6 +10,7 @@ var knownUIPagePaths = map[string]struct{}{
 	"/account":              {},
 	"/audit":                {},
 	"/automation":           {},
+	"/billing":              {},
 	"/dashboard":            {},
 	"/dns":                  {},
 	"/dns-records":          {},

@@ -546,6 +546,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/certificates/", s.auth(s.certificateSubroutes, model.RoleOperator))
 	mux.HandleFunc("/api/v1/servers", s.auth(s.servers, model.RoleOperator))
 	mux.HandleFunc("/api/v1/servers/", s.auth(s.serverSubroutes, model.RoleOperator))
+	mux.HandleFunc("/api/v1/billing/summary", s.auth(s.uiBillingSummary, model.RoleOperator))
 	mux.HandleFunc("/api/v1/agents/update-all", s.auth(s.agentsUpdateAll, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/inbounds", s.auth(s.inbounds, model.RoleOperator))
 	mux.HandleFunc("/api/v1/inbounds/auto-sni/preview", s.auth(s.handleInboundAutoSNIPreview, model.RoleOperator))
@@ -1188,6 +1189,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			ProxyDSCPEnabled                          *bool              `json:"proxy_dscp_enabled"`
 			MCPEnabled                                *bool              `json:"mcp_enabled"`
 			StealthTransport                          json.RawMessage    `json:"stealth_transport"`
+			BillingDisplayCurrency                    *string            `json:"billing_display_currency"`
+			BillingExchangeRates                      *map[string]float64 `json:"billing_exchange_rates"`
 		}
 		body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		if readErr != nil {
@@ -1644,6 +1647,35 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			}
 			changed = append(changed, settingServerDefaultCakeBandwidth)
 		}
+		if req.BillingDisplayCurrency != nil {
+			normalized, err := model.NormalizeBillingCurrency(*req.BillingDisplayCurrency)
+			if err != nil {
+				fail(w, err, http.StatusBadRequest)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), settingBillingDisplayCurrency, normalized); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, settingBillingDisplayCurrency)
+		}
+		if req.BillingExchangeRates != nil {
+			normalizedRates, err := normalizeBillingExchangeRates(*req.BillingExchangeRates)
+			if err != nil {
+				fail(w, err, http.StatusBadRequest)
+				return
+			}
+			encoded, err := json.Marshal(normalizedRates)
+			if err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), settingBillingExchangeRates, string(encoded)); err != nil {
+				fail(w, err, http.StatusInternalServerError)
+				return
+			}
+			changed = append(changed, settingBillingExchangeRates)
+		}
 		if len(req.OProtoCold) != 0 || len(req.OProtoLinks) != 0 {
 			fields := map[string]json.RawMessage{}
 			if len(req.OProtoCold) != 0 {
@@ -1954,8 +1986,11 @@ func settingInt64Value(items map[string]string, key string, fallback int64) int6
 
 func (s *Server) publicSettingsValues(ctx context.Context, items map[string]string) map[string]any {
 	bbrQdisc, cakeBandwidth, tcpTuning := agentInstallTuningSettings(items)
+	billingCurrency, _, billingCustomRates := billingSettingsFromMap(items)
 	oproto, _ := readOProtoLinkSet(items[oprotoStoredLinks])
 	out := map[string]any{
+		settingBillingDisplayCurrency:                    billingCurrency,
+		settingBillingExchangeRates:                      billingCustomRates,
 		"certificate_auto_match_enabled":                 settingBool(items, "certificate_auto_match_enabled", true),
 		"certificate_default_preference":                 settingStringValue(items, "certificate_default_preference", "subdomain"),
 		settingCertificateAutoIssueACMECA:                settingStringValue(items, settingCertificateAutoIssueACMECA, "letsencrypt"),
@@ -2935,6 +2970,18 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request) {
 	case "vpngate":
 		if err = require(model.RoleOperator); err == nil {
 			err = addServers()
+		}
+	case "billing":
+		if err = require(model.RoleOperator); err == nil {
+			err = addServers()
+		}
+		if err == nil {
+			var settingsMap map[string]string
+			settingsMap, err = s.store.ListSettings(ctx)
+			if err == nil {
+				displayCurrency, effectiveRates, customRates := billingSettingsFromMap(settingsMap)
+				out["billing"] = BuildBillingSummary(serverSnapshot, displayCurrency, effectiveRates, customRates, time.Now(), trafficLocation(settingsMap))
+			}
 		}
 	case "servers":
 		if err = require(model.RoleOperator); err == nil {
@@ -4321,6 +4368,8 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 			AutoRenewEnabled       *bool                     `json:"auto_renew_enabled"`
 			RenewalCycle           *model.ServerRenewalCycle `json:"renewal_cycle"`
 			ExpiryNotifyEnabled    *bool                     `json:"expiry_notify_enabled"`
+			BillingPrice           *float64                  `json:"billing_price"`
+			BillingCurrency        *string                   `json:"billing_currency"`
 			TrafficResetMode       *string                   `json:"traffic_reset_mode"`
 			TrafficResetDay        *int                      `json:"traffic_reset_day"`
 			TrafficLimitBytes      *int64                    `json:"traffic_limit_bytes"`
@@ -4394,6 +4443,17 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 			v.ExpiryNotifyEnabled = true
 		} else {
 			v.ExpiryNotifyEnabled = *input.ExpiryNotifyEnabled
+		}
+		if input.BillingPrice != nil {
+			price := *input.BillingPrice
+			v.BillingPrice = &price
+		} else {
+			v.BillingPrice = nil
+		}
+		if input.BillingCurrency != nil {
+			v.BillingCurrency = *input.BillingCurrency
+		} else {
+			v.BillingCurrency = model.DefaultBillingCurrency
 		}
 		if input.RenewalCycle != nil && strings.TrimSpace(string(*input.RenewalCycle)) == "" {
 			input.RenewalCycle = nil
@@ -4774,6 +4834,9 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			AutoRenewEnabled          *bool                     `json:"auto_renew_enabled"`
 			RenewalCycle              *model.ServerRenewalCycle `json:"renewal_cycle"`
 			ExpiryNotifyEnabled       *bool                     `json:"expiry_notify_enabled"`
+			BillingPrice              *float64                  `json:"billing_price"`
+			ClearBillingPrice         *bool                     `json:"clear_billing_price"`
+			BillingCurrency           *string                   `json:"billing_currency"`
 			TrafficResetMode          *string                   `json:"traffic_reset_mode"`
 			TrafficResetDay           *int                      `json:"traffic_reset_day"`
 			TrafficLimitBytes         *int64                    `json:"traffic_limit_bytes"`
@@ -4868,6 +4931,21 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			v.RenewalCycle = current.RenewalCycle
 		} else {
 			v.RenewalCycle = normalizeServerRenewalCycle(*input.RenewalCycle)
+		}
+		if input.ClearBillingPrice != nil && *input.ClearBillingPrice {
+			v.BillingPrice = nil
+		} else if input.BillingPrice != nil {
+			price := *input.BillingPrice
+			v.BillingPrice = &price
+		} else if rawVal, has := rawFields["billing_price"]; has && strings.TrimSpace(string(rawVal)) == "null" {
+			v.BillingPrice = nil
+		} else {
+			v.BillingPrice = current.BillingPrice
+		}
+		if input.BillingCurrency == nil {
+			v.BillingCurrency = current.BillingCurrency
+		} else {
+			v.BillingCurrency = *input.BillingCurrency
 		}
 		// Server traffic reset auto-derivation: start > expires, day precision only.
 		if input.TrafficResetMode == nil && input.TrafficResetDay == nil {
@@ -6246,6 +6324,16 @@ func validateServer(v *model.Server) error {
 		return err
 	}
 	v.RenewalCycle = normalizeServerRenewalCycle(v.RenewalCycle)
+	normalizedPrice, err := model.NormalizeBillingPrice(v.BillingPrice)
+	if err != nil {
+		return err
+	}
+	v.BillingPrice = normalizedPrice
+	normalizedCurrency, err := model.NormalizeBillingCurrency(v.BillingCurrency)
+	if err != nil {
+		return err
+	}
+	v.BillingCurrency = normalizedCurrency
 	if v.OfflineAfterSeconds < 0 || v.OfflineAfterSeconds > 86400 {
 		return errors.New("offline_after_seconds must be between 0 and 86400")
 	}

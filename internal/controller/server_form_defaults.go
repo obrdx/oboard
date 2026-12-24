@@ -44,6 +44,7 @@ type panelServerFormDefaults struct {
 	AutoRenewEnabled            bool
 	RenewalCycle                model.ServerRenewalCycle
 	ExpiryNotifyEnabled         bool
+	BillingCurrency             string
 	IssueEnrollmentToken        bool
 }
 
@@ -81,6 +82,7 @@ func (s *Server) panelServerFormDefaults(ctx context.Context) (panelServerFormDe
 		AutoRenewEnabled:            true,
 		RenewalCycle:                model.ServerRenewalCycleMonthly,
 		ExpiryNotifyEnabled:         true,
+		BillingCurrency:             model.DefaultBillingCurrency,
 		IssueEnrollmentToken:        true,
 	}, nil
 }
@@ -116,6 +118,7 @@ func (d panelServerFormDefaults) asMap() map[string]any {
 		"offline_after_seconds":          d.OfflineAfterSeconds,
 		"auto_renew_enabled":             d.AutoRenewEnabled,
 		"expiry_notify_enabled":          d.ExpiryNotifyEnabled,
+		"billing_currency":               d.BillingCurrency,
 	}
 }
 
@@ -251,6 +254,7 @@ func (s *Server) applyServerOnboardingDefaults(ctx context.Context, input json.R
 	applyDefaultBool(serverKeys, "connection_audit_enabled", &request.Server.ConnectionAuditEnabled, defaults.ConnectionAuditEnabled)
 	applyDefaultBool(serverKeys, "offline_notify_enabled", &request.Server.OfflineNotifyEnabled, defaults.OfflineNotifyEnabled)
 	applyDefaultBool(serverKeys, "expiry_notify_enabled", &request.Server.ExpiryNotifyEnabled, defaults.ExpiryNotifyEnabled)
+	applyDefaultString(serverKeys, "billing_currency", &request.Server.BillingCurrency, defaults.BillingCurrency)
 	if _, ok := serverKeys["renewal_cycle"]; !ok {
 		request.Server.RenewalCycle = defaults.RenewalCycle
 	}

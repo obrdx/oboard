@@ -24,6 +24,14 @@ type controllerUpdateAutomationInput struct {
 
 func (s *Server) queryManagementCapability(ctx context.Context, principal application.Principal, capabilityName string, input json.RawMessage) (any, error) {
 	switch capabilityName {
+	case "billing.summary":
+		var request struct {
+			Currency string `json:"currency"`
+		}
+		if err := strictAutomationInput(input, &request); err != nil {
+			return nil, err
+		}
+		return s.buildBillingSummaryForPrincipal(ctx, principal, request.Currency)
 	case "probe_monitors.list", "probe_monitors.history":
 		return s.queryProbeMonitors(ctx, principal, capabilityName, input)
 	case "global_probes.list", "global_probes.get", "global_probes.path_preview":

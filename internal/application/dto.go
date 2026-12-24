@@ -56,6 +56,8 @@ type ServerDTO struct {
 	AutoRenewEnabled            bool                       `json:"auto_renew_enabled"`
 	ExpiryNotifyEnabled         bool                       `json:"expiry_notify_enabled"`
 	LastAutoRenewedAt           *time.Time                 `json:"last_auto_renewed_at,omitempty"`
+	BillingPrice                *float64                   `json:"billing_price,omitempty"`
+	BillingCurrency             string                     `json:"billing_currency,omitempty"`
 	LatencyProbeEnabled         bool                       `json:"latency_probe_enabled"`
 	LatencyProbeMode            model.LatencyProbeMode     `json:"latency_probe_mode"`
 	LatencyProbePublicTarget    model.ConnectivityTarget   `json:"latency_probe_public_target"`
@@ -273,6 +275,7 @@ func serverDTO(item model.Server) ServerDTO {
 		OfflineNotifyEnabled: item.OfflineNotifyEnabled, OfflineAfterSeconds: item.OfflineAfterSeconds,
 		ExpiresAt: item.ExpiresAt, RenewalCycle: item.RenewalCycle, AutoRenewEnabled: item.AutoRenewEnabled,
 		ExpiryNotifyEnabled: item.ExpiryNotifyEnabled, LastAutoRenewedAt: item.LastAutoRenewedAt,
+		BillingPrice: item.BillingPrice, BillingCurrency: item.BillingCurrency,
 		MonitoringTargetTaskID: item.MonitoringTargetTaskID, MonitoringDisplay: item.MonitoringDisplay,
 		LatencyProbeEnabled: item.LatencyProbeEnabled, LatencyProbeMode: item.LatencyProbeMode,
 		LatencyProbePublicTarget: item.LatencyProbePublicTarget, LatencyProbeIntervalSeconds: item.LatencyProbeIntervalSeconds,

@@ -2179,6 +2179,8 @@ table server_telemetry
     auto_renew_enabled INTEGER notnull=1 default=0 pk=0
     expiry_notify_enabled INTEGER notnull=1 default=1 pk=0
     last_auto_renewed_at TEXT notnull=0 default=- pk=0
+    billing_price_cents INTEGER notnull=0 default=- pk=0
+    billing_currency TEXT notnull=1 default='CNY' pk=0
     updated_at TEXT notnull=1 default=- pk=0
     offline_notify_enabled INTEGER notnull=1 default=1 pk=0
     offline_after_seconds INTEGER notnull=1 default=0 pk=0

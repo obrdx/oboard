@@ -2,6 +2,7 @@ import { memo, type MouseEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, BadgeCheck, Building2, Loader2, MapPin, Package, Settings2, Zap } from 'lucide-react'
 import { formatBytes, formatDate } from '../../../shared/presentation'
 import { serverExpiryDateLabel } from '../../../server-expiry'
+import { formatServerPriceTag } from '../../../billing'
 import { serverMonitoring, sparklinePaths, type LatencyChartStyle, type MonitoringSeriesView, type QualityTone } from '../../../server-monitoring'
 import { RegionFlag, serverRegionCode } from '../../ui/RegionFlag'
 import type { Server } from '../../proxy-path/types'
@@ -166,6 +167,7 @@ export const ServerTile = memo(function ServerTile({ server, role, expectedBuild
   const { online, cpu, memory, disk, monitoring, traffic, proxy } = serverMetrics(server)
   const attention = serverAttention(server, expectedBuild)
   const expiry = cardExpiryStatus(server)
+  const priceTag = formatServerPriceTag(server.billing_price, server.billing_currency, server.renewal_cycle)
   const age = enrolledDaysLabel(server)
   const uptime = hostUptimeLabel(server)
   const tags = (server.display_tags || []).filter(tag => String(tag.text || '').trim())
@@ -215,6 +217,7 @@ export const ServerTile = memo(function ServerTile({ server, role, expectedBuild
       </div>
       <footer className="fleet-tile-foot">
         <span title={`到期 ${serverExpiryDateLabel(server.expires_at)}`}>到期 <strong className={`tone-${expiry.tone}`}>{expiry.label}</strong></span>
+        {priceTag ? <span title="实例价格">费用 <strong>{priceTag}</strong></span> : null}
         <span title={server.host_booted_at ? `开机时间 ${formatDate(server.host_booted_at)}` : undefined}>已运行 <strong>{uptime || '—'}</strong></span>
         <span title={server.created_at ? `接入时间 ${formatDate(server.created_at)}` : undefined}>已接入 <strong>{age || '—'}</strong></span>
         <span className="fleet-foot-end">
@@ -264,6 +267,7 @@ export const ServerRow = memo(function ServerRow({ server, role, expectedBuild, 
   const { online, cpu, memory, disk, monitoring, traffic, proxy } = serverMetrics(server)
   const attention = serverAttention(server, expectedBuild)
   const expiry = cardExpiryStatus(server)
+  const priceTag = formatServerPriceTag(server.billing_price, server.billing_currency, server.renewal_cycle)
   const na = !online
   return (
     <article className={`fleet-row${online ? '' : ' is-offline'}${sortControls ? ' is-sortable' : ''}`} role="row" aria-label={name} onClick={event => openDetailsOnSurface(event, () => onAction('resource-details', server))}>
@@ -296,7 +300,10 @@ export const ServerRow = memo(function ServerRow({ server, role, expectedBuild, 
           </span>
         ))}
       </div>
-      <div className="fleet-cell fleet-cell-expiry" role="cell" title={`到期 ${serverExpiryDateLabel(server.expires_at)}`}><strong className={`tone-${expiry.tone}`}>{expiry.label}</strong></div>
+      <div className="fleet-cell fleet-cell-expiry" role="cell" title={`到期 ${serverExpiryDateLabel(server.expires_at)}${priceTag ? ` · 费用 ${priceTag}` : ''}`}>
+        <strong className={`tone-${expiry.tone}`}>{expiry.label}</strong>
+        {priceTag ? <small className="fleet-expiry-price">{priceTag}</small> : null}
+      </div>
       <div className="fleet-row-metrics" aria-hidden="true">
         <CompactMeter label="CPU" percent={na ? 0 : cpu} value={na ? '—' : formatPercent(cpu)} muted={na} />
         <CompactMeter label="内存" percent={na ? 0 : memory} value={na || !server.memory_total_bytes ? '—' : formatPercent(memory)} muted={na} />

@@ -55,6 +55,9 @@ type serverUpdateChanges struct {
 	RenewalCycle             *model.ServerRenewalCycle `json:"renewal_cycle,omitempty"`
 	AutoRenewEnabled         *bool                     `json:"auto_renew_enabled,omitempty"`
 	ExpiryNotifyEnabled      *bool                     `json:"expiry_notify_enabled,omitempty"`
+	BillingPrice             *float64                  `json:"billing_price,omitempty"`
+	ClearBillingPrice        *bool                     `json:"clear_billing_price,omitempty"`
+	BillingCurrency          *string                   `json:"billing_currency,omitempty"`
 	TrafficResetMode          *string                   `json:"traffic_reset_mode,omitempty"`
 	TrafficResetDay           *int                      `json:"traffic_reset_day,omitempty"`
 	TrafficLimitBytes         *int64                    `json:"traffic_limit_bytes,omitempty"`
@@ -347,6 +350,12 @@ func applyServerUpdateChanges(next *model.Server, changes serverUpdateChanges) [
 	set("renewal_cycle", changes.RenewalCycle != nil, func() { next.RenewalCycle = normalizeServerRenewalCycle(*changes.RenewalCycle) })
 	set("auto_renew_enabled", changes.AutoRenewEnabled != nil, func() { next.AutoRenewEnabled = *changes.AutoRenewEnabled })
 	set("expiry_notify_enabled", changes.ExpiryNotifyEnabled != nil, func() { next.ExpiryNotifyEnabled = *changes.ExpiryNotifyEnabled })
+	set("billing_price", changes.BillingPrice != nil, func() {
+		price := *changes.BillingPrice
+		next.BillingPrice = &price
+	})
+	set("clear_billing_price", changes.ClearBillingPrice != nil && *changes.ClearBillingPrice, func() { next.BillingPrice = nil })
+	set("billing_currency", changes.BillingCurrency != nil, func() { next.BillingCurrency = *changes.BillingCurrency })
 	set("traffic_reset_mode", changes.TrafficResetMode != nil, func() { next.TrafficResetMode = normalizeControllerTrafficResetMode(*changes.TrafficResetMode) })
 	set("traffic_reset_day", changes.TrafficResetDay != nil, func() { next.TrafficResetDay = normalizeControllerTrafficResetDay(*changes.TrafficResetDay) })
 	set("traffic_limit_bytes", changes.TrafficLimitBytes != nil, func() { next.TrafficLimitBytes = *changes.TrafficLimitBytes })
