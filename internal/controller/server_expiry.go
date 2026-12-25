@@ -66,7 +66,7 @@ var defaultServerExpiryNotifyLeadDays = []int{7, 3}
 
 func normalizeServerRenewalCycle(cycle model.ServerRenewalCycle) model.ServerRenewalCycle {
 	switch cycle {
-	case model.ServerRenewalCycleMonthly, model.ServerRenewalCycleQuarterly, model.ServerRenewalCycleSemiannual, model.ServerRenewalCycleAnnual:
+	case model.ServerRenewalCycleMonthly, model.ServerRenewalCycleQuarterly, model.ServerRenewalCycleSemiannual, model.ServerRenewalCycleAnnual, model.ServerRenewalCycleOneTime:
 		return cycle
 	default:
 		return model.ServerRenewalCycleMonthly
@@ -211,7 +211,7 @@ func (s *Server) runServerAutoRenewalsWithServers(ctx context.Context, settings 
 	today := startOfDay(now.In(loc))
 	for i := range servers {
 		server := &servers[i]
-		if !server.AutoRenewEnabled || server.ExpiresAt == nil {
+		if !server.AutoRenewEnabled || server.ExpiresAt == nil || server.RenewalCycle == model.ServerRenewalCycleOneTime {
 			continue
 		}
 		expiry := startOfDay(server.ExpiresAt.In(loc))

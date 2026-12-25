@@ -65,6 +65,8 @@ type BillingServerItem struct {
 	AutoRenewEnabled bool                     `json:"auto_renew_enabled"`
 	ServiceStartAt   *time.Time               `json:"service_start_at,omitempty"`
 	ExpiresAt        *time.Time               `json:"expires_at,omitempty"`
+	TermDays         int                      `json:"term_days,omitempty"`
+	Amortized        bool                     `json:"amortized,omitempty"`
 	MonthlyOriginal  float64                  `json:"monthly_original"`
 	ConvertedPrice   float64                  `json:"converted_price"`
 	ConvertedMonthly float64                  `json:"converted_monthly"`
@@ -115,9 +117,12 @@ type BillingSummary struct {
 	TotalServers          int                        `json:"total_servers"`
 	PricedServers         int                        `json:"priced_servers"`
 	UnpricedServers       int                        `json:"unpriced_servers"`
-	FreeServers           int                        `json:"free_servers"`
-	UnconvertedServers    int                        `json:"unconverted_servers"`
-	ForecastExcludedCount int                        `json:"forecast_excluded_count"`
+	FreeServers             int                        `json:"free_servers"`
+	UnconvertedServers      int                        `json:"unconverted_servers"`
+	OneTimeCount            int                        `json:"one_time_count"`
+	OneTimeTotal            float64                    `json:"one_time_total"`
+	OneTimeUnamortizedCount int                        `json:"one_time_unamortized_count"`
+	ForecastExcludedCount   int                        `json:"forecast_excluded_count"`
 	Totals                BillingTotals              `json:"totals"`
 	Upcoming30DaysTotal   float64                    `json:"upcoming_30d_total"`
 	Upcoming30DaysCount   int                        `json:"upcoming_30d_count"`
@@ -335,9 +340,33 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 			summary.FreeServers++
 		}
 
-		months := float64(model.RenewalCycleMonths(cycle))
-		monthlyOrig := price / months
-		annualOrig := monthlyOrig * 12
+		isOneTime := model.IsOneTimeRenewalCycle(cycle)
+		var termDays int
+		if isOneTime && srv.ServiceStartAt != nil && srv.ExpiresAt != nil {
+			startDate := startOfDay(srv.ServiceStartAt.In(loc))
+			expDate := startOfDay(srv.ExpiresAt.In(loc))
+			if days := calendarDaysBetween(startDate, expDate); days > 0 {
+				termDays = days
+			}
+		}
+
+		var monthlyOrig, annualOrig float64
+		if isOneTime {
+			summary.OneTimeCount++
+			if termDays > 0 {
+				item.TermDays = termDays
+				item.Amortized = true
+				dailyOrig := price / float64(termDays)
+				annualOrig = dailyOrig * 365
+				monthlyOrig = annualOrig / 12
+			} else if price > 0 {
+				summary.OneTimeUnamortizedCount++
+			}
+		} else {
+			months := float64(model.RenewalCycleMonths(cycle))
+			monthlyOrig = price / months
+			annualOrig = monthlyOrig * 12
+		}
 		item.MonthlyOriginal = roundMoney2(monthlyOrig)
 
 		convertedPrice, ok := convertBillingAmount(price, currency, normalizedDisplay, effectiveRates)
@@ -355,7 +384,16 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 			acc.annualOriginal += annualOrig
 			acc.rateMissing = true
 		} else {
-			convertedMonthly := convertedPrice / months
+			var convertedMonthly float64
+			if isOneTime {
+				summary.OneTimeTotal += convertedPrice
+				if termDays > 0 {
+					convertedMonthly = convertedPrice * 365.0 / (float64(termDays) * 12.0)
+				}
+			} else {
+				months := float64(model.RenewalCycleMonths(cycle))
+				convertedMonthly = convertedPrice / months
+			}
 			item.ConvertedPrice = roundMoney2(convertedPrice)
 			item.ConvertedMonthly = roundMoney2(convertedMonthly)
 			item.ConvertedAnnual = roundMoney2(convertedMonthly * 12)
@@ -390,8 +428,9 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 
 		summary.ByServer = append(summary.ByServer, item)
 
-		// Upcoming renewals and 12-month cashflow projection for priced servers (> 0).
-		if price > 0 {
+		// Upcoming renewals and 12-month cashflow projection apply only to
+		// recurring cycles (> 0); one-time instances do not generate recurring renewals.
+		if price > 0 && !isOneTime {
 			if srv.ExpiresAt == nil {
 				summary.ForecastExcludedCount++
 			} else {
@@ -472,15 +511,22 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 		Semiannual: roundMoney2(totalMonthlyConverted * 6),
 		Annual:     roundMoney2(totalMonthlyConverted * 12),
 	}
+	summary.OneTimeTotal = roundMoney2(summary.OneTimeTotal)
 	summary.Upcoming30DaysTotal = roundMoney2(summary.Upcoming30DaysTotal)
 	summary.Upcoming30DaysCount = len(summary.UpcomingRenewals)
 
 	// Fill server shares & sort by converted monthly spend descending (priced first).
 	for i := range summary.ByServer {
 		if totalMonthlyConverted > 0 && summary.ByServer[i].BillingPrice != nil && !summary.ByServer[i].RateMissing {
-			rawMonthly := 0.0
+			var rawMonthly float64
 			if converted, ok := convertBillingAmount(*summary.ByServer[i].BillingPrice, summary.ByServer[i].BillingCurrency, normalizedDisplay, effectiveRates); ok {
-				rawMonthly = converted / float64(model.RenewalCycleMonths(summary.ByServer[i].RenewalCycle))
+				if model.IsOneTimeRenewalCycle(summary.ByServer[i].RenewalCycle) {
+					if summary.ByServer[i].TermDays > 0 {
+						rawMonthly = converted * 365.0 / (float64(summary.ByServer[i].TermDays) * 12.0)
+					}
+				} else {
+					rawMonthly = converted / float64(model.RenewalCycleMonths(summary.ByServer[i].RenewalCycle))
+				}
 			}
 			summary.ByServer[i].SharePercent = roundPercent1(rawMonthly / totalMonthlyConverted * 100)
 		}
@@ -529,6 +575,7 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 		model.ServerRenewalCycleQuarterly,
 		model.ServerRenewalCycleSemiannual,
 		model.ServerRenewalCycleAnnual,
+		model.ServerRenewalCycleOneTime,
 	}
 	for _, cycle := range cycleOrder {
 		acc := cycleMap[cycle]

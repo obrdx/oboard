@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { Select } from '../ui/select'
 import { applyBillingAnchorReset, applyServerExpiryExtension, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverTrafficCycleChanged, serverTrafficCycleLabel } from '../../server-expiry'
-import { BILLING_CURRENCIES, billingCurrencySymbol, billingCycleMonths, billingPriceInputValue, formatBillingMoney, normalizeBillingCurrencyCode, parseBillingPriceInput } from '../../billing'
+import { BILLING_CURRENCIES, billingCurrencySymbol, billingPriceInputValue, billingTermInvalid, formatBillingPriceHint, normalizeBillingCurrencyCode, parseBillingPriceInput } from '../../billing'
 import { TrafficCycleChangeConfirmDialog } from './TrafficCycleChangeConfirmDialog'
 import { FormField } from '../ui/form-field'
 import type { Server, RegionMode } from '../proxy-path/types'
@@ -98,6 +98,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
   const [cycleConfirmOpen, setCycleConfirmOpen]=useState(false)
   const update = (patch:any)=> setDraft((old:any)=> applyBillingAnchorReset(old, patch))
   const cycleChanged = serverTrafficCycleChanged(server, draft)
+  const oneTimeRangeInvalid = billingTermInvalid(draft.renewal_cycle, draft.service_start_at, draft.expires_at)
   const executeSubmit = async(resetTrafficOnCycleChange?: boolean)=>{
     if(saving) return
     if(!String(draft.name||'').trim()) return
@@ -126,7 +127,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
     } finally{ setSaving(false) }
   }
   const submit = async()=>{
-    if(saving) return
+    if(saving || oneTimeRangeInvalid) return
     if(!String(draft.name||'').trim()) return
     if (cycleChanged) {
       setCycleConfirmOpen(true)
@@ -173,21 +174,22 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
               <span>将由「{serverTrafficCycleLabel(server.traffic_reset_mode, server.traffic_reset_day)}」变更为「{serverTrafficCycleLabel(draft.traffic_reset_mode, draft.traffic_reset_day)}」，保存时将询问是否重置当前周期流量。</span>
             </div>
           ) : null}
-          <FormField label="计费周期" hint="用于自动续期顺延及实例月度支出折算">
-            <Select value={draft.renewal_cycle || 'monthly'} onChange={e=>update({renewal_cycle: e.target.value})}>
+          <FormField label="计费周期" hint={draft.renewal_cycle === 'one_time' ? '一次性付费不自动续期；配置起止日期后按区间天数折算月度支出' : '用于自动续期顺延及实例月度支出折算'}>
+            <Select
+              value={draft.renewal_cycle || 'monthly'}
+              onChange={e => {
+                const nextCycle = e.target.value
+                update(nextCycle === 'one_time' ? { renewal_cycle: nextCycle, auto_renew_enabled: false } : { renewal_cycle: nextCycle })
+              }}
+            >
               <option value="monthly">月付</option>
               <option value="quarterly">季付</option>
               <option value="semiannual">半年付</option>
               <option value="annual">年付</option>
+              <option value="one_time">一次性</option>
             </Select>
           </FormField>
-          <FormField label="实例价格" hint={(() => {
-            const p = parseBillingPriceInput(draft.billing_price)
-            if (p === null) return '周期费用；留空为未配置，填写 0 表示零费用'
-            if (p === 0) return '当前配置为零费用实例'
-            const months = billingCycleMonths(draft.renewal_cycle)
-            return months > 1 ? `月度折算 ${formatBillingMoney(p / months, draft.billing_currency)} / 月` : `当前周期 ${formatBillingMoney(p, draft.billing_currency)}`
-          })()}>
+          <FormField label={draft.renewal_cycle === 'one_time' ? '一次性总价' : '实例价格'} hint={draft.renewal_cycle === 'one_time' ? '一次性付款总额；留空为未配置，填写 0 表示零费用实例。' : '周期费用；留空为未配置，填写 0 表示零费用实例。'}>
             <div style={{ display:'flex', gap:8, alignItems:'center' }}>
               <Select value={normalizeBillingCurrencyCode(draft.billing_currency)} onChange={e=>update({billing_currency: e.target.value})} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
                 {BILLING_CURRENCIES.map(item => <option key={item.code} value={item.code}>{item.code} ({item.symbol})</option>)}
@@ -203,10 +205,17 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
                 aria-label="实例价格"
               />
             </div>
+            {oneTimeRangeInvalid ? (
+              <p className="ss-error" role="alert">到期日期必须晚于计费开始日期。</p>
+            ) : (
+              <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
+                {formatBillingPriceHint(parseBillingPriceInput(draft.billing_price), draft.billing_currency, draft.renewal_cycle, draft.service_start_at, draft.expires_at)}
+              </p>
+            )}
           </FormField>
-          <FormField label="自动续期" hint="到期后保留 3 天宽限期，第 3 天自动顺延">
+          <FormField label="自动续期" hint={draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期' : '到期后保留 3 天宽限期，第 3 天自动顺延'}>
             <label style={{display:'inline-flex', alignItems:'center', gap:6}}>
-              <input type="checkbox" checked={Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
+              <input type="checkbox" disabled={draft.renewal_cycle === 'one_time'} checked={draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
               <span>开启自动续期</span>
             </label>
           </FormField>
@@ -220,7 +229,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
       </div>
       <footer className="dialog-actions">
         <button className="ghost" onClick={onCancel} disabled={saving}>取消</button>
-        <button onClick={()=>void submit()} disabled={saving || !String(draft.name||'').trim()} aria-busy={saving}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{saving? '保存中…':'保存修改'}</button>
+        <button onClick={()=>void submit()} disabled={saving || oneTimeRangeInvalid || !String(draft.name||'').trim()} aria-busy={saving}>{saving && <Loader2 size={15} className="spin" aria-hidden="true" />}{saving? '保存中…':'保存修改'}</button>
       </footer>
       <TrafficCycleChangeConfirmDialog
         isOpen={cycleConfirmOpen}

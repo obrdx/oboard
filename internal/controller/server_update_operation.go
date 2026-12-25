@@ -347,7 +347,13 @@ func applyServerUpdateChanges(next *model.Server, changes serverUpdateChanges) [
 	set("clear_service_start_at", changes.ClearServiceStartAt != nil && *changes.ClearServiceStartAt, func() { next.ServiceStartAt = nil })
 	set("expires_at", changes.ExpiresAt != nil, func() { next.ExpiresAt = changes.ExpiresAt })
 	set("clear_expires_at", changes.ClearExpiresAt != nil && *changes.ClearExpiresAt, func() { next.ExpiresAt = nil })
-	set("renewal_cycle", changes.RenewalCycle != nil, func() { next.RenewalCycle = normalizeServerRenewalCycle(*changes.RenewalCycle) })
+	set("renewal_cycle", changes.RenewalCycle != nil, func() {
+		next.RenewalCycle = normalizeServerRenewalCycle(*changes.RenewalCycle)
+		if next.RenewalCycle == model.ServerRenewalCycleOneTime && changes.AutoRenewEnabled == nil && next.AutoRenewEnabled {
+			next.AutoRenewEnabled = false
+			changed = append(changed, "auto_renew_enabled")
+		}
+	})
 	set("auto_renew_enabled", changes.AutoRenewEnabled != nil, func() { next.AutoRenewEnabled = *changes.AutoRenewEnabled })
 	set("expiry_notify_enabled", changes.ExpiryNotifyEnabled != nil, func() { next.ExpiryNotifyEnabled = *changes.ExpiryNotifyEnabled })
 	set("billing_price", changes.BillingPrice != nil, func() {

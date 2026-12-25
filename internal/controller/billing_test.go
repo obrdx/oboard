@@ -202,3 +202,101 @@ func TestBillingRESTSettingsAndMCPRoundTrip(t *testing.T) {
 		t.Fatalf("scoped summary leaked unauthorized servers: %+v", scoped)
 	}
 }
+
+func TestOneTimeBillingCycleAmortizationValidationAndAutoRenewGuard(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, loc)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, loc)
+	end := time.Date(2028, 1, 1, 0, 0, 0, 0, loc) // 730 days (2 * 365)
+
+	servers := []model.Server{
+		{
+			ID: 1, Name: "promo-2y", Status: model.ServerOnline, RegionMode: "manual", RegionCode: "JP",
+			BillingPrice: ptrFloat64(720), BillingCurrency: "CNY", RenewalCycle: model.ServerRenewalCycleOneTime,
+			AutoRenewEnabled: false, ServiceStartAt: &start, ExpiresAt: &end,
+		},
+		{
+			ID: 2, Name: "lifetime-buyout", Status: model.ServerOnline, RegionMode: "manual", RegionCode: "US",
+			BillingPrice: ptrFloat64(100), BillingCurrency: "USD", RenewalCycle: model.ServerRenewalCycleOneTime,
+			AutoRenewEnabled: false,
+		},
+	}
+
+	rates := map[string]float64{"CNY": 1.0, "USD": 7.0}
+	summary := BuildBillingSummary(servers, "CNY", rates, map[string]float64{"USD": 7.0}, now, loc)
+
+	if summary.OneTimeCount != 2 || summary.OneTimeUnamortizedCount != 1 {
+		t.Fatalf("one-time counts = count:%d unamortized:%d, want 2 / 1", summary.OneTimeCount, summary.OneTimeUnamortizedCount)
+	}
+	if summary.OneTimeTotal != 1420 {
+		t.Fatalf("one_time_total = %.2f, want 1420.00", summary.OneTimeTotal)
+	}
+	// promo-2y: 720 CNY / 730 days * 365 / 12 = 30.00 CNY/month, 360.00 CNY/year.
+	if summary.Totals.Monthly != 30 || summary.Totals.Annual != 360 {
+		t.Fatalf("amortized totals = %+v, want monthly=30 annual=360", summary.Totals)
+	}
+	// One-time servers must not generate recurring forecast or upcoming renewals or forecast_excluded_count.
+	if summary.ForecastExcludedCount != 0 || summary.Upcoming30DaysCount != 0 {
+		t.Fatalf("one-time should not enter recurring forecast/upcoming: excluded=%d upcoming=%d", summary.ForecastExcludedCount, summary.Upcoming30DaysCount)
+	}
+	for _, bucket := range summary.MonthlyForecast {
+		if bucket.TotalAmount != 0 || bucket.ServerCount != 0 {
+			t.Fatalf("unexpected recurring forecast for one_time server: %+v", bucket)
+		}
+	}
+	if len(summary.ByServer) != 2 || !summary.ByServer[0].Amortized || summary.ByServer[0].TermDays != 730 {
+		t.Fatalf("by_server[0] = %+v, want amortized=true term_days=730", summary.ByServer[0])
+	}
+	if summary.ByServer[1].Amortized || summary.ByServer[1].TermDays != 0 {
+		t.Fatalf("by_server[1] = %+v, want amortized=false term_days=0", summary.ByServer[1])
+	}
+
+	// REST + auto-renew validation tests.
+	db := openControllerAutomationTestStore(t)
+	srv := newTestServer(db, "test-secret", "")
+	h := srv.Handler()
+	request(t, h, http.MethodPost, "/api/v1/ui/auth/bootstrap", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusCreated)
+	login := request(t, h, http.MethodPost, "/api/v1/ui/auth/login", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusOK)
+	token := login["token"].(string)
+
+	// Reject one_time with auto_renew_enabled=true.
+	request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":               "bad-auto-onetime",
+		"renewal_cycle":      "one_time",
+		"auto_renew_enabled": true,
+	}, http.StatusBadRequest)
+
+	// Reject one_time with expires_at <= service_start_at.
+	request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":             "bad-range-onetime",
+		"renewal_cycle":    "one_time",
+		"service_start_at": "2027-01-01T00:00:00Z",
+		"expires_at":       "2026-06-01T00:00:00Z",
+	}, http.StatusBadRequest)
+
+	// Create valid one_time server (omitting auto_renew_enabled automatically turns it off).
+	created := request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":             "good-onetime",
+		"renewal_cycle":    "one_time",
+		"service_start_at": "2026-01-01T00:00:00Z",
+		"expires_at":       "2028-01-01T00:00:00Z",
+		"billing_price":    720,
+		"billing_currency": "CNY",
+	}, http.StatusCreated)["server"].(map[string]any)
+	if created["renewal_cycle"] != "one_time" || created["auto_renew_enabled"] != false {
+		t.Fatalf("created one_time server = %v / auto=%v", created["renewal_cycle"], created["auto_renew_enabled"])
+	}
+
+	// Auto-renewal runner must never advance a one_time server even if forced in DB.
+	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	srv.runServerAutoRenewalsWithServers(context.Background(), map[string]string{}, []model.Server{{
+		ID: int64(created["id"].(float64)), Name: "good-onetime", AutoRenewEnabled: true, RenewalCycle: model.ServerRenewalCycleOneTime, ExpiresAt: &past,
+	}}, now)
+	after, err := db.GetServer(context.Background(), int64(created["id"].(float64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastAutoRenewedAt != nil {
+		t.Fatalf("one_time server should never auto-renew, got last_auto_renewed_at=%v", after.LastAutoRenewedAt)
+	}
+}

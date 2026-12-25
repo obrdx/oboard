@@ -5,10 +5,12 @@ import {
   billingCurrencyName,
   billingCurrencySymbol,
   billingCycleLabel,
-  billingCycleMonths,
   billingPriceInputValue,
+  billingTermInvalid,
   formatBillingMoney,
+  formatBillingPriceHint,
   formatServerPriceTag,
+  isOneTimeBillingCycle,
   normalizeBillingCurrencyCode,
   parseBillingPriceInput,
   type BillingCycle,
@@ -377,20 +379,33 @@ function QuickPriceDialog({
 }: {
   item: BillingServerItem
   onCancel: () => void
-  onSave: (payload: { billing_price: number | null; clear_billing_price: boolean; billing_currency: string; renewal_cycle: BillingCycle; expires_at: string | null; clear_expires_at: boolean }) => Promise<void>
+  onSave: (payload: {
+    billing_price: number | null
+    clear_billing_price: boolean
+    billing_currency: string
+    renewal_cycle: BillingCycle
+    auto_renew_enabled?: boolean
+    service_start_at: string | null
+    clear_service_start_at: boolean
+    expires_at: string | null
+    clear_expires_at: boolean
+  }) => Promise<void>
 }) {
   const [price, setPrice] = useState(() => billingPriceInputValue(item.billing_price))
   const [currency, setCurrency] = useState(() => normalizeBillingCurrencyCode(item.billing_currency))
   const [cycle, setCycle] = useState<BillingCycle>(() => item.renewal_cycle || 'monthly')
+  const [serviceStartAt, setServiceStartAt] = useState(() => serverExpiryInputValue(item.service_start_at))
   const [expiresAt, setExpiresAt] = useState(() => serverExpiryInputValue(item.expires_at))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  const oneTime = isOneTimeBillingCycle(cycle)
   const parsedPrice = parseBillingPriceInput(price)
   const priceInvalid = price.trim() !== '' && parsedPrice === null
+  const termInvalid = billingTermInvalid(cycle, serviceStartAt, expiresAt)
 
   const submit = async () => {
-    if (saving || priceInvalid) return
+    if (saving || priceInvalid || termInvalid) return
     setSaving(true)
     setError('')
     try {
@@ -399,6 +414,9 @@ function QuickPriceDialog({
         clear_billing_price: parsedPrice === null,
         billing_currency: normalizeBillingCurrencyCode(currency),
         renewal_cycle: cycle,
+        ...(oneTime ? { auto_renew_enabled: false } : {}),
+        service_start_at: serviceStartAt ? (serverExpiryOutputValue(serviceStartAt) ?? null) : null,
+        clear_service_start_at: !serviceStartAt,
         expires_at: expiresAt ? (serverExpiryOutputValue(expiresAt) ?? null) : null,
         clear_expires_at: !expiresAt,
       })
@@ -420,25 +438,18 @@ function QuickPriceDialog({
       </header>
       <div className="dialog-body">
         <div className="form labeled-form">
-          <FormField label="计费周期">
+          <FormField label="计费周期" hint={oneTime ? '一次性付费不自动续期，配置开始与到期日期后按区间天数折算月度支出。' : undefined}>
             <Select value={cycle} onChange={e => setCycle(e.target.value as BillingCycle)} aria-label="计费周期">
               <option value="monthly">月付（1 个月）</option>
               <option value="quarterly">季付（3 个月）</option>
               <option value="semiannual">半年付（6 个月）</option>
               <option value="annual">年付（12 个月）</option>
+              <option value="one_time">一次性（按起止区间）</option>
             </Select>
           </FormField>
           <FormField
-            label="周期价格"
-            hint={(() => {
-              if (priceInvalid) return '请输入不小于 0 的有效数值。'
-              if (parsedPrice === null) return '留空为未配置；填写 0 表示零费用实例。'
-              if (parsedPrice === 0) return '当前配置为零费用实例。'
-              const months = billingCycleMonths(cycle)
-              return months > 1
-                ? `月度折算 ${formatBillingMoney(parsedPrice / months, currency)} / 月`
-                : `当前周期 ${formatBillingMoney(parsedPrice, currency)}`
-            })()}
+            label={oneTime ? '一次性总价' : '周期价格'}
+            hint={oneTime ? '一次性付款总额；留空为未配置，填写 0 表示零费用实例。' : '每个计费周期的实例费用；留空为未配置，填写 0 表示零费用实例。'}
           >
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <Select value={currency} onChange={e => setCurrency(e.target.value)} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
@@ -451,14 +462,26 @@ function QuickPriceDialog({
                 step="0.01"
                 value={price}
                 onChange={e => setPrice(e.target.value)}
-                placeholder={`输入周期金额，如 ${billingCurrencySymbol(currency)}29.90`}
+                placeholder={`输入${oneTime ? '总' : '周期'}金额，如 ${billingCurrencySymbol(currency)}29.90`}
                 aria-label="实例价格"
               />
             </div>
           </FormField>
-          <FormField label="到期日期" hint="用于推算未来 12 个月续费计划与到期通知，留空则不追踪。">
-            <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} aria-label="到期日" />
-          </FormField>
+          <div className="billing-date-range">
+            <FormField label="开始日期" hint={oneTime ? '一次性计费区间的起始日期。' : '可选，用于推导流量重置日。'}>
+              <input type="date" value={serviceStartAt} onChange={e => setServiceStartAt(e.target.value)} aria-label="开始日期" />
+            </FormField>
+            <FormField label="到期日期" hint={oneTime ? '一次性计费区间的结束日期。' : '用于推算未来 12 个月续费计划。'}>
+              <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} aria-label="到期日" />
+            </FormField>
+          </div>
+          {priceInvalid ? (
+            <p className="ss-error" role="alert">请输入不小于 0 的有效数值。</p>
+          ) : termInvalid ? (
+            <p className="ss-error" role="alert">到期日期必须晚于开始日期。</p>
+          ) : (
+            <p className="billing-form-calc">{formatBillingPriceHint(parsedPrice, currency, cycle, serviceStartAt, expiresAt)}</p>
+          )}
           {error ? <p className="ss-error" role="alert">{error}</p> : null}
         </div>
       </div>
@@ -467,7 +490,7 @@ function QuickPriceDialog({
           <button type="button" className="ghost" disabled={saving} onClick={() => setPrice('')}>清除价格</button>
         ) : null}
         <button type="button" className="ghost" onClick={onCancel} disabled={saving}>取消</button>
-        <button type="button" onClick={() => void submit()} disabled={saving || priceInvalid}>{saving ? '保存中…' : '保存'}</button>
+        <button type="button" onClick={() => void submit()} disabled={saving || priceInvalid || termInvalid}>{saving ? '保存中…' : '保存'}</button>
       </footer>
     </MotionDialogPanel>
   )
@@ -650,7 +673,17 @@ export function BillingPage({
 
   const handleQuickPriceSave = async (
     item: BillingServerItem,
-    payload: { billing_price: number | null; clear_billing_price: boolean; billing_currency: string; renewal_cycle: BillingCycle; expires_at: string | null; clear_expires_at: boolean },
+    payload: {
+      billing_price: number | null
+      clear_billing_price: boolean
+      billing_currency: string
+      renewal_cycle: BillingCycle
+      auto_renew_enabled?: boolean
+      service_start_at: string | null
+      clear_service_start_at: boolean
+      expires_at: string | null
+      clear_expires_at: boolean
+    },
   ) => {
     await client.request(`/servers/${item.server_id}`, {
       method: 'PATCH',
@@ -796,6 +829,9 @@ export function BillingPage({
             <div className="billing-kpi-sub">
               <span>已计价 {summary.priced_servers} / {summary.total_servers} 台</span>
               {summary.free_servers > 0 ? <span>· 含 {summary.free_servers} 台零费用</span> : null}
+              {(summary.one_time_count ?? 0) > 0 ? (
+                <span>· 一次性 {summary.one_time_count} 台（合计 {formatBillingMoney(summary.one_time_total || 0, displayCurrency)}）</span>
+              ) : null}
             </div>
           </div>
 
@@ -927,10 +963,17 @@ export function BillingPage({
                         </td>
                         <td>
                           {priced ? (
-                            <>
-                              <span>{priceTag}</span>
-                              <span className="billing-cycle-pill">{billingCycleLabel(item.renewal_cycle)}</span>
-                            </>
+                            <div className="billing-price-cell">
+                              <div>
+                                <span>{priceTag}</span>
+                                <span className="billing-cycle-pill">{billingCycleLabel(item.renewal_cycle)}</span>
+                              </div>
+                              {isOneTimeBillingCycle(item.renewal_cycle) && item.term_days && item.term_days > 0 ? (
+                                <small className="billing-term-meta">
+                                  {serverExpiryInputValue(item.service_start_at)} 至 {serverExpiryInputValue(item.expires_at)} · {item.term_days} 日
+                                </small>
+                              ) : null}
+                            </div>
                           ) : (
                             <span className="muted">未配置</span>
                           )}
@@ -940,8 +983,12 @@ export function BillingPage({
                             <span className="muted">—</span>
                           ) : item.rate_missing ? (
                             <span className="muted" title="缺少该币种折算汇率">缺少汇率</span>
+                          ) : isOneTimeBillingCycle(item.renewal_cycle) && !item.amortized ? (
+                            <span className="muted" title="未配置完整起止日期，不折算月度支出">未设区间</span>
                           ) : (
-                            <strong>{formatBillingMoney(item.converted_monthly, displayCurrency)}</strong>
+                            <strong title={isOneTimeBillingCycle(item.renewal_cycle) && item.term_days ? `按 ${item.term_days} 日区间折算` : undefined}>
+                              {formatBillingMoney(item.converted_monthly, displayCurrency)}
+                            </strong>
                           )}
                         </td>
                         <td>

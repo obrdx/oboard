@@ -86,7 +86,8 @@ func BillingPriceFromCents(cents *int64) *float64 {
 	return &v
 }
 
-// RenewalCycleMonths returns the calendar month count for a server renewal cycle.
+// RenewalCycleMonths returns the calendar month count for a recurring server
+// renewal cycle, or 0 for one-time billing.
 func RenewalCycleMonths(cycle ServerRenewalCycle) int {
 	switch cycle {
 	case ServerRenewalCycleQuarterly:
@@ -95,7 +96,14 @@ func RenewalCycleMonths(cycle ServerRenewalCycle) int {
 		return 6
 	case ServerRenewalCycleAnnual:
 		return 12
+	case ServerRenewalCycleOneTime:
+		return 0
 	default:
 		return 1
 	}
+}
+
+// IsOneTimeRenewalCycle reports whether the cycle represents a one-time payment.
+func IsOneTimeRenewalCycle(cycle ServerRenewalCycle) bool {
+	return cycle == ServerRenewalCycleOneTime
 }

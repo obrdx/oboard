@@ -265,7 +265,7 @@ import { TopologyImpactDetail, TopologyRemovalDialogBody, type TopologyRemovalIm
 import { getServerTimeIssue, hasServerTimeMeasurement } from './server-time'
 import { filterServerList, moveServerOrder, reconcileCustomServerOrder, sortServerList, type ServerSortMode, type ServerStatusFilter } from './server-list'
 import { applyBillingAnchorReset, applyServerExpiryExtension, billingAnchorResetDay, serverExpiryDateLabel, serverExpiryExtensionLabel, serverExpiryInputValue, serverExpiryOutputValue, serverExpiryQuickExtensions, serverExpiryStatusValue, serverTrafficCycleChanged, serverTrafficCycleLabel, type ServerExpiryExtension } from './server-expiry'
-import { BILLING_CURRENCIES, billingCurrencySymbol, billingCycleMonths, billingPriceInputValue, formatBillingMoney, normalizeBillingCurrencyCode, parseBillingPriceInput } from './billing'
+import { BILLING_CURRENCIES, billingCurrencySymbol, billingPriceInputValue, billingTermInvalid, formatBillingPriceHint, normalizeBillingCurrencyCode, parseBillingPriceInput } from './billing'
 import { TrafficCycleChangeConfirmDialog } from './components/server/TrafficCycleChangeConfirmDialog'
 import { collectRegionStats, orderRegions, orderServerRegions, regionCodeOf, sortByRegionOrder } from './region-order'
 import {
@@ -6042,7 +6042,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
 }
 
 function defaultServerDraft(defaults?: { mtu_mode?: string; time_correction_mode?: TimeCorrectionMode; public_port_range_start?: number; public_port_range_end?: number; internal_port_range_start?: number; internal_port_range_end?: number; latency_probe_interval_seconds?: number }): any {
-  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual', expiry_notify_enabled: true, billing_price: '', billing_currency: 'CNY', display_tags: [] }
+  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time', expiry_notify_enabled: true, billing_price: '', billing_currency: 'CNY', display_tags: [] }
 }
 
 const serverSettingTabs = [
@@ -7225,9 +7225,10 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
   const entryAddressInvalid = (Boolean(String(draft.entry_address || '').trim()) && draft.entry_ip_mode !== 'custom') || entryDDNSMissing
   const nameMissing = !String(draft.name || '').trim()
   const trafficCycleChanged = !creating && Boolean(server) && !trafficUsedDirty && serverTrafficCycleChanged(server!, draft)
+  const oneTimeTermInvalid = billingTermInvalid(draft.renewal_cycle, draft.service_start_at, draft.expires_at)
   const invalid: Partial<Record<ServerSettingsTab, boolean>> = {
     basic: nameMissing,
-    billing: cycleMissing && Boolean(draft.auto_renew_enabled) && Boolean(draft.expires_at),
+    billing: (cycleMissing && Boolean(draft.auto_renew_enabled) && Boolean(draft.expires_at)) || oneTimeTermInvalid,
     network: !portRangeValid || !internalPortRangeValid || entryAddressInvalid,
   }
   const tabIndex = serverSettingTabs.findIndex(item => item.id === tab)
@@ -7257,6 +7258,10 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
     }
     if (draft.auto_renew_enabled && draft.expires_at && !draft.renewal_cycle) {
       setCycleMissing(true)
+      choose('billing')
+      return
+    }
+    if (oneTimeTermInvalid) {
       choose('billing')
       return
     }
@@ -7340,30 +7345,24 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
                 </div>}
               </SettingRow>
               <BillingAnchorResetNote draft={draft} />
-              <SettingRow label="自动续期" description="到期后保留 3 天宽限期，第 3 天自动按周期顺延。">
-                <Switch checked={Boolean(draft.auto_renew_enabled)} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
+              <SettingRow label="自动续期" description={draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期。' : '到期后保留 3 天宽限期，第 3 天自动按周期顺延。'}>
+                <Switch checked={draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} disabled={draft.renewal_cycle === 'one_time'} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
               </SettingRow>
-              <SettingRow label="续期周期" description={draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '配置到期日期后按周期顺延，同时作为实例月度支出折算依据。') : '用于折算实例月度支出与续费计划。'}>
-                <Select value={draft.renewal_cycle || ''} onChange={e => { update({ renewal_cycle: e.target.value as 'monthly' | 'quarterly' | 'semiannual' | 'annual' }); setCycleMissing(false) }} aria-label="续期周期" aria-invalid={cycleMissing} aria-describedby={cycleMissing ? 'server-renewal-cycle-error' : undefined}>
+              <SettingRow label="续期周期" description={draft.renewal_cycle === 'one_time' ? '一次性付费不自动续期；同时配置计费开始日与到期日后按区间天数折算月度支出。' : draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '配置到期日期后按周期顺延，同时作为实例月度支出折算依据。') : '用于折算实例月度支出与续费计划。'}>
+                <Select value={draft.renewal_cycle || ''} onChange={e => { const nextCycle = e.target.value as 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time'; update(nextCycle === 'one_time' ? { renewal_cycle: nextCycle, auto_renew_enabled: false } : { renewal_cycle: nextCycle }); setCycleMissing(false) }} aria-label="续期周期" aria-invalid={cycleMissing} aria-describedby={cycleMissing ? 'server-renewal-cycle-error' : undefined}>
                   <option value="" disabled>请选择续期周期</option>
                   <option value="monthly">月付（下月同日）</option>
                   <option value="quarterly">季付（三个月后同日）</option>
                   <option value="semiannual">半年付（六个月后同日）</option>
                   <option value="annual">年付（次年同日）</option>
+                  <option value="one_time">一次性（按起止区间）</option>
                 </Select>
                 {cycleMissing && Boolean(draft.expires_at) && <p id="server-renewal-cycle-error" className="ss-error" role="alert">开启自动续期并设置到期日时，必须选择续期周期。</p>}
+                {oneTimeTermInvalid && <p id="server-billing-term-error" className="ss-error" role="alert">一次性付费的到期日期必须晚于计费开始日期。</p>}
               </SettingRow>
               <SettingRow
-                label="实例价格"
-                description={(() => {
-                  const p = parseBillingPriceInput(draft.billing_price)
-                  if (p === null) return '每个计费周期的实例费用；留空为未配置，填写 0 表示零费用实例。'
-                  if (p === 0) return '当前配置为零费用实例。'
-                  const months = billingCycleMonths(draft.renewal_cycle)
-                  return months > 1
-                    ? `月度折算 ${formatBillingMoney(p / months, draft.billing_currency)} / 月。`
-                    : `当前周期 ${formatBillingMoney(p, draft.billing_currency)}。`
-                })()}
+                label={draft.renewal_cycle === 'one_time' ? '一次性总价' : '实例价格'}
+                description={formatBillingPriceHint(parseBillingPriceInput(draft.billing_price), draft.billing_currency, draft.renewal_cycle, draft.service_start_at, draft.expires_at)}
               >
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
                   <Select value={normalizeBillingCurrencyCode(draft.billing_currency)} onChange={e => update({ billing_currency: e.target.value })} aria-label="计费币种" style={{ width: 132, flexShrink: 0 }}>
@@ -7570,7 +7569,7 @@ function serverToDraft(server: Server) {
     traffic_used_bytes: (Number(server.traffic_upload_bytes) || 0) + (Number(server.traffic_download_bytes) || 0),
     service_start_at: serverExpiryInputValue((server as any).service_start_at),
     expires_at: serverExpiryInputValue(server.expires_at),
-    renewal_cycle: (server.renewal_cycle || 'monthly') as 'monthly' | 'quarterly' | 'semiannual' | 'annual',
+    renewal_cycle: (server.renewal_cycle || 'monthly') as 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time',
     auto_renew_enabled: Boolean(server.auto_renew_enabled),
     expiry_notify_enabled: server.expiry_notify_enabled !== false,
     billing_price: billingPriceInputValue(server.billing_price),

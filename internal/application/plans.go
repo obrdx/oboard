@@ -34,6 +34,7 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 		PortRangeEnd                int                      `json:"port_range_end"`
 		InternalPortRangeStart      int                      `json:"internal_port_range_start"`
 		InternalPortRangeEnd        int                      `json:"internal_port_range_end"`
+		ServiceStartAt              string                   `json:"service_start_at"`
 		ExpiresAt                   string                   `json:"expires_at"`
 		AutoRenewEnabled            *bool                    `json:"auto_renew_enabled"`
 		RenewalCycle                model.ServerRenewalCycle `json:"renewal_cycle"`
@@ -190,12 +191,17 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 	}
 	if *input.AutoRenewEnabled {
 		server["renewal_cycle"] = input.RenewalCycle
+	} else if input.RenewalCycle != "" {
+		server["renewal_cycle"] = input.RenewalCycle
 	}
 	if strings.TrimSpace(input.EntryIPMode) != "" {
 		server["entry_ip_mode"] = normalizedEntryMode
 	}
 	if trimmedEntryAddress != "" {
 		server["entry_address"] = trimmedEntryAddress
+	}
+	if start := strings.TrimSpace(input.ServiceStartAt); start != "" {
+		server["service_start_at"] = start
 	}
 	if expires := strings.TrimSpace(input.ExpiresAt); expires != "" {
 		server["expires_at"] = expires

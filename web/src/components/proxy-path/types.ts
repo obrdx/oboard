@@ -150,8 +150,9 @@ export type Server = {
   telemetry_updated_at?: string
   offline_notify_enabled?: boolean
   offline_after_seconds?: number
+  service_start_at?: string
   expires_at?: string
-  renewal_cycle?: 'monthly' | 'quarterly' | 'semiannual' | 'annual'
+  renewal_cycle?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time'
   auto_renew_enabled?: boolean
   expiry_notify_enabled?: boolean
   last_auto_renewed_at?: string

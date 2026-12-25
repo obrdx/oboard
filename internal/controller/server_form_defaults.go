@@ -303,8 +303,22 @@ func validServerRenewalCycle(cycle model.ServerRenewalCycle) bool {
 	return cycle == model.ServerRenewalCycleMonthly || cycle == model.ServerRenewalCycleQuarterly || cycle == model.ServerRenewalCycleSemiannual || cycle == model.ServerRenewalCycleAnnual
 }
 
+func validAnyServerRenewalCycle(cycle model.ServerRenewalCycle) bool {
+	return validServerRenewalCycle(cycle) || cycle == model.ServerRenewalCycleOneTime
+}
+
 func requireServerRenewalCycle(enabled, hasExpiry bool, raw json.RawMessage) error {
-	if !enabled || (len(raw) == 0 && !serverRenewalCycleRequired(enabled, hasExpiry)) {
+	if !enabled {
+		if len(raw) == 0 {
+			return nil
+		}
+		var cycle model.ServerRenewalCycle
+		if json.Unmarshal(raw, &cycle) != nil || !validAnyServerRenewalCycle(cycle) {
+			return errors.New("renewal_cycle 必须为 monthly、quarterly、semiannual、annual 或 one_time")
+		}
+		return nil
+	}
+	if len(raw) == 0 && !serverRenewalCycleRequired(enabled, hasExpiry) {
 		return nil
 	}
 	var cycle model.ServerRenewalCycle

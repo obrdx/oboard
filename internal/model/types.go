@@ -81,6 +81,7 @@ const (
 	ServerRenewalCycleQuarterly  ServerRenewalCycle = "quarterly"
 	ServerRenewalCycleSemiannual ServerRenewalCycle = "semiannual"
 	ServerRenewalCycleAnnual     ServerRenewalCycle = "annual"
+	ServerRenewalCycleOneTime    ServerRenewalCycle = "one_time"
 )
 
 type EntryIPMode string

@@ -1,4 +1,4 @@
-export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'annual'
+export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time'
 
 export type BillingCurrencyOption = {
   code: string
@@ -44,8 +44,13 @@ export function billingCycleMonths(cycle?: string | null): number {
     case 'quarterly': return 3
     case 'semiannual': return 6
     case 'annual': return 12
+    case 'one_time': return 0
     default: return 1
   }
+}
+
+export function isOneTimeBillingCycle(cycle?: string | null): boolean {
+  return cycle === 'one_time'
 }
 
 export function billingCycleLabel(cycle?: string | null): string {
@@ -53,6 +58,7 @@ export function billingCycleLabel(cycle?: string | null): string {
     case 'quarterly': return '季付'
     case 'semiannual': return '半年付'
     case 'annual': return '年付'
+    case 'one_time': return '一次性'
     default: return '月付'
   }
 }
@@ -62,8 +68,66 @@ export function billingCycleUnit(cycle?: string | null): string {
     case 'quarterly': return '季'
     case 'semiannual': return '半年'
     case 'annual': return '年'
+    case 'one_time': return '一次性'
     default: return '月'
   }
+}
+
+function parseCalendarDayUTC(value?: string | null): number | null {
+  const trimmed = String(value || '').trim()
+  if (!trimmed) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, m, d] = trimmed.split('-').map(Number)
+    if (!y || !m || !d) return null
+    return Date.UTC(y, m - 1, d)
+  }
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return null
+  return Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate())
+}
+
+export function billingTermDays(start?: string | null, end?: string | null): number {
+  const from = parseCalendarDayUTC(start)
+  const to = parseCalendarDayUTC(end)
+  if (from === null || to === null) return 0
+  const days = Math.round((to - from) / 86400000)
+  return days > 0 ? days : 0
+}
+
+export function billingTermInvalid(cycle?: string | null, start?: string | null, end?: string | null): boolean {
+  if (cycle !== 'one_time') return false
+  const from = parseCalendarDayUTC(start)
+  const to = parseCalendarDayUTC(end)
+  if (from === null || to === null) return false
+  return to <= from
+}
+
+export function formatBillingPriceHint(
+  price: number | null,
+  currency: string | null | undefined,
+  cycle: string | null | undefined,
+  start?: string | null,
+  end?: string | null,
+): string {
+  if (price === null) {
+    return cycle === 'one_time'
+      ? '一次性付款总额；留空为未配置，填写 0 表示零费用实例。'
+      : '每个计费周期的实例费用；留空为未配置，填写 0 表示零费用实例。'
+  }
+  if (price === 0) return '当前配置为零费用实例。'
+  if (cycle === 'one_time') {
+    const days = billingTermDays(start, end)
+    if (days > 0) {
+      const daily = price / days
+      const monthly = (daily * 365) / 12
+      return `区间 ${days} 日，折算日均 ${formatBillingMoney(daily, currency)} · 月均 ${formatBillingMoney(monthly, currency)}。`
+    }
+    return '未配置完整起止日期时仅计入一次性支出总额，不折算月度支出。'
+  }
+  const months = billingCycleMonths(cycle)
+  return months > 1
+    ? `月度折算 ${formatBillingMoney(price / months, currency)} / 月。`
+    : `当前周期 ${formatBillingMoney(price, currency)}。`
 }
 
 export function formatBillingMoney(amount: number, currency?: string | null, options?: { compact?: boolean }): string {
@@ -147,6 +211,8 @@ export type BillingServerItem = {
   auto_renew_enabled: boolean
   service_start_at?: string
   expires_at?: string
+  term_days?: number
+  amortized?: boolean
   monthly_original: number
   converted_price: number
   converted_monthly: number
@@ -199,6 +265,9 @@ export type BillingSummary = {
   unpriced_servers: number
   free_servers: number
   unconverted_servers: number
+  one_time_count?: number
+  one_time_total?: number
+  one_time_unamortized_count?: number
   forecast_excluded_count: number
   totals: BillingTotals
   upcoming_30d_total: number

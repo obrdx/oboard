@@ -4485,9 +4485,16 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 			}
 			v.RenewalCycle = model.ServerRenewalCycleMonthly
 		} else {
-			if v.AutoRenewEnabled && !validServerRenewalCycle(*input.RenewalCycle) {
-				fail(w, errors.New("renewal_cycle 必须为 monthly、quarterly、semiannual 或 annual"), http.StatusBadRequest)
+			if !validAnyServerRenewalCycle(*input.RenewalCycle) {
+				fail(w, errors.New("renewal_cycle 必须为 monthly、quarterly、semiannual、annual 或 one_time"), http.StatusBadRequest)
 				return
+			}
+			if *input.RenewalCycle == model.ServerRenewalCycleOneTime {
+				if input.AutoRenewEnabled != nil && *input.AutoRenewEnabled {
+					fail(w, errors.New("一次性付费不支持开启自动续期"), http.StatusBadRequest)
+					return
+				}
+				v.AutoRenewEnabled = false
 			}
 			v.RenewalCycle = normalizeServerRenewalCycle(*input.RenewalCycle)
 		}
@@ -4950,6 +4957,17 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 		if input.RenewalCycle == nil {
 			v.RenewalCycle = current.RenewalCycle
 		} else {
+			if !validAnyServerRenewalCycle(*input.RenewalCycle) {
+				fail(w, errors.New("renewal_cycle 必须为 monthly、quarterly、semiannual、annual 或 one_time"), http.StatusBadRequest)
+				return
+			}
+			if *input.RenewalCycle == model.ServerRenewalCycleOneTime {
+				if input.AutoRenewEnabled != nil && *input.AutoRenewEnabled {
+					fail(w, errors.New("一次性付费不支持开启自动续期"), http.StatusBadRequest)
+					return
+				}
+				v.AutoRenewEnabled = false
+			}
 			v.RenewalCycle = normalizeServerRenewalCycle(*input.RenewalCycle)
 		}
 		if input.ClearBillingPrice != nil && *input.ClearBillingPrice {
@@ -6344,6 +6362,14 @@ func validateServer(v *model.Server) error {
 		return err
 	}
 	v.RenewalCycle = normalizeServerRenewalCycle(v.RenewalCycle)
+	if v.RenewalCycle == model.ServerRenewalCycleOneTime {
+		if v.AutoRenewEnabled {
+			return errors.New("一次性付费不支持开启自动续期")
+		}
+		if v.ServiceStartAt != nil && v.ExpiresAt != nil && !v.ExpiresAt.After(*v.ServiceStartAt) {
+			return errors.New("一次性付费的到期日期必须晚于开始日期")
+		}
+	}
 	normalizedPrice, err := model.NormalizeBillingPrice(v.BillingPrice)
 	if err != nil {
 		return err

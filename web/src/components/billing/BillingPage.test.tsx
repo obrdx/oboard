@@ -134,4 +134,46 @@ describe('BillingPage', () => {
     const patchBody = JSON.parse((client.request.mock.calls[0][1] as RequestInit).body as string)
     expect(patchBody).toMatchObject({ billing_price: 45.5, clear_billing_price: false, billing_currency: 'CNY' })
   })
+
+  it('supports configuring one-time billing cycle with start and expiry date range', async () => {
+    const client = { request: vi.fn(async () => ({ billing: sampleSummary })) }
+    await act(async () => {
+      root.render(<BillingPage initialSummary={sampleSummary} client={client} canManage isAdmin />)
+    })
+
+    const setPriceBtn = [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(btn => btn.textContent?.includes('配置价格'))!
+    await act(async () => setPriceBtn.click())
+
+    const cycleTrigger = document.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="计费周期"]')!
+    await act(async () => cycleTrigger.click())
+    const oneTimeOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(opt => opt.textContent?.includes('一次性'))!
+    await act(async () => oneTimeOption.click())
+
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const priceInput = document.querySelector<HTMLInputElement>('input[aria-label="实例价格"]')!
+    const startInput = document.querySelector<HTMLInputElement>('input[aria-label="开始日期"]')!
+    const endInput = document.querySelector<HTMLInputElement>('input[aria-label="到期日"]')!
+    await act(async () => {
+      setValue.call(priceInput, '720')
+      priceInput.dispatchEvent(new Event('input', { bubbles: true }))
+      setValue.call(startInput, '2026-01-01')
+      startInput.dispatchEvent(new Event('input', { bubbles: true }))
+      setValue.call(endInput, '2028-01-01')
+      endInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    expect(document.body.textContent).toContain('区间 730 日')
+
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>('.dialog-actions button')].find(btn => btn.textContent === '保存')!
+    await act(async () => saveBtn.click())
+
+    const patchBody = JSON.parse((client.request.mock.calls[0][1] as RequestInit).body as string)
+    expect(patchBody).toMatchObject({
+      billing_price: 720,
+      renewal_cycle: 'one_time',
+      auto_renew_enabled: false,
+      clear_service_start_at: false,
+      clear_expires_at: false,
+    })
+  })
 })
