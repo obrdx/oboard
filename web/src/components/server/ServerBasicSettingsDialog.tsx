@@ -87,6 +87,7 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
     detected_region_code: server.detected_region_code||'',
     service_start_at: serverExpiryInputValue((server as any).service_start_at),
     expires_at: serverExpiryInputValue(server.expires_at),
+    expiry_long_term: Boolean(server.expiry_long_term),
     renewal_cycle: (server as any).renewal_cycle||'monthly',
     auto_renew_enabled: Boolean(server.auto_renew_enabled),
     expiry_notify_enabled: server.expiry_notify_enabled!==false,
@@ -113,8 +114,10 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
         region_code: manualRegionCode,
         service_start_at: draft.service_start_at ? (serverExpiryOutputValue(draft.service_start_at) ?? null) : null,
         clear_service_start_at: !draft.service_start_at,
-        expires_at: draft.expires_at ? (serverExpiryOutputValue(draft.expires_at) ?? null) : null,
-        clear_expires_at: !draft.expires_at,
+        expires_at: draft.expiry_long_term ? null : (draft.expires_at ? (serverExpiryOutputValue(draft.expires_at) ?? null) : null),
+        clear_expires_at: Boolean(draft.expiry_long_term) || !draft.expires_at,
+        expiry_long_term: Boolean(draft.expiry_long_term),
+        auto_renew_enabled: draft.expiry_long_term || draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled),
         billing_price: parsedPrice,
         clear_billing_price: parsedPrice === null,
         billing_currency: normalizeBillingCurrencyCode(draft.billing_currency),
@@ -158,14 +161,28 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
           <FormField label="计费开始日" hint="用于推导流量重置日，留空则按到期日">
             <input type="date" value={draft.service_start_at||''} onChange={e=>update({service_start_at: e.target.value})} />
           </FormField>
-          <FormField label="到期日" hint="留空表示不追踪到期">
-            <input type="date" value={draft.expires_at||''} onChange={e=>update({expires_at: e.target.value})} />
-            <div className="server-expiry-quick-row">
-              <span>快速延长</span>
-              {serverExpiryQuickExtensions.map(extension=>{
-                const label = serverExpiryExtensionLabel(extension)
-                return <button key={label} type="button" className="ghost" onClick={()=>update({expires_at: applyServerExpiryExtension(draft.expires_at || '', extension)})}>+{label}</button>
-              })}
+          <FormField label="到期日" hint={draft.expiry_long_term ? '长期有效，适用于弹性实例或按量计费服务器' : '留空表示不追踪到期'}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.expiry_long_term)}
+                  onChange={e => update(e.target.checked ? { expiry_long_term: true, expires_at: '', auto_renew_enabled: false } : { expiry_long_term: false })}
+                />
+                <span>长期（弹性 / 按量计费，无固定到期日）</span>
+              </label>
+              {!draft.expiry_long_term ? (
+                <>
+                  <input type="date" value={draft.expires_at||''} onChange={e=>update({expires_at: e.target.value, expiry_long_term: false})} />
+                  <div className="server-expiry-quick-row">
+                    <span>快速延长</span>
+                    {serverExpiryQuickExtensions.map(extension=>{
+                      const label = serverExpiryExtensionLabel(extension)
+                      return <button key={label} type="button" className="ghost" onClick={()=>update({expires_at: applyServerExpiryExtension(draft.expires_at || '', extension), expiry_long_term: false})}>+{label}</button>
+                    })}
+                  </div>
+                </>
+              ) : null}
             </div>
           </FormField>
           {cycleChanged ? (
@@ -213,9 +230,9 @@ export function ServerBasicSettingsDialog({ server, onCancel, onSubmit }: { serv
               </p>
             )}
           </FormField>
-          <FormField label="自动续期" hint={draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期' : '到期后保留 3 天宽限期，第 3 天自动顺延'}>
+          <FormField label="自动续期" hint={draft.expiry_long_term ? '长期实例不适用自动续期' : draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期' : '到期后保留 3 天宽限期，第 3 天自动顺延'}>
             <label style={{display:'inline-flex', alignItems:'center', gap:6}}>
-              <input type="checkbox" disabled={draft.renewal_cycle === 'one_time'} checked={draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
+              <input type="checkbox" disabled={Boolean(draft.expiry_long_term) || draft.renewal_cycle === 'one_time'} checked={draft.expiry_long_term || draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} onChange={e=>update({auto_renew_enabled: e.target.checked})} />
               <span>开启自动续期</span>
             </label>
           </FormField>

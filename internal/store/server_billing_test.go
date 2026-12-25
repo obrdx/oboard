@@ -28,7 +28,7 @@ func TestServerBillingColumnsMigrateFromPreviousSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, column := range []string{"billing_price_cents", "billing_currency"} {
+	for _, column := range []string{"billing_price_cents", "billing_currency", "expiry_long_term"} {
 		if _, err := raw.Exec(`alter table server_telemetry drop column ` + column); err != nil {
 			t.Fatalf("drop %s: %v", column, err)
 		}
@@ -58,6 +58,9 @@ func TestServerBillingColumnsMigrateFromPreviousSchema(t *testing.T) {
 	}
 	if stored.BillingCurrency != model.DefaultBillingCurrency {
 		t.Fatalf("migrated BillingCurrency = %q, want %q", stored.BillingCurrency, model.DefaultBillingCurrency)
+	}
+	if stored.ExpiryLongTerm {
+		t.Fatalf("migrated ExpiryLongTerm = true, want false")
 	}
 }
 

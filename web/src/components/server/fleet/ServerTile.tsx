@@ -216,7 +216,7 @@ export const ServerTile = memo(function ServerTile({ server, role, expectedBuild
         <LatencyRows series={monitoring.series} name={monitoring.name} style={latencyChart} online={online} />
       </div>
       <footer className="fleet-tile-foot">
-        <span title={`到期 ${serverExpiryDateLabel(server.expires_at)}`}>到期 <strong className={`tone-${expiry.tone}`}>{expiry.label}</strong></span>
+        <span title={`到期 ${serverExpiryDateLabel(server.expires_at, Boolean(server.expiry_long_term))}`}>到期 <strong className={`tone-${expiry.tone}`}>{expiry.label}</strong></span>
         {priceTag ? <span title="实例价格">费用 <strong>{priceTag}</strong></span> : null}
         <span title={server.host_booted_at ? `开机时间 ${formatDate(server.host_booted_at)}` : undefined}>已运行 <strong>{uptime || '—'}</strong></span>
         <span title={server.created_at ? `接入时间 ${formatDate(server.created_at)}` : undefined}>已接入 <strong>{age || '—'}</strong></span>
@@ -300,7 +300,7 @@ export const ServerRow = memo(function ServerRow({ server, role, expectedBuild, 
           </span>
         ))}
       </div>
-      <div className="fleet-cell fleet-cell-expiry" role="cell" title={`到期 ${serverExpiryDateLabel(server.expires_at)}${priceTag ? ` · 费用 ${priceTag}` : ''}`}>
+      <div className="fleet-cell fleet-cell-expiry" role="cell" title={`到期 ${serverExpiryDateLabel(server.expires_at, Boolean(server.expiry_long_term))}${priceTag ? ` · 费用 ${priceTag}` : ''}`}>
         <strong className={`tone-${expiry.tone}`}>{expiry.label}</strong>
         {priceTag ? <small className="fleet-expiry-price">{priceTag}</small> : null}
       </div>

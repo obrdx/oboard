@@ -300,3 +300,67 @@ func TestOneTimeBillingCycleAmortizationValidationAndAutoRenewGuard(t *testing.T
 		t.Fatalf("one_time server should never auto-renew, got last_auto_renewed_at=%v", after.LastAutoRenewedAt)
 	}
 }
+
+func TestExpiryLongTermValidationBillingAndExtendGuard(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, loc)
+	servers := []model.Server{
+		{
+			ID: 1, Name: "aws-elastic", Status: model.ServerOnline, RegionMode: "manual", RegionCode: "US",
+			BillingPrice: ptrFloat64(10), BillingCurrency: "USD", RenewalCycle: model.ServerRenewalCycleMonthly,
+			ExpiryLongTerm: true, AutoRenewEnabled: false,
+		},
+	}
+	summary := BuildBillingSummary(servers, "CNY", map[string]float64{"CNY": 1, "USD": 7}, map[string]float64{"USD": 7}, now, loc)
+	if summary.LongTermCount != 1 || summary.ForecastExcludedCount != 0 || summary.Totals.Monthly != 70 {
+		t.Fatalf("long-term billing summary = long_term:%d excluded:%d monthly:%.2f", summary.LongTermCount, summary.ForecastExcludedCount, summary.Totals.Monthly)
+	}
+	if !summary.ByServer[0].ExpiryLongTerm {
+		t.Fatalf("by_server[0].ExpiryLongTerm = false, want true")
+	}
+
+	db := openControllerAutomationTestStore(t)
+	srv := newTestServer(db, "test-secret", "")
+	h := srv.Handler()
+	request(t, h, http.MethodPost, "/api/v1/ui/auth/bootstrap", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusCreated)
+	login := request(t, h, http.MethodPost, "/api/v1/ui/auth/login", "", map[string]any{"username": "admin", "password": "very-secure-password"}, http.StatusOK)
+	token := login["token"].(string)
+
+	// Reject long_term combined with expires_at or auto_renew_enabled=true.
+	request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":             "bad-lt-date",
+		"expiry_long_term": true,
+		"expires_at":       "2027-01-01T00:00:00Z",
+	}, http.StatusBadRequest)
+	request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":               "bad-lt-auto",
+		"expiry_long_term":   true,
+		"auto_renew_enabled": true,
+	}, http.StatusBadRequest)
+
+	// Create valid long-term elastic server.
+	created := request(t, h, http.MethodPost, "/api/v1/ui/servers", token, map[string]any{
+		"name":             "elastic-node",
+		"expiry_long_term": true,
+		"billing_price":    50,
+		"billing_currency": "CNY",
+		"renewal_cycle":    "monthly",
+	}, http.StatusCreated)["server"].(map[string]any)
+	if created["expiry_long_term"] != true || created["auto_renew_enabled"] != false {
+		t.Fatalf("created long-term = %v / auto=%v", created["expiry_long_term"], created["auto_renew_enabled"])
+	}
+	if _, hasExpiry := created["expires_at"]; hasExpiry {
+		t.Fatalf("long-term server should not have expires_at, got %v", created["expires_at"])
+	}
+
+	// Extending expiry on a long-term server is rejected.
+	request(t, h, http.MethodPost, "/api/v1/ui/servers/1/extend-expiry", token, map[string]any{"months": 1}, http.StatusBadRequest)
+
+	// Switching to a concrete expires_at automatically clears expiry_long_term.
+	patched := request(t, h, http.MethodPatch, "/api/v1/ui/servers/1", token, map[string]any{
+		"expires_at": "2027-06-01T00:00:00Z",
+	}, http.StatusOK)["server"].(map[string]any)
+	if patched["expiry_long_term"] != false || patched["expires_at"] == nil {
+		t.Fatalf("switched from long-term to dated = %v / %v", patched["expiry_long_term"], patched["expires_at"])
+	}
+}

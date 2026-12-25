@@ -53,6 +53,7 @@ type ServerDTO struct {
 	OfflineAfterSeconds         int                        `json:"offline_after_seconds"`
 	ServiceStartAt              *time.Time                 `json:"service_start_at,omitempty"`
 	ExpiresAt                   *time.Time                 `json:"expires_at,omitempty"`
+	ExpiryLongTerm              bool                       `json:"expiry_long_term"`
 	RenewalCycle                model.ServerRenewalCycle   `json:"renewal_cycle"`
 	AutoRenewEnabled            bool                       `json:"auto_renew_enabled"`
 	ExpiryNotifyEnabled         bool                       `json:"expiry_notify_enabled"`
@@ -274,7 +275,7 @@ func serverDTO(item model.Server) ServerDTO {
 		ConnectionAuditEnabled: item.ConnectionAuditEnabled, ResourceHistoryEnabled: item.ResourceHistoryEnabled,
 		MonitoringMode: item.MonitoringMode, TrafficResetMode: item.TrafficResetMode, TrafficResetDay: item.TrafficResetDay, TrafficLimitBytes: item.TrafficLimitBytes,
 		OfflineNotifyEnabled: item.OfflineNotifyEnabled, OfflineAfterSeconds: item.OfflineAfterSeconds,
-		ServiceStartAt: item.ServiceStartAt, ExpiresAt: item.ExpiresAt, RenewalCycle: item.RenewalCycle, AutoRenewEnabled: item.AutoRenewEnabled,
+		ServiceStartAt: item.ServiceStartAt, ExpiresAt: item.ExpiresAt, ExpiryLongTerm: item.ExpiryLongTerm, RenewalCycle: item.RenewalCycle, AutoRenewEnabled: item.AutoRenewEnabled,
 		ExpiryNotifyEnabled: item.ExpiryNotifyEnabled, LastAutoRenewedAt: item.LastAutoRenewedAt,
 		BillingPrice: item.BillingPrice, BillingCurrency: item.BillingCurrency,
 		MonitoringTargetTaskID: item.MonitoringTargetTaskID, MonitoringDisplay: item.MonitoringDisplay,

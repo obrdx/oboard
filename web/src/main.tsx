@@ -578,7 +578,7 @@ const mtuModes = ['disabled', 'detect', 'apply']
 const defaultVLESSRealityServerName = 'gateway.icloud.com'
 const builtinRealityDomains = ['gateway.icloud.com', 'cdn.icloud-content.com', 'www.tesla.com', 'www.nvidia.com', 'www.sony.com', 'www.mozilla.org'] as const
 function serverExpiryStatus(server: Server) {
-  return serverExpiryStatusValue(server.expires_at, server.auto_renew_enabled)
+  return serverExpiryStatusValue(server.expires_at, server.auto_renew_enabled, undefined, Boolean(server.expiry_long_term))
 }
 
 const routeActions: Exclude<RouteAction, 'source_prefix'>[] = ['direct', 'block', 'outbound', 'external', 'proxy_path', 'family_split', 'interface']
@@ -6042,7 +6042,7 @@ function Dashboard({ data, loading, displayName: preferredDisplayName, client, c
 }
 
 function defaultServerDraft(defaults?: { mtu_mode?: string; time_correction_mode?: TimeCorrectionMode; public_port_range_start?: number; public_port_range_end?: number; internal_port_range_start?: number; internal_port_range_end?: number; latency_probe_interval_seconds?: number }): any {
-  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time', expiry_notify_enabled: true, billing_price: '', billing_currency: 'CNY', display_tags: [] }
+  return { name: 'server-1', entry_address: '', public_ipv4: '', public_ipv6: '', interface_ipv6: '', region_code: '', detected_region_code: '', region_mode: 'auto' as RegionMode, entry_ip_mode: 'auto' as EntryIPMode, listen_ip: '0.0.0.0', listen_mode: 'auto', ip_stack: 'auto', udp_inbound_mode: 'allow', mtu_mode: defaults?.mtu_mode || 'detect', mtu_value: 0, mtu_probe_host: '1.1.1.1', mtu_probe_port: 443, mtu_overhead_bytes: 0, stealth_enabled: false, bbr_qdisc: '', bbr_cake_bandwidth_mbit: 0, tcp_tuning: '', time_correction_mode: defaults?.time_correction_mode || 'auto' as TimeCorrectionMode, port_range_start: defaults?.public_port_range_start || 10000, port_range_end: defaults?.public_port_range_end || 20000, internal_port_range_start: defaults?.internal_port_range_start || 30000, internal_port_range_end: defaults?.internal_port_range_end || 59999, status: 'unknown', monitoring_mode: 'lightweight' as 'lightweight' | 'standard', resource_history_enabled: true, traffic_reset_mode: 'monthly', traffic_reset_day: 1, traffic_limit_bytes: 0, traffic_used_bytes: 0, latency_probe_enabled: true, latency_probe_mode: 'tcp' as LatencyProbeMode, latency_probe_public_target: 'auto' as ConnectivityProbeTarget, latency_probe_interval_seconds: defaults?.latency_probe_interval_seconds || 120, latency_probe_sample_count: 3, latency_probe_max_targets: 64, connection_audit_enabled: true, offline_notify_enabled: true, offline_after_seconds: 0, service_start_at: '', expires_at: '', expiry_long_term: false, auto_renew_enabled: true, renewal_cycle: '' as '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time', expiry_notify_enabled: true, billing_price: '', billing_currency: 'CNY', display_tags: [] }
 }
 
 const serverSettingTabs = [
@@ -6380,7 +6380,9 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         ...submitted,
         ...(submitted.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
         service_start_at: submitted.service_start_at ? serverExpiryOutputValue(submitted.service_start_at) : null,
-        expires_at: submitted.expires_at ? serverExpiryOutputValue(submitted.expires_at) : null,
+        expires_at: submitted.expiry_long_term ? null : (submitted.expires_at ? serverExpiryOutputValue(submitted.expires_at) : null),
+        expiry_long_term: Boolean(submitted.expiry_long_term),
+        auto_renew_enabled: submitted.expiry_long_term || submitted.renewal_cycle === 'one_time' ? false : Boolean(submitted.auto_renew_enabled),
         billing_price: parsedPrice,
         billing_currency: normalizeBillingCurrencyCode(submitted.billing_currency),
       }
@@ -6408,8 +6410,10 @@ function Servers({ data, client, load, loading, notify, realtimeStatus, patchPag
         ...(next.offline_after_seconds === '' ? { offline_after_seconds: 0 } : {}),
         service_start_at: next.service_start_at ? serverExpiryOutputValue(next.service_start_at) : null,
         clear_service_start_at: !next.service_start_at,
-        expires_at: next.expires_at ? serverExpiryOutputValue(next.expires_at) : null,
-        clear_expires_at: !next.expires_at,
+        expires_at: next.expiry_long_term ? null : (next.expires_at ? serverExpiryOutputValue(next.expires_at) : null),
+        clear_expires_at: Boolean(next.expiry_long_term) || !next.expires_at,
+        expiry_long_term: Boolean(next.expiry_long_term),
+        auto_renew_enabled: next.expiry_long_term || next.renewal_cycle === 'one_time' ? false : Boolean(next.auto_renew_enabled),
         billing_price: parsedPrice,
         clear_billing_price: parsedPrice === null,
         billing_currency: normalizeBillingCurrencyCode(next.billing_currency),
@@ -7334,19 +7338,36 @@ export function ServerSettingsDialog({ mode, server, draft, update, onCancel, on
               <SettingRow label="计费开始日" description="用于推导流量重置日，仅取日精度。留空不影响到期追踪。">
                 <input type="date" value={draft.service_start_at || ''} onChange={e => update({ service_start_at: e.target.value })} aria-label="计费开始日" />
               </SettingRow>
-              <SettingRow label="到期日" description={creating ? '留空表示不追踪到期。已填计费开始日时，到期日只用于续期计算。' : '留空表示不追踪到期。'}>
-                <input type="date" value={draft.expires_at || ''} onChange={e => update({ expires_at: e.target.value })} aria-label="服务器到期日" />
-                {!creating && <div className="server-expiry-quick-row">
-                  <span>快速延长</span>
-                  {serverExpiryQuickExtensions.map(extension => {
-                    const label = serverExpiryExtensionLabel(extension)
-                    return <button key={label} type="button" className="ghost" onClick={() => update({ expires_at: applyServerExpiryExtension(draft.expires_at, extension) })}>+{label}</button>
-                  })}
-                </div>}
+              <SettingRow label="到期方式" description="弹性实例或按量计费服务器可设为长期，不追踪固定到期时间。">
+                <Select
+                  variant="segmented"
+                  value={draft.expiry_long_term ? 'long_term' : 'date'}
+                  onChange={e => {
+                    const nextLongTerm = e.target.value === 'long_term'
+                    update(nextLongTerm ? { expiry_long_term: true, expires_at: '', auto_renew_enabled: false } : { expiry_long_term: false })
+                    setCycleMissing(false)
+                  }}
+                  aria-label="到期方式"
+                >
+                  <option value="date">指定日期</option>
+                  <option value="long_term">长期（弹性 / 按量）</option>
+                </Select>
               </SettingRow>
+              {!draft.expiry_long_term ? (
+                <SettingRow label="到期日" description={creating ? '留空表示不追踪到期。已填计费开始日时，到期日只用于续期计算。' : '留空表示不追踪到期。'}>
+                  <input type="date" value={draft.expires_at || ''} onChange={e => update({ expires_at: e.target.value, expiry_long_term: false })} aria-label="服务器到期日" />
+                  {!creating && <div className="server-expiry-quick-row">
+                    <span>快速延长</span>
+                    {serverExpiryQuickExtensions.map(extension => {
+                      const label = serverExpiryExtensionLabel(extension)
+                      return <button key={label} type="button" className="ghost" onClick={() => update({ expires_at: applyServerExpiryExtension(draft.expires_at, extension), expiry_long_term: false })}>+{label}</button>
+                    })}
+                  </div>}
+                </SettingRow>
+              ) : null}
               <BillingAnchorResetNote draft={draft} />
-              <SettingRow label="自动续期" description={draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期。' : '到期后保留 3 天宽限期，第 3 天自动按周期顺延。'}>
-                <Switch checked={draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} disabled={draft.renewal_cycle === 'one_time'} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
+              <SettingRow label="自动续期" description={draft.expiry_long_term ? '长期实例不适用自动续期。' : draft.renewal_cycle === 'one_time' ? '一次性付费不适用自动续期。' : '到期后保留 3 天宽限期，第 3 天自动按周期顺延。'}>
+                <Switch checked={draft.expiry_long_term || draft.renewal_cycle === 'one_time' ? false : Boolean(draft.auto_renew_enabled)} disabled={Boolean(draft.expiry_long_term) || draft.renewal_cycle === 'one_time'} onChange={checked => update({ auto_renew_enabled: checked })} ariaLabel="自动续期" />
               </SettingRow>
               <SettingRow label="续期周期" description={draft.renewal_cycle === 'one_time' ? '一次性付费不自动续期；同时配置计费开始日与到期日后按区间天数折算月度支出。' : draft.auto_renew_enabled ? (draft.expires_at ? '顺延 1、3、6 或 12 个月，月底日期自动取当月最后一天。' : '配置到期日期后按周期顺延，同时作为实例月度支出折算依据。') : '用于折算实例月度支出与续费计划。'}>
                 <Select value={draft.renewal_cycle || ''} onChange={e => { const nextCycle = e.target.value as 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time'; update(nextCycle === 'one_time' ? { renewal_cycle: nextCycle, auto_renew_enabled: false } : { renewal_cycle: nextCycle }); setCycleMissing(false) }} aria-label="续期周期" aria-invalid={cycleMissing} aria-describedby={cycleMissing ? 'server-renewal-cycle-error' : undefined}>
@@ -7569,6 +7590,7 @@ function serverToDraft(server: Server) {
     traffic_used_bytes: (Number(server.traffic_upload_bytes) || 0) + (Number(server.traffic_download_bytes) || 0),
     service_start_at: serverExpiryInputValue((server as any).service_start_at),
     expires_at: serverExpiryInputValue(server.expires_at),
+    expiry_long_term: Boolean(server.expiry_long_term),
     renewal_cycle: (server.renewal_cycle || 'monthly') as 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time',
     auto_renew_enabled: Boolean(server.auto_renew_enabled),
     expiry_notify_enabled: server.expiry_notify_enabled !== false,

@@ -211,7 +211,7 @@ func (s *Server) runServerAutoRenewalsWithServers(ctx context.Context, settings 
 	today := startOfDay(now.In(loc))
 	for i := range servers {
 		server := &servers[i]
-		if !server.AutoRenewEnabled || server.ExpiresAt == nil || server.RenewalCycle == model.ServerRenewalCycleOneTime {
+		if !server.AutoRenewEnabled || server.ExpiryLongTerm || server.ExpiresAt == nil || server.RenewalCycle == model.ServerRenewalCycleOneTime {
 			continue
 		}
 		expiry := startOfDay(server.ExpiresAt.In(loc))
@@ -313,6 +313,9 @@ func (s *Server) extendServerExpiry(ctx context.Context, serverID int64, extensi
 	current, err := s.store.GetServer(ctx, serverID)
 	if err != nil {
 		return nil, time.Time{}, err
+	}
+	if current.ExpiryLongTerm {
+		return nil, time.Time{}, errors.New("该服务器已设为长期有效，无需延长到期日期")
 	}
 	settings, err := s.store.ListSettings(ctx)
 	if err != nil {

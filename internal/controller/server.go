@@ -4385,6 +4385,7 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 			OfflineAfterSeconds    *int                      `json:"offline_after_seconds"`
 			ServiceStartAt         *time.Time                `json:"service_start_at"`
 			ExpiresAt              *time.Time                `json:"expires_at"`
+			ExpiryLongTerm         *bool                     `json:"expiry_long_term"`
 			AutoRenewEnabled       *bool                     `json:"auto_renew_enabled"`
 			RenewalCycle           *model.ServerRenewalCycle `json:"renewal_cycle"`
 			ExpiryNotifyEnabled    *bool                     `json:"expiry_notify_enabled"`
@@ -4454,10 +4455,25 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
 		} else {
 			v.ExpiresAt = nil
 		}
+		if input.ExpiryLongTerm != nil {
+			v.ExpiryLongTerm = *input.ExpiryLongTerm
+		}
 		if input.AutoRenewEnabled == nil {
-			v.AutoRenewEnabled = true
+			v.AutoRenewEnabled = !v.ExpiryLongTerm
 		} else {
 			v.AutoRenewEnabled = *input.AutoRenewEnabled
+		}
+		if v.ExpiryLongTerm {
+			if input.ExpiresAt != nil {
+				fail(w, errors.New("长期实例不能同时设置到期日期"), http.StatusBadRequest)
+				return
+			}
+			if input.AutoRenewEnabled != nil && *input.AutoRenewEnabled {
+				fail(w, errors.New("长期实例不支持开启自动续期"), http.StatusBadRequest)
+				return
+			}
+			v.ExpiresAt = nil
+			v.AutoRenewEnabled = false
 		}
 		if input.ExpiryNotifyEnabled == nil {
 			v.ExpiryNotifyEnabled = true
@@ -4858,6 +4874,7 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 			ClearServiceStartAt       *bool                     `json:"clear_service_start_at"`
 			ExpiresAt                 *time.Time                `json:"expires_at"`
 			ClearExpiresAt            *bool                     `json:"clear_expires_at"`
+			ExpiryLongTerm            *bool                     `json:"expiry_long_term"`
 			AutoRenewEnabled          *bool                     `json:"auto_renew_enabled"`
 			RenewalCycle              *model.ServerRenewalCycle `json:"renewal_cycle"`
 			ExpiryNotifyEnabled       *bool                     `json:"expiry_notify_enabled"`
@@ -4944,10 +4961,29 @@ func (s *Server) serverSubroutes(w http.ResponseWriter, r *http.Request) {
 		} else {
 			v.ExpiresAt = current.ExpiresAt
 		}
+		if input.ExpiryLongTerm != nil {
+			v.ExpiryLongTerm = *input.ExpiryLongTerm
+		} else if input.ExpiresAt != nil && current.ExpiryLongTerm {
+			v.ExpiryLongTerm = false
+		} else {
+			v.ExpiryLongTerm = current.ExpiryLongTerm
+		}
 		if input.AutoRenewEnabled == nil {
 			v.AutoRenewEnabled = current.AutoRenewEnabled
 		} else {
 			v.AutoRenewEnabled = *input.AutoRenewEnabled
+		}
+		if v.ExpiryLongTerm {
+			if input.ExpiresAt != nil {
+				fail(w, errors.New("长期实例不能同时设置到期日期"), http.StatusBadRequest)
+				return
+			}
+			if input.AutoRenewEnabled != nil && *input.AutoRenewEnabled {
+				fail(w, errors.New("长期实例不支持开启自动续期"), http.StatusBadRequest)
+				return
+			}
+			v.ExpiresAt = nil
+			v.AutoRenewEnabled = false
 		}
 		if input.ExpiryNotifyEnabled == nil {
 			v.ExpiryNotifyEnabled = current.ExpiryNotifyEnabled
@@ -6362,6 +6398,14 @@ func validateServer(v *model.Server) error {
 		return err
 	}
 	v.RenewalCycle = normalizeServerRenewalCycle(v.RenewalCycle)
+	if v.ExpiryLongTerm {
+		if v.ExpiresAt != nil {
+			return errors.New("长期实例不能同时设置到期日期")
+		}
+		if v.AutoRenewEnabled {
+			return errors.New("长期实例不支持开启自动续期")
+		}
+	}
 	if v.RenewalCycle == model.ServerRenewalCycleOneTime {
 		if v.AutoRenewEnabled {
 			return errors.New("一次性付费不支持开启自动续期")

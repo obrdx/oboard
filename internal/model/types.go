@@ -1092,6 +1092,7 @@ type Server struct {
 	OfflineAfterSeconds         int                `json:"offline_after_seconds"`
 	ServiceStartAt              *time.Time         `json:"service_start_at,omitempty"`
 	ExpiresAt                   *time.Time         `json:"expires_at,omitempty"`
+	ExpiryLongTerm              bool               `json:"expiry_long_term"`
 	RenewalCycle                ServerRenewalCycle `json:"renewal_cycle"`
 	AutoRenewEnabled            bool               `json:"auto_renew_enabled"`
 	ExpiryNotifyEnabled         bool               `json:"expiry_notify_enabled"`

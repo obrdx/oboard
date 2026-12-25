@@ -366,6 +366,11 @@ function RenewalForecastChart({ summary }: { summary: BillingSummary }) {
               说明：另有 {summary.forecast_excluded_count} 台已计价实例未配置到期日期，未纳入按月续费计划（已计入周期折算支出）。
             </p>
           ) : null}
+          {(summary.long_term_count ?? 0) > 0 ? (
+            <p className="billing-forecast-note">
+              说明：另有 {summary.long_term_count} 台长期（弹性/按量计费）实例无固定到期日，未纳入按月续费计划（已计入周期折算支出）。
+            </p>
+          ) : null}
         </div>
       )}
     </section>
@@ -389,6 +394,7 @@ function QuickPriceDialog({
     clear_service_start_at: boolean
     expires_at: string | null
     clear_expires_at: boolean
+    expiry_long_term: boolean
   }) => Promise<void>
 }) {
   const [price, setPrice] = useState(() => billingPriceInputValue(item.billing_price))
@@ -396,13 +402,15 @@ function QuickPriceDialog({
   const [cycle, setCycle] = useState<BillingCycle>(() => item.renewal_cycle || 'monthly')
   const [serviceStartAt, setServiceStartAt] = useState(() => serverExpiryInputValue(item.service_start_at))
   const [expiresAt, setExpiresAt] = useState(() => serverExpiryInputValue(item.expires_at))
+  const [longTerm, setLongTerm] = useState(() => Boolean(item.expiry_long_term))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   const oneTime = isOneTimeBillingCycle(cycle)
+  const effectiveExpiresAt = longTerm ? '' : expiresAt
   const parsedPrice = parseBillingPriceInput(price)
   const priceInvalid = price.trim() !== '' && parsedPrice === null
-  const termInvalid = billingTermInvalid(cycle, serviceStartAt, expiresAt)
+  const termInvalid = billingTermInvalid(cycle, serviceStartAt, effectiveExpiresAt)
 
   const submit = async () => {
     if (saving || priceInvalid || termInvalid) return
@@ -414,11 +422,12 @@ function QuickPriceDialog({
         clear_billing_price: parsedPrice === null,
         billing_currency: normalizeBillingCurrencyCode(currency),
         renewal_cycle: cycle,
-        ...(oneTime ? { auto_renew_enabled: false } : {}),
+        ...(oneTime || longTerm ? { auto_renew_enabled: false } : {}),
         service_start_at: serviceStartAt ? (serverExpiryOutputValue(serviceStartAt) ?? null) : null,
         clear_service_start_at: !serviceStartAt,
-        expires_at: expiresAt ? (serverExpiryOutputValue(expiresAt) ?? null) : null,
-        clear_expires_at: !expiresAt,
+        expires_at: longTerm ? null : (expiresAt ? (serverExpiryOutputValue(expiresAt) ?? null) : null),
+        clear_expires_at: longTerm || !expiresAt,
+        expiry_long_term: longTerm,
       })
     } catch (err: any) {
       setError(String(err?.message || err || '保存失败'))
@@ -467,20 +476,41 @@ function QuickPriceDialog({
               />
             </div>
           </FormField>
+          <FormField label="到期方式" hint="弹性实例或按量计费服务器可选择「长期」，不追踪固定到期时间。">
+            <Select
+              variant="segmented"
+              value={longTerm ? 'long_term' : 'date'}
+              onChange={e => {
+                const nextLongTerm = e.target.value === 'long_term'
+                setLongTerm(nextLongTerm)
+                if (nextLongTerm) setExpiresAt('')
+              }}
+              aria-label="到期方式"
+            >
+              <option value="date">指定日期</option>
+              <option value="long_term">长期（弹性 / 按量）</option>
+            </Select>
+          </FormField>
           <div className="billing-date-range">
             <FormField label="开始日期" hint={oneTime ? '一次性计费区间的起始日期。' : '可选，用于推导流量重置日。'}>
               <input type="date" value={serviceStartAt} onChange={e => setServiceStartAt(e.target.value)} aria-label="开始日期" />
             </FormField>
-            <FormField label="到期日期" hint={oneTime ? '一次性计费区间的结束日期。' : '用于推算未来 12 个月续费计划。'}>
-              <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} aria-label="到期日" />
-            </FormField>
+            {!longTerm ? (
+              <FormField label="到期日期" hint={oneTime ? '一次性计费区间的结束日期。' : '用于推算未来 12 个月续费计划。'}>
+                <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} aria-label="到期日" />
+              </FormField>
+            ) : (
+              <FormField label="到期日期">
+                <input type="text" value="长期有效" readOnly disabled aria-label="到期日" />
+              </FormField>
+            )}
           </div>
           {priceInvalid ? (
             <p className="ss-error" role="alert">请输入不小于 0 的有效数值。</p>
           ) : termInvalid ? (
             <p className="ss-error" role="alert">到期日期必须晚于开始日期。</p>
           ) : (
-            <p className="billing-form-calc">{formatBillingPriceHint(parsedPrice, currency, cycle, serviceStartAt, expiresAt)}</p>
+            <p className="billing-form-calc">{formatBillingPriceHint(parsedPrice, currency, cycle, serviceStartAt, effectiveExpiresAt)}</p>
           )}
           {error ? <p className="ss-error" role="alert">{error}</p> : null}
         </div>
@@ -683,6 +713,7 @@ export function BillingPage({
       clear_service_start_at: boolean
       expires_at: string | null
       clear_expires_at: boolean
+      expiry_long_term: boolean
     },
   ) => {
     await client.request(`/servers/${item.server_id}`, {
@@ -950,7 +981,7 @@ export function BillingPage({
                 <tbody>
                   {filteredServers.map(item => {
                     const priced = item.billing_price != null
-                    const expiry = serverExpiryStatusValue(item.expires_at, item.auto_renew_enabled)
+                    const expiry = serverExpiryStatusValue(item.expires_at, item.auto_renew_enabled, undefined, Boolean(item.expiry_long_term))
                     const priceTag = formatServerPriceTag(item.billing_price, item.billing_currency, item.renewal_cycle)
                     return (
                       <tr key={item.server_id}>

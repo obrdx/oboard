@@ -28,7 +28,8 @@ export function serverExpiryOutputValue(date: string) {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
 }
 
-export function serverExpiryStatusValue(expiresAt?: string, autoRenewEnabled = false, now = new Date()): ServerExpiryStatus {
+export function serverExpiryStatusValue(expiresAt?: string, autoRenewEnabled = false, now = new Date(), longTerm = false): ServerExpiryStatus {
+  if (longTerm) return { label: '长期', tone: 'ok' }
   if (!expiresAt) return { label: '未设置', tone: 'muted' }
   const date = new Date(expiresAt)
   if (Number.isNaN(date.getTime())) return { label: '未设置', tone: 'muted' }
@@ -46,7 +47,8 @@ export function serverExpiryStatusValue(expiresAt?: string, autoRenewEnabled = f
   return { label: `${days} 天后到期`, tone: 'ok' }
 }
 
-export function serverExpiryDateLabel(iso?: string) {
+export function serverExpiryDateLabel(iso?: string, longTerm = false) {
+  if (longTerm) return '长期（无固定到期日）'
   if (!iso) return '未设置'
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return '未设置'

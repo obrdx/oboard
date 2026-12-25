@@ -152,6 +152,7 @@ export type Server = {
   offline_after_seconds?: number
   service_start_at?: string
   expires_at?: string
+  expiry_long_term?: boolean
   renewal_cycle?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'one_time'
   auto_renew_enabled?: boolean
   expiry_notify_enabled?: boolean

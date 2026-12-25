@@ -68,7 +68,8 @@ export function hostUptimeLabel(server: Pick<Server, 'status' | 'host_booted_at'
   return `${days} 天`
 }
 
-export function cardExpiryStatus(server: Pick<Server, 'expires_at' | 'auto_renew_enabled'>, now = new Date()): { label: string; tone: ServerExpiryTone; days: number | null } {
+export function cardExpiryStatus(server: Pick<Server, 'expires_at' | 'expiry_long_term' | 'auto_renew_enabled'>, now = new Date()): { label: string; tone: ServerExpiryTone; days: number | null } {
+  if (server.expiry_long_term) return { label: '长期', tone: 'ok', days: null }
   const raw = String(server.expires_at || '').trim()
   if (!raw) return { label: '未设置', tone: 'muted', days: null }
   const date = new Date(raw)

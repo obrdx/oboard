@@ -2175,6 +2175,7 @@ table server_telemetry
     connectivity_error TEXT notnull=1 default='' pk=0
     service_start_at TEXT notnull=0 default=- pk=0
     expires_at TEXT notnull=0 default=- pk=0
+    expiry_long_term INTEGER notnull=1 default=0 pk=0
     renewal_cycle TEXT notnull=1 default='monthly' pk=0
     auto_renew_enabled INTEGER notnull=1 default=0 pk=0
     expiry_notify_enabled INTEGER notnull=1 default=1 pk=0

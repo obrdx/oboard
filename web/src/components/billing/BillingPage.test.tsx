@@ -174,6 +174,31 @@ describe('BillingPage', () => {
       auto_renew_enabled: false,
       clear_service_start_at: false,
       clear_expires_at: false,
+      expiry_long_term: false,
+    })
+  })
+
+  it('supports configuring long-term expiry for elastic / pay-as-you-go instances', async () => {
+    const client = { request: vi.fn(async () => ({ billing: sampleSummary })) }
+    await act(async () => {
+      root.render(<BillingPage initialSummary={sampleSummary} client={client} canManage isAdmin />)
+    })
+
+    const setPriceBtn = [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(btn => btn.textContent?.includes('配置价格'))!
+    await act(async () => setPriceBtn.click())
+
+    const longTermRadio = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(btn => btn.textContent?.includes('长期'))!
+    await act(async () => longTermRadio.click())
+
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>('.dialog-actions button')].find(btn => btn.textContent === '保存')!
+    await act(async () => saveBtn.click())
+
+    const patchBody = JSON.parse((client.request.mock.calls[0][1] as RequestInit).body as string)
+    expect(patchBody).toMatchObject({
+      expiry_long_term: true,
+      expires_at: null,
+      clear_expires_at: true,
+      auto_renew_enabled: false,
     })
   })
 })

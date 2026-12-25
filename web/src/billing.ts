@@ -211,6 +211,7 @@ export type BillingServerItem = {
   auto_renew_enabled: boolean
   service_start_at?: string
   expires_at?: string
+  expiry_long_term?: boolean
   term_days?: number
   amortized?: boolean
   monthly_original: number
@@ -268,6 +269,7 @@ export type BillingSummary = {
   one_time_count?: number
   one_time_total?: number
   one_time_unamortized_count?: number
+  long_term_count?: number
   forecast_excluded_count: number
   totals: BillingTotals
   upcoming_30d_total: number

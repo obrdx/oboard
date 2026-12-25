@@ -36,6 +36,7 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 		InternalPortRangeEnd        int                      `json:"internal_port_range_end"`
 		ServiceStartAt              string                   `json:"service_start_at"`
 		ExpiresAt                   string                   `json:"expires_at"`
+		ExpiryLongTerm              bool                     `json:"expiry_long_term"`
 		AutoRenewEnabled            *bool                    `json:"auto_renew_enabled"`
 		RenewalCycle                model.ServerRenewalCycle `json:"renewal_cycle"`
 		BillingPrice                *float64                 `json:"billing_price,omitempty"`
@@ -205,6 +206,9 @@ func (s *Service) PlanServerOnboarding(ctx context.Context, principal Principal,
 	}
 	if expires := strings.TrimSpace(input.ExpiresAt); expires != "" {
 		server["expires_at"] = expires
+	}
+	if input.ExpiryLongTerm {
+		server["expiry_long_term"] = true
 	}
 	if input.BillingPrice != nil {
 		normalizedPrice, err := model.NormalizeBillingPrice(input.BillingPrice)

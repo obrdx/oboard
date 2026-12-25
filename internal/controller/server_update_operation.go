@@ -52,6 +52,7 @@ type serverUpdateChanges struct {
 	ClearServiceStartAt      *bool                     `json:"clear_service_start_at,omitempty"`
 	ExpiresAt                *time.Time                `json:"expires_at,omitempty"`
 	ClearExpiresAt           *bool                     `json:"clear_expires_at,omitempty"`
+	ExpiryLongTerm           *bool                     `json:"expiry_long_term,omitempty"`
 	RenewalCycle             *model.ServerRenewalCycle `json:"renewal_cycle,omitempty"`
 	AutoRenewEnabled         *bool                     `json:"auto_renew_enabled,omitempty"`
 	ExpiryNotifyEnabled      *bool                     `json:"expiry_notify_enabled,omitempty"`
@@ -345,8 +346,27 @@ func applyServerUpdateChanges(next *model.Server, changes serverUpdateChanges) [
 	set("offline_after_seconds", changes.OfflineAfterSeconds != nil, func() { next.OfflineAfterSeconds = *changes.OfflineAfterSeconds })
 	set("service_start_at", changes.ServiceStartAt != nil, func() { next.ServiceStartAt = changes.ServiceStartAt })
 	set("clear_service_start_at", changes.ClearServiceStartAt != nil && *changes.ClearServiceStartAt, func() { next.ServiceStartAt = nil })
-	set("expires_at", changes.ExpiresAt != nil, func() { next.ExpiresAt = changes.ExpiresAt })
+	set("expires_at", changes.ExpiresAt != nil, func() {
+		next.ExpiresAt = changes.ExpiresAt
+		if changes.ExpiryLongTerm == nil && next.ExpiryLongTerm {
+			next.ExpiryLongTerm = false
+			changed = append(changed, "expiry_long_term")
+		}
+	})
 	set("clear_expires_at", changes.ClearExpiresAt != nil && *changes.ClearExpiresAt, func() { next.ExpiresAt = nil })
+	set("expiry_long_term", changes.ExpiryLongTerm != nil, func() {
+		next.ExpiryLongTerm = *changes.ExpiryLongTerm
+		if next.ExpiryLongTerm {
+			if changes.ExpiresAt == nil && next.ExpiresAt != nil {
+				next.ExpiresAt = nil
+				changed = append(changed, "expires_at")
+			}
+			if changes.AutoRenewEnabled == nil && next.AutoRenewEnabled {
+				next.AutoRenewEnabled = false
+				changed = append(changed, "auto_renew_enabled")
+			}
+		}
+	})
 	set("renewal_cycle", changes.RenewalCycle != nil, func() {
 		next.RenewalCycle = normalizeServerRenewalCycle(*changes.RenewalCycle)
 		if next.RenewalCycle == model.ServerRenewalCycleOneTime && changes.AutoRenewEnabled == nil && next.AutoRenewEnabled {

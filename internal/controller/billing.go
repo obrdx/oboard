@@ -65,6 +65,7 @@ type BillingServerItem struct {
 	AutoRenewEnabled bool                     `json:"auto_renew_enabled"`
 	ServiceStartAt   *time.Time               `json:"service_start_at,omitempty"`
 	ExpiresAt        *time.Time               `json:"expires_at,omitempty"`
+	ExpiryLongTerm   bool                     `json:"expiry_long_term,omitempty"`
 	TermDays         int                      `json:"term_days,omitempty"`
 	Amortized        bool                     `json:"amortized,omitempty"`
 	MonthlyOriginal  float64                  `json:"monthly_original"`
@@ -122,6 +123,7 @@ type BillingSummary struct {
 	OneTimeCount            int                        `json:"one_time_count"`
 	OneTimeTotal            float64                    `json:"one_time_total"`
 	OneTimeUnamortizedCount int                        `json:"one_time_unamortized_count"`
+	LongTermCount           int                        `json:"long_term_count"`
 	ForecastExcludedCount   int                        `json:"forecast_excluded_count"`
 	Totals                BillingTotals              `json:"totals"`
 	Upcoming30DaysTotal   float64                    `json:"upcoming_30d_total"`
@@ -324,6 +326,7 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 			AutoRenewEnabled: srv.AutoRenewEnabled,
 			ServiceStartAt:   srv.ServiceStartAt,
 			ExpiresAt:        srv.ExpiresAt,
+			ExpiryLongTerm:   srv.ExpiryLongTerm,
 		}
 
 		if srv.BillingPrice == nil {
@@ -429,8 +432,11 @@ func BuildBillingSummary(servers []model.Server, displayCurrency string, effecti
 		summary.ByServer = append(summary.ByServer, item)
 
 		// Upcoming renewals and 12-month cashflow projection apply only to
-		// recurring cycles (> 0); one-time instances do not generate recurring renewals.
-		if price > 0 && !isOneTime {
+		// recurring cycles (> 0) with concrete expiry dates; one-time and
+		// long-term (elastic/pay-as-you-go) instances do not have fixed renewal dates.
+		if srv.ExpiryLongTerm {
+			summary.LongTermCount++
+		} else if price > 0 && !isOneTime {
 			if srv.ExpiresAt == nil {
 				summary.ForecastExcludedCount++
 			} else {

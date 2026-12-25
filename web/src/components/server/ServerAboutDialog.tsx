@@ -68,7 +68,7 @@ export function ServerAboutDialog({ server, onClose }: { server: Server; onClose
             <DetailItem label="地区" value={region ? `${region} ${serverRegionLabel(region)}` : '地区待检测'} />
             <DetailItem label="状态" value={isOnline ? '在线' : '离线'} />
             <DetailItem label="创建时间" value={server.created_at ? formatTableTime(server.created_at) : '—'} />
-            <DetailItem label="到期时间" value={server.expires_at ? formatTableTime(server.expires_at) : '未设置'} />
+            <DetailItem label="到期时间" value={server.expiry_long_term ? '长期' : (server.expires_at ? formatTableTime(server.expires_at) : '未设置')} />
             <DetailItem label="实例价格" value={formatServerPriceTag(server.billing_price, server.billing_currency, server.renewal_cycle) || '未配置'} />
             <DetailItem label="计费周期" value={billingCycleLabel(server.renewal_cycle)} />
           </div>
