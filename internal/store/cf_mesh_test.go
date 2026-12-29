@@ -88,3 +88,72 @@ func TestStoreCFMeshFailureMetadataColumnMigration(t *testing.T) {
 		t.Fatalf("expected migrated operation failure columns writable, got %+v err=%v", savedOp, err)
 	}
 }
+
+func TestStoreCFMeshClientChannelAndMemoryColumnsMigration(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "prev-mesh-mem.db")
+
+	seed, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("seed Open failed: %v", err)
+	}
+	srv := &model.Server{Name: "softbank", AgentID: "agent-sb", AgentTokenHash: "hash-sb", EntryAddress: "198.51.100.20"}
+	if err := seed.CreateServer(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	net, err := seed.CreateInterconnectNetwork(ctx, model.InterconnectNetwork{
+		Name:         "main",
+		AccountID:    "acc-1",
+		Organization: "obrdx",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = seed.Close()
+
+	// Recreate the exact previous server_mesh_members schema (has failure_code/failed_stage/retryable,
+	// lacks client_channel/warp_memory_bytes/warp_rss_bytes/warp_swap_bytes/warp_memory_limit_mb).
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevDDL := []string{
+		`drop table server_mesh_members`,
+		`create table server_mesh_members (server_id integer primary key references servers(id) on delete cascade, network_id integer not null references interconnect_networks(id) on delete restrict, desired_state text not null default 'inactive', activation_state text not null default 'inactive', cf_node_id text not null default '', cf_node_name text not null default '', actual_identity text not null default '', mesh_ip text not null default '', mesh_ipv6 text not null default '', mesh_interface text not null default '', client_version text not null default '', config_generation integer not null default 1, connection_state text not null default 'unknown', route_verified integer not null default 0, dns_verified integer not null default 0, distro_supported integer not null default 1, unsupported_reason text not null default '', conflict_reason text not null default '', pending_cloud_cleanup integer not null default 0, last_reported_at text, last_checked_at text, last_error text not null default '', failure_code text not null default '', failed_stage text not null default '', retryable integer not null default 0, created_at text not null, updated_at text not null)`,
+	}
+	for _, stmt := range prevDDL {
+		if _, err := rawDB.ExecContext(ctx, stmt); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("exec prev ddl %q: %v", stmt, err)
+		}
+	}
+	if _, err := rawDB.ExecContext(ctx, `insert into server_mesh_members(server_id, network_id, desired_state, activation_state, client_version, mesh_ip, created_at, updated_at) values(?, ?, 'active', 'active', '2026.9.3927.0', '100.96.0.5', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')`, srv.ID, net.ID); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on previous mesh schema failed: %v", err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("repeated Migrate failed: %v", err)
+	}
+
+	member, err := st.GetServerMeshMember(ctx, srv.ID)
+	if err != nil || member == nil || member.ClientVersion != "2026.9.3927.0" || member.ClientChannel != "" || member.WarpMemoryLimitMB != 0 {
+		t.Fatalf("expected existing row preserved with zero defaults, got %+v err=%v", member, err)
+	}
+	member.ClientChannel = model.CFMeshChannelBeta
+	member.ClientVersion = "2026.10.2792.1"
+	member.WarpMemoryBytes = 72 * 1024 * 1024
+	member.WarpRSSBytes = 85 * 1024 * 1024
+	member.WarpSwapBytes = 4 * 1024 * 1024
+	member.WarpMemoryLimitMB = 384
+	saved, err := st.UpsertServerMeshMember(ctx, *member)
+	if err != nil || saved.ClientChannel != model.CFMeshChannelBeta || saved.WarpMemoryBytes != 72*1024*1024 || saved.WarpMemoryLimitMB != 384 {
+		t.Fatalf("expected migrated client channel & memory columns persisted, got %+v err=%v", saved, err)
+	}
+}

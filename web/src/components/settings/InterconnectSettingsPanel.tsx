@@ -3,8 +3,10 @@ import { AnimatePresence } from 'motion/react'
 import { CheckCircle2, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wrench, X } from 'lucide-react'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
+import { Select } from '../ui/select'
 import { SettingsGroup } from './SettingsLayout'
 import {
+  meshChannelLabel,
   unwrapInterconnectOperation,
   type CFMeshAccountCheckResult,
   type InterconnectManagedScope,
@@ -19,6 +21,8 @@ const defaultScope: InterconnectManagedScope = {
   manage_gateway_proxy: true,
   manage_gateway_policy: true,
   tos_accepted: false,
+  client_channel: 'stable',
+  warp_memory_limit_mb: 384,
 }
 
 type NetworkDraft = {
@@ -115,6 +119,8 @@ export function InterconnectSettingsPanel({
       managed_scope: {
         ...defaultScope,
         ...(net.managed_scope || {}),
+        client_channel: net.managed_scope?.client_channel || 'stable',
+        warp_memory_limit_mb: typeof net.managed_scope?.warp_memory_limit_mb === 'number' ? net.managed_scope.warp_memory_limit_mb : 0,
       },
     })
     setEditorOpen(true)
@@ -308,6 +314,8 @@ export function InterconnectSettingsPanel({
                   <div className="muted" style={{ fontSize: 12, marginTop: 8, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                     <span>Account ID：{net.account_id}</span>
                     <span>API Token：{net.token_configured ? '已加密配置' : '未配置'}</span>
+                    <span>默认通道：{meshChannelLabel(net.managed_scope?.client_channel) || 'Stable'}</span>
+                    <span>warp-svc 内存上限：{net.managed_scope?.warp_memory_limit_mb ? `${net.managed_scope.warp_memory_limit_mb} MiB` : '未限制'}</span>
                     <span>官方条款：{net.managed_scope?.tos_accepted ? '已确认' : '未确认（激活前需确认）'}</span>
                     {net.last_checked_at && <span>最近检查：{new Date(net.last_checked_at).toLocaleString()}</span>}
                   </div>
@@ -432,6 +440,30 @@ export function InterconnectSettingsPanel({
                 </FormField>
                 <FormField label="Mesh 私有网段" full hint="仅该网段经 CF Mesh 传输（Include Split Tunnel），默认 100.96.0.0/12。">
                   <input value={draft.mesh_cidr} onChange={e => setDraft(d => ({ ...d, mesh_cidr: e.target.value }))} placeholder="100.96.0.0/12" />
+                </FormField>
+                <FormField label="默认客户端通道" hint="新激活服务器默认安装的 Cloudflare 官方通道；已激活服务器可在节点设置中单独切换或批量升级（如灰度试用 Beta 修复内存增长）。">
+                  <Select
+                    aria-label="默认客户端通道"
+                    value={draft.managed_scope.client_channel || 'stable'}
+                    onChange={e => setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, client_channel: e.target.value } }))}
+                  >
+                    <option value="stable">Stable（官方正式版）</option>
+                    <option value="beta">Beta（官方测试版，含最新内存修复）</option>
+                  </Select>
+                </FormField>
+                <FormField label="warp-svc 内存上限（MiB）" hint="通过 systemd drop-in 限制 MemoryMax/MemoryHigh/MemorySwapMax 并在超限时自动重启 warp-svc；填 0 表示不限制，推荐 384。">
+                  <input
+                    type="number"
+                    min={0}
+                    max={8192}
+                    step={32}
+                    value={draft.managed_scope.warp_memory_limit_mb ?? 0}
+                    onChange={e => {
+                      const v = Math.max(0, Math.min(8192, Number(e.target.value) || 0))
+                      setDraft(d => ({ ...d, managed_scope: { ...d.managed_scope, warp_memory_limit_mb: v } }))
+                    }}
+                    placeholder="384（0 为关闭）"
+                  />
                 </FormField>
                 <div className="mesh-scope-box" style={{ gridColumn: '1 / -1' }}>
                   <strong>OBoard 托管范围与确认</strong>

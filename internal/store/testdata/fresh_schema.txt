@@ -2099,6 +2099,11 @@ table server_mesh_members
     mesh_ipv6 TEXT notnull=1 default='' pk=0
     mesh_interface TEXT notnull=1 default='' pk=0
     client_version TEXT notnull=1 default='' pk=0
+    client_channel TEXT notnull=1 default='' pk=0
+    warp_memory_bytes INTEGER notnull=1 default=0 pk=0
+    warp_rss_bytes INTEGER notnull=1 default=0 pk=0
+    warp_swap_bytes INTEGER notnull=1 default=0 pk=0
+    warp_memory_limit_mb INTEGER notnull=1 default=0 pk=0
     config_generation INTEGER notnull=1 default=1 pk=0
     connection_state TEXT notnull=1 default='unknown' pk=0
     route_verified INTEGER notnull=1 default=0 pk=0

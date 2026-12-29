@@ -7,22 +7,30 @@ const (
 	AgentTaskTypeProbeMeshLink        = "probe_mesh_link"
 	AgentCapabilityCFMesh             = "cf_mesh_v1"
 	AgentCapabilityCFMeshInstaller    = "cf_mesh_installer_v1"
+	AgentCapabilityCFMeshClientManage = "cf_mesh_client_manage_v1"
 	AgentCapabilityCFMeshLatency      = "cf_mesh_latency_v1"
 	KernelCapabilityMeshOutboundProbe = "mesh_outbound_probe_v1"
 
 	InterconnectProviderCloudflareMesh = "cloudflare_mesh"
 	DefaultCFMeshCIDR                  = "100.96.0.0/12"
+	CFMeshChannelStable                = "stable"
+	CFMeshChannelBeta                  = "beta"
+	CFMeshMemoryLimitMinMB             = 128
+	CFMeshMemoryLimitMaxMB             = 8192
+	CFMeshMemoryLimitRecommendedMB     = 384
 )
 
 const (
-	CFMeshActionEnvCheck   = "env_check"
-	CFMeshActionInstall    = "install"
-	CFMeshActionRegister   = "register"
-	CFMeshActionConnect    = "connect"
-	CFMeshActionStatus     = "status"
-	CFMeshActionDisconnect = "disconnect"
-	CFMeshActionRemove     = "remove"
-	CFMeshActionReconcile  = "reconcile"
+	CFMeshActionEnvCheck             = "env_check"
+	CFMeshActionInstall              = "install"
+	CFMeshActionUpgradeClient        = "upgrade_client"
+	CFMeshActionConfigureMemoryGuard = "configure_memory_guard"
+	CFMeshActionRegister             = "register"
+	CFMeshActionConnect              = "connect"
+	CFMeshActionStatus               = "status"
+	CFMeshActionDisconnect           = "disconnect"
+	CFMeshActionRemove               = "remove"
+	CFMeshActionReconcile            = "reconcile"
 )
 
 const (
@@ -74,11 +82,13 @@ const (
 )
 
 const (
-	MeshOperationKindActivate   = "activate"
-	MeshOperationKindDeactivate = "deactivate"
-	MeshOperationKindRemove     = "remove"
-	MeshOperationKindProbeLink  = "probe_link"
-	MeshOperationKindReconcile  = "reconcile"
+	MeshOperationKindActivate             = "activate"
+	MeshOperationKindDeactivate           = "deactivate"
+	MeshOperationKindRemove               = "remove"
+	MeshOperationKindProbeLink            = "probe_link"
+	MeshOperationKindReconcile            = "reconcile"
+	MeshOperationKindUpgradeClient        = "upgrade_client"
+	MeshOperationKindConfigureMemoryGuard = "configure_memory_guard"
 )
 
 const (
@@ -91,17 +101,19 @@ const (
 )
 
 const (
-	MeshStageEnvCheck     = "env_check"
-	MeshStageCreateNode   = "create_node"
-	MeshStageFetchToken   = "fetch_token"
-	MeshStageInstall      = "install_client"
-	MeshStageRegister     = "register_node"
-	MeshStageConnect      = "connect"
-	MeshStageVerifyState  = "verify_state"
-	MeshStageCompleted    = "completed"
-	MeshStageWaitingAgent = "waiting_agent"
-	MeshStageCleaningUp   = "cleaning_up"
-	MeshStageFailed       = "failed"
+	MeshStageEnvCheck             = "env_check"
+	MeshStageCreateNode           = "create_node"
+	MeshStageFetchToken           = "fetch_token"
+	MeshStageInstall              = "install_client"
+	MeshStageUpgradeClient        = "upgrade_client"
+	MeshStageConfigureMemoryGuard = "configure_memory_guard"
+	MeshStageRegister             = "register_node"
+	MeshStageConnect              = "connect"
+	MeshStageVerifyState          = "verify_state"
+	MeshStageCompleted            = "completed"
+	MeshStageWaitingAgent         = "waiting_agent"
+	MeshStageCleaningUp           = "cleaning_up"
+	MeshStageFailed               = "failed"
 )
 
 type StepInterconnectConfig struct {
@@ -115,6 +127,8 @@ type InterconnectManagedScope struct {
 	ManageGatewayProxy   bool   `json:"manage_gateway_proxy"`
 	ManageGatewayPolicy  bool   `json:"manage_gateway_policy"`
 	TOSAccepted          bool   `json:"tos_accepted"`
+	ClientChannel        string `json:"client_channel,omitempty"`
+	WarpMemoryLimitMB    int    `json:"warp_memory_limit_mb,omitempty"`
 	DeviceProfileID      string `json:"device_profile_id,omitempty"`
 	DeviceProfileName    string `json:"device_profile_name,omitempty"`
 	GatewayRuleID        string `json:"gateway_rule_id,omitempty"`
@@ -153,11 +167,16 @@ type ServerMeshMember struct {
 	CFNodeID            string     `json:"cf_node_id,omitempty"`
 	CFNodeName          string     `json:"cf_node_name,omitempty"`
 	ActualIdentity      string     `json:"actual_identity,omitempty"`
-	MeshIP              string     `json:"mesh_ip,omitempty"`
-	MeshIPv6            string     `json:"mesh_ipv6,omitempty"`
-	MeshInterface       string     `json:"mesh_interface,omitempty"`
-	ClientVersion       string     `json:"client_version,omitempty"`
-	ConfigGeneration    int64      `json:"config_generation"`
+	MeshIP                string     `json:"mesh_ip,omitempty"`
+	MeshIPv6              string     `json:"mesh_ipv6,omitempty"`
+	MeshInterface         string     `json:"mesh_interface,omitempty"`
+	ClientVersion         string     `json:"client_version,omitempty"`
+	ClientChannel         string     `json:"client_channel,omitempty"`
+	WarpMemoryBytes       int64      `json:"warp_memory_bytes,omitempty"`
+	WarpRSSBytes          int64      `json:"warp_rss_bytes,omitempty"`
+	WarpSwapBytes         int64      `json:"warp_swap_bytes,omitempty"`
+	WarpMemoryLimitMB     int        `json:"warp_memory_limit_mb,omitempty"`
+	ConfigGeneration      int64      `json:"config_generation"`
 	ConnectionState     string     `json:"connection_state"`
 	Online              bool       `json:"online"`
 	ReportStale         bool       `json:"report_stale"`
@@ -285,6 +304,11 @@ type CFMeshHealthReport struct {
 	MeshIPv6          string `json:"mesh_ipv6,omitempty"`
 	InterfaceName     string `json:"interface_name,omitempty"`
 	ClientVersion     string `json:"client_version,omitempty"`
+	ClientChannel     string `json:"client_channel,omitempty"`
+	WarpMemoryBytes   int64  `json:"warp_memory_bytes,omitempty"`
+	WarpRSSBytes      int64  `json:"warp_rss_bytes,omitempty"`
+	WarpSwapBytes     int64  `json:"warp_swap_bytes,omitempty"`
+	WarpMemoryLimitMB int    `json:"warp_memory_limit_mb,omitempty"`
 	RouteVerified     bool   `json:"route_verified"`
 	DNSVerified       bool   `json:"dns_verified"`
 	ConflictReason    string `json:"conflict_reason,omitempty"`
@@ -295,15 +319,19 @@ type CFMeshHealthReport struct {
 }
 
 type CFMeshManageTaskPayload struct {
-	OperationID      string `json:"operation_id,omitempty"`
-	Action           string `json:"action"`
-	NetworkID        int64  `json:"network_id,omitempty"`
-	Organization     string `json:"organization,omitempty"`
-	CFNodeID         string `json:"cf_node_id,omitempty"`
-	MeshCIDR         string `json:"mesh_cidr,omitempty"`
-	ConnectorToken   string `json:"connector_token,omitempty"`
-	AcceptTOS        bool   `json:"accept_tos,omitempty"`
-	ConfigGeneration int64  `json:"config_generation,omitempty"`
+	OperationID       string `json:"operation_id,omitempty"`
+	Action            string `json:"action"`
+	NetworkID         int64  `json:"network_id,omitempty"`
+	Organization      string `json:"organization,omitempty"`
+	CFNodeID          string `json:"cf_node_id,omitempty"`
+	MeshCIDR          string `json:"mesh_cidr,omitempty"`
+	ConnectorToken    string `json:"connector_token,omitempty"`
+	AcceptTOS         bool   `json:"accept_tos,omitempty"`
+	ConfigGeneration  int64  `json:"config_generation,omitempty"`
+	ClientChannel     string `json:"client_channel,omitempty"`
+	ApplyMemoryGuard  bool   `json:"apply_memory_guard,omitempty"`
+	WarpMemoryLimitMB int    `json:"warp_memory_limit_mb,omitempty"`
+	RestartService    bool   `json:"restart_service,omitempty"`
 }
 
 type CFMeshManageTaskResult struct {
@@ -328,6 +356,11 @@ type CFMeshManageTaskResult struct {
 	MeshIPv6              string   `json:"mesh_ipv6,omitempty"`
 	InterfaceName         string   `json:"interface_name,omitempty"`
 	ClientVersion         string   `json:"client_version,omitempty"`
+	ClientChannel         string   `json:"client_channel,omitempty"`
+	WarpMemoryBytes       int64    `json:"warp_memory_bytes,omitempty"`
+	WarpRSSBytes          int64    `json:"warp_rss_bytes,omitempty"`
+	WarpSwapBytes         int64    `json:"warp_swap_bytes,omitempty"`
+	WarpMemoryLimitMB     int      `json:"warp_memory_limit_mb,omitempty"`
 	RouteVerified         bool     `json:"route_verified"`
 	DNSVerified           bool     `json:"dns_verified"`
 	DefaultRouteIntact    bool     `json:"default_route_intact"`

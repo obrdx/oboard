@@ -50,6 +50,26 @@ type serverMeshActionInput struct {
 	ForceDisablePaths bool  `json:"force_disable_paths,omitempty"`
 }
 
+type serverMeshUpgradeClientInput struct {
+	ServerID          int64  `json:"server_id"`
+	Channel           string `json:"channel,omitempty"`
+	WarpMemoryLimitMB *int   `json:"warp_memory_limit_mb,omitempty"`
+	RestartService    bool   `json:"restart_service,omitempty"`
+}
+
+type serverMeshBatchUpgradeClientInput struct {
+	ServerIDs         []int64 `json:"server_ids"`
+	Channel           string  `json:"channel,omitempty"`
+	WarpMemoryLimitMB *int    `json:"warp_memory_limit_mb,omitempty"`
+	RestartService    bool    `json:"restart_service,omitempty"`
+}
+
+type serverMeshMemoryGuardInput struct {
+	ServerID          int64 `json:"server_id"`
+	WarpMemoryLimitMB int   `json:"warp_memory_limit_mb"`
+	RestartService    bool  `json:"restart_service,omitempty"`
+}
+
 type meshOperationsListInput struct {
 	ServerID int64 `json:"server_id,omitempty"`
 	Limit    int   `json:"limit,omitempty"`
@@ -277,6 +297,7 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 	installerReadyByServer := map[int64]bool{}
 	installerStealthByServer := map[int64]bool{}
 	cfMeshReadyByServer := map[int64]bool{}
+	cfMeshClientManageReadyByServer := map[int64]bool{}
 	cfMeshLatencyReadyByServer := map[int64]bool{}
 	for _, srv := range servers {
 		if !p.AllowsInt64("server_ids", srv.ID) {
@@ -284,6 +305,7 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 		}
 		installerReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshInstaller)
 		cfMeshReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMesh)
+		cfMeshClientManageReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshClientManage)
 		cfMeshLatencyReadyByServer[srv.ID] = serverSupportsCapability(srv, model.AgentCapabilityCFMeshLatency)
 		installerStealthByServer[srv.ID] = !installerReadyByServer[srv.ID] && serverSupportsCapability(srv, model.AgentCapabilityStealthActive)
 	}
@@ -326,6 +348,7 @@ func (s *Server) interconnectServersOverviewWithServers(ctx context.Context, p a
 		"server_installer_ready":           installerReadyByServer,
 		"server_installer_skipped_stealth": installerStealthByServer,
 		"server_cf_mesh_ready":             cfMeshReadyByServer,
+		"server_cf_mesh_client_manage_ready": cfMeshClientManageReadyByServer,
 		"server_cf_mesh_latency_ready":     cfMeshLatencyReadyByServer,
 	}, nil
 }
@@ -337,6 +360,7 @@ func (s *Server) interconnectServerDetail(ctx context.Context, serverID int64) (
 func (s *Server) interconnectServerDetailForPrincipal(ctx context.Context, p *application.Principal, serverID int64) (map[string]any, error) {
 	srv, _ := s.store.GetServer(ctx, serverID)
 	cfMeshReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMesh)
+	cfMeshClientManageReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMeshClientManage)
 	installerReady := srv != nil && serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller)
 	member, err := s.store.GetServerMeshMember(ctx, serverID)
 	if err != nil {
@@ -396,12 +420,13 @@ func (s *Server) interconnectServerDetailForPrincipal(ctx context.Context, p *ap
 		}
 	}
 	return map[string]any{
-		"member":                    member,
-		"references":                refs,
-		"operations":                ops,
-		"installer_ready":           installerReady,
-		"installer_skipped_stealth": srv != nil && !installerReady && serverSupportsCapability(*srv, model.AgentCapabilityStealthActive),
-		"agent_cf_mesh_ready":       cfMeshReady,
+		"member":                           member,
+		"references":                       refs,
+		"operations":                       ops,
+		"installer_ready":                  installerReady,
+		"installer_skipped_stealth":        srv != nil && !installerReady && serverSupportsCapability(*srv, model.AgentCapabilityStealthActive),
+		"agent_cf_mesh_ready":              cfMeshReady,
+		"agent_cf_mesh_client_manage_ready": cfMeshClientManageReady,
 	}, nil
 }
 
@@ -427,6 +452,14 @@ func (s *Server) registerInterconnectOperations() {
 		if _, err := validateMeshCIDR(in.MeshCIDR); err != nil {
 			return nil, err
 		}
+		if in.ManagedScope != nil {
+			if _, err := normalizeCFMeshChannel(in.ManagedScope.ClientChannel); err != nil {
+				return nil, err
+			}
+			if err := validateCFMeshMemoryLimitMB(in.ManagedScope.WarpMemoryLimitMB); err != nil {
+				return nil, err
+			}
+		}
 		return map[string]any{"name": strings.TrimSpace(in.Name)}, nil
 	})
 	s.automation.Register("interconnect.networks.create", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
@@ -447,9 +480,18 @@ func (s *Server) registerInterconnectOperations() {
 			ManageConnectivity:  true,
 			ManageGatewayProxy:  true,
 			ManageGatewayPolicy: true,
+			ClientChannel:       model.CFMeshChannelStable,
 		}
 		if in.ManagedScope != nil {
 			scope = *in.ManagedScope
+			ch, chErr := normalizeCFMeshChannel(scope.ClientChannel)
+			if chErr != nil {
+				return nil, chErr
+			}
+			if memErr := validateCFMeshMemoryLimitMB(scope.WarpMemoryLimitMB); memErr != nil {
+				return nil, memErr
+			}
+			scope.ClientChannel = ch
 		}
 		created, err := s.store.CreateInterconnectNetwork(ctx, model.InterconnectNetwork{
 			Name:           strings.TrimSpace(in.Name),
@@ -487,6 +529,14 @@ func (s *Server) registerInterconnectOperations() {
 				return nil, err
 			}
 		}
+		if in.ManagedScope != nil {
+			if _, err := normalizeCFMeshChannel(in.ManagedScope.ClientChannel); err != nil {
+				return nil, err
+			}
+			if err := validateCFMeshMemoryLimitMB(in.ManagedScope.WarpMemoryLimitMB); err != nil {
+				return nil, err
+			}
+		}
 		return map[string]any{"id": in.ID}, nil
 	})
 	s.automation.Register("interconnect.networks.update", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
@@ -521,6 +571,14 @@ func (s *Server) registerInterconnectOperations() {
 		if in.ManagedScope != nil {
 			prev := existing.ManagedScope
 			next := *in.ManagedScope
+			ch, chErr := normalizeCFMeshChannel(next.ClientChannel)
+			if chErr != nil {
+				return nil, chErr
+			}
+			if memErr := validateCFMeshMemoryLimitMB(next.WarpMemoryLimitMB); memErr != nil {
+				return nil, memErr
+			}
+			next.ClientChannel = ch
 			if !accountChanged {
 				if next.DeviceProfileID == "" {
 					next.DeviceProfileID = prev.DeviceProfileID
@@ -897,6 +955,134 @@ func (s *Server) registerInterconnectOperations() {
 		return map[string]any{"operation": op, "references": refs}, nil
 	})
 
+	// 10b. servers.mesh.upgrade_client
+	s.automation.RegisterValidator("servers.mesh.upgrade_client", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshUpgradeClientInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		if in.ServerID <= 0 || !p.AllowsInt64("server_ids", in.ServerID) {
+			return nil, errors.New("无权操作该服务器")
+		}
+		if in.Channel != "" {
+			if _, err := normalizeCFMeshChannel(in.Channel); err != nil {
+				return nil, err
+			}
+		}
+		if in.WarpMemoryLimitMB != nil {
+			if err := validateCFMeshMemoryLimitMB(*in.WarpMemoryLimitMB); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"server_id": in.ServerID, "channel": in.Channel}, nil
+	})
+	s.automation.Register("servers.mesh.upgrade_client", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshUpgradeClientInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		op, err := s.UpgradeServerMeshClient(ctx, in.ServerID, in.Channel, in.WarpMemoryLimitMB, in.RestartService, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"operation": op}, nil
+	})
+
+	// 10c. servers.mesh.batch_upgrade_client
+	s.automation.RegisterValidator("servers.mesh.batch_upgrade_client", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshBatchUpgradeClientInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		if len(in.ServerIDs) == 0 {
+			return nil, errors.New("请选择至少一台服务器")
+		}
+		for _, sid := range in.ServerIDs {
+			if sid <= 0 || !p.AllowsInt64("server_ids", sid) {
+				return nil, fmt.Errorf("无权操作服务器 #%d", sid)
+			}
+		}
+		if in.Channel != "" {
+			if _, err := normalizeCFMeshChannel(in.Channel); err != nil {
+				return nil, err
+			}
+		}
+		if in.WarpMemoryLimitMB != nil {
+			if err := validateCFMeshMemoryLimitMB(*in.WarpMemoryLimitMB); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"server_ids": in.ServerIDs, "channel": in.Channel}, nil
+	})
+	s.automation.Register("servers.mesh.batch_upgrade_client", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshBatchUpgradeClientInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		type itemResult struct {
+			ServerID    int64                `json:"server_id"`
+			OK          bool                 `json:"ok"`
+			OperationID string               `json:"operation_id,omitempty"`
+			Operation   *model.MeshOperation `json:"operation,omitempty"`
+			Error       string               `json:"error,omitempty"`
+		}
+		results := make([]itemResult, 0, len(in.ServerIDs))
+		succeeded := 0
+		failed := 0
+		seen := map[int64]bool{}
+		for _, sid := range in.ServerIDs {
+			if seen[sid] {
+				continue
+			}
+			seen[sid] = true
+			op, err := s.UpgradeServerMeshClient(ctx, sid, in.Channel, in.WarpMemoryLimitMB, in.RestartService, p.Name)
+			if err != nil {
+				failed++
+				results = append(results, itemResult{
+					ServerID: sid,
+					OK:       false,
+					Error:    err.Error(),
+				})
+				continue
+			}
+			succeeded++
+			opCopy := op
+			results = append(results, itemResult{
+				ServerID:    sid,
+				OK:          true,
+				OperationID: op.ID,
+				Operation:   &opCopy,
+			})
+		}
+		return map[string]any{"results": results, "succeeded": succeeded, "failed": failed}, nil
+	})
+
+	// 10d. servers.mesh.configure_memory_guard
+	s.automation.RegisterValidator("servers.mesh.configure_memory_guard", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshMemoryGuardInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		if in.ServerID <= 0 || !p.AllowsInt64("server_ids", in.ServerID) {
+			return nil, errors.New("无权操作该服务器")
+		}
+		if err := validateCFMeshMemoryLimitMB(in.WarpMemoryLimitMB); err != nil {
+			return nil, err
+		}
+		return map[string]any{"server_id": in.ServerID, "warp_memory_limit_mb": in.WarpMemoryLimitMB}, nil
+	})
+	s.automation.Register("servers.mesh.configure_memory_guard", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
+		var in serverMeshMemoryGuardInput
+		if err := strictAutomationInput(raw, &in); err != nil {
+			return nil, err
+		}
+		op, err := s.ConfigureServerMeshMemoryGuard(ctx, in.ServerID, in.WarpMemoryLimitMB, in.RestartService, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"operation": op}, nil
+	})
+
 	// 11. interconnect.cleanups.retry
 	s.automation.RegisterValidator("interconnect.cleanups.retry", func(ctx context.Context, p application.Principal, raw json.RawMessage) (any, error) {
 		var in interconnectIDInput
@@ -1113,6 +1299,14 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 			execWrite("servers.mesh.batch_activate", in, "批量激活 CF Mesh")
 			return
 		}
+		if len(parts) == 2 && parts[1] == "batch-upgrade-client" && r.Method == http.MethodPost {
+			var in serverMeshBatchUpgradeClientInput
+			if !decodeV2(w, r, &in) {
+				return
+			}
+			execWrite("servers.mesh.batch_upgrade_client", in, "批量升级 CF Mesh 客户端")
+			return
+		}
 		if len(parts) >= 2 {
 			serverID, err := strconv.ParseInt(parts[1], 10, 64)
 			if err != nil || serverID <= 0 {
@@ -1166,6 +1360,36 @@ func (s *Server) apiInterconnect(w http.ResponseWriter, r *http.Request) {
 					}
 					_ = json.NewDecoder(r.Body).Decode(&body)
 					execWrite("servers.mesh.remove", serverMeshActionInput{ServerID: serverID, ForceDisablePaths: body.ForceDisablePaths}, "移除服务器 CF Mesh 注册")
+					return
+				case "upgrade-client":
+					var body struct {
+						Channel           string `json:"channel,omitempty"`
+						WarpMemoryLimitMB *int   `json:"warp_memory_limit_mb,omitempty"`
+						RestartService    bool   `json:"restart_service,omitempty"`
+					}
+					if !decodeV2(w, r, &body) {
+						return
+					}
+					execWrite("servers.mesh.upgrade_client", serverMeshUpgradeClientInput{
+						ServerID:          serverID,
+						Channel:           body.Channel,
+						WarpMemoryLimitMB: body.WarpMemoryLimitMB,
+						RestartService:    body.RestartService,
+					}, "切换通道并升级 CF Mesh 客户端")
+					return
+				case "memory-guard":
+					var body struct {
+						WarpMemoryLimitMB int  `json:"warp_memory_limit_mb"`
+						RestartService    bool `json:"restart_service,omitempty"`
+					}
+					if !decodeV2(w, r, &body) {
+						return
+					}
+					execWrite("servers.mesh.configure_memory_guard", serverMeshMemoryGuardInput{
+						ServerID:          serverID,
+						WarpMemoryLimitMB: body.WarpMemoryLimitMB,
+						RestartService:    body.RestartService,
+					}, "配置 warp-svc 内存上限保护")
 					return
 				}
 			}

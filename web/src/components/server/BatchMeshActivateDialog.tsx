@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ArrowLeftRight, CheckCircle2, Network, Search, X, XCircle } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, CheckCircle2, Network, Search, X, XCircle } from 'lucide-react'
 import { FormField } from '../ui/form-field'
 import { MotionDialogPanel } from '../ui/motion'
 import { RegionFlag, regionFlagEmoji, regionLabel, serverRegionCode } from '../ui/RegionFlag'
 import { Select } from '../ui/select'
 import type { Server } from '../proxy-path/types'
 import {
+  formatMeshMemoryMiB,
   meshActivationLabel,
+  meshChannelLabel,
   meshFailureLabel,
   parseCFMeshPeerLatencyResult,
   unwrapInterconnectOperation,
@@ -27,7 +29,7 @@ type BatchItemResult = {
   error?: string
 }
 
-type DialogTab = 'activate' | 'latency'
+type DialogTab = 'activate' | 'upgrade' | 'latency'
 type StatusFilter = 'all' | 'eligible' | 'active' | 'pending_upgrade' | 'error' | 'offline'
 
 function activationTone(state?: string): string {
@@ -67,6 +69,7 @@ export function BatchMeshActivateDialog({
   const [members, setMembers] = useState<Record<number, ServerMeshMember>>({})
   const [installerReadyByServer, setInstallerReadyByServer] = useState<Record<number, boolean> | null>(null)
   const [cfMeshReadyByServer, setCFMeshReadyByServer] = useState<Record<number, boolean> | null>(null)
+  const [clientManageReadyByServer, setClientManageReadyByServer] = useState<Record<number, boolean> | null>(null)
   const [latencyReadyByServer, setLatencyReadyByServer] = useState<Record<number, boolean> | null>(null)
   const [installerSkippedStealth, setInstallerSkippedStealth] = useState<Record<number, boolean>>({})
   const [networkID, setNetworkID] = useState<number>(0)
@@ -75,6 +78,14 @@ export function BatchMeshActivateDialog({
   const [results, setResults] = useState<BatchItemResult[] | null>(null)
   const [retryingIDs, setRetryingIDs] = useState<Record<number, boolean>>({})
   const [retryingFailedBatch, setRetryingFailedBatch] = useState(false)
+
+  // Batch client upgrade & memory guard state
+  const [upgradeSelected, setUpgradeSelected] = useState<Record<number, boolean>>({})
+  const [upgradeChannel, setUpgradeChannel] = useState<'stable' | 'beta'>('beta')
+  const [upgradeMemoryMode, setUpgradeMemoryMode] = useState<'keep' | 'set' | 'disable'>('set')
+  const [upgradeMemoryLimitMB, setUpgradeMemoryLimitMB] = useState<number>(384)
+  const [upgradeSubmitting, setUpgradeSubmitting] = useState(false)
+  const [upgradeResults, setUpgradeResults] = useState<BatchItemResult[] | null>(null)
 
   // Search & filter state for server selection
   const [searchQuery, setSearchQuery] = useState('')
@@ -107,6 +118,7 @@ export function BatchMeshActivateDialog({
       setMembers(map)
       setInstallerReadyByServer(normalizeBoolMap(res?.server_installer_ready))
       setCFMeshReadyByServer(normalizeBoolMap(res?.server_cf_mesh_ready))
+      setClientManageReadyByServer(normalizeBoolMap(res?.server_cf_mesh_client_manage_ready))
       setLatencyReadyByServer(normalizeBoolMap(res?.server_cf_mesh_latency_ready))
       setInstallerSkippedStealth(normalizeBoolMap(res?.server_installer_skipped_stealth) || {})
       setNetworkID(prev => (prev && nets.some(n => n.id === prev) ? prev : (nets[0]?.id || 0)))
@@ -286,12 +298,25 @@ export function BatchMeshActivateDialog({
     if (nextDst !== latencyTargetID) setLatencyTargetID(nextDst)
   }, [activeMeshServers, latencySourceID, latencyTargetID])
 
+  const isUpgradeEligible = (serverID: number) => {
+    const srv = serverByID[serverID]
+    if (!srv || srv.status !== 'online') return false
+    if (!isActiveInCurrentNetwork(serverID)) return false
+    if (installerReadyByServer !== null && installerReadyByServer[serverID] !== true) return false
+    if (clientManageReadyByServer !== null && clientManageReadyByServer[serverID] !== true) return false
+    return true
+  }
+
+  const upgradeEligibleServers = activeMeshServers.filter(s => isUpgradeEligible(s.id))
+  const upgradeSelectedIDs = upgradeEligibleServers.filter(s => upgradeSelected[s.id]).map(s => s.id)
+  const allUpgradeEligibleSelected = upgradeEligibleServers.length > 0 && upgradeEligibleServers.every(s => upgradeSelected[s.id])
+
   const visibleEligibleServers = filteredServers.filter(s => isServerEligible(s.id))
   const allVisibleEligibleSelected = visibleEligibleServers.length > 0 && visibleEligibleServers.every(s => selected[s.id])
   const selectedIDs = servers.filter(s => selected[s.id] && isServerEligible(s.id)).map(s => s.id)
   const isFiltered = searchQuery.trim() !== '' || statusFilter !== 'all' || regionFilter !== 'all'
   const anyRetrying = Object.values(retryingIDs).some(Boolean)
-  const isBusy = submitting || retryingFailedBatch || anyRetrying || testingLatency
+  const isBusy = submitting || upgradeSubmitting || retryingFailedBatch || anyRetrying || testingLatency
   const close = () => { if (!isBusy) onClose() }
 
   const toggleAllEligible = () => {
@@ -409,6 +434,50 @@ export function BatchMeshActivateDialog({
     }
   }
 
+  const toggleAllUpgradeEligible = () => {
+    setUpgradeSelected(prev => {
+      const next = { ...prev }
+      if (allUpgradeEligibleSelected) {
+        for (const s of upgradeEligibleServers) delete next[s.id]
+      } else {
+        for (const s of upgradeEligibleServers) next[s.id] = true
+      }
+      return next
+    })
+  }
+
+  const runBatchUpgrade = async () => {
+    if (upgradeSelectedIDs.length === 0 || upgradeSubmitting) return
+    setUpgradeSubmitting(true)
+    try {
+      const payload: Record<string, any> = {
+        server_ids: upgradeSelectedIDs,
+        channel: upgradeChannel,
+      }
+      if (upgradeMemoryMode === 'set') {
+        payload.warp_memory_limit_mb = upgradeMemoryLimitMB
+      } else if (upgradeMemoryMode === 'disable') {
+        payload.warp_memory_limit_mb = 0
+      }
+      const raw = await client.requestV2('/interconnect/servers/batch-upgrade-client', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      const res = unwrapInterconnectOperation(raw)
+      if (!res || !Array.isArray(res.results)) {
+        throw new Error('批量升级客户端返回结果格式异常')
+      }
+      setUpgradeResults(res.results as BatchItemResult[])
+      notify(`已提交 ${res.succeeded || 0} 台客户端升级，失败 ${res.failed || 0} 台`, res.failed ? 'warning' : 'success')
+      void refreshOverview(false)
+      onDone?.()
+    } catch (err: any) {
+      notify(err?.message || '批量升级客户端失败', 'error')
+    } finally {
+      setUpgradeSubmitting(false)
+    }
+  }
+
   const swapLatencyEndpoints = () => {
     setLatencySourceID(latencyTargetID)
     setLatencyTargetID(latencySourceID)
@@ -520,12 +589,14 @@ export function BatchMeshActivateDialog({
         <div>
           <h2 id="batch-mesh-dialog-title" className="mesh-dialog-head-title">
             <Network size={18} aria-hidden="true" />
-            <span>{activeTab === 'latency' ? 'CF Mesh 节点延迟测试' : '批量激活 CF Mesh'}</span>
+            <span>{activeTab === 'latency' ? 'CF Mesh 节点延迟测试' : activeTab === 'upgrade' ? 'CF Mesh 客户端升级与内存保护' : '批量激活 CF Mesh'}</span>
           </h2>
           <p className="muted">
             {activeTab === 'latency'
               ? '实时探测两台已激活 CF Mesh 节点之间的隧道往返延迟、抖动与丢包率。测试不会改变现有代理拓扑路径。'
-              : '每台服务器独立执行并记录结果。部分失败时已成功服务器保留激活状态，失败项可单独重试。激活不会改变任何现有代理拓扑路径。'}
+              : activeTab === 'upgrade'
+                ? '按节点选择切换 Cloudflare 官方通道（Stable / Beta）并升级客户端，可选同步配置 warp-svc systemd 内存上限保护，建议先在单个低影响节点灰度验证后再批量推广。'
+                : '每台服务器独立执行并记录结果。部分失败时已成功服务器保留激活状态，失败项可单独重试。激活不会改变任何现有代理拓扑路径。'}
           </p>
         </div>
         <button
@@ -557,6 +628,23 @@ export function BatchMeshActivateDialog({
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === 'upgrade'}
+              className={`mesh-dialog-tab${activeTab === 'upgrade' ? ' is-active' : ''}`}
+              onClick={() => {
+                setActiveTab('upgrade')
+                void refreshOverview(false)
+              }}
+              disabled={isBusy}
+            >
+              <ArrowUpCircle size={14} aria-hidden="true" />
+              <span>客户端维护</span>
+              {activeMeshServers.length > 0 && (
+                <span className="mesh-dialog-tab-count">{activeMeshServers.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === 'latency'}
               className={`mesh-dialog-tab${activeTab === 'latency' ? ' is-active' : ''}`}
               onClick={() => {
@@ -582,6 +670,8 @@ export function BatchMeshActivateDialog({
             onChange={e => {
               setNetworkID(Number(e.target.value))
               setSelected({})
+              setUpgradeSelected({})
+              setUpgradeResults(null)
               setLatencyResult(null)
               setLatencyError('')
             }}
@@ -760,6 +850,134 @@ export function BatchMeshActivateDialog({
               ))}
             </div>
           )
+        ) : activeTab === 'upgrade' ? (
+          !upgradeResults ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ minWidth: 190 }}>
+                  <Select
+                    aria-label="批量目标通道"
+                    value={upgradeChannel}
+                    onChange={e => setUpgradeChannel(e.target.value === 'beta' ? 'beta' : 'stable')}
+                    disabled={upgradeSubmitting}
+                  >
+                    <option value="beta">Beta（官方测试版，含内存修复）</option>
+                    <option value="stable">Stable（官方正式版）</option>
+                  </Select>
+                </div>
+                <div style={{ minWidth: 160 }}>
+                  <Select
+                    aria-label="批量内存保护策略"
+                    value={upgradeMemoryMode}
+                    onChange={e => setUpgradeMemoryMode(e.target.value as 'keep' | 'set' | 'disable')}
+                    disabled={upgradeSubmitting}
+                  >
+                    <option value="set">同步设置 warp-svc 内存上限</option>
+                    <option value="keep">保留节点当前内存上限设置</option>
+                    <option value="disable">关闭 warp-svc 内存上限</option>
+                  </Select>
+                </div>
+                {upgradeMemoryMode === 'set' && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      type="number"
+                      aria-label="批量 warp-svc 内存上限 MiB"
+                      min={128}
+                      max={8192}
+                      step={32}
+                      style={{ width: 96 }}
+                      value={upgradeMemoryLimitMB}
+                      onChange={e => setUpgradeMemoryLimitMB(Math.max(128, Math.min(8192, Number(e.target.value) || 384)))}
+                      disabled={upgradeSubmitting}
+                    />
+                    <span className="muted" style={{ fontSize: 12 }}>MiB</span>
+                  </div>
+                )}
+              </div>
+              <div className="mesh-batch-toolbar">
+                <span className="mesh-batch-count">
+                  已选 {upgradeSelectedIDs.length} / {activeMeshServers.length} 台已激活节点（可升级 {upgradeEligibleServers.length} 台）
+                </span>
+                <button
+                  type="button"
+                  className="ghost mesh-batch-select-all"
+                  onClick={toggleAllUpgradeEligible}
+                  disabled={upgradeSubmitting || upgradeEligibleServers.length === 0}
+                >
+                  {allUpgradeEligibleSelected ? '取消全选' : '全选可升级节点'}
+                </button>
+              </div>
+              <div className="mesh-server-list">
+                {activeMeshServers.length === 0 ? (
+                  <div className="mesh-server-empty">
+                    <span>当前互联网络下暂无已激活的 CF Mesh 服务器</span>
+                  </div>
+                ) : (
+                  activeMeshServers.map(s => {
+                    const m = members[s.id]
+                    const eligible = isUpgradeEligible(s.id)
+                    const isSelected = Boolean(upgradeSelected[s.id]) && eligible
+                    const regionCode = serverRegionCode(s)
+                    const chLabel = meshChannelLabel(m?.client_channel)
+                    const reason = s.status !== 'online'
+                      ? '离线'
+                      : clientManageReadyByServer !== null && clientManageReadyByServer[s.id] !== true
+                        ? 'Agent 待升级'
+                        : installerReadyByServer !== null && installerReadyByServer[s.id] !== true
+                          ? (installerSkippedStealth[s.id] ? '安全进程未部署安装组件' : '安装组件待升级')
+                          : ''
+                    return (
+                      <label
+                        key={s.id}
+                        className={`mesh-server-row${isSelected ? ' is-selected' : ''}${!eligible ? ' is-disabled' : ''}`}
+                      >
+                        <span className="mesh-server-main">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={upgradeSubmitting || !eligible}
+                            onChange={e => setUpgradeSelected(prev => ({ ...prev, [s.id]: e.target.checked }))}
+                          />
+                          <RegionFlag code={regionCode} size={16} className="mesh-server-flag" />
+                          <span className="mesh-server-name">{s.name}</span>
+                          {m?.client_version && <code className="mesh-server-ip">{m.client_version}</code>}
+                          {chLabel && <span className={`status-pill ${m?.client_channel === 'beta' ? 'warning' : ''}`}>{chLabel}</span>}
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            内存 {formatMeshMemoryMiB(m?.warp_memory_bytes)}
+                            {m?.warp_memory_limit_mb ? ` / 上限 ${m.warp_memory_limit_mb}M` : ''}
+                          </span>
+                        </span>
+                        <span className={`status-pill ${reason ? 'warning' : 'ok'}`}>
+                          {reason || '可升级'}
+                        </span>
+                      </label>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mesh-result-list">
+              {upgradeResults.map(item => (
+                <div key={item.server_id} className="mesh-result-row">
+                  <div className="mesh-result-main">
+                    {item.ok
+                      ? <CheckCircle2 size={15} className="mesh-result-ok" aria-hidden="true" />
+                      : <XCircle size={15} className="mesh-result-fail" aria-hidden="true" />}
+                    <div>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <RegionFlag code={serverRegionCode(serverByID[item.server_id])} size={15} className="mesh-server-flag" />
+                        <strong>{serverByID[item.server_id]?.name || `服务器 #${item.server_id}`}</strong>
+                      </span>
+                      <div className="muted mesh-result-detail">
+                        {item.ok ? `已下发客户端升级任务（${upgradeChannel === 'beta' ? 'Beta' : 'Stable'} 通道）` : item.error}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
         ) : (
           <div className="mesh-latency-panel">
             {activeMeshServers.length < 2 ? (
@@ -901,6 +1119,29 @@ export function BatchMeshActivateDialog({
           >
             {testingLatency ? '正在测试延迟…' : '开始测试延迟'}
           </button>
+        ) : activeTab === 'upgrade' ? (
+          !upgradeResults ? (
+            <button
+              type="button"
+              disabled={upgradeSubmitting || upgradeSelectedIDs.length === 0}
+              onClick={() => void runBatchUpgrade()}
+            >
+              {upgradeSubmitting ? '提交中…' : `升级所选客户端（${upgradeSelectedIDs.length} 台）`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ghost"
+              disabled={isBusy}
+              onClick={() => {
+                setUpgradeResults(null)
+                setUpgradeSelected({})
+                void refreshOverview(false)
+              }}
+            >
+              返回列表
+            </button>
+          )
         ) : !results ? (
           <button
             type="button"

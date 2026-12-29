@@ -895,3 +895,136 @@ func TestCFMeshPeerLatencyBidirectional(t *testing.T) {
 		t.Fatalf("expected peer_verification_state to remain unverified after ICMP latency test, got %q", memberA.PeerVerificationState)
 	}
 }
+
+func TestCFMeshClientUpgradeAndMemoryGuard(t *testing.T) {
+	ctx := t.Context()
+	db := openControllerAutomationTestStore(t)
+	app := newTestServer(db, "mesh-master-secret", "")
+	_, cfSrv := newMockCloudflareMeshAPI(t)
+	app.cfMeshAPIBase = cfSrv.URL
+
+	admin := &model.User{Username: "mesh-admin-upgrade", PasswordHash: "unused", Role: model.RoleAdmin, Status: "active", ProxyUUID: "88888888-8888-4888-8888-888888888888", ProxyPassword: "unused"}
+	if err := db.CreateUser(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	p := userAutomationPrincipal(t, db, admin.ID)
+
+	applyAutomationChangeset(t, app, p, "mesh-net-upgrade", automation.OperationRequest{
+		Capability: "interconnect.networks.create",
+		Input: json.RawMessage(`{
+			"name":"prod-mesh",
+			"account_id":"acc-upg",
+			"organization":"obrdx",
+			"api_token":"cf-token-upg",
+			"mesh_cidr":"100.96.0.0/12",
+			"managed_scope":{"manage_device_profile":true,"manage_connectivity":true,"manage_gateway_proxy":true,"manage_gateway_policy":true,"tos_accepted":true,"client_channel":"beta","warp_memory_limit_mb":384}
+		}`),
+	})
+	nets, err := db.ListInterconnectNetworks(ctx)
+	if err != nil || len(nets) != 1 {
+		t.Fatalf("list networks: %v %+v", err, nets)
+	}
+	if nets[0].ManagedScope.ClientChannel != model.CFMeshChannelBeta || nets[0].ManagedScope.WarpMemoryLimitMB != 384 {
+		t.Fatalf("expected network scope client_channel=beta & warp_memory_limit_mb=384, got %+v", nets[0].ManagedScope)
+	}
+	netID := nets[0].ID
+
+	srvReady := &model.Server{
+		Name: "Softbank", AgentID: "agent-sb", AgentTokenHash: "hsb",
+		EntryAddress: "198.51.100.40", PublicIPv4: "198.51.100.40", Status: model.ServerOnline,
+		KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller, model.AgentCapabilityCFMeshClientManage},
+	}
+	srvStealth := &model.Server{
+		Name: "Stealth-Node", AgentID: "agent-st", AgentTokenHash: "hst",
+		EntryAddress: "198.51.100.41", PublicIPv4: "198.51.100.41", Status: model.ServerOnline,
+		KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshClientManage, model.AgentCapabilityStealthActive},
+	}
+	srvOld := &model.Server{
+		Name: "Legacy-Agent", AgentID: "agent-old2", AgentTokenHash: "ho2",
+		EntryAddress: "198.51.100.42", PublicIPv4: "198.51.100.42", Status: model.ServerOnline,
+		KernelCapabilities: []string{model.AgentCapabilityCFMesh, model.AgentCapabilityCFMeshInstaller},
+	}
+	for _, sv := range []*model.Server{srvReady, srvStealth, srvOld} {
+		if err := db.CreateServer(ctx, sv); err != nil {
+			t.Fatal(err)
+		}
+		nowTime := time.Now().UTC()
+		if _, err := db.UpsertServerMeshMember(ctx, model.ServerMeshMember{
+			ServerID: sv.ID, NetworkID: netID, DesiredState: model.MeshDesiredActive, ActivationState: model.MeshActivationActive,
+			CFNodeID: "cf-node-" + sv.AgentID, MeshIP: "100.96.0.40", ClientVersion: "2026.9.3927.0",
+			ConnectionState: model.MeshConnectionConnected, RouteVerified: true, LastReportedAt: &nowTime,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Legacy Agent without cf_mesh_client_manage_v1 is rejected upfront.
+	if _, err := app.UpgradeServerMeshClient(ctx, srvOld.ID, model.CFMeshChannelBeta, nil, false, "admin"); err == nil || !strings.Contains(err.Error(), "升级 Agent") {
+		t.Fatalf("expected upgrade hint for legacy agent, got %v", err)
+	}
+	// Stealth host without installer is rejected for package upgrade, but allowed for memory guard!
+	if _, err := app.UpgradeServerMeshClient(ctx, srvStealth.ID, model.CFMeshChannelBeta, nil, false, "admin"); err == nil || !strings.Contains(err.Error(), "安全进程") {
+		t.Fatalf("expected stealth installer error on upgrade_client, got %v", err)
+	}
+	guardOp, err := app.ConfigureServerMeshMemoryGuard(ctx, srvStealth.ID, 384, true, "admin")
+	if err != nil || guardOp.Kind != model.MeshOperationKindConfigureMemoryGuard {
+		t.Fatalf("expected stealth host memory guard succeeded queuing, got op=%+v err=%v", guardOp, err)
+	}
+	stealthTasks, _ := db.ListTasksByServer(ctx, srvStealth.ID, 5)
+	if len(stealthTasks) != 1 {
+		t.Fatalf("expected 1 memory guard task queued for stealth host, got %d", len(stealthTasks))
+	}
+	guardResRaw, _ := json.Marshal(model.CFMeshManageTaskResult{
+		OperationID: guardOp.ID, Action: model.CFMeshActionConfigureMemoryGuard, OK: true,
+		Connected: true, RouteVerified: true, MeshIP: "100.96.0.40",
+		WarpMemoryBytes: 68 * 1024 * 1024, WarpRSSBytes: 82 * 1024 * 1024, WarpSwapBytes: 0, WarpMemoryLimitMB: 384,
+	})
+	_ = db.CompleteTask(ctx, stealthTasks[0].ID, "succeeded", string(guardResRaw))
+	app.handleCFMeshTaskResult(ctx, stealthTasks[0], "succeeded", string(guardResRaw))
+	stealthMember, _ := db.GetServerMeshMember(ctx, srvStealth.ID)
+	if stealthMember == nil || stealthMember.WarpMemoryLimitMB != 384 || stealthMember.WarpMemoryBytes != 68*1024*1024 {
+		t.Fatalf("expected stealth member memory guard persisted, got %+v", stealthMember)
+	}
+
+	// Execute servers.mesh.upgrade_client via automation/MCP Changeset.
+	applyAutomationChangeset(t, app, p, "mesh-upg-1", automation.OperationRequest{
+		Capability: "servers.mesh.upgrade_client",
+		Input: json.RawMessage(fmt.Sprintf(`{"server_id":%d,"channel":"beta","warp_memory_limit_mb":384}`, srvReady.ID)),
+	})
+	tasks, _ := db.ListTasksByServer(ctx, srvReady.ID, 5)
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 upgrade task queued, got %d", len(tasks))
+	}
+	var payload model.CFMeshManageTaskPayload
+	if err := json.Unmarshal([]byte(tasks[0].PayloadJSON), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Action != model.CFMeshActionUpgradeClient || payload.ClientChannel != model.CFMeshChannelBeta || !payload.ApplyMemoryGuard || payload.WarpMemoryLimitMB != 384 {
+		t.Fatalf("unexpected upgrade task payload: %+v", payload)
+	}
+	upgResRaw, _ := json.Marshal(model.CFMeshManageTaskResult{
+		OperationID: payload.OperationID, Action: model.CFMeshActionUpgradeClient, OK: true,
+		PackageName: "cloudflare-mesh", ClientVersion: "2026.10.2792.1", ClientChannel: model.CFMeshChannelBeta,
+		Connected: true, RouteVerified: true, DNSVerified: true, MeshIP: "100.96.0.40",
+		WarpMemoryBytes: 70 * 1024 * 1024, WarpRSSBytes: 84 * 1024 * 1024, WarpSwapBytes: 2 * 1024 * 1024, WarpMemoryLimitMB: 384,
+	})
+	_ = db.CompleteTask(ctx, tasks[0].ID, "succeeded", string(upgResRaw))
+	app.handleCFMeshTaskResult(ctx, tasks[0], "succeeded", string(upgResRaw))
+
+	readyMember, _ := db.GetServerMeshMember(ctx, srvReady.ID)
+	if readyMember == nil || readyMember.ClientVersion != "2026.10.2792.1" || readyMember.ClientChannel != model.CFMeshChannelBeta || readyMember.WarpMemoryLimitMB != 384 || readyMember.WarpMemoryBytes != 70*1024*1024 {
+		t.Fatalf("expected upgraded member persisted, got %+v", readyMember)
+	}
+
+	// Verify recordCFMeshHealth updates telemetry cleanly.
+	app.recordCFMeshHealth(ctx, srvReady, &model.CFMeshHealthReport{
+		Managed: true, Installed: true, Registered: true, Connected: true,
+		ClientVersion: "2026.10.2792.1", ClientChannel: model.CFMeshChannelBeta,
+		WarpMemoryBytes: 95 * 1024 * 1024, WarpRSSBytes: 105 * 1024 * 1024, WarpSwapBytes: 4 * 1024 * 1024,
+		WarpMemoryLimitMB: 384, MeshIP: "100.96.0.40", RouteVerified: true, DNSVerified: true, DistroSupported: true,
+	})
+	afterHealth, _ := db.GetServerMeshMember(ctx, srvReady.ID)
+	if afterHealth == nil || afterHealth.WarpMemoryBytes != 95*1024*1024 || afterHealth.WarpSwapBytes != 4*1024*1024 {
+		t.Fatalf("expected health report telemetry persisted, got %+v", afterHealth)
+	}
+}

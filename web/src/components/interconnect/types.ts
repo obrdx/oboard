@@ -4,6 +4,8 @@ export type InterconnectManagedScope = {
   manage_gateway_proxy: boolean
   manage_gateway_policy: boolean
   tos_accepted: boolean
+  client_channel?: 'stable' | 'beta' | string
+  warp_memory_limit_mb?: number
   device_profile_id?: string
   device_profile_name?: string
   gateway_rule_id?: string
@@ -45,6 +47,11 @@ export type ServerMeshMember = {
   mesh_ipv6?: string
   mesh_interface?: string
   client_version?: string
+  client_channel?: 'stable' | 'beta' | string
+  warp_memory_bytes?: number
+  warp_rss_bytes?: number
+  warp_swap_bytes?: number
+  warp_memory_limit_mb?: number
   config_generation: number
   connection_state: 'unknown' | 'connected' | 'disconnected' | 'error' | string
   online: boolean
@@ -280,6 +287,8 @@ export function meshStageLabel(stage?: string): string {
     case 'create_node': return '创建节点'
     case 'fetch_token': return '获取凭据'
     case 'install_client': return '安装客户端'
+    case 'upgrade_client': return '升级/切换客户端'
+    case 'configure_memory_guard': return '配置内存保护'
     case 'register_node': return '注册节点'
     case 'connect': return '建立连接'
     case 'verify_state': return '状态核验'
@@ -320,4 +329,19 @@ export function meshPeerVerificationLabel(state?: string): string {
     case 'unverified': return '对端待验证'
     default: return ''
   }
+}
+
+export function meshChannelLabel(channel?: string): string {
+  switch ((channel || '').toLowerCase()) {
+    case 'beta': return 'Beta'
+    case 'stable': return 'Stable'
+    default: return ''
+  }
+}
+
+export function formatMeshMemoryMiB(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '-'
+  const mib = bytes / (1024 * 1024)
+  if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GiB`
+  return `${Math.round(mib)} MiB`
 }

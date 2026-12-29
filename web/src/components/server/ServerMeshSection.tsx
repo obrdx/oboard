@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { Activity, AlertTriangle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowUpCircle, CheckCircle2, Network, RefreshCw, ShieldAlert, X } from 'lucide-react'
 import { MotionDialogPanel } from '../ui/motion'
 import { serverRegionCode as resolveServerRegionCode } from '../ui/RegionFlag'
 import { Select } from '../ui/select'
 import type { Server } from '../proxy-path/types'
 import {
+  formatMeshMemoryMiB,
   meshActivationLabel,
+  meshChannelLabel,
   meshFailureLabel,
   meshPeerVerificationLabel,
   meshStageLabel,
@@ -49,7 +51,13 @@ export function ServerMeshSection({
   const [impactAction, setImpactAction] = useState<'deactivate' | 'remove' | null>(null)
   const [installerReady, setInstallerReady] = useState<boolean>(true)
   const [agentCFMeshReady, setAgentCFMeshReady] = useState<boolean>(true)
+  const [clientManageReady, setClientManageReady] = useState<boolean>(false)
   const [installerSkippedStealth, setInstallerSkippedStealth] = useState(false)
+
+  const [maintainOpen, setMaintainOpen] = useState(false)
+  const [targetChannel, setTargetChannel] = useState<'stable' | 'beta'>('beta')
+  const [targetMemoryLimitMB, setTargetMemoryLimitMB] = useState<number>(384)
+  const [syncMemoryOnUpgrade, setSyncMemoryOnUpgrade] = useState<boolean>(true)
 
   const [latencyOpen, setLatencyOpen] = useState(false)
   const [peerMembers, setPeerMembers] = useState<ServerMeshMember[]>([])
@@ -85,7 +93,9 @@ export function ServerMeshSection({
     setImpactAction(null)
     setInstallerReady(true)
     setAgentCFMeshReady(true)
+    setClientManageReady(false)
     setInstallerSkippedStealth(false)
+    setMaintainOpen(false)
     setLatencyOpen(false)
     setPeerMembers([])
     setPeerLatencyReady(null)
@@ -115,6 +125,18 @@ export function ServerMeshSection({
       }
       if (typeof detail?.agent_cf_mesh_ready === 'boolean') {
         setAgentCFMeshReady(detail.agent_cf_mesh_ready)
+      }
+      if (typeof detail?.agent_cf_mesh_client_manage_ready === 'boolean') {
+        setClientManageReady(detail.agent_cf_mesh_client_manage_ready)
+      }
+      if (!silent) {
+        const memObj = detail?.member as ServerMeshMember | null
+        if (memObj?.client_channel === 'beta' || memObj?.client_channel === 'stable') {
+          setTargetChannel(memObj.client_channel)
+        }
+        if (memObj && typeof memObj.warp_memory_limit_mb === 'number' && memObj.warp_memory_limit_mb > 0) {
+          setTargetMemoryLimitMB(memObj.warp_memory_limit_mb)
+        }
       }
       setLoadError('')
       setSelectedNetworkID(prev => {
@@ -289,6 +311,46 @@ export function ServerMeshSection({
     }
   }
 
+  const runUpgradeClient = async () => {
+    if (busy) return
+    setBusy('upgrade')
+    try {
+      const payload: Record<string, any> = {
+        channel: targetChannel,
+      }
+      if (syncMemoryOnUpgrade) {
+        payload.warp_memory_limit_mb = targetMemoryLimitMB
+      }
+      await client.requestV2(`/interconnect/servers/${serverId}/upgrade-client`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      notify?.(`已下发 Cloudflare 客户端切换/升级任务（${targetChannel === 'beta' ? 'Beta' : 'Stable'} 通道）`, 'success')
+      await refresh()
+    } catch (err: any) {
+      notify?.(err?.message || '发起客户端升级失败', 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runConfigureMemoryGuard = async (limitMB: number) => {
+    if (busy) return
+    setBusy('memory_guard')
+    try {
+      await client.requestV2(`/interconnect/servers/${serverId}/memory-guard`, {
+        method: 'POST',
+        body: JSON.stringify({ warp_memory_limit_mb: limitMB, restart_service: true }),
+      })
+      notify?.(limitMB > 0 ? `已下发 warp-svc 内存上限保护（${limitMB} MiB）并重启生效` : '已下发关闭 warp-svc 内存上限保护任务', 'success')
+      await refresh()
+    } catch (err: any) {
+      notify?.(err?.message || '配置 warp-svc 内存保护失败', 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
   const active = member && member.activation_state !== 'inactive'
   const failureCode = member?.failure_code || (latestOp?.status === 'failed' ? latestOp.failure_code || '' : '')
   const failedStage = member?.failed_stage || (latestOp?.status === 'failed' ? latestOp.failed_stage || '' : '')
@@ -378,7 +440,29 @@ export function ServerMeshSection({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px 16px', fontSize: 13 }}>
             <div><span className="muted">互联网络：</span><strong>{member.network_name || `#${member.network_id}`}</strong></div>
             <div><span className="muted">Mesh 地址：</span><code>{member.mesh_ip || '等待分配'}</code></div>
-            <div><span className="muted">客户端版本：</span><span>{member.client_version || '-'}</span></div>
+            <div>
+              <span className="muted">客户端版本：</span>
+              <span>{member.client_version || '-'}</span>
+              {meshChannelLabel(member.client_channel) && (
+                <span className={`status-pill ${member.client_channel === 'beta' ? 'warning' : ''}`} style={{ marginLeft: 6 }}>
+                  {meshChannelLabel(member.client_channel)}
+                </span>
+              )}
+            </div>
+            <div>
+              <span className="muted">warp-svc 内存：</span>
+              <span
+                title={member.warp_rss_bytes || member.warp_swap_bytes ? `RSS ${formatMeshMemoryMiB(member.warp_rss_bytes)} / Swap ${formatMeshMemoryMiB(member.warp_swap_bytes)}` : undefined}
+                style={{ fontWeight: (member.warp_memory_bytes || 0) >= 300 * 1024 * 1024 ? 600 : undefined, color: (member.warp_memory_bytes || 0) >= 300 * 1024 * 1024 ? 'var(--warning)' : undefined }}
+              >
+                {formatMeshMemoryMiB(member.warp_memory_bytes)}
+              </span>
+              {member.warp_memory_limit_mb ? (
+                <span className="status-pill ok" style={{ marginLeft: 6 }}>上限 {member.warp_memory_limit_mb} MiB</span>
+              ) : (
+                <span className="muted" style={{ marginLeft: 6, fontSize: 12 }}>无上限</span>
+              )}
+            </div>
             <div><span className="muted">最近检查：</span><span>{member.last_reported_at ? new Date(member.last_reported_at).toLocaleString() : '暂无上报'}</span></div>
             <div><span className="muted">引用连接：</span><strong>{references.length} 条</strong></div>
           </div>
@@ -445,6 +529,12 @@ export function ServerMeshSection({
                   {latencyOpen ? '收起延迟测试' : '测试对端延迟'}
                 </button>
               )}
+              {editable && (
+                <button type="button" className="ghost" onClick={() => setMaintainOpen(v => !v)}>
+                  <ArrowUpCircle size={13} aria-hidden="true" style={{ marginRight: 4 }} />
+                  {maintainOpen ? '收起版本与内存保护' : '版本升级 / 内存保护'}
+                </button>
+              )}
               {editable && (member.activation_state === 'error' || member.activation_state === 'disabled' || hasFailure) && (
                 <button
                   type="button"
@@ -478,6 +568,74 @@ export function ServerMeshSection({
                   移除注册
                 </button>
               )}
+            </div>
+          )}
+
+          {maintainOpen && editable && (
+            <div className="mesh-inline-latency-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {!clientManageReady && (
+                <div className="access-note warning" style={{ margin: 0 }}>
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>该服务器的 Agent 尚未升级至支持 CF Mesh 客户端通道切换与内存保护的版本，请先升级 Agent。</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="mesh-inline-activate-label">客户端通道</span>
+                <div style={{ minWidth: 180 }}>
+                  <Select
+                    aria-label="CF Mesh 客户端目标通道"
+                    value={targetChannel}
+                    onChange={e => setTargetChannel(e.target.value === 'beta' ? 'beta' : 'stable')}
+                    disabled={Boolean(busy) || !clientManageReady || !installerReady}
+                  >
+                    <option value="stable">Stable（官方正式版）</option>
+                    <option value="beta">Beta（官方测试版，含内存修复）</option>
+                  </Select>
+                </div>
+                <label className="mesh-latency-option-group" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={syncMemoryOnUpgrade}
+                    onChange={e => setSyncMemoryOnUpgrade(e.target.checked)}
+                    disabled={Boolean(busy)}
+                  />
+                  <span>升级时同步应用下方内存上限</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={Boolean(busy) || !clientManageReady || !installerReady}
+                  title={!installerReady ? (installerSkippedStealth ? '安全进程模式未部署安装组件，无法在线升级软件包' : '安装组件待升级') : undefined}
+                  onClick={() => void runUpgradeClient()}
+                >
+                  {busy === 'upgrade' ? '升级中…' : `切换并更新（${targetChannel === 'beta' ? 'Beta' : 'Stable'}）`}
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="mesh-inline-activate-label">内存上限</span>
+                <input
+                  type="number"
+                  aria-label="warp-svc 内存上限 MiB"
+                  min={0}
+                  max={8192}
+                  step={32}
+                  style={{ width: 110 }}
+                  value={targetMemoryLimitMB}
+                  onChange={e => setTargetMemoryLimitMB(Math.max(0, Math.min(8192, Number(e.target.value) || 0)))}
+                  disabled={Boolean(busy) || !clientManageReady}
+                />
+                <span className="muted" style={{ fontSize: 12 }}>MiB（0 为关闭，推荐 384）</span>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={Boolean(busy) || !clientManageReady}
+                  onClick={() => void runConfigureMemoryGuard(targetMemoryLimitMB)}
+                >
+                  {busy === 'memory_guard' ? '应用中…' : targetMemoryLimitMB > 0 ? '仅应用内存上限并重启 warp-svc' : '关闭内存上限'}
+                </button>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                升级或变更内存上限后会重启 warp-svc 并自动重新核验 Mesh 路由与主控连通性（保留现有节点注册，不影响代理拓扑配置）。
+              </p>
             </div>
           )}
 

@@ -44,6 +44,8 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 		"manage_gateway_proxy":  boolean,
 		"manage_gateway_policy": boolean,
 		"tos_accepted":          boolean,
+		"client_channel":        map[string]any{"type": "string", "enum": []string{"stable", "beta"}},
+		"warp_memory_limit_mb":  map[string]any{"type": "integer", "minimum": 0, "maximum": 8192},
 	})
 	networkWriteProps := map[string]any{
 		"id":            id,
@@ -201,6 +203,47 @@ func interconnectDescriptors(id, text, boolean map[string]any) []Descriptor {
 			ResourceTypes:       []string{"server"},
 			ResourceEvaluator:   "server_ids",
 			Destructive:         true,
+			ResolveResourceRefs: serverRefFromServerID,
+		}),
+		adminWrite(Descriptor{
+			Name:        "servers.mesh.upgrade_client",
+			Description: "切换单台服务器 Cloudflare Mesh 客户端通道（stable/beta）并升级或回退客户端版本，可选同步配置 warp-svc systemd 内存上限保护",
+			InputSchema: schemaObject(map[string]any{
+				"server_id":            id,
+				"channel":              map[string]any{"type": "string", "enum": []string{"stable", "beta"}},
+				"warp_memory_limit_mb": map[string]any{"type": "integer", "minimum": 0, "maximum": 8192},
+				"restart_service":      boolean,
+			}, "server_id"),
+			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
+			ResolveResourceRefs: serverRefFromServerID,
+		}),
+		adminWrite(Descriptor{
+			Name:        "servers.mesh.batch_upgrade_client",
+			Description: "批量切换多台服务器 Cloudflare Mesh 客户端通道（stable/beta）并升级客户端版本，每台服务器独立记录结果，可选同步配置 warp-svc 内存上限保护",
+			InputSchema: schemaObject(map[string]any{
+				"server_ids":           map[string]any{"type": "array", "items": id, "minItems": 1, "maxItems": 100},
+				"channel":              map[string]any{"type": "string", "enum": []string{"stable", "beta"}},
+				"warp_memory_limit_mb": map[string]any{"type": "integer", "minimum": 0, "maximum": 8192},
+				"restart_service":      boolean,
+			}, "server_ids"),
+			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
+			ResolveResourceRefs: serverRefsFromIDs,
+		}),
+		adminWrite(Descriptor{
+			Name:        "servers.mesh.configure_memory_guard",
+			Description: "配置或关闭单台服务器 warp-svc 的 systemd 内存上限保护（MemoryHigh/MemoryMax/MemorySwapMax + 自动重启），不改动软件源",
+			InputSchema: schemaObject(map[string]any{
+				"server_id":            id,
+				"warp_memory_limit_mb": map[string]any{"type": "integer", "minimum": 0, "maximum": 8192},
+				"restart_service":      boolean,
+			}, "server_id", "warp_memory_limit_mb"),
+			OutputSchema:        object,
+			ResourceTypes:       []string{"server"},
+			ResourceEvaluator:   "server_ids",
 			ResolveResourceRefs: serverRefFromServerID,
 		}),
 		read(Descriptor{

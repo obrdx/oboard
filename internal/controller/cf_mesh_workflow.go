@@ -514,14 +514,22 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 		s.publishRealtime("servers")
 
 	case model.MeshStageInstall:
-		appendOpStep(&op, model.MeshStageInstall, "running", "正在检查依赖并安装官方 Cloudflare 客户端", "")
+		channel, _ := normalizeCFMeshChannel(net.ManagedScope.ClientChannel)
+		installMsg := "正在检查依赖并安装官方 Cloudflare 客户端"
+		if channel == model.CFMeshChannelBeta {
+			installMsg += "（Beta 通道）"
+		}
+		appendOpStep(&op, model.MeshStageInstall, "running", installMsg, "")
 		payload := model.CFMeshManageTaskPayload{
-			OperationID:  op.ID,
-			Action:       model.CFMeshActionInstall,
-			NetworkID:    net.ID,
-			Organization: net.Organization,
-			CFNodeID:     op.CFNodeID,
-			MeshCIDR:     net.MeshCIDR,
+			OperationID:       op.ID,
+			Action:            model.CFMeshActionInstall,
+			NetworkID:         net.ID,
+			Organization:      net.Organization,
+			CFNodeID:          op.CFNodeID,
+			MeshCIDR:          net.MeshCIDR,
+			ClientChannel:     channel,
+			ApplyMemoryGuard:  net.ManagedScope.WarpMemoryLimitMB > 0,
+			WarpMemoryLimitMB: net.ManagedScope.WarpMemoryLimitMB,
 		}
 		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
 		if err != nil {
@@ -617,13 +625,15 @@ func (s *Server) advanceActivateOperation(ctx context.Context, op model.MeshOper
 			gen = member.ConfigGeneration
 		}
 		payload := model.CFMeshManageTaskPayload{
-			OperationID:      op.ID,
-			Action:           model.CFMeshActionConnect,
-			NetworkID:        net.ID,
-			Organization:     net.Organization,
-			CFNodeID:         op.CFNodeID,
-			MeshCIDR:         net.MeshCIDR,
-			ConfigGeneration: gen,
+			OperationID:       op.ID,
+			Action:            model.CFMeshActionConnect,
+			NetworkID:         net.ID,
+			Organization:      net.Organization,
+			CFNodeID:          op.CFNodeID,
+			MeshCIDR:          net.MeshCIDR,
+			ConfigGeneration:  gen,
+			ApplyMemoryGuard:  net.ManagedScope.WarpMemoryLimitMB > 0,
+			WarpMemoryLimitMB: net.ManagedScope.WarpMemoryLimitMB,
 		}
 		task, err := s.queueAgentTask(ctx, srv.ID, model.AgentTaskTypeCFMeshManage, payload, 0)
 		if err != nil {
@@ -902,6 +912,120 @@ func (s *Server) handleCFMeshTaskResult(ctx context.Context, task model.AgentTas
 		_, _ = s.store.UpsertMeshOperation(ctx, *op)
 		_ = s.store.DeleteServerMeshMember(ctx, op.ServerID)
 		s.publishRealtime("servers", "topology")
+
+	case model.MeshOperationKindUpgradeClient:
+		nowTime := time.Now().UTC()
+		if status != "succeeded" || !res.OK {
+			errMsg := firstNonEmptyString(res.Error, res.ConflictReason, res.UnsupportedReason, "升级 CF Mesh 客户端失败")
+			failureCode, retryable := classifyCFMeshTaskFailure(model.MeshStageUpgradeClient, res)
+			appendOpStep(op, model.MeshStageUpgradeClient, "failed", "", errMsg)
+			op.Stage = model.MeshStageFailed
+			op.Status = model.MeshOperationStatusFailed
+			op.LastError = errMsg
+			op.FailureCode = failureCode
+			op.FailedStage = model.MeshStageUpgradeClient
+			op.Retryable = retryable
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.LastError = errMsg
+				member.LastCheckedAt = &nowTime
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		} else {
+			msg := strings.TrimSpace(fmt.Sprintf("客户端已更新至 %s（通道：%s）", firstNonEmptyString(res.ClientVersion, "-"), firstNonEmptyString(res.ClientChannel, model.CFMeshChannelStable)))
+			if res.WarpMemoryLimitMB > 0 {
+				msg += fmt.Sprintf("，内存上限 %d MiB", res.WarpMemoryLimitMB)
+			}
+			appendOpStep(op, model.MeshStageUpgradeClient, "succeeded", msg, "")
+			op.Stage = model.MeshStageCompleted
+			op.Status = model.MeshOperationStatusSucceeded
+			op.LastError = ""
+			op.FailureCode = ""
+			op.FailedStage = ""
+			op.Retryable = false
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				if res.ClientVersion != "" {
+					member.ClientVersion = res.ClientVersion
+				}
+				if res.ClientChannel != "" {
+					member.ClientChannel = res.ClientChannel
+				}
+				member.WarpMemoryBytes = res.WarpMemoryBytes
+				member.WarpRSSBytes = res.WarpRSSBytes
+				member.WarpSwapBytes = res.WarpSwapBytes
+				member.WarpMemoryLimitMB = res.WarpMemoryLimitMB
+				if res.Connected {
+					member.ConnectionState = model.MeshConnectionConnected
+				}
+				if res.MeshIP != "" {
+					member.MeshIP = res.MeshIP
+				}
+				member.RouteVerified = res.RouteVerified
+				member.DNSVerified = res.DNSVerified
+				member.LastReportedAt = &nowTime
+				member.LastCheckedAt = &nowTime
+				member.LastError = ""
+				member.FailureCode = ""
+				member.FailedStage = ""
+				member.Retryable = false
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		}
+		s.publishRealtime("servers")
+
+	case model.MeshOperationKindConfigureMemoryGuard:
+		nowTime := time.Now().UTC()
+		if status != "succeeded" || !res.OK {
+			errMsg := firstNonEmptyString(res.Error, res.ConflictReason, "配置 warp-svc 内存保护失败")
+			failureCode, retryable := classifyCFMeshTaskFailure(model.MeshStageConfigureMemoryGuard, res)
+			appendOpStep(op, model.MeshStageConfigureMemoryGuard, "failed", "", errMsg)
+			op.Stage = model.MeshStageFailed
+			op.Status = model.MeshOperationStatusFailed
+			op.LastError = errMsg
+			op.FailureCode = failureCode
+			op.FailedStage = model.MeshStageConfigureMemoryGuard
+			op.Retryable = retryable
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.LastError = errMsg
+				member.LastCheckedAt = &nowTime
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		} else {
+			msg := "已关闭 warp-svc 内存上限保护"
+			if res.WarpMemoryLimitMB > 0 {
+				msg = fmt.Sprintf("已启用 warp-svc 内存上限保护（%d MiB）", res.WarpMemoryLimitMB)
+			}
+			appendOpStep(op, model.MeshStageConfigureMemoryGuard, "succeeded", msg, "")
+			op.Stage = model.MeshStageCompleted
+			op.Status = model.MeshOperationStatusSucceeded
+			op.LastError = ""
+			op.FailureCode = ""
+			op.FailedStage = ""
+			op.Retryable = false
+			op.CompletedAt = &nowTime
+			_, _ = s.store.UpsertMeshOperation(ctx, *op)
+			if member, _ := s.store.GetServerMeshMember(ctx, op.ServerID); member != nil {
+				member.WarpMemoryBytes = res.WarpMemoryBytes
+				member.WarpRSSBytes = res.WarpRSSBytes
+				member.WarpSwapBytes = res.WarpSwapBytes
+				member.WarpMemoryLimitMB = res.WarpMemoryLimitMB
+				if res.Connected {
+					member.ConnectionState = model.MeshConnectionConnected
+				}
+				member.RouteVerified = res.RouteVerified
+				member.DNSVerified = res.DNSVerified
+				member.LastReportedAt = &nowTime
+				member.LastCheckedAt = &nowTime
+				member.LastError = ""
+				_, _ = s.store.UpsertServerMeshMember(ctx, *member)
+			}
+		}
+		s.publishRealtime("servers")
 	}
 }
 
@@ -1032,6 +1156,17 @@ func (s *Server) applyCFMeshResultToMember(ctx context.Context, serverID int64, 
 	if res.ClientVersion != "" {
 		member.ClientVersion = res.ClientVersion
 	}
+	if res.ClientChannel != "" {
+		member.ClientChannel = res.ClientChannel
+	}
+	if res.WarpMemoryBytes > 0 || res.Action == model.CFMeshActionStatus || res.Action == model.CFMeshActionReconcile || res.Action == model.CFMeshActionUpgradeClient || res.Action == model.CFMeshActionConfigureMemoryGuard {
+		member.WarpMemoryBytes = res.WarpMemoryBytes
+		member.WarpRSSBytes = res.WarpRSSBytes
+		member.WarpSwapBytes = res.WarpSwapBytes
+	}
+	if res.WarpMemoryLimitMB > 0 || res.Action == model.CFMeshActionStatus || res.Action == model.CFMeshActionReconcile || res.Action == model.CFMeshActionUpgradeClient || res.Action == model.CFMeshActionConfigureMemoryGuard || res.Action == model.CFMeshActionConnect {
+		member.WarpMemoryLimitMB = res.WarpMemoryLimitMB
+	}
 	if res.MeshIP != "" {
 		member.MeshIP = res.MeshIP
 	}
@@ -1044,7 +1179,7 @@ func (s *Server) applyCFMeshResultToMember(ctx context.Context, serverID int64, 
 	if res.Organization != "" || res.DeviceID != "" {
 		member.ActualIdentity = formatMeshIdentity(res.Organization, res.DeviceID)
 	}
-	if res.Action == model.CFMeshActionStatus || res.Action == model.CFMeshActionReconcile || res.Action == model.CFMeshActionConnect {
+	if res.Action == model.CFMeshActionStatus || res.Action == model.CFMeshActionReconcile || res.Action == model.CFMeshActionConnect || res.Action == model.CFMeshActionUpgradeClient || res.Action == model.CFMeshActionConfigureMemoryGuard {
 		if res.Connected {
 			member.ConnectionState = model.MeshConnectionConnected
 		} else {
@@ -1078,6 +1213,13 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 	if report.ClientVersion != "" {
 		member.ClientVersion = report.ClientVersion
 	}
+	if report.ClientChannel != "" {
+		member.ClientChannel = report.ClientChannel
+	}
+	member.WarpMemoryBytes = report.WarpMemoryBytes
+	member.WarpRSSBytes = report.WarpRSSBytes
+	member.WarpSwapBytes = report.WarpSwapBytes
+	member.WarpMemoryLimitMB = report.WarpMemoryLimitMB
 	if report.MeshIP != "" {
 		member.MeshIP = report.MeshIP
 	}
@@ -1105,10 +1247,18 @@ func (s *Server) recordCFMeshHealth(ctx context.Context, server *model.Server, r
 		member.FailedStage = ""
 		member.Retryable = false
 	}
+	memDelta := member.WarpMemoryBytes - prev.WarpMemoryBytes
+	if memDelta < 0 {
+		memDelta = -memDelta
+	}
+	memChangedSignificantly := (prev.WarpMemoryBytes == 0 && member.WarpMemoryBytes > 0) || memDelta >= 8*1024*1024
 	stateChanged := member.DistroSupported != prev.DistroSupported ||
 		member.UnsupportedReason != prev.UnsupportedReason ||
 		member.ConflictReason != prev.ConflictReason ||
 		member.ClientVersion != prev.ClientVersion ||
+		member.ClientChannel != prev.ClientChannel ||
+		member.WarpMemoryLimitMB != prev.WarpMemoryLimitMB ||
+		memChangedSignificantly ||
 		member.MeshIP != prev.MeshIP ||
 		member.MeshIPv6 != prev.MeshIPv6 ||
 		member.MeshInterface != prev.MeshInterface ||
@@ -1410,6 +1560,192 @@ func (s *Server) CheckServerMeshStatus(ctx context.Context, serverID int64) (mod
 		CFNodeID:     nodeID,
 		MeshCIDR:     cidr,
 	}, 0)
+}
+
+func normalizeCFMeshChannel(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", model.CFMeshChannelStable:
+		return model.CFMeshChannelStable, nil
+	case model.CFMeshChannelBeta:
+		return model.CFMeshChannelBeta, nil
+	default:
+		return "", fmt.Errorf("不支持的 CF Mesh 客户端通道 %q（仅支持 stable 或 beta）", strings.TrimSpace(raw))
+	}
+}
+
+func validateCFMeshMemoryLimitMB(limitMB int) error {
+	if limitMB == 0 {
+		return nil
+	}
+	if limitMB < model.CFMeshMemoryLimitMinMB || limitMB > model.CFMeshMemoryLimitMaxMB {
+		return fmt.Errorf("warp-svc 内存上限须为 0（关闭）或 %d-%d MiB", model.CFMeshMemoryLimitMinMB, model.CFMeshMemoryLimitMaxMB)
+	}
+	return nil
+}
+
+func (s *Server) UpgradeServerMeshClient(ctx context.Context, serverID int64, channel string, memoryLimitMB *int, restartService bool, actor string) (model.MeshOperation, error) {
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if srv.Status != model.ServerOnline {
+		return model.MeshOperation{}, errors.New("服务器当前离线，请待 Agent 上线后再升级 Cloudflare 客户端")
+	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) || !serverSupportsCapability(*srv, model.AgentCapabilityCFMeshClientManage) {
+		return model.MeshOperation{}, errors.New("该服务器的 Agent 版本不支持 CF Mesh 客户端通道切换与升级，请先升级 Agent")
+	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMeshInstaller) {
+		if serverSupportsCapability(*srv, model.AgentCapabilityStealthActive) {
+			return model.MeshOperation{}, errors.New(cfMeshInstallerStealthReason)
+		}
+		return model.MeshOperation{}, errors.New("安装组件待升级：请先升级该服务器的 Agent 以部署 oboard-cf-mesh-installer 服务")
+	}
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if member == nil || member.ActivationState == model.MeshActivationInactive {
+		return model.MeshOperation{}, errors.New("该服务器尚未激活 CF Mesh")
+	}
+	net, _ := s.store.GetInterconnectNetwork(ctx, member.NetworkID)
+	cidr := model.DefaultCFMeshCIDR
+	org := member.Organization
+	effectiveChannel := strings.TrimSpace(channel)
+	if net != nil {
+		cidr = net.MeshCIDR
+		org = net.Organization
+		if effectiveChannel == "" {
+			effectiveChannel = net.ManagedScope.ClientChannel
+		}
+	}
+	normalizedChannel, err := normalizeCFMeshChannel(effectiveChannel)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	applyGuard := false
+	guardLimit := 0
+	if memoryLimitMB != nil {
+		if err := validateCFMeshMemoryLimitMB(*memoryLimitMB); err != nil {
+			return model.MeshOperation{}, err
+		}
+		applyGuard = true
+		guardLimit = *memoryLimitMB
+	}
+
+	op := model.MeshOperation{
+		ID:           newMeshOperationID(),
+		Kind:         model.MeshOperationKindUpgradeClient,
+		NetworkID:    member.NetworkID,
+		ServerID:     serverID,
+		Stage:        model.MeshStageUpgradeClient,
+		Status:       model.MeshOperationStatusRunning,
+		CFNodeID:     member.CFNodeID,
+		AttemptCount: 1,
+		CreatedBy:    actor,
+	}
+	msg := fmt.Sprintf("正在切换至 %s 通道并更新 Cloudflare 客户端", normalizedChannel)
+	if applyGuard {
+		if guardLimit > 0 {
+			msg += fmt.Sprintf("，同步配置内存上限 %d MiB", guardLimit)
+		} else {
+			msg += "，同步关闭内存上限保护"
+		}
+	}
+	appendOpStep(&op, model.MeshStageUpgradeClient, "running", msg, "")
+	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	task, err := s.queueAgentTask(ctx, serverID, model.AgentTaskTypeCFMeshManage, model.CFMeshManageTaskPayload{
+		OperationID:       saved.ID,
+		Action:            model.CFMeshActionUpgradeClient,
+		NetworkID:         member.NetworkID,
+		Organization:      org,
+		CFNodeID:          member.CFNodeID,
+		MeshCIDR:          cidr,
+		ClientChannel:     normalizedChannel,
+		ApplyMemoryGuard:  applyGuard,
+		WarpMemoryLimitMB: guardLimit,
+		RestartService:    restartService,
+	}, 0)
+	if err != nil {
+		s.failMeshOperation(ctx, saved, "下发客户端升级任务失败: "+err.Error(), model.CFMeshFailureInstallFailed, model.MeshStageUpgradeClient, true)
+		return model.MeshOperation{}, err
+	}
+	saved.AgentTaskID = task.ID
+	saved, _ = s.store.UpsertMeshOperation(ctx, saved)
+	s.publishRealtime("servers")
+	return saved, nil
+}
+
+func (s *Server) ConfigureServerMeshMemoryGuard(ctx context.Context, serverID int64, limitMB int, restartService bool, actor string) (model.MeshOperation, error) {
+	if err := validateCFMeshMemoryLimitMB(limitMB); err != nil {
+		return model.MeshOperation{}, err
+	}
+	srv, err := s.store.GetServer(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if srv.Status != model.ServerOnline {
+		return model.MeshOperation{}, errors.New("服务器当前离线，请待 Agent 上线后再配置 warp-svc 内存保护")
+	}
+	if !serverSupportsCapability(*srv, model.AgentCapabilityCFMesh) || !serverSupportsCapability(*srv, model.AgentCapabilityCFMeshClientManage) {
+		return model.MeshOperation{}, errors.New("该服务器的 Agent 版本不支持配置 warp-svc 内存保护，请先升级 Agent")
+	}
+	member, err := s.store.GetServerMeshMember(ctx, serverID)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	if member == nil || member.ActivationState == model.MeshActivationInactive {
+		return model.MeshOperation{}, errors.New("该服务器尚未激活 CF Mesh")
+	}
+	net, _ := s.store.GetInterconnectNetwork(ctx, member.NetworkID)
+	cidr := model.DefaultCFMeshCIDR
+	org := member.Organization
+	if net != nil {
+		cidr = net.MeshCIDR
+		org = net.Organization
+	}
+
+	op := model.MeshOperation{
+		ID:           newMeshOperationID(),
+		Kind:         model.MeshOperationKindConfigureMemoryGuard,
+		NetworkID:    member.NetworkID,
+		ServerID:     serverID,
+		Stage:        model.MeshStageConfigureMemoryGuard,
+		Status:       model.MeshOperationStatusRunning,
+		CFNodeID:     member.CFNodeID,
+		AttemptCount: 1,
+		CreatedBy:    actor,
+	}
+	msg := "正在移除 warp-svc 内存上限保护"
+	if limitMB > 0 {
+		msg = fmt.Sprintf("正在配置 warp-svc 内存上限保护（%d MiB）", limitMB)
+	}
+	appendOpStep(&op, model.MeshStageConfigureMemoryGuard, "running", msg, "")
+	saved, err := s.store.UpsertMeshOperation(ctx, op)
+	if err != nil {
+		return model.MeshOperation{}, err
+	}
+	task, err := s.queueAgentTask(ctx, serverID, model.AgentTaskTypeCFMeshManage, model.CFMeshManageTaskPayload{
+		OperationID:       saved.ID,
+		Action:            model.CFMeshActionConfigureMemoryGuard,
+		NetworkID:         member.NetworkID,
+		Organization:      org,
+		CFNodeID:          member.CFNodeID,
+		MeshCIDR:          cidr,
+		ApplyMemoryGuard:  true,
+		WarpMemoryLimitMB: limitMB,
+		RestartService:    restartService,
+	}, 0)
+	if err != nil {
+		s.failMeshOperation(ctx, saved, "下发内存保护任务失败: "+err.Error(), model.CFMeshFailureInstallFailed, model.MeshStageConfigureMemoryGuard, true)
+		return model.MeshOperation{}, err
+	}
+	saved.AgentTaskID = task.ID
+	saved, _ = s.store.UpsertMeshOperation(ctx, saved)
+	s.publishRealtime("servers")
+	return saved, nil
 }
 
 func (s *Server) disableReferencedMeshPaths(ctx context.Context, refs []model.MeshStepReference) error {

@@ -391,3 +391,92 @@ it('shows an error instead of crashing when latency response envelope is malform
   expect(document.body.textContent).toContain('延迟测试结果格式异常')
   expect(notify).toHaveBeenCalledWith('延迟测试结果格式异常，请稍后重试', 'error')
 })
+
+it('supports batch upgrading CF Mesh clients to beta channel with warp-svc memory guard', async () => {
+  const calls: Array<{ path: string; body?: any }> = []
+  const client = {
+    requestV2: vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+      calls.push({ path, body: init?.body ? JSON.parse(init.body) : undefined })
+      if (path === '/interconnect/servers') {
+        return {
+          networks: [{ id: 1, name: '主网络', organization: 'my-org' }],
+          members: [
+            {
+              server_id: 1,
+              network_id: 1,
+              activation_state: 'active',
+              mesh_ip: '100.96.0.10',
+              client_version: '2026.9.3927.0',
+              client_channel: 'stable',
+              warp_memory_bytes: 559 * 1024 * 1024,
+              warp_memory_limit_mb: 0,
+              online: true,
+            },
+            {
+              server_id: 2,
+              network_id: 1,
+              activation_state: 'active',
+              mesh_ip: '100.96.0.20',
+              client_version: '2026.9.3927.0',
+              client_channel: 'stable',
+              warp_memory_bytes: 708 * 1024 * 1024,
+              warp_memory_limit_mb: 384,
+              online: true,
+            },
+          ],
+          server_installer_ready: { 1: true, 2: true },
+          server_cf_mesh_client_manage_ready: { 1: true, 2: false },
+        }
+      }
+      if (path === '/interconnect/servers/batch-upgrade-client') {
+        return {
+          operations: [{
+            succeeded: 1,
+            failed: 0,
+            results: [{ server_id: 1, ok: true, operation_id: 'mop_upg_1' }],
+          }],
+        }
+      }
+      return {}
+    }),
+  }
+  const servers = [
+    { id: 1, name: 'Telia', status: 'online', region_code: 'SE' },
+    { id: 2, name: 'YT', status: 'online', region_code: 'HK' },
+  ] as Server[]
+  const notify = vi.fn()
+
+  await act(async () => {
+    root.render(
+      <BatchMeshActivateDialog
+        servers={servers}
+        client={client}
+        notify={notify}
+        onClose={vi.fn()}
+      />,
+    )
+  })
+
+  const upgradeTab = [...document.body.querySelectorAll('[role="tab"]')].find(btn => btn.textContent?.includes('客户端维护')) as HTMLButtonElement
+  expect(upgradeTab).not.toBeUndefined()
+  await act(async () => { upgradeTab.click() })
+
+  expect(document.body.textContent).toContain('559 MiB')
+  expect(document.body.textContent).toContain('708 MiB')
+  expect(document.body.textContent).toContain('上限 384M')
+  expect(document.body.textContent).toContain('Agent 待升级')
+
+  const selectAll = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('全选可升级节点')) as HTMLButtonElement
+  await act(async () => { selectAll.click() })
+  const submit = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.includes('升级所选客户端（1 台）')) as HTMLButtonElement
+  expect(submit).not.toBeUndefined()
+  await act(async () => { submit.click() })
+
+  const upgCall = calls.find(c => c.path === '/interconnect/servers/batch-upgrade-client')
+  expect(upgCall?.body).toEqual({
+    server_ids: [1],
+    channel: 'beta',
+    warp_memory_limit_mb: 384,
+  })
+  expect(document.body.textContent).toContain('已下发客户端升级任务（Beta 通道）')
+})
