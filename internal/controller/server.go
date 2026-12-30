@@ -576,6 +576,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/warp-profiles/", s.auth(s.warpProfiles, model.RoleOperator))
 	mux.HandleFunc("/api/v1/users", s.auth(s.users, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/users/", s.auth(s.users, model.RoleAdmin))
+	s.registerBillingWeb(mux)
 	mux.HandleFunc("/api/v1/traffic-ledger", s.auth(s.trafficLedger, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/traffic-ledger/reconcile", s.auth(s.trafficLedgerReconcile, model.RoleAdmin))
 	mux.HandleFunc("/api/v1/assignable-nodes", s.auth(s.assignableNodes, model.RoleOperator))
@@ -7794,6 +7795,9 @@ func (s *Server) trafficRuntimePolicies(ctx context.Context, serverID int64, use
 		}
 		policies[user.ID] = policy
 	}
+	if err := s.attachBilling(ctx, serverID, policies); err != nil {
+		return nil, err
+	}
 	if revision, err := s.store.TrafficPolicyRevision(ctx); err == nil {
 		for userID, policy := range policies {
 			policy.PolicyRevision = int64(revision)
@@ -12425,6 +12429,18 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 		s.rotateUserProxyCredentials(w, r, id)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "billing" {
+		r.SetPathValue("user_id", parts[0])
+		switch r.Method {
+		case "GET":
+			s.billingWeb(w, r, "users.billing.get")
+		case "PUT":
+			s.billingWeb(w, r, "users.billing.update")
+		default:
+			method(w)
+		}
+		return
+	}
 	if len(parts) == 2 && parts[1] == "traffic-ledger" {
 		s.userTrafficLedger(w, r, id)
 		return
@@ -15817,6 +15833,15 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 	// burn-after-read credential is never published: its payload is delivered
 	// once and must not outlive the request that spent it.
 	profileRevision := subscriptionOutput.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	billingRates, billingErr := s.store.AppliedRates(r.Context(), user.ID, time.Now().Unix())
+	if billingErr != nil {
+		fail(w, billingErr, 500)
+		return
+	}
+	if len(billingRates) > 0 {
+		encoded, _ := json.Marshal(billingRates)
+		profileRevision += "|" + string(encoded)
+	}
 	if !user.SubscriptionBurnAfterRead && !custom {
 		if workspaceRev, wsErr := s.subscriptionWorkspaceRevision(r.Context(), user.ID, subscriptionOutput); wsErr == nil && workspaceRev != "" {
 			profileRevision += "|" + workspaceRev
@@ -15863,13 +15888,13 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
 			ExternalOutbounds:      data.ExternalOutbounds,
 			SSHServerHostKeys:      sshServerHostKeys,
 			EffectiveNodes:         effectiveNodes,
-			EffectiveNodeGroups:    effectiveGroups,
-			NodeOrderPolicy:        model.SubscriptionNodeOrderPolicy{},
-			NodeOrderPositions:     orderPositions,
-			GlobalNodeNames:        globalNodeNames,
-			PlanNodeNames:          planNodeNames,
-			DNSAlwaysResolve:       settingBool(settings, settingDNSAlwaysResolve, false),
-			PortLedger:             core.NewProxyPathPortLedger(data.ProxyPathPortAllocations),
+			EffectiveNodeGroups:    effectiveGroups, BillingRates: billingRates,
+			NodeOrderPolicy:    model.SubscriptionNodeOrderPolicy{},
+			NodeOrderPositions: orderPositions,
+			GlobalNodeNames:    globalNodeNames,
+			PlanNodeNames:      planNodeNames,
+			DNSAlwaysResolve:   settingBool(settings, settingDNSAlwaysResolve, false),
+			PortLedger:         core.NewProxyPathPortLedger(data.ProxyPathPortAllocations),
 		}
 		if orderPolicy != nil {
 			opts.NodeOrderPolicy = *orderPolicy

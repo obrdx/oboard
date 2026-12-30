@@ -17,6 +17,7 @@ import (
 )
 
 type agentTrafficReportEnvelope struct {
+	BillingAck      []int64                          `json:"billing_ack,omitempty"`
 	AgentInstanceID string                           `json:"agent_instance_id"`
 	PeriodKey       string                           `json:"period_key"`
 	Items           json.RawMessage                  `json:"items"`
@@ -25,20 +26,21 @@ type agentTrafficReportEnvelope struct {
 }
 
 type agentTrafficRangeItem struct {
-	ReportID     string `json:"report_id"`
-	Source       string `json:"source"`
-	StreamID     string `json:"stream_id"`
-	CounterEpoch string `json:"counter_epoch"`
-	PeriodKey    string `json:"period_key"`
-	UserID       int64  `json:"user_id"`
-	InboundID    *int64 `json:"inbound_id"`
-	PathID       *int64 `json:"path_id"`
-	FromUpload   int64  `json:"from_upload_bytes"`
-	ToUpload     int64  `json:"to_upload_bytes"`
-	FromDownload int64  `json:"from_download_bytes"`
-	ToDownload   int64  `json:"to_download_bytes"`
-	StartedAt    string `json:"started_at"`
-	EndedAt      string `json:"ended_at"`
+	Billing      []model.BillingMark `json:"billing_marks,omitempty"`
+	ReportID     string              `json:"report_id"`
+	Source       string              `json:"source"`
+	StreamID     string              `json:"stream_id"`
+	CounterEpoch string              `json:"counter_epoch"`
+	PeriodKey    string              `json:"period_key"`
+	UserID       int64               `json:"user_id"`
+	InboundID    *int64              `json:"inbound_id"`
+	PathID       *int64              `json:"path_id"`
+	FromUpload   int64               `json:"from_upload_bytes"`
+	ToUpload     int64               `json:"to_upload_bytes"`
+	FromDownload int64               `json:"from_download_bytes"`
+	ToDownload   int64               `json:"to_download_bytes"`
+	StartedAt    string              `json:"started_at"`
+	EndedAt      string              `json:"ended_at"`
 }
 
 func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request, server *model.Server, req agentTrafficReportEnvelope) {
@@ -60,6 +62,10 @@ func (s *Server) handleAgentTrafficLedger(w http.ResponseWriter, r *http.Request
 	routing, err := s.routingSnapshot(r.Context())
 	if err != nil {
 		log.Printf("agent traffic sync failed stage=routing_snapshot server_id=%d agent=%q reports=%d streams=%d error=%v", server.ID, server.AgentID, len(req.Reports), len(req.Streams), err)
+		fail(w, err, 500)
+		return
+	}
+	if err := s.store.ConfirmBilling(r.Context(), server.ID, req.BillingAck); err != nil {
 		fail(w, err, 500)
 		return
 	}
@@ -364,7 +370,7 @@ func (s *Server) finishAgentTrafficRangeItemCached(r *http.Request, server *mode
 		return model.TrafficReport{}, model.TrafficPeriod{}, trafficReject("invalid_stream", "traffic report has no resolvable period")
 	}
 	report := model.TrafficReport{
-		ReportID: item.ReportID, ServerID: server.ID, UserID: item.UserID, InboundID: item.InboundID, PathID: item.PathID,
+		Billing: item.Billing, ReportID: item.ReportID, ServerID: server.ID, UserID: item.UserID, InboundID: item.InboundID, PathID: item.PathID,
 		PeriodKey: period.PeriodKey, StartedAt: parseReportTime(item.StartedAt), EndedAt: parseReportTime(item.EndedAt),
 		CounterSource: source, StreamID: item.StreamID, CounterEpoch: item.CounterEpoch,
 		FromUploadBytes: item.FromUpload, ToUploadBytes: item.ToUpload, FromDownloadBytes: item.FromDownload, ToDownloadBytes: item.ToDownload,

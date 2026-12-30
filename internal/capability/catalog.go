@@ -546,6 +546,7 @@ func defaultDescriptors() []Descriptor {
 	descriptors = append(descriptors, subscriptionPlanOrderingDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, usersAccessDescriptors(user, userGroup, userDevice, userGroupMember, positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, userNodeAuthorizationDescriptors(positiveID, stringValue, boolValue, nullableString)...)
+	descriptors = append(descriptors, billingRateDescriptors()...)
 	descriptors = append(descriptors, trafficLedgerDescriptors(positiveID, stringValue)...)
 	descriptors = append(descriptors, trafficDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, externalOutboundDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
@@ -840,7 +841,7 @@ func executableSchemas(name string) (json.RawMessage, json.RawMessage, string) {
 			"latency_probe_max_targets":  map[string]any{"type": "integer", "minimum": 1, "maximum": 256},
 			"offline_notify_enabled":     boolValue, "offline_after_seconds": map[string]any{"type": "integer"},
 			"service_start_at": stringValue, "clear_service_start_at": boolValue, "expires_at": stringValue, "clear_expires_at": boolValue, "expiry_long_term": map[string]any{"type": "boolean", "description": "是否设为长期有效（适用于弹性实例或按量计费服务器；开启时自动清空到期日期并关闭自动续期）"}, "auto_renew_enabled": boolValue, "renewal_cycle": map[string]any{"type": "string", "enum": []string{"monthly", "quarterly", "semiannual", "annual", "one_time"}, "description": "monthly/quarterly/semiannual/annual 为周期续费，one_time 为一次性付费（不支持自动续期；同时配置 service_start_at 与 expires_at 时按起止区间天数摊销月度支出）"}, "expiry_notify_enabled": boolValue,
-			"billing_price": map[string]any{"type": []string{"number", "null"}, "minimum": 0, "maximum": 10000000, "description": "每个续费周期的实例价格，0 表示免费；清空价格请传 clear_billing_price=true"},
+			"billing_price":       map[string]any{"type": []string{"number", "null"}, "minimum": 0, "maximum": 10000000, "description": "每个续费周期的实例价格，0 表示免费；清空价格请传 clear_billing_price=true"},
 			"clear_billing_price": map[string]any{"type": "boolean", "description": "为 true 时清空实例价格（回到未设置状态）"},
 			"billing_currency": map[string]any{"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "实例价格货币代码（3 位 ISO-4217，如 CNY、USD、EUR）"},
 			"traffic_reset_mode": map[string]any{"type": "string", "enum": []string{"monthly", "month_day"}, "description": "为空且账期日期变更时自动按当前 service_start_at(优先)或 expires_at 的日推导；仅设置 traffic_reset_day 时自动使用 month_day"}, "traffic_reset_day": map[string]any{"type": "integer", "minimum": 1, "maximum": 31, "description": "单独设置时自动将 traffic_reset_mode 切换为 month_day；为空时可按账期日期推导"}, "traffic_limit_bytes": map[string]any{"type": "integer", "minimum": 0}, "traffic_used_bytes": map[string]any{"type": "integer", "minimum": 0},

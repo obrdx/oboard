@@ -91,8 +91,21 @@ func (s *Server) queueApplyTrafficPolicy(ctx context.Context, serverIDs []int64,
 			continue
 		}
 		if !serverSupportsTrafficPolicy(server) {
+			if reason == "billing_rates" {
+				continue
+			}
 			legacy = append(legacy, server.ID)
 			continue
+		}
+		if reason == "billing_rates" {
+			revision, err = s.store.BumpTrafficPolicyRevision(ctx)
+			if err != nil {
+				return err
+			}
+			for uid, p := range policies {
+				p.PolicyRevision = int64(revision)
+				policies[uid] = p
+			}
 		}
 		payload := model.ApplyTrafficPolicyTaskPayload{PolicyRevision: int64(revision), Reason: reason, Policies: trafficPoliciesByString(policies)}
 		if _, err := s.queueAgentTask(ctx, server.ID, model.AgentTaskTypeApplyTrafficPolicy, payload, int64(revision)); err != nil {

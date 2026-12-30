@@ -3,6 +3,8 @@ import type { ScopeNode } from './NodeScopeMenu'
 export type CatalogPlanRef = { plan_id: number; name: string; display_group?: string; display_name: string; has_display_name_override: boolean }
 
 export type CatalogNode = ScopeNode & {
+  billing_group?: string
+  rate_x100?: number
   name: string
   source_name: string
   global_name_override?: string | null

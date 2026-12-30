@@ -66,7 +66,7 @@ func TestEnsureTrafficPeriodsMatchesPerUserUpsert(t *testing.T) {
 	// Consume quota on both users, then lower the limit below what was used:
 	// the upsert's conflict state must flip to quota_exceeded on both sides.
 	for _, userID := range []int64{batched.ID, single.ID} {
-		if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=600,download_bytes=600 where user_id=? and period_key=?`, userID, "2026-09"); err != nil {
+		if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=600,download_bytes=600,billed_upload_bytes=600,billed_download_bytes=600 where user_id=? and period_key=?`, userID, "2026-09"); err != nil {
 			t.Fatal(err)
 		}
 	}

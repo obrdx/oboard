@@ -20,6 +20,15 @@ index account_audit_notification_queue on account_audit_notifications
 index account_audit_notifications_cleanup on account_audit_notifications
 index account_audit_snapshots_as_of on account_audit_snapshots
 index account_subscription_activity_expiry on account_subscription_activity
+index billing_bindings_user on billing_bindings
+index billing_changes_plan on billing_changes
+index billing_decision on billing_rate_snapshots
+index billing_delivery_queue on billing_deliveries
+index billing_group_name on billing_groups
+index billing_nodes_group on billing_nodes
+index billing_reports_by_user on traffic_reports
+index billing_snapshot_subject on billing_rate_snapshots
+index billing_snapshots_for_server on billing_rate_snapshots
 index configuration_operation_attempts_version on configuration_operation_attempts
 index idx_access_change_targets_change on access_change_targets
 index idx_access_changes_status on access_changes
@@ -202,9 +211,12 @@ index idx_user_node_exceptions_user_node on user_node_exceptions
 index idx_user_plan_bindings_active on user_plan_bindings
 index idx_user_plan_bindings_deploy on user_plan_bindings
 index idx_user_plan_bindings_plan on user_plan_bindings
+index plan_rates_target on subscription_plan_revision_rates
 index task_operation_links_task on task_operation_links
 index task_operation_targets_resource on task_operation_targets
 index task_operations_created on task_operations
+index user_rates_expiry on user_billing_rates
+index user_rates_target on user_billing_rates
 table access_change_targets
     access_change_id INTEGER notnull=1 default=- pk=1
     server_id INTEGER notnull=1 default=- pk=2
@@ -739,6 +751,75 @@ table automation_workflows
     created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
     completed_at TEXT notnull=0 default=- pk=0
+table billing_bindings
+    server_id INTEGER notnull=1 default=- pk=1
+    user_id INTEGER notnull=1 default=- pk=2
+    inbound_id INTEGER notnull=1 default=- pk=3
+    path_id INTEGER notnull=1 default=0 pk=4
+    source TEXT notnull=1 default=- pk=5
+    desired_id INTEGER notnull=0 default=- pk=0
+    applied_id INTEGER notnull=0 default=- pk=0
+    applied_at TEXT notnull=0 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table billing_changes
+    id INTEGER notnull=0 default=- pk=1
+    operation TEXT notnull=1 default=- pk=0
+    actor_ref TEXT notnull=1 default=- pk=0
+    reason TEXT notnull=1 default=- pk=0
+    before_json TEXT notnull=1 default=- pk=0
+    after_json TEXT notnull=1 default=- pk=0
+    plan_revision_id INTEGER notnull=0 default=- pk=0
+    status TEXT notnull=1 default=- pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table billing_deliveries
+    change_id INTEGER notnull=1 default=- pk=1
+    server_id INTEGER notnull=1 default=- pk=2
+    state TEXT notnull=1 default=- pk=0
+    attempts INTEGER notnull=1 default=0 pk=0
+    next_attempt_at TEXT notnull=0 default=- pk=0
+    error_code TEXT notnull=0 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table billing_groups
+    id INTEGER notnull=0 default=- pk=1
+    name TEXT notnull=1 default=- pk=0
+    name_key TEXT notnull=1 default=- pk=0
+    description TEXT notnull=1 default='' pk=0
+    rate_x100 INTEGER notnull=1 default=- pk=0
+    lock_version INTEGER notnull=1 default=1 pk=0
+    created_at TEXT notnull=1 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+    archived_at TEXT notnull=0 default=- pk=0
+table billing_nodes
+    node_type TEXT notnull=1 default=- pk=1
+    node_id INTEGER notnull=1 default=- pk=2
+    group_id INTEGER notnull=0 default=- pk=0
+    rate_x100 INTEGER notnull=0 default=- pk=0
+    lock_version INTEGER notnull=1 default=1 pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table billing_rate_snapshots
+    id INTEGER notnull=0 default=- pk=1
+    change_id INTEGER notnull=1 default=- pk=0
+    server_id INTEGER notnull=1 default=- pk=0
+    user_id INTEGER notnull=1 default=- pk=0
+    inbound_id INTEGER notnull=1 default=- pk=0
+    path_id INTEGER notnull=1 default=0 pk=0
+    source TEXT notnull=1 default=- pk=0
+    rate_x100 INTEGER notnull=1 default=- pk=0
+    rule_source TEXT notnull=1 default=- pk=0
+    rule_target_id INTEGER notnull=1 default=- pk=0
+    plan_revision_id INTEGER notnull=0 default=- pk=0
+    valid_from TEXT notnull=1 default=- pk=0
+    valid_until TEXT notnull=0 default=- pk=0
+table billing_segments
+    report_id TEXT notnull=1 default=- pk=1
+    position INTEGER notnull=1 default=- pk=2
+    snapshot_id INTEGER notnull=1 default=- pk=0
+    rate_x100 INTEGER notnull=1 default=- pk=0
+    upload_bytes INTEGER notnull=1 default=- pk=0
+    download_bytes INTEGER notnull=1 default=- pk=0
+    billed_upload_bytes INTEGER notnull=1 default=- pk=0
+    billed_download_bytes INTEGER notnull=1 default=- pk=0
 table certificates
     id INTEGER notnull=0 default=- pk=1
     name TEXT notnull=1 default=- pk=0
@@ -2448,6 +2529,11 @@ table subscription_plan_revision_nodes
     created_at TEXT notnull=1 default=- pk=0
     sort_position INTEGER notnull=0 default=- pk=0
     display_name_override TEXT notnull=0 default=- pk=0
+table subscription_plan_revision_rates
+    revision_id INTEGER notnull=1 default=- pk=1
+    target_type TEXT notnull=1 default=- pk=2
+    target_id INTEGER notnull=1 default=- pk=3
+    rate_x100 INTEGER notnull=1 default=- pk=0
 table subscription_plan_revision_rules
     id INTEGER notnull=0 default=- pk=1
     revision_id INTEGER notnull=1 default=- pk=0
@@ -2650,6 +2736,9 @@ table traffic_counter_streams
     first_seen_at TEXT notnull=1 default=- pk=0
     last_seen_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
+    billing_revision INTEGER notnull=1 default=0 pk=0
+    billing_start_up INTEGER notnull=1 default=0 pk=0
+    billing_start_down INTEGER notnull=1 default=0 pk=0
 table traffic_hourly
     utc_hour TEXT notnull=0 default=- pk=1
     upload_bytes INTEGER notnull=1 default=0 pk=0
@@ -2690,6 +2779,8 @@ table traffic_periods
     traffic_limit_bytes INTEGER notnull=1 default=0 pk=0
     state TEXT notnull=1 default='active' pk=0
     updated_at TEXT notnull=1 default=- pk=0
+    billed_upload_bytes INTEGER notnull=1 default=0 pk=0
+    billed_download_bytes INTEGER notnull=1 default=0 pk=0
 table traffic_policy_revision
     id INTEGER notnull=0 default=- pk=1
     revision INTEGER notnull=1 default=0 pk=0
@@ -2726,6 +2817,10 @@ table traffic_reports
     from_download_bytes INTEGER notnull=1 default=0 pk=0
     to_download_bytes INTEGER notnull=1 default=0 pk=0
     accept_status TEXT notnull=1 default='' pk=0
+    billing_revision INTEGER notnull=0 default=- pk=0
+    rate_x100 INTEGER notnull=1 default=100 pk=0
+    billed_upload_bytes INTEGER notnull=1 default=0 pk=0
+    billed_download_bytes INTEGER notnull=1 default=0 pk=0
 table traffic_stats
     id INTEGER notnull=0 default=- pk=1
     server_id INTEGER notnull=1 default=- pk=0
@@ -2770,6 +2865,17 @@ table user_authentication
     recovery_code_hashes_json TEXT notnull=1 default='[]' pk=0
     totp_last_used_step INTEGER notnull=1 default=-1 pk=0
     webauthn_user_handle TEXT notnull=0 default=- pk=0
+    updated_at TEXT notnull=1 default=- pk=0
+table user_billing_rates
+    user_id INTEGER notnull=1 default=- pk=1
+    target_type TEXT notnull=1 default=- pk=2
+    target_id INTEGER notnull=1 default=- pk=3
+    rate_x100 INTEGER notnull=1 default=- pk=0
+    expires_at TEXT notnull=0 default=- pk=0
+    reason TEXT notnull=1 default=- pk=0
+table user_billing_sets
+    user_id INTEGER notnull=0 default=- pk=1
+    lock_version INTEGER notnull=1 default=1 pk=0
     updated_at TEXT notnull=1 default=- pk=0
 table user_devices
     id TEXT notnull=0 default=- pk=1
@@ -2912,6 +3018,10 @@ table warp_profiles
     enabled INTEGER notnull=1 default=1 pk=0
     created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
+trigger billing_delete_inbound on inbounds
+trigger billing_delete_proxy_path on proxy_paths
+trigger billing_delete_server on servers
+trigger billing_delete_user on users
 trigger config_rev_dns_lists_delete on dns_lists
 trigger config_rev_dns_lists_insert on dns_lists
 trigger config_rev_dns_lists_update on dns_lists

@@ -208,7 +208,11 @@ func insertPlanRevisionTx(ctx context.Context, tx *sql.Tx, planID int64, status 
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err == nil && basedOn > 0 {
+		_, err = tx.ExecContext(ctx, "insert into subscription_plan_revision_rates select ?,target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=?", id, basedOn)
+	}
+	return id, err
 }
 
 func insertPlanRevisionNodesTx(ctx context.Context, tx *sql.Tx, revisionID int64, nodes []model.SubscriptionPlanNode, ts string) error {
@@ -362,6 +366,9 @@ func (s *Store) CloneSubscriptionPlan(ctx context.Context, id int64, newName str
 	}
 	revisionID, err := insertPlanRevisionTx(ctx, tx, planID, model.PlanRevisionActive, speed, traffic, mode, day, by, policyJSON, model.PlanChangeKindClone, "基于方案副本", 0, ts, ts)
 	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, "insert into subscription_plan_revision_rates select ?,target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=?", revisionID, currentRevisionID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `update subscription_plan_revisions set order_template_id=?,order_template_revision=?,order_source_plan_id=?,order_source_revision_id=?,order_source_mode=? where id=?`, nullableInt64(orderTemplateID), orderTemplateRevision, nullableInt64(orderSourcePlanID), nullableInt64(orderSourceRevisionID), orderSourceMode, revisionID); err != nil {
@@ -843,6 +850,8 @@ type PlanNodePresentationMutation struct {
 // BaseRevisionID and ExpectedLockVersion are the optimistic concurrency
 // guards.
 type PlanVersionMutation struct {
+	Billing             *BillingChange
+	RestoreRatesFrom    int64
 	BaseRevisionID      int64
 	ExpectedLockVersion int64
 	Meta                *PlanMetaMutation
@@ -1016,7 +1025,20 @@ func (s *Store) CreatePlanVersion(ctx context.Context, planID int64, mutation Pl
 	if candidate.SpeedLimitMbps < 0 || candidate.TrafficLimitBytes < 0 {
 		return nil, fmt.Errorf("plan limits must be >= 0")
 	}
-	contentChanged := planVersionDigest(candidate, candidateNodes, candidateRules, candidateExclusions) != planVersionDigest(base, baseNodes, baseRules, baseExclusions)
+	restoreRates := false
+	if mutation.RestoreRatesFrom > 0 {
+		var valid bool
+		if err = tx.QueryRowContext(ctx, `select exists(select 1 from subscription_plan_revisions where id=? and plan_id=?) and not exists(select 1 from subscription_plan_revision_rates r where r.revision_id=? and r.target_type='group' and not exists(select 1 from billing_groups g where g.id=r.target_id and g.archived_at is null))`, mutation.RestoreRatesFrom, planID, mutation.RestoreRatesFrom).Scan(&valid); err != nil {
+			return nil, err
+		}
+		if !valid {
+			return nil, errors.New("历史套餐引用了不可用的计费组")
+		}
+		if err = tx.QueryRowContext(ctx, `select exists(select target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=? except select target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=?) or exists(select target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=? except select target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=?)`, baseID, mutation.RestoreRatesFrom, mutation.RestoreRatesFrom, baseID).Scan(&restoreRates); err != nil {
+			return nil, err
+		}
+	}
+	contentChanged := restoreRates || mutation.Billing != nil || planVersionDigest(candidate, candidateNodes, candidateRules, candidateExclusions) != planVersionDigest(base, baseNodes, baseRules, baseExclusions)
 	if !contentChanged {
 		if supersededFailedChangeID != 0 {
 			// Saving the same desired snapshot is an explicit retry after the
@@ -1122,6 +1144,33 @@ func (s *Store) CreatePlanVersion(ctx context.Context, planID int64, mutation Pl
 		if _, err := tx.ExecContext(ctx, `insert into subscription_plan_revision_nodes(revision_id,node_type,node_id,display_group,source_type,source_rule_id,sort_position,display_name_override,created_at) values(?,?,?,?,?,?,?,?,?)`, revisionID, pn.NodeType, pn.NodeID, pn.DisplayGroup, pn.SourceType, pn.SourceRuleID, nullInt(pn.SortPosition), pn.DisplayNameOverride, ts); err != nil {
 			return nil, err
 		}
+	}
+	if restoreRates {
+		if _, err = tx.ExecContext(ctx, "delete from subscription_plan_revision_rates where revision_id=?", revisionID); err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "insert into subscription_plan_revision_rates select ?,target_type,target_id,rate_x100 from subscription_plan_revision_rates where revision_id=?", revisionID, mutation.RestoreRatesFrom); err != nil {
+			return nil, err
+		}
+		if err = bumpTrafficPolicyRevisionTx(tx, ctx); err != nil {
+			return nil, err
+		}
+	}
+	if mutation.Billing != nil {
+		if _, err = tx.ExecContext(ctx, "delete from subscription_plan_revision_rates where revision_id=?", revisionID); err != nil {
+			return nil, err
+		}
+		for _, r := range mutation.Billing.Input.Rules {
+			if _, err = tx.ExecContext(ctx, "insert into subscription_plan_revision_rates values(?,?,?,?)", revisionID, r.Kind, r.ID, r.Rate); err != nil {
+				return nil, err
+			}
+		}
+		if err = mutation.Billing.record(ctx, tx, revisionID); err != nil {
+			return nil, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `delete from subscription_plan_revision_rates where revision_id=? and target_type in('inbound','proxy_path') and not exists(select 1 from subscription_plan_revision_nodes n where n.revision_id=? and n.node_type=target_type and n.node_id=target_id)`, revisionID, revisionID); err != nil {
+		return nil, err
 	}
 	newLock := lockVersion + 1
 	planMetaSQL := `name=?,description=?,enabled=?`
@@ -1274,24 +1323,24 @@ func migrateTrafficPeriodTx(ctx context.Context, tx *sql.Tx, migration TrafficPe
 			return err
 		}
 	}
-	var upload, download int64
-	err = tx.QueryRowContext(ctx, `select upload_bytes,download_bytes from traffic_periods where user_id=? and period_key=?`, migration.UserID, migration.SourcePeriodKey).Scan(&upload, &download)
+	var upload, download, bu, bd int64
+	err = tx.QueryRowContext(ctx, `select upload_bytes,download_bytes,billed_upload_bytes,billed_download_bytes from traffic_periods where user_id=? and period_key=?`, migration.UserID, migration.SourcePeriodKey).Scan(&upload, &download, &bu, &bd)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	var existingUpload, existingDownload int64
-	err = tx.QueryRowContext(ctx, `select upload_bytes,download_bytes from traffic_periods where user_id=? and period_key=?`, migration.UserID, targetKey).Scan(&existingUpload, &existingDownload)
+	err = tx.QueryRowContext(ctx, `select billed_upload_bytes,billed_download_bytes from traffic_periods where user_id=? and period_key=?`, migration.UserID, targetKey).Scan(&existingUpload, &existingDownload)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	totalUpload, totalDownload := existingUpload+upload, existingDownload+download
+	totalUpload, totalDownload := existingUpload+bu, existingDownload+bd
 	state := periodState(totalUpload+totalDownload, migration.TrafficLimit)
-	_, err = tx.ExecContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,traffic_limit_bytes,state,updated_at) values(?,?,?,?,?,?,?,?,?)
-		on conflict(user_id,period_key) do update set upload_bytes=upload_bytes+excluded.upload_bytes,download_bytes=download_bytes+excluded.download_bytes,traffic_limit_bytes=excluded.traffic_limit_bytes,state=case when excluded.traffic_limit_bytes>0 and upload_bytes+download_bytes+excluded.upload_bytes+excluded.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end,updated_at=excluded.updated_at`, migration.UserID, targetKey, migration.TargetStart.UTC().Format(time.RFC3339Nano), migration.TargetEnd.UTC().Format(time.RFC3339Nano), upload, download, migration.TrafficLimit, state, ts)
+	_, err = tx.ExecContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,billed_upload_bytes,billed_download_bytes,traffic_limit_bytes,state,updated_at) values(?,?,?,?,?,?,?,?,?,?,?)
+		on conflict(user_id,period_key) do update set upload_bytes=upload_bytes+excluded.upload_bytes,download_bytes=download_bytes+excluded.download_bytes,billed_upload_bytes=billed_upload_bytes+excluded.billed_upload_bytes,billed_download_bytes=billed_download_bytes+excluded.billed_download_bytes,traffic_limit_bytes=excluded.traffic_limit_bytes,state=case when excluded.traffic_limit_bytes>0 and billed_upload_bytes+billed_download_bytes+excluded.billed_upload_bytes+excluded.billed_download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end,updated_at=excluded.updated_at`, migration.UserID, targetKey, migration.TargetStart.UTC().Format(time.RFC3339Nano), migration.TargetEnd.UTC().Format(time.RFC3339Nano), upload, download, bu, bd, migration.TrafficLimit, state, ts)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `update traffic_periods set upload_bytes=0,download_bytes=0,state='active',updated_at=? where user_id=? and period_key=?`, ts, migration.UserID, migration.SourcePeriodKey); err != nil {
+	if _, err := tx.ExecContext(ctx, `update traffic_periods set upload_bytes=0,download_bytes=0,billed_upload_bytes=0,billed_download_bytes=0,state='active',updated_at=? where user_id=? and period_key=?`, ts, migration.UserID, migration.SourcePeriodKey); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `update users set traffic_used_bytes=?,updated_at=? where id=?`, totalUpload+totalDownload, ts, migration.UserID)

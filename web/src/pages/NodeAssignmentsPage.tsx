@@ -1,3 +1,4 @@
+import { BillingButton } from '../features/billing/Billing'
 import * as React from 'react'
 import './node-workspace.css'
 import './node-signal.css'
@@ -55,7 +56,7 @@ function UserCount({ node }: { node: CatalogNode }) {
 }
 
 function NodeIdentity({ node, showGroup }: { node: CatalogNode; showGroup: boolean }) {
-  const meta = [nodeTypeLabel(node.type), node.has_global_name_override ? `来源名称：${node.source_name}` : '', showGroup ? node.group || '' : ''].filter(Boolean)
+  const meta = [nodeTypeLabel(node.type),node.billing_group, node.rate_x100 ? (node.rate_x100/100)+"×" : "", node.has_global_name_override ? `来源名称：${node.source_name}` : '', showGroup ? node.group || '' : ''].filter(Boolean)
   return <>
     <strong className="nw-cell-title">{node.name}</strong>
     <span className="nw-cell-sub">{meta.join(' · ')}</span>
@@ -278,6 +279,7 @@ export function NodeAssignmentsPage({ data, client, load, notify }: {
 
     {isAdmin && selectedCount > 0 && <div className="nw-batch-bar" role="region" aria-label="批量操作">
       <span>已选 <b>{selectedCount}</b> 个节点</span>
+      <BillingButton client={client} mode="nodes" keys={selectedNodes.map(n=>n.key)} onSaved={()=>void refresh()} />
       <Button size="sm" onClick={() => setBatchOpen(true)}><ListChecks size={14} />批量调整套餐</Button>
       <Button variant="ghost" size="sm" onClick={() => setSelected({})}>清除选择</Button>
     </div>}

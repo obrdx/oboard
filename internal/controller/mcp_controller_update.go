@@ -23,6 +23,9 @@ type controllerUpdateAutomationInput struct {
 }
 
 func (s *Server) queryManagementCapability(ctx context.Context, principal application.Principal, capabilityName string, input json.RawMessage) (any, error) {
+	if isBillingRead(capabilityName) {
+		return s.queryRates(ctx, principal, capabilityName, input)
+	}
 	switch capabilityName {
 	case "billing.summary":
 		var request struct {

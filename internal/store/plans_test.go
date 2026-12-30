@@ -1059,7 +1059,7 @@ func TestPlanActivationMergesTrafficIntoExistingTargetPeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := time.Now().UTC()
-	if _, err := s.db.ExecContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,traffic_limit_bytes,state,updated_at) values(1,'old',?,?,100,50,1000,'active',?),(1,'new',?,?,20,30,1000,'active',?)`, ts.Add(-time.Hour).Format(time.RFC3339Nano), ts.Add(time.Hour).Format(time.RFC3339Nano), now(), ts.Add(-time.Hour).Format(time.RFC3339Nano), ts.Add(time.Hour).Format(time.RFC3339Nano), now()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `insert into traffic_periods(user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,billed_upload_bytes,billed_download_bytes,traffic_limit_bytes,state,updated_at) values(1,'old',?,?,100,50,100,50,1000,'active',?),(1,'new',?,?,20,30,20,30,1000,'active',?)`, ts.Add(-time.Hour).Format(time.RFC3339Nano), ts.Add(time.Hour).Format(time.RFC3339Nano), now(), ts.Add(-time.Hour).Format(time.RFC3339Nano), ts.Add(time.Hour).Format(time.RFC3339Nano), now()); err != nil {
 		t.Fatal(err)
 	}
 	migration := TrafficPeriodMigration{UserID: 1, SourcePeriodKey: "old", TargetPeriodKey: "new", TargetStart: ts.Add(-time.Hour), TargetEnd: ts.Add(time.Hour), TrafficLimit: 180}

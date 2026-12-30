@@ -845,9 +845,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists deployment_failure_dismissals (config_version integer primary key, actor_id integer not null, dismissed_at text not null)`,
 		`create table if not exists audit_logs (id integer primary key autoincrement, actor_id integer references users(id) on delete set null, action text not null, target text not null, detail text not null, ip text not null, created_at text not null)`,
 		`create table if not exists traffic_stats (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, user_id integer references users(id) on delete cascade, inbound_id integer references inbounds(id) on delete set null, upload_bytes integer not null, download_bytes integer not null, created_at text not null)`,
-		`create table if not exists traffic_periods (id integer primary key autoincrement, user_id integer not null references users(id) on delete cascade, period_key text not null, started_at text not null, ends_at text not null, upload_bytes integer not null default 0, download_bytes integer not null default 0, traffic_limit_bytes integer not null default 0, state text not null default 'active', updated_at text not null, unique(user_id,period_key))`,
+		`create table if not exists traffic_periods (id integer primary key autoincrement, user_id integer not null references users(id) on delete cascade, period_key text not null, started_at text not null, ends_at text not null, upload_bytes integer not null default 0, download_bytes integer not null default 0, traffic_limit_bytes integer not null default 0, state text not null default 'active', updated_at text not null, billed_upload_bytes integer not null default 0 check(billed_upload_bytes>=0), billed_download_bytes integer not null default 0 check(billed_download_bytes>=0), unique(user_id,period_key))`,
 		`create table if not exists traffic_period_transitions (user_id integer not null references users(id) on delete cascade, source_period_key text not null, target_period_key text not null, created_at text not null, primary key(user_id,source_period_key))`,
-		`create table if not exists traffic_reports (report_id text primary key, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, inbound_id integer references inbounds(id) on delete set null, path_id integer references proxy_paths(id) on delete set null, period_key text not null, upload_bytes integer not null, download_bytes integer not null, started_at text not null, ended_at text not null, created_at text not null)`,
+		`create table if not exists traffic_reports (report_id text primary key, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, inbound_id integer references inbounds(id) on delete set null, path_id integer references proxy_paths(id) on delete set null, period_key text not null, upload_bytes integer not null, download_bytes integer not null, started_at text not null, ended_at text not null, created_at text not null, protocol_version integer not null default 1, counter_source text not null default '', stream_id text not null default '', counter_epoch text not null default '', from_upload_bytes integer not null default 0, to_upload_bytes integer not null default 0, from_download_bytes integer not null default 0, to_download_bytes integer not null default 0, accept_status text not null default '', billing_revision integer, rate_x100 integer not null default 100 check(rate_x100 between 1 and 10000), billed_upload_bytes integer not null default 0 check(billed_upload_bytes>=0), billed_download_bytes integer not null default 0 check(billed_download_bytes>=0))`,
 		`create table if not exists connection_presence_events (agent_id text not null, sequence integer not null, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, inbound_id integer not null default 0, path_id integer not null default 0, device_id_hash text not null default '', credential_epoch integer not null default 0, source_ip text not null, route_id text not null default '', network text not null, event text not null, state text not null, active_connections integer not null default 0, meaningful integer not null default 0, payload_last_at text, event_at text not null, created_at text not null, primary key(agent_id,sequence))`,
 		`create table if not exists connection_presence_states (server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, inbound_id integer not null default 0, path_id integer not null default 0, device_id_hash text not null default '', credential_epoch integer not null default 0, source_ip text not null, route_id text not null default '', network text not null, active_connections integer not null default 0, meaningful integer not null default 0, payload_last_at text, last_event_at text not null, last_sequence integer not null, updated_at text not null, primary key(server_id,user_id,inbound_id,path_id,device_id_hash,credential_epoch,source_ip,network))`,
 		`create table if not exists connection_presence_agents (agent_id text primary key, server_id integer not null references servers(id) on delete cascade, dropped_count integer not null default 0, updated_at text not null)`,
@@ -1003,7 +1003,7 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create index if not exists idx_step_up_challenges_expiry on step_up_challenges(expires_at)`,
 		`create table if not exists consumed_step_up_tokens (token_hash text primary key, expires_at text not null)`,
 		`create index if not exists idx_consumed_step_up_tokens_expiry on consumed_step_up_tokens(expires_at)`,
-		`create table if not exists traffic_counter_streams (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, counter_source text not null, stream_id text not null, counter_epoch text not null, period_key text not null, inbound_id integer not null default 0, path_id integer not null default 0, accepted_upload_bytes integer not null default 0, accepted_download_bytes integer not null default 0, status text not null default 'healthy', last_error text not null default '', agent_instance_id text not null default '', first_seen_at text not null, last_seen_at text not null, updated_at text not null, unique(server_id,counter_source,stream_id,counter_epoch,period_key))`,
+		`create table if not exists traffic_counter_streams (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, counter_source text not null, stream_id text not null, counter_epoch text not null, period_key text not null, inbound_id integer not null default 0, path_id integer not null default 0, accepted_upload_bytes integer not null default 0, accepted_download_bytes integer not null default 0, status text not null default 'healthy', last_error text not null default '', agent_instance_id text not null default '', first_seen_at text not null, last_seen_at text not null, updated_at text not null, billing_revision integer not null default 0, billing_start_up integer not null default 0, billing_start_down integer not null default 0, unique(server_id,counter_source,stream_id,counter_epoch,period_key))`,
 		`create index if not exists idx_traffic_counter_streams_lookup on traffic_counter_streams(server_id,user_id,period_key,last_seen_at)`,
 		`create table if not exists traffic_reconciliation_events (id integer primary key autoincrement, server_id integer not null references servers(id) on delete cascade, user_id integer not null references users(id) on delete cascade, source text not null default '', stream_id text not null default '', counter_epoch text not null default '', period_key text not null default '', kind text not null, detail text not null default '', created_at text not null, resolved_at text)`,
 		`create index if not exists idx_traffic_reconciliation_open on traffic_reconciliation_events(user_id,server_id,created_at desc)`,
@@ -1074,6 +1074,9 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		return err
 	}
 	if err := s.migrateTrafficLedgerV2(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateBilling(ctx); err != nil {
 		return err
 	}
 	if err := s.migrateServerDeliveryFlags(ctx); err != nil {
@@ -8627,17 +8630,20 @@ func (s *Store) AddTrafficReports(ctx context.Context, reports []model.TrafficRe
 			continue
 		}
 		accepted = append(accepted, report.ReportID)
+		if _, err := tx.ExecContext(ctx, `update traffic_reports set billed_upload_bytes=upload_bytes,billed_download_bytes=download_bytes where report_id=?`, report.ReportID); err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `insert into traffic_stats(server_id,user_id,inbound_id,upload_bytes,download_bytes,created_at) values(?,?,?,?,?,?)`, report.ServerID, report.UserID, report.InboundID, report.Upload, report.Download, ts); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `update traffic_periods set upload_bytes=upload_bytes+?, download_bytes=download_bytes+?, state=case when traffic_limit_bytes>0 and upload_bytes+download_bytes+?+?>=traffic_limit_bytes then 'quota_exceeded' else 'active' end, updated_at=? where user_id=? and period_key=?`, report.Upload, report.Download, report.Upload, report.Download, ts, report.UserID, report.PeriodKey); err != nil {
+		if _, err := tx.ExecContext(ctx, `update traffic_periods set upload_bytes=upload_bytes+?, download_bytes=download_bytes+?,billed_upload_bytes=billed_upload_bytes+?,billed_download_bytes=billed_download_bytes+?, state=case when traffic_limit_bytes>0 and billed_upload_bytes+billed_download_bytes+?+?>=traffic_limit_bytes then 'quota_exceeded' else 'active' end, updated_at=? where user_id=? and period_key=?`, report.Upload, report.Download, report.Upload, report.Download, report.Upload, report.Download, ts, report.UserID, report.PeriodKey); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `insert into traffic_leases(server_id,user_id,period_key,lease_bytes,consumed_bytes,updated_at) values(?,?,?,0,?,?) on conflict(server_id,user_id,period_key) do update set consumed_bytes=consumed_bytes+excluded.consumed_bytes, updated_at=excluded.updated_at`, report.ServerID, report.UserID, report.PeriodKey, report.Upload+report.Download, ts); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `update users set traffic_used_bytes=(select coalesce(upload_bytes+download_bytes,0) from traffic_periods where user_id=? and period_key=?), updated_at=? where id=?`, period.UserID, period.PeriodKey, ts, period.UserID); err != nil {
+	if _, err := tx.ExecContext(ctx, `update users set traffic_used_bytes=(select coalesce(billed_upload_bytes+billed_download_bytes,0) from traffic_periods where user_id=? and period_key=?), updated_at=? where id=?`, period.UserID, period.PeriodKey, ts, period.UserID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -8740,7 +8746,7 @@ func (s *Store) EnsureTrafficLeaseAllocation(ctx context.Context, serverID, user
 		currentState = "active"
 	}
 	var durableUsed int64
-	if err := conn.QueryRowContext(ctx, `select upload_bytes+download_bytes from traffic_periods where user_id=? and period_key=?`, userID, periodKey).Scan(&durableUsed); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := conn.QueryRowContext(ctx, `select billed_upload_bytes+billed_download_bytes from traffic_periods where user_id=? and period_key=?`, userID, periodKey).Scan(&durableUsed); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return TrafficLeaseAllocation{}, err
 	} else if err == nil && durableUsed > usedBytes {
 		usedBytes = durableUsed
@@ -8795,7 +8801,7 @@ func (s *Store) GetTrafficPeriod(ctx context.Context, userID int64, periodKey st
 	return scanTrafficPeriod(row)
 }
 
-const trafficPeriodSelectSQL = `select id,user_id,period_key,started_at,ends_at,upload_bytes,download_bytes,traffic_limit_bytes,state,updated_at from traffic_periods`
+const trafficPeriodSelectSQL = `select id,user_id,period_key,started_at,ends_at,billed_upload_bytes,billed_download_bytes,traffic_limit_bytes,state,updated_at from traffic_periods`
 
 func scanTrafficPeriod(row interface{ Scan(dest ...any) error }) (model.TrafficPeriod, error) {
 	var p model.TrafficPeriod
@@ -8903,7 +8909,7 @@ func (s *Store) PreviousTrafficPeriodKey(ctx context.Context, userID int64, targ
 // trafficPeriodConflictState is the state an existing period row takes when the
 // window is re-ensured. It evaluates quota exhaustion against the incoming
 // limit (0 means unlimited and always returns 'active').
-const trafficPeriodConflictState = `case when excluded.traffic_limit_bytes>0 and traffic_periods.upload_bytes+traffic_periods.download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end`
+const trafficPeriodConflictState = `case when excluded.traffic_limit_bytes>0 and traffic_periods.billed_upload_bytes+traffic_periods.billed_download_bytes>=excluded.traffic_limit_bytes then 'quota_exceeded' else 'active' end`
 
 // Every traffic report re-ensures the window of every accounting user on the
 // server, so the conflict branch only writes when the window, the limit, or the

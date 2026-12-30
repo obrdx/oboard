@@ -3112,45 +3112,47 @@ type TrafficPeriod struct {
 }
 
 type TrafficReport struct {
-	ReportID          string    `json:"report_id"`
-	ServerID          int64     `json:"server_id"`
-	UserID            int64     `json:"user_id"`
-	InboundID         *int64    `json:"inbound_id,omitempty"`
-	PathID            *int64    `json:"path_id,omitempty"`
-	PeriodKey         string    `json:"period_key"`
-	Upload            int64     `json:"upload_bytes"`
-	Download          int64     `json:"download_bytes"`
-	StartedAt         time.Time `json:"started_at"`
-	EndedAt           time.Time `json:"ended_at"`
-	ProtocolVersion   int       `json:"protocol_version,omitempty"`
-	CounterSource     string    `json:"counter_source,omitempty"`
-	StreamID          string    `json:"stream_id,omitempty"`
-	CounterEpoch      string    `json:"counter_epoch,omitempty"`
-	FromUploadBytes   int64     `json:"from_upload_bytes,omitempty"`
-	ToUploadBytes     int64     `json:"to_upload_bytes,omitempty"`
-	FromDownloadBytes int64     `json:"from_download_bytes,omitempty"`
-	ToDownloadBytes   int64     `json:"to_download_bytes,omitempty"`
-	AcceptStatus      string    `json:"accept_status,omitempty"`
+	Billing           []BillingMark `json:"billing_marks,omitempty"`
+	ReportID          string        `json:"report_id"`
+	ServerID          int64         `json:"server_id"`
+	UserID            int64         `json:"user_id"`
+	InboundID         *int64        `json:"inbound_id,omitempty"`
+	PathID            *int64        `json:"path_id,omitempty"`
+	PeriodKey         string        `json:"period_key"`
+	Upload            int64         `json:"upload_bytes"`
+	Download          int64         `json:"download_bytes"`
+	StartedAt         time.Time     `json:"started_at"`
+	EndedAt           time.Time     `json:"ended_at"`
+	ProtocolVersion   int           `json:"protocol_version,omitempty"`
+	CounterSource     string        `json:"counter_source,omitempty"`
+	StreamID          string        `json:"stream_id,omitempty"`
+	CounterEpoch      string        `json:"counter_epoch,omitempty"`
+	FromUploadBytes   int64         `json:"from_upload_bytes,omitempty"`
+	ToUploadBytes     int64         `json:"to_upload_bytes,omitempty"`
+	FromDownloadBytes int64         `json:"from_download_bytes,omitempty"`
+	ToDownloadBytes   int64         `json:"to_download_bytes,omitempty"`
+	AcceptStatus      string        `json:"accept_status,omitempty"`
 }
 
 type TrafficCounterStream struct {
-	ID                    int64     `json:"id"`
-	ServerID              int64     `json:"server_id"`
-	UserID                int64     `json:"user_id"`
-	CounterSource         string    `json:"counter_source"`
-	StreamID              string    `json:"stream_id"`
-	CounterEpoch          string    `json:"counter_epoch"`
-	PeriodKey             string    `json:"period_key"`
-	InboundID             int64     `json:"inbound_id,omitempty"`
-	PathID                int64     `json:"path_id,omitempty"`
-	AcceptedUploadBytes   int64     `json:"accepted_upload_bytes"`
-	AcceptedDownloadBytes int64     `json:"accepted_download_bytes"`
-	Status                string    `json:"status"`
-	LastError             string    `json:"last_error,omitempty"`
-	AgentInstanceID       string    `json:"agent_instance_id,omitempty"`
-	FirstSeenAt           time.Time `json:"first_seen_at"`
-	LastSeenAt            time.Time `json:"last_seen_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	Billing               BillingMark `json:"-"`
+	ID                    int64       `json:"id"`
+	ServerID              int64       `json:"server_id"`
+	UserID                int64       `json:"user_id"`
+	CounterSource         string      `json:"counter_source"`
+	StreamID              string      `json:"stream_id"`
+	CounterEpoch          string      `json:"counter_epoch"`
+	PeriodKey             string      `json:"period_key"`
+	InboundID             int64       `json:"inbound_id,omitempty"`
+	PathID                int64       `json:"path_id,omitempty"`
+	AcceptedUploadBytes   int64       `json:"accepted_upload_bytes"`
+	AcceptedDownloadBytes int64       `json:"accepted_download_bytes"`
+	Status                string      `json:"status"`
+	LastError             string      `json:"last_error,omitempty"`
+	AgentInstanceID       string      `json:"agent_instance_id,omitempty"`
+	FirstSeenAt           time.Time   `json:"first_seen_at"`
+	LastSeenAt            time.Time   `json:"last_seen_at"`
+	UpdatedAt             time.Time   `json:"updated_at"`
 }
 
 type TrafficLease struct {
@@ -3231,6 +3233,7 @@ type TrafficLedgerView struct {
 }
 
 type TrafficLedgerPeriod struct {
+	ActualBytes   int64  `json:"actual_bytes"`
 	Key           string `json:"key"`
 	UploadBytes   int64  `json:"upload_bytes"`
 	DownloadBytes int64  `json:"download_bytes"`
@@ -3671,29 +3674,30 @@ type CombinedAuditOverview struct {
 }
 
 type TrafficRuntimePolicy struct {
-	UserID            int64  `json:"user_id"`
-	InboundID         int64  `json:"inbound_id,omitempty"`
-	PathID            int64  `json:"path_id,omitempty"`
-	DeviceIDHash      string `json:"device_id_hash,omitempty"`
-	CredentialEpoch   int64  `json:"credential_epoch,omitempty"`
-	CredentialStatus  string `json:"credential_status,omitempty"`
-	Billable          bool   `json:"billable"`
-	SpeedLimitMbps    int    `json:"speed_limit_mbps,omitempty"`
-	TrafficLimitBytes int64  `json:"traffic_limit_bytes,omitempty"`
-	UsedBaselineBytes int64  `json:"used_baseline_bytes,omitempty"`
-	LeaseBytes        int64  `json:"lease_bytes,omitempty"`
-	ResetLeaseBytes   int64  `json:"reset_lease_bytes,omitempty"`
-	LeaseEnforced     bool   `json:"lease_enforced,omitempty"`
-	PeriodKey         string `json:"period_key,omitempty"`
-	PeriodStart       string `json:"period_start,omitempty"`
-	PeriodEnd         string `json:"period_end,omitempty"`
-	ResetMode         string `json:"reset_mode,omitempty"`
-	ResetDay          int    `json:"reset_day,omitempty"`
-	ResetAnchor       string `json:"reset_anchor,omitempty"`
-	PreviousPeriodKey string `json:"previous_period_key,omitempty"`
-	Timezone          string `json:"timezone,omitempty"`
-	QuotaState        string `json:"quota_state,omitempty"`
-	PolicyRevision    int64  `json:"policy_revision,omitempty"`
+	Billing           *BillingPolicy `json:"billing,omitempty"`
+	UserID            int64          `json:"user_id"`
+	InboundID         int64          `json:"inbound_id,omitempty"`
+	PathID            int64          `json:"path_id,omitempty"`
+	DeviceIDHash      string         `json:"device_id_hash,omitempty"`
+	CredentialEpoch   int64          `json:"credential_epoch,omitempty"`
+	CredentialStatus  string         `json:"credential_status,omitempty"`
+	Billable          bool           `json:"billable"`
+	SpeedLimitMbps    int            `json:"speed_limit_mbps,omitempty"`
+	TrafficLimitBytes int64          `json:"traffic_limit_bytes,omitempty"`
+	UsedBaselineBytes int64          `json:"used_baseline_bytes,omitempty"`
+	LeaseBytes        int64          `json:"lease_bytes,omitempty"`
+	ResetLeaseBytes   int64          `json:"reset_lease_bytes,omitempty"`
+	LeaseEnforced     bool           `json:"lease_enforced,omitempty"`
+	PeriodKey         string         `json:"period_key,omitempty"`
+	PeriodStart       string         `json:"period_start,omitempty"`
+	PeriodEnd         string         `json:"period_end,omitempty"`
+	ResetMode         string         `json:"reset_mode,omitempty"`
+	ResetDay          int            `json:"reset_day,omitempty"`
+	ResetAnchor       string         `json:"reset_anchor,omitempty"`
+	PreviousPeriodKey string         `json:"previous_period_key,omitempty"`
+	Timezone          string         `json:"timezone,omitempty"`
+	QuotaState        string         `json:"quota_state,omitempty"`
+	PolicyRevision    int64          `json:"policy_revision,omitempty"`
 }
 
 // Linux exposes TCP Fast Open through the net.ipv4.tcp_fastopen bitmask, where

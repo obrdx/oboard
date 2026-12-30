@@ -1,3 +1,4 @@
+import { BillingButton } from './features/billing/Billing'
 import './styles/management-lists.css'
 import { SegmentedProgress } from './components/ui/segmented-progress'
 import './styles/resource-forms.css'
@@ -2559,7 +2560,7 @@ function renderTab(tab: string, data: any, client: ReturnType<typeof api>, load:
     const displayName = sessionUser?.nickname || data.current_user?.nickname || sessionUser?.username || data.current_user?.username || '用户'
     return roleRanks[sessionUser?.role || 'viewer'] >= roleRanks.operator
       ? <Dashboard data={data} loading={loading} displayName={displayName} client={client} canCleanup={canManageAdministratorAccounts(sessionUser?.role || data.session?.role || 'viewer')} onCleaned={load} />
-      : <UserDashboardPage overview={data.user_overview as UserDashboardOverview | undefined} announcements={data.user_announcements || []} displayName={displayName} loading={loading} onNavigateSubscriptions={() => goTab('nodes')} />
+      : <UserDashboardPage client={client} overview={data.user_overview as UserDashboardOverview | undefined} announcements={data.user_announcements || []} displayName={displayName} loading={loading} onNavigateSubscriptions={() => goTab('nodes')} />
   }
   if (tab === 'return-latency') return <ReturnLatencyPage notify={notify} servers={data.servers || []} credentials={data.dns_credentials || []} client={client} loading={loading} canManage={hasManagementAccess(data.session?.role || sessionUser?.role || 'viewer')} onRefresh={load} renderHistory={(server, onClose) => <ServerConnectivityDialog server={server} client={client} initialView="latency" onClose={onClose} onUpdated={() => void load()} />} />
   if (tab === 'servers') return <Servers data={data} client={client} load={load} loading={loading} notify={notify} realtimeStatus={serverTelemetryStatus} patchPageData={patchPageData} />
@@ -17357,6 +17358,7 @@ export function UserManagement({ data, client, load, notify }: any) {
       <div className="section-actions">
         {selectedGroupProtected && <span className="muted" title="操作员不能编辑管理员组或其成员">管理员组仅管理员可操作</span>}
         {selectedGroup && !selectedGroupProtected && <>
+          <BillingButton client={client} mode="batch" id={selectedGroup.id} />
           <button className="ghost" onClick={() => setManagingGroupID(selectedGroup.id)}><UsersIcon size={15} />管理成员</button>
           <button className="ghost" onClick={() => openEditGroup(selectedGroup)} title="编辑分组" aria-label={`编辑 ${selectedGroup.name}`}><Edit3 size={15} />编辑用户组</button>
           {!selectedGroup.system_key && <button className="ghost danger-text" disabled={groupAction.pending} aria-busy={groupAction.pending} onClick={() => void groupAction.run(() => deleteGroup(selectedGroup))} title="删除分组" aria-label={`删除 ${selectedGroup.name}`}>{groupAction.pending ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Trash2 size={15} />}{groupAction.pending ? '删除中…' : '删除用户组'}</button>}
@@ -17553,12 +17555,14 @@ function UserTrafficLedgerDialog({ user, client, onCancel }: { user: User; clien
       {error ? <p className="user-action-error" role="alert">{error}</p> : null}
       {!ledger ? <p role="status">{busy ? '正在读取流量明细…' : '暂时无法读取流量明细'}</p> : <>
       <div className="user-ledger-stats">
-        <div><span>本期已用</span><strong>{formatBytes(Number(period.used_bytes || 0))}</strong></div>
+        <div><span>本期已用（计费）</span><strong>{formatBytes(Number(period.used_bytes || 0))}</strong></div>
         <div><span>上传</span><strong>{formatBytes(Number(period.upload_bytes || 0))}</strong></div>
         <div><span>下载</span><strong>{formatBytes(Number(period.download_bytes || 0))}</strong></div>
       </div>
       {Number(period.upload_bytes || 0) + Number(period.download_bytes || 0) > 0 && <div className="user-ledger-split" role="img" aria-label={`上传 ${formatBytes(Number(period.upload_bytes || 0))}，下载 ${formatBytes(Number(period.download_bytes || 0))}`}><span style={{ flex: Number(period.upload_bytes || 0) }} /><span style={{ flex: Number(period.download_bytes || 0) }} /></div>}
       <div className="user-ledger-key"><span>上传</span><span>下载</span></div>
+      {period.actual_bytes != null && <p>实际传输 {formatBytes(Number(period.actual_bytes))}</p>}
+      <BillingButton mode="user" id={user.id} client={client} />
       <p>限额 {Number(period.limit_bytes || 0) > 0 ? formatBytes(Number(period.limit_bytes || 0)) : '不限量'}{Number(period.limit_bytes || 0) > 0 ? ` · 剩余 ${formatBytes(remaining)}` : ''}</p>
       <div className="form-section-title" style={{ marginTop: 16 }}>服务器</div>
       {(ledger?.servers || []).length ? (ledger.servers as any[]).map(server => (

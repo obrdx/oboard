@@ -21,7 +21,7 @@ func trafficLedgerDescriptors(positiveID map[string]any, stringValue map[string]
 		"status": stringValue, "last_error": stringValue, "last_seen_at": stringValue,
 	})
 	period := closedObject(map[string]any{
-		"key": stringValue, "upload_bytes": map[string]any{"type": "integer"}, "download_bytes": map[string]any{"type": "integer"},
+		"actual_bytes": map[string]any{"type": "integer"}, "key": stringValue, "upload_bytes": map[string]any{"type": "integer"}, "download_bytes": map[string]any{"type": "integer"},
 		"used_bytes": map[string]any{"type": "integer"}, "limit_bytes": map[string]any{"type": "integer"}, "state": stringValue,
 	})
 	server := closedObject(map[string]any{

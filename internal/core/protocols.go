@@ -50,27 +50,28 @@ type OBoardRateLimits struct {
 }
 
 type OBoardUserRuntimeLimit struct {
-	AuthorizationKey  string `json:"authorization_key,omitempty"`
-	UserID            int64  `json:"user_id,omitempty"`
-	InboundID         int64  `json:"inbound_id,omitempty"`
-	PathID            int64  `json:"path_id,omitempty"`
-	DeviceIDHash      string `json:"device_id_hash,omitempty"`
-	CredentialEpoch   int64  `json:"credential_epoch,omitempty"`
-	CredentialStatus  string `json:"credential_status,omitempty"`
-	Billable          bool   `json:"billable"`
-	SpeedLimitMbps    int    `json:"speed_limit_mbps,omitempty"`
-	TrafficLimitBytes int64  `json:"traffic_limit_bytes,omitempty"`
-	UsedBaselineBytes int64  `json:"used_baseline_bytes,omitempty"`
-	LeaseBytes        int64  `json:"lease_bytes,omitempty"`
-	ResetLeaseBytes   int64  `json:"reset_lease_bytes,omitempty"`
-	LeaseEnforced     bool   `json:"lease_enforced,omitempty"`
-	PeriodKey         string `json:"period_key,omitempty"`
-	PeriodStart       string `json:"period_start,omitempty"`
-	PeriodEnd         string `json:"period_end,omitempty"`
-	ResetMode         string `json:"reset_mode,omitempty"`
-	ResetDay          int    `json:"reset_day,omitempty"`
-	Timezone          string `json:"timezone,omitempty"`
-	QuotaState        string `json:"quota_state,omitempty"`
+	Billing           *model.BillingPolicy `json:"billing,omitempty"`
+	AuthorizationKey  string               `json:"authorization_key,omitempty"`
+	UserID            int64                `json:"user_id,omitempty"`
+	InboundID         int64                `json:"inbound_id,omitempty"`
+	PathID            int64                `json:"path_id,omitempty"`
+	DeviceIDHash      string               `json:"device_id_hash,omitempty"`
+	CredentialEpoch   int64                `json:"credential_epoch,omitempty"`
+	CredentialStatus  string               `json:"credential_status,omitempty"`
+	Billable          bool                 `json:"billable"`
+	SpeedLimitMbps    int                  `json:"speed_limit_mbps,omitempty"`
+	TrafficLimitBytes int64                `json:"traffic_limit_bytes,omitempty"`
+	UsedBaselineBytes int64                `json:"used_baseline_bytes,omitempty"`
+	LeaseBytes        int64                `json:"lease_bytes,omitempty"`
+	ResetLeaseBytes   int64                `json:"reset_lease_bytes,omitempty"`
+	LeaseEnforced     bool                 `json:"lease_enforced,omitempty"`
+	PeriodKey         string               `json:"period_key,omitempty"`
+	PeriodStart       string               `json:"period_start,omitempty"`
+	PeriodEnd         string               `json:"period_end,omitempty"`
+	ResetMode         string               `json:"reset_mode,omitempty"`
+	ResetDay          int                  `json:"reset_day,omitempty"`
+	Timezone          string               `json:"timezone,omitempty"`
+	QuotaState        string               `json:"quota_state,omitempty"`
 }
 
 type Adapter interface {
@@ -94,7 +95,7 @@ type ConfigOptions struct {
 	InterconnectNetworks []model.InterconnectNetwork
 	ServerMeshMembers    []model.ServerMeshMember
 	InboundUsers         []model.InboundUser
-	ProxyPathUsers    []model.ProxyPathUser
+	ProxyPathUsers       []model.ProxyPathUser
 	// AccessSnapshot, when non-nil, is the plan authorization source. It
 	// replaces InboundUsers/ProxyPathUsers as the user-node relation for this
 	// configuration; config generation never reads authorization tables on its
@@ -886,6 +887,7 @@ func runtimeLimitsForUsers(users []model.User, opts ConfigOptions) map[string]OB
 			limit.TrafficLimitBytes = traffic
 		}
 		if runtimePolicy, ok := opts.TrafficPolicies[user.ID]; ok {
+			limit.Billing = runtimePolicy.Billing
 			limit.UserID = runtimePolicy.UserID
 			limit.Billable = runtimePolicy.Billable
 			limit.UsedBaselineBytes = runtimePolicy.UsedBaselineBytes

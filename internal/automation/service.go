@@ -497,6 +497,12 @@ func (s *Service) StartWorkflow(ctx context.Context, principal application.Princ
 	status, stepStatus, currentStep, completedAt := workflowState(changeset, request.ExternalAction, s.now().UTC())
 	nextAction := workflowNextAction(changeset, request.ExternalAction)
 	accessChangeID := int64(0)
+	if request.Kind == "billing" && changeset.Status == model.ChangesetSucceeded {
+		status, stepStatus, currentStep, completedAt, nextAction, err = s.billingWorkflow(ctx, changeset, s.now().UTC())
+		if err != nil {
+			return nil, err
+		}
+	}
 	if strings.TrimSpace(request.Kind) == "access_change" && changeset.Status == model.ChangesetSucceeded {
 		status, stepStatus, currentStep, completedAt, nextAction, accessChangeID, err = s.accessChangeWorkflowState(ctx, changeset, s.now().UTC())
 		if err != nil {
@@ -553,7 +559,7 @@ func (s *Service) synchronizeWorkflow(ctx context.Context, item *model.Automatio
 		return item, nil
 	}
 	now := s.now().UTC()
-	if item.Kind != "access_change" && (item.Status == model.WorkflowExternalActionRequired || item.Status == model.WorkflowWaitingForAgent) {
+	if item.Kind != "billing" && item.Kind != "access_change" && (item.Status == model.WorkflowExternalActionRequired || item.Status == model.WorkflowWaitingForAgent) {
 		changeset, err := s.store.GetAutomationChangeset(ctx, item.ChangesetID)
 		if err != nil {
 			return nil, err
@@ -591,6 +597,12 @@ func (s *Service) synchronizeWorkflow(ctx context.Context, item *model.Automatio
 	status, stepStatus, currentStep, completedAt := workflowState(changeset, false, now)
 	nextAction := workflowNextAction(changeset, false)
 	accessChangeID := int64(0)
+	if item.Kind == "billing" && changeset.Status == model.ChangesetSucceeded {
+		status, stepStatus, currentStep, completedAt, nextAction, err = s.billingWorkflow(ctx, changeset, now)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if item.Kind == "access_change" && changeset.Status == model.ChangesetSucceeded {
 		status, stepStatus, currentStep, completedAt, nextAction, accessChangeID, err = s.accessChangeWorkflowState(ctx, changeset, now)
 		if err != nil {
@@ -1231,4 +1243,31 @@ func blastRadius(operations []model.AutomationOperation) map[string]any {
 	}
 	sort.Strings(resourceKinds)
 	return map[string]any{"operation_count": len(operations), "capabilities": capabilities, "resource_kinds": resourceKinds}
+}
+
+func (s *Service) billingWorkflow(ctx context.Context, c *model.AutomationChangeset, at time.Time) (model.WorkflowStatus, string, string, *time.Time, json.RawMessage, error) {
+	var result struct {
+		Operations []struct {
+			Change int64 `json:"change_id"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(c.Result, &result); err != nil {
+		return "", "", "", nil, nil, err
+	}
+	for _, op := range result.Operations {
+		if op.Change == 0 {
+			continue
+		}
+		rows, err := s.store.BillingHistory(ctx, op.Change)
+		if err != nil {
+			return "", "", "", nil, nil, err
+		}
+		if len(rows) == 0 || rows[0]["status"] == "cancelled" {
+			return model.WorkflowFailed, "failed", "", &at, json.RawMessage("{}"), nil
+		}
+		if rows[0]["status"] != "confirmed" {
+			return model.WorkflowWaitingForAgent, "running", "billing", nil, mustJSON(map[string]any{"type": "wait", "resource_type": "billing_change", "resource_id": op.Change, "waiting": rows[0]["waiting"]}), nil
+		}
+	}
+	return model.WorkflowSucceeded, "succeeded", "", &at, json.RawMessage("{}"), nil
 }

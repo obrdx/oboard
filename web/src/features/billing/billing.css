@@ -1,0 +1,54 @@
+.billing-panel,
+.billing-fields,
+.billing-block,
+.billing-panel label {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.billing-fields {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.billing-block {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.billing-panel label {
+  gap: 6px;
+  font-size: 13px;
+}
+.billing-panel input,
+.billing-panel select {
+  width: 100%;
+  min-width: 0;
+}
+.billing-panel small {
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.billing-panel [role='alert'] {
+  color: var(--color-danger);
+}
+.billing-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.billing-list [aria-pressed='true'] {
+  outline: 2px solid currentColor;
+}
+.billing-scroll {
+  overflow: auto;
+  max-height: 46vh;
+}
+.billing-scroll td,
+.billing-scroll th {
+  white-space: nowrap;
+  padding: 8px;
+  text-align: left;
+}

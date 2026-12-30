@@ -63,25 +63,26 @@ type UsersIdentity struct {
 }
 
 type UsersRuntimePolicy struct {
-	AuthorizationKey  string `json:"authorization_key,omitempty"`
-	UserID            int64  `json:"user_id,omitempty"`
-	InboundID         int64  `json:"inbound_id,omitempty"`
-	PathID            int64  `json:"path_id,omitempty"`
-	DeviceIDHash      string `json:"device_id_hash,omitempty"`
-	CredentialEpoch   int64  `json:"credential_epoch,omitempty"`
-	CredentialStatus  string `json:"credential_status,omitempty"`
-	Billable          bool   `json:"billable"`
-	SpeedLimitMbps    int    `json:"speed_limit_mbps,omitempty"`
-	TrafficLimitBytes int64  `json:"traffic_limit_bytes,omitempty"`
-	UsedBaselineBytes int64  `json:"used_baseline_bytes,omitempty"`
-	LeaseBytes        int64  `json:"lease_bytes,omitempty"`
-	ResetLeaseBytes   int64  `json:"reset_lease_bytes,omitempty"`
-	LeaseEnforced     bool   `json:"lease_enforced,omitempty"`
-	PeriodKey         string `json:"period_key,omitempty"`
-	PeriodStart       string `json:"period_start,omitempty"`
-	PeriodEnd         string `json:"period_end,omitempty"`
-	ResetMode         string `json:"reset_mode,omitempty"`
-	ResetDay          int    `json:"reset_day,omitempty"`
-	Timezone          string `json:"timezone,omitempty"`
-	QuotaState        string `json:"quota_state,omitempty"`
+	Billing           *BillingPolicy `json:"billing,omitempty"`
+	AuthorizationKey  string         `json:"authorization_key,omitempty"`
+	UserID            int64          `json:"user_id,omitempty"`
+	InboundID         int64          `json:"inbound_id,omitempty"`
+	PathID            int64          `json:"path_id,omitempty"`
+	DeviceIDHash      string         `json:"device_id_hash,omitempty"`
+	CredentialEpoch   int64          `json:"credential_epoch,omitempty"`
+	CredentialStatus  string         `json:"credential_status,omitempty"`
+	Billable          bool           `json:"billable"`
+	SpeedLimitMbps    int            `json:"speed_limit_mbps,omitempty"`
+	TrafficLimitBytes int64          `json:"traffic_limit_bytes,omitempty"`
+	UsedBaselineBytes int64          `json:"used_baseline_bytes,omitempty"`
+	LeaseBytes        int64          `json:"lease_bytes,omitempty"`
+	ResetLeaseBytes   int64          `json:"reset_lease_bytes,omitempty"`
+	LeaseEnforced     bool           `json:"lease_enforced,omitempty"`
+	PeriodKey         string         `json:"period_key,omitempty"`
+	PeriodStart       string         `json:"period_start,omitempty"`
+	PeriodEnd         string         `json:"period_end,omitempty"`
+	ResetMode         string         `json:"reset_mode,omitempty"`
+	ResetDay          int            `json:"reset_day,omitempty"`
+	Timezone          string         `json:"timezone,omitempty"`
+	QuotaState        string         `json:"quota_state,omitempty"`
 }

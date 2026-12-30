@@ -22,10 +22,11 @@ const (
 )
 
 type userDashboardTraffic struct {
-	UsedBytes  int64  `json:"used_bytes"`
-	LimitBytes int64  `json:"limit_bytes"`
-	QuotaState string `json:"quota_state"`
-	PeriodEnd  string `json:"period_end,omitempty"`
+	ActualBytes int64  `json:"actual_bytes"`
+	UsedBytes   int64  `json:"used_bytes"`
+	LimitBytes  int64  `json:"limit_bytes"`
+	QuotaState  string `json:"quota_state"`
+	PeriodEnd   string `json:"period_end,omitempty"`
 }
 
 type userDashboardAudit struct {
@@ -89,7 +90,11 @@ func (s *Server) userDashboardOverview(ctx context.Context, user model.User) (us
 	if err != nil {
 		return overview, err
 	}
-	overview.Traffic = userDashboardTraffic{
+	actual, err := s.store.ActualPeriodBytes(ctx, user.ID, periodKey)
+	if err != nil {
+		return overview, err
+	}
+	overview.Traffic = userDashboardTraffic{ActualBytes: actual,
 		UsedBytes:  max(int64(0), period.Upload+period.Download),
 		LimitBytes: max(int64(0), limit.TrafficLimitBytes),
 		QuotaState: period.State,

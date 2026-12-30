@@ -2566,7 +2566,7 @@ func TestListTrafficPeriodsByUsersAndTransitions(t *testing.T) {
 	if _, err := s.EnsureTrafficPeriod(ctx, target.UserID, target.PeriodKey, target.StartedAt, target.EndsAt, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=?,download_bytes=? where user_id=? and period_key=?`, target.Upload, target.Download, user.ID, target.PeriodKey); err != nil {
+	if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=?,download_bytes=?,billed_upload_bytes=?,billed_download_bytes=? where user_id=? and period_key=?`, target.Upload, target.Download, target.Upload, target.Download, user.ID, target.PeriodKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `insert into traffic_period_transitions(user_id,source_period_key,target_period_key,created_at) values(?,?,?,?)`, user.ID, source.PeriodKey, target.PeriodKey, now.Format(time.RFC3339Nano)); err != nil {

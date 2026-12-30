@@ -12,6 +12,7 @@ import (
 )
 
 type SubscriptionOptions struct {
+	BillingRates           map[string]int64
 	Format                 model.SubscriptionFormat
 	ProxyPaths             []model.ProxyPath
 	ProxyPathSteps         []model.ProxyPathStep
@@ -298,6 +299,9 @@ func BuildSubscriptionCandidates(user model.User, servers []model.Server, inboun
 			nodes[i].HasPlanNameOverride = true
 		}
 		nodes[i].Name = ResolveEffectiveNodeName(nodes[i].SourceName, opts.GlobalNodeNames[nodes[i].Key], opts.PlanNodeNames[nodes[i].Key])
+		if r := opts.BillingRates[nodes[i].Key]; r > 0 && r != 100 {
+			nodes[i].Name += " [" + strconv.FormatFloat(float64(r)/100, 'f', -1, 64) + "×]"
+		}
 	}
 	disambiguateEffectiveSubscriptionNodeNames(nodes)
 	for _, ref := range nameRefs {

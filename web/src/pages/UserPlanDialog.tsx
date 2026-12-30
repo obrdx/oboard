@@ -1,3 +1,4 @@
+import { BillingButton } from '../features/billing/Billing'
 import * as React from 'react'
 import { Badge } from '../components/ui/badge'
 import { AuthorizationStatusBadge } from '../components/authorization/AuthorizationStatusBadge'
@@ -331,7 +332,7 @@ function UserPlanDialogSession({ isOpen, user, binding, plans, client, onRefresh
               </div>
             </section>
             <section className="card-custom user-plan-dialog-card">
-              <h3>现有套餐</h3>
+              <div className="section-toolbar"><h3>现有套餐</h3><BillingButton client={client} mode="user" id={user.id} /></div>
               {currentPlan ? (
                 <div>
                   <div className="section-toolbar">

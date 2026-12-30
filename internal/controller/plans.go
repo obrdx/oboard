@@ -144,6 +144,8 @@ func (d *planAssignmentData) effectiveUsersByNode() (map[string][]int64, map[str
 // ---------------------------------------------------------------------------
 
 type assignableNodeView struct {
+	Rate         int64  `json:"rate_x100,omitempty"`
+	BillingGroup string `json:"billing_group,omitempty"`
 	core.AssignableNode
 	Group           string                   `json:"group,omitempty"`
 	Plans           []assignableNodePlanView `json:"plans"`
@@ -181,6 +183,11 @@ func (s *Server) assignableNodes(w http.ResponseWriter, r *http.Request) {
 		ServerOnline:      data.serverOnline,
 		NodeMetadata:      data.nodeMetadata,
 	})
+	if err != nil {
+		fail(w, err, 500)
+		return
+	}
+	billing, err := s.store.BillingState(r.Context())
 	if err != nil {
 		fail(w, err, 500)
 		return
@@ -262,6 +269,10 @@ func (s *Server) assignableNodes(w http.ResponseWriter, r *http.Request) {
 			EffectiveUsers:  len(byNode[node.Key]),
 			AllowExceptions: allowCount[node.Key],
 			DenyExceptions:  denyCount[node.Key],
+		}
+		if node.Type != model.AssignableNodeExternalOutbound {
+			view.Rate = core.ResolveBillingRate(billing, 0, 0, node.Type, node.ID, 0).Rate
+			view.BillingGroup = billing.Groups[billing.Nodes[node.Key].Group].Name
 		}
 		for _, pn := range plans {
 			view.Plans = append(view.Plans, planViewForNode(planByID[pn.PlanID], pn, node.EffectiveGlobalName))
@@ -1282,7 +1293,7 @@ func (s *Server) planRevisions(w http.ResponseWriter, r *http.Request, id int64,
 				SetTemplateProvenance: true, OrderTemplateID: historical.OrderTemplateID, OrderTemplateRevision: historical.OrderTemplateRevision,
 				SetSourceProvenance: true, OrderSourcePlanID: historical.OrderSourcePlanID, OrderSourceRevisionID: historical.OrderSourceRevisionID, OrderSourceMode: historical.OrderSourceMode,
 			},
-			ChangeKind:    model.PlanChangeKindRestore,
+			RestoreRatesFrom: revisionID, ChangeKind: model.PlanChangeKindRestore,
 			ChangeSummary: strings.TrimSpace(req.ChangeSummary),
 			CreatedBy:     requestActorID(r),
 		})

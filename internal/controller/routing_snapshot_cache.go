@@ -26,10 +26,12 @@ const routingSnapshotTTL = 60 * time.Second
 // full routing configuration, the effective access snapshot, and the ID maps
 // the audit hot paths previously rebuilt on every batch.
 type routingSnapshot struct {
-	revision uint64
-	builtAt  time.Time
-	data     store.FullRoutingConfig
-	snapshot *core.EffectiveAccessSnapshot
+	billingMu sync.Mutex
+	billing   *billingProjection
+	revision  uint64
+	builtAt   time.Time
+	data      store.FullRoutingConfig
+	snapshot  *core.EffectiveAccessSnapshot
 
 	// Only the lookups the Agent report paths actually use are indexed. Every
 	// entry here is a value copy of a routing row, so an index nobody reads is

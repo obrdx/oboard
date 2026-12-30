@@ -42,6 +42,13 @@ type mcpPreparedRecipe struct {
 
 func (s *Server) mcpRecipes() []mcpRecipe {
 	return []mcpRecipe{
+		{ID: "billing.group.manage", Version: mcpRecipeVersion, Aliases: []string{"billing.group.manage"}, Prepare: s.prepareBillingRecipe},
+		{ID: "billing.node.manage", Version: mcpRecipeVersion, Aliases: []string{"billing.node.manage"}, Prepare: s.prepareBillingRecipe},
+		{ID: "subscription_plan.billing.manage", Version: mcpRecipeVersion, Aliases: []string{"subscription_plan.billing.manage"}, Prepare: s.prepareBillingRecipe},
+		{ID: "user.billing.manage", Version: mcpRecipeVersion, Aliases: []string{"user.billing.manage"}, Prepare: s.prepareBillingRecipe},
+		{ID: "billing.inspect", Version: mcpRecipeVersion, Aliases: []string{"billing.inspect"}, Prepare: s.prepareBillingRecipe},
+		{ID: "billing.delivery.retry", Version: mcpRecipeVersion, Aliases: []string{"billing.delivery.retry"}, Prepare: s.prepareBillingRecipe},
+
 		{ID: "server.onboard", Version: mcpRecipeVersion, Aliases: []string{"server.onboard", "add server", "create server", "onboard server", "reissue enrollment", "新增服务器", "添加服务器", "接入服务器", "新增节点服务器", "重签发", "重新签发", "重签发接入令牌"}, Verbs: []string{"add", "create", "onboard", "enroll", "reissue", "新增", "添加", "接入", "重签发", "重新签发"}, Nouns: []string{"server", "agent", "服务器", "节点服务器", "接入令牌"}, Prepare: s.prepareServerOnboardRecipe},
 		{ID: "user.manage", Version: mcpRecipeVersion, Aliases: []string{"user.manage", "manage user", "create user", "update user", "delete user", "用户管理", "新建用户", "创建用户", "修改用户", "删除用户"}, Verbs: []string{"create", "add", "update", "change", "delete", "remove", "disable", "enable", "吊销", "创建", "新建", "添加", "修改", "删除", "停用", "启用"}, Nouns: []string{"user", "account", "用户", "账号", "账户"}, Prepare: s.prepareUserManageRecipe},
 		{ID: "user.credentials.manage", Version: mcpRecipeVersion, Aliases: []string{"user.credentials.manage", "rotate subscription", "rotate node password", "更换订阅地址", "轮换订阅", "更换节点密码", "用户凭证"}, Verbs: []string{"rotate", "replace", "change", "更换", "轮换"}, Nouns: []string{"subscription", "subscription address", "node password", "proxy password", "user credentials", "订阅地址", "节点密码", "用户凭证"}, Prepare: s.prepareUserCredentialsRecipe},
@@ -87,6 +94,10 @@ func (s *Server) mcpRecipeByID(id string) (mcpRecipe, bool) {
 func (s *Server) matchMCPRecipe(input mcpTaskInput) (mcpRecipe, []MCPResourceRef, bool) {
 	if input.Intent != "" {
 		recipe, ok := s.mcpRecipeByID(input.Intent)
+		return recipe, nil, ok
+	}
+	if containsAnyFold(input.Goal, "节点倍率", "流量倍率", "计费组", "套餐倍率", "个人倍率", "traffic multiplier") {
+		recipe, ok := s.mcpRecipeByID("billing.inspect")
 		return recipe, nil, ok
 	}
 	if isSubscriptionPlanDeleteGoal(input.Goal) {

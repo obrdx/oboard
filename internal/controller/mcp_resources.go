@@ -72,6 +72,8 @@ func (s *Server) mcpResourceDefs() []mcpResourceDef {
 		{uri: "oboard://notification-channels", title: "Notification Channels", name: "Notification channels", description: "Return the acting user's notification channels without channel secrets.", capability: "notification_channels.list", kind: "query_notification_channels"},
 		{uri: "oboard://topology/current", title: "Current Topology", name: "Current topology", description: "Return the current authorized proxy topology, revision identifiers, inbound and outbound relations, and non-secret dependency information.", capability: "topology.read", kind: "query"},
 		{uri: "oboard://subscriptions", title: "Subscriptions", name: "Subscriptions", description: "Return authorization-filtered subscription summaries and state required for planning supported subscription operations. Never includes credentials or provider secrets.", capability: "users.list", kind: "query"},
+		{uri: "oboard://billing-groups", title: "节点计费组", name: "Billing groups", description: "Read node traffic multiplier defaults.", capability: "billing_groups.list", kind: "query"},
+		{uri: "oboard://billing-matrix", title: "套餐倍率矩阵", name: "Billing matrix", description: "Compare plan and node billing rates.", capability: "billing.matrix", kind: "query"},
 		{uri: "oboard://subscription-plans", title: "Subscription Plans", name: "Subscription plans", description: "Return subscription plans and their current version state for planning node assignments. Never includes credentials.", capability: "subscription_plans.list", kind: "query"},
 		{uri: "oboard://proxy-paths", title: "Proxy Paths", name: "Proxy paths", description: "Return authorization-filtered proxy path summaries, revisions, related servers, and non-secret routing state.", capability: "topology.read", kind: "query"},
 		{uri: "oboard://deployments", title: "Deployments", name: "Deployments", description: "Return deployment records visible to the current grant, including status, target servers, workflow references, and non-secret result summaries.", kind: "list_deployments"},
@@ -124,6 +126,9 @@ func (s *Server) mcpResourceTemplateDefs() []mcpResourceDef {
 		{uri: "oboard://access-changes/{id}", title: "Access Change by ID", name: "Access change by ID", description: "Return one 套餐发布 (access change) with status, error text, and timeline for diagnosing failed releases.", capability: "access_changes.get", template: true, kind: "query_access_change"},
 		{uri: "oboard://subscriptions/{id}", title: "Subscription by ID", name: "Subscription by ID", description: "Return one authorized subscription with its revision, state, related resources, and non-secret policy summary.", capability: "users.list", template: true, kind: "query_id"},
 		{uri: "oboard://subscription-plans/{id}", title: "Subscription Plan by ID", name: "Subscription plan by ID", description: "Return one subscription plan with its latest and current node snapshots and optimistic-lock revision.", capability: "subscription_plans.get", template: true, kind: "query_id"},
+		{uri: "oboard://subscription-plans/{id}/billing", title: "套餐倍率", name: "Plan billing", description: "Read explicit rates on the selected plan.", capability: "subscription_plans.billing.get", template: true, kind: "query_billing"},
+		{uri: "oboard://users/{id}/billing", title: "个人倍率", name: "User billing", description: "Read effective and applied node rates for a user.", capability: "billing.effective", template: true, kind: "query_billing"},
+		{uri: "oboard://billing-changes/{id}", title: "倍率变更", name: "Billing delivery", description: "Read the delivery status of a billing change.", capability: "billing.changes.get", template: true, kind: "query_billing"},
 		{uri: "oboard://subscription-plans/{id}/ordering", title: "Subscription Plan Ordering", name: "Subscription plan ordering", description: "Return one subscription plan's node ordering policy, effective ordered nodes, node keys, and unplaced count.", capability: "subscription_plans.ordering.get", template: true, kind: "query_plan_ordering"},
 		{uri: "oboard://proxy-paths/{id}", title: "Proxy Path by ID", name: "Proxy path by ID", description: "Return one authorized proxy path with its revision, related servers, route structure, and non-secret configuration.", capability: "topology.read", template: true, kind: "query_path"},
 		{uri: "oboard://proxy-paths/{id}/naming", title: "Proxy Path Naming", name: "Proxy path naming", description: "Return one authorized proxy path's naming mode, template parts, resolved name, auto name, default separator, and available dynamic references.", capability: "proxy_paths.naming.get", template: true, kind: "query_path_naming"},
@@ -418,6 +423,16 @@ func (s *Server) readMCPResource(ctx context.Context, principal application.Prin
 			return nil, errors.New("invalid proxy path id")
 		}
 		return s.queryMCPResource(ctx, "proxy_paths.naming.get", json.RawMessage(`{"path_id":`+strconv.FormatInt(value, 10)+`}`))
+	case "query_billing":
+		args, err := billingResourceID(def.capability, uri)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(args)
+		if err != nil {
+			return nil, err
+		}
+		return s.queryMCPResource(ctx, def.capability, data)
 	case "query_plan_ordering":
 		id, err := mcpTemplateID(uri, "oboard://subscription-plans/", "/ordering")
 		if err != nil {
@@ -951,6 +966,12 @@ func (s *Server) authorizeResourceRead(ctx context.Context, capabilityName, uri 
 			return errors.New("invalid subscription plan id")
 		}
 		input = map[string]any{"id": value}
+	case "subscription_plans.billing.get", "billing.effective", "billing.changes.get":
+		args, parseErr := billingResourceID(capabilityName, uri)
+		if parseErr != nil {
+			return parseErr
+		}
+		input = args
 	case "subscription_plans.ordering.get":
 		id, parseErr := mcpTemplateID(uri, "oboard://subscription-plans/", "/ordering")
 		if parseErr != nil {

@@ -54,6 +54,7 @@ func UsersDigest(revision int64, scope []string, entries []model.UsersInstallEnt
 func UsersContentDigest(scope []string, entries []model.UsersInstallEntry) (string, error) {
 	stable := make([]model.UsersInstallEntry, len(entries))
 	for i, entry := range entries {
+		entry.Policy.Billing = nil
 		entry.Policy.UsedBaselineBytes = 0
 		entry.Policy.LeaseBytes = 0
 		entry.Policy.ResetLeaseBytes = 0
@@ -285,7 +286,7 @@ func collectRuntimeUserPackage(config *SingBoxConfig, managed map[string]struct{
 					UserID: limit.UserID, InboundID: limit.InboundID, PathID: limit.PathID,
 					DeviceIDHash: limit.DeviceIDHash, CredentialEpoch: limit.CredentialEpoch, CredentialStatus: limit.CredentialStatus,
 				}
-				entry.Policy = model.UsersRuntimePolicy{
+				entry.Policy = model.UsersRuntimePolicy{Billing: limit.Billing,
 					AuthorizationKey: limit.AuthorizationKey, UserID: limit.UserID, InboundID: limit.InboundID, PathID: limit.PathID,
 					DeviceIDHash: limit.DeviceIDHash, CredentialEpoch: limit.CredentialEpoch, CredentialStatus: limit.CredentialStatus,
 					Billable: limit.Billable, SpeedLimitMbps: limit.SpeedLimitMbps, TrafficLimitBytes: limit.TrafficLimitBytes,

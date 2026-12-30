@@ -1,3 +1,4 @@
+import { BillingPanel } from '../features/billing/Billing'
 import * as React from 'react'
 import './node-workspace.css'
 import { CloudDownload, Layers3, Link2, ListTree, Search, Send, UserRound } from 'lucide-react'
@@ -12,9 +13,9 @@ import { useRegisterPageRefresh } from '../page-refresh-context'
 import { copyText } from '../shared/browser-utils'
 import { readTabViewNumber, readTabViewOption, writeTabViewNumber, writeTabViewOption } from '../browser-storage'
 
-type AdminView = 'catalog' | 'distribution' | 'user'
+type AdminView = 'catalog' | 'billing' | 'distribution' | 'user'
 type WorkspaceTab = 'library' | 'groups' | 'outputs' | 'subscription'
-const adminViews: readonly AdminView[] = ['catalog', 'distribution', 'user']
+const adminViews: readonly AdminView[] = ['catalog','billing', 'distribution', 'user']
 const workspaceTabsWithSubscription: readonly WorkspaceTab[] = ['library', 'groups', 'outputs', 'subscription']
 const workspaceTabsCompact: readonly WorkspaceTab[] = ['library', 'groups', 'outputs']
 
@@ -71,6 +72,7 @@ export function NodeWorkspacePage({ data, client, load, notify, legacySubscripti
       <div className="nw-view-head">
         <TabsList className="nw-tabs" aria-label="节点视图">
           <TabsTrigger value="catalog"><ListTree size={16} aria-hidden="true" />节点目录</TabsTrigger>
+          <TabsTrigger value="billing"><Layers3 size={16} aria-hidden="true" />计费组</TabsTrigger>
           <TabsTrigger value="distribution"><Send size={16} aria-hidden="true" />订阅分发</TabsTrigger>
           <TabsTrigger value="user"><UserRound size={16} aria-hidden="true" />用户节点</TabsTrigger>
         </TabsList>
@@ -79,6 +81,7 @@ export function NodeWorkspacePage({ data, client, load, notify, legacySubscripti
       <TabsContent value="catalog" className="nw-view">
         <NodeAssignmentsPage data={data} client={client} load={load} notify={notify} />
       </TabsContent>
+      <TabsContent value="billing" className="nw-view"><BillingPanel client={client} mode="groups" /></TabsContent>
       <TabsContent value="distribution" className="nw-view">
         {legacySubscriptions || <div className="nw-empty"><span>订阅分发暂不可用</span></div>}
       </TabsContent>

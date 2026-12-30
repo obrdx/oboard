@@ -1,3 +1,4 @@
+import { BillingButton } from '../features/billing/Billing'
 import * as React from 'react'
 import './subscription-signal.css'
 import { Badge } from '../components/ui/badge'
@@ -1040,6 +1041,7 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
 
         {!embedded && <div className="section-toolbar">
           <span className="muted">{plans.length} 个套餐</span>
+          <BillingButton client={client} mode="matrix" onSaved={()=>void load()} />
           <Button onClick={openCreate}><Plus size={14} /> 新建套餐</Button>
         </div>}
 
@@ -1110,6 +1112,7 @@ export function SubscriptionPlansPage({ data, client, load, notify, embedded = f
                 <div className="plan-detail-actions" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {embedded && <Button size="sm" onClick={openCreate}><Plus size={14} /> 新建方案</Button>}
                   <Button variant="outline" size="sm" busy={userLoadBusy} onClick={() => void openUserAssignment()}><Users size={14} /> 分配用户</Button>
+                  <BillingButton client={client} mode="plan" id={selectedID} onSaved={()=>void load()} />
                   <Button variant="outline" size="sm" onClick={openEdit}><Edit3 size={14} /> 修改套餐</Button>
                   <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)}><History size={14} /> 版本历史</Button>
                   <details className="signal-plan-more"><summary>更多操作</summary><div>

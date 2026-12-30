@@ -856,6 +856,7 @@ func (s *Server) registerAutomationHandlers() {
 	s.registerProxyPathAutomationOperations()
 	s.registerTopologyRemovalAutomation()
 	s.registerSubscriptionPlanAutomationOperations()
+	s.registerBillingOperations()
 	s.registerUserNodeAuthorizationAutomationOperations()
 	s.registerUserAutomationOperations()
 	s.registerTrafficAutomationOperations()

@@ -143,7 +143,7 @@ func TestAuditFixTrafficPeriodLimitToggleAndLedgerActiveEpoch(t *testing.T) {
 	if _, err := s.EnsureTrafficPeriod(ctx, u.ID, periodKey, start, end, 50); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=60, download_bytes=40, state='quota_exceeded' where user_id=? and period_key=?`, u.ID, periodKey); err != nil {
+	if _, err := s.db.ExecContext(ctx, `update traffic_periods set upload_bytes=60, download_bytes=40,billed_upload_bytes=60,billed_download_bytes=40, state='quota_exceeded' where user_id=? and period_key=?`, u.ID, periodKey); err != nil {
 		t.Fatal(err)
 	}
 	// Removing limit (limit -> 0) must flip quota_exceeded -> active!

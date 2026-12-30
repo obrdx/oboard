@@ -232,7 +232,7 @@ describe('NodeWorkspacePage', () => {
     await flushEffects()
 
     expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('节点目录')
-    expect(Array.from(document.querySelectorAll('[role="tab"]'), tab => tab.textContent)).toEqual(['节点目录', '订阅分发', '用户节点'])
+    expect(Array.from(document.querySelectorAll('[role="tab"]'), tab => tab.textContent)).toEqual(['节点目录', '计费组', '订阅分发', '用户节点'])
     expect(request.mock.calls.every(([path]) => !String(path).startsWith('/node-workspace'))).toBe(true)
   })
 

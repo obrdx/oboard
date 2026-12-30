@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import type { Client } from '../components/node-workspace/types'
 import { ArrowUpRight, CircleAlert, ShieldCheck } from 'lucide-react'
 
 import './UserDashboardPage.css'
@@ -11,6 +13,7 @@ export type UserDashboardOverview = {
   status_reasons: string[]
   has_active_plan: boolean
   traffic: {
+    actual_bytes?: number
     used_bytes: number
     limit_bytes: number
     quota_state: string
@@ -50,12 +53,29 @@ function formatAnnouncementTime(value: string) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+type Usage = {period_key:string; rate_x100:number; actual_bytes:number; billed_bytes:number}
+function UsageHistory({client}:{client:Client}){
+ const [rows,setRows]=useState<Usage[]>()
+ const [error,setError]=useState(false)
+ return <details onToggle={event=>{
+   if (!event.currentTarget.open || rows) return
+   setError(false)
+   void client.request<{items:Usage[]}>('/me/billing-usage').then(r=>setRows(r.items)).catch(()=>setError(true))
+ }}>
+   <summary>近期扣量明细</summary>
+   {error ? <p role="alert">暂时无法获取，收起后重试。</p> : !rows ? <p role="status">正在读取…</p> : rows.length===0 ? <p>暂无明细</p> :
+    <div style={{maxHeight:240,overflow:'auto'}}>{rows.map((row,i)=><p key={i}>{row.period_key} · {row.rate_x100/100}× · 实际 {formatBytes(row.actual_bytes)} · 扣除 {formatBytes(row.billed_bytes)}</p>)}</div>}
+ </details>
+}
+
 export function UserDashboardPage({
+ client,
   overview,
   announcements = [],
   loading = false,
   onNavigateSubscriptions,
 }: {
+  client?:Client
   overview?: UserDashboardOverview
   announcements?: UserDashboardAnnouncement[]
   displayName: string
@@ -89,6 +109,8 @@ export function UserDashboardPage({
               <span data-tone={usagePercent >= 100 ? 'danger' : usagePercent >= 80 ? 'warning' : undefined} style={{ width: `${usagePercent}%` }} />
             </div>
           ) : null}
+          {overview.traffic.actual_bytes != null && <div className="signal-overview-period"><span>实际传输</span><span>{formatBytes(overview.traffic.actual_bytes)}</span></div>}
+          {client && <UsageHistory client={client} />}
           <div className="signal-overview-period"><span>周期结束</span>{periodEnd ? <time dateTime={periodEnd}>{formatAnnouncementTime(periodEnd)}</time> : <span>暂未提供</span>}</div>
         </div>
         <div className="signal-overview-access">
