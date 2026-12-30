@@ -212,6 +212,8 @@ index idx_user_plan_bindings_active on user_plan_bindings
 index idx_user_plan_bindings_deploy on user_plan_bindings
 index idx_user_plan_bindings_plan on user_plan_bindings
 index plan_rates_target on subscription_plan_revision_rates
+index qga_expiry on qga_events
+index qga_timeline on qga_events
 index task_operation_links_task on task_operation_links
 index task_operation_targets_resource on task_operation_targets
 index task_operations_created on task_operations
@@ -2019,6 +2021,23 @@ table proxy_paths
     family TEXT notnull=1 default='' pk=0
     created_at TEXT notnull=1 default=- pk=0
     updated_at TEXT notnull=1 default=- pk=0
+table qga_events
+    seq INTEGER notnull=0 default=- pk=1
+    server_id INTEGER notnull=1 default=- pk=0
+    agent TEXT notnull=1 default=- pk=0
+    event_id TEXT notnull=1 default=- pk=0
+    expires INTEGER notnull=1 default=- pk=0
+    body TEXT notnull=1 default=- pk=0
+table qga_policy
+    server_id INTEGER notnull=0 default=- pk=1
+    agent TEXT notnull=1 default=- pk=0
+    revision INTEGER notnull=1 default=- pk=0
+    request TEXT notnull=1 default=- pk=0
+table qga_status
+    server_id INTEGER notnull=0 default=- pk=1
+    agent TEXT notnull=1 default=- pk=0
+    report TEXT notnull=1 default=- pk=0
+    received_at TEXT notnull=1 default=- pk=0
 table rate_limits
     key_hash TEXT notnull=0 default=- pk=1
     window_start TEXT notnull=1 default=- pk=0

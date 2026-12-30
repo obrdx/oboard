@@ -551,6 +551,7 @@ func defaultDescriptors() []Descriptor {
 	descriptors = append(descriptors, trafficDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, externalOutboundDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
 	descriptors = append(descriptors, networkDescriptors(positiveID, stringValue, boolValue, nullableString, nullableInteger)...)
+	descriptors = append(descriptors, qgaDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, runtimeSecurityDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, probeMonitorDescriptors(positiveID, stringValue, boolValue)...)
 	descriptors = append(descriptors, globalProbeDescriptors(positiveID, stringValue, boolValue)...)

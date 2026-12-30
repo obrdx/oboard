@@ -369,6 +369,8 @@ func (s *Server) stealthAgentHandler(path string) (http.HandlerFunc, bool) {
 		return s.agentUsersSnapshot, true
 	case "/api/v1/agent/task-results":
 		return s.agentTaskResults, true
+	case "/api/v1/agent/qga":
+		return s.agentQGA, true
 	case "/api/v1/agent/traffic-reports":
 		return s.agentTrafficReports, true
 	case "/api/v1/agent/connection-reports":

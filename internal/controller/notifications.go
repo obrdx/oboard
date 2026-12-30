@@ -92,6 +92,7 @@ var notificationEventDefinitions = []notificationEventDefinition{
 	{notificationUpdateFailed, "主控自动更新失败", "自动检查、备份或安装主控更新失败时提醒", []string{"Stage", "CurrentVersion", "TargetVersion", "Error", "Time"}},
 	{notificationDNSSyncFailed, "DDNS 更新失败", "DDNS 或入口 DNS 记录同步失败时提醒", []string{"InboundName", "Domain", "ServerName", "Error", "Time"}},
 	{notificationAdminAnnouncement, "管理员通知", "管理员向你发送消息时提醒", []string{"Title", "Message", "Sender", "Time"}},
+	{qgaNotification, "QGA 安全事件", "高危操作、监测异常与恢复，按服务器选报中危事件", []string{"ServerName", "ServerID", "Risk", "RPC", "Reason", "Result", "Time", "SHA256"}},
 	{notificationServerIPChanged, "服务器公网 IP 变化", "服务器报告的公网 IPv4 或 IPv6 发生变化时提醒", []string{"ServerName", "ServerID", "PreviousIP", "CurrentIP", "Time"}},
 	{notificationRouteChanged, "路由信息变化", "路由监控提取的路径、线路或网络归属发生变化时提醒", []string{"ServerName", "ServerID", "MonitorName", "Target", "PreviousRoute", "CurrentRoute", "PreviousPath", "CurrentPath", "Time"}},
 	{notificationEgressIPChanged, "出口 IP 变化", "代理路径探测到的出口 IP 发生变化时提醒", []string{"ServerName", "ServerID", "PathName", "PathID", "PreviousIP", "CurrentIP", "Time"}},
@@ -162,6 +163,7 @@ var defaultNotificationTemplates = map[string]model.NotificationTemplate{
 		Title: "服务器时间偏差过大 · {{.ServerName}}",
 		Body:  "服务器：{{.ServerName}}\n时间偏差：{{.Offset}}\n参考来源：{{.Source}}\n时间校准当前关闭，请在服务器设置中开启。\n检测时间：{{.Time}}",
 	},
+	qgaNotification: {Title: "QGA {{.Risk}} · {{.ServerName}}", Body: "{{.Reason}} · {{.RPC}}\n结果：{{.Result}}\n时间：{{.Time}}{{if .SHA256}}\nSHA-256：{{.SHA256}}{{end}}"},
 	notificationServerIPChanged: {
 		Title: "公网 IP 变化 · {{.ServerName}}",
 		Body:  "服务器：{{.ServerName}}\n原地址：{{.PreviousIP}}\n新地址：{{.CurrentIP}}\n时间：{{.Time}}",
@@ -981,6 +983,7 @@ func allowedNotificationEventSet(role model.Role) map[string]bool {
 		allowed[notificationBackupFailed] = true
 		allowed[notificationUpdateFailed] = true
 		allowed[notificationDNSSyncFailed] = true
+		allowed[qgaNotification] = true
 		allowed[notificationServerIPChanged] = true
 		allowed[notificationRouteChanged] = true
 		allowed[notificationEgressIPChanged] = true
@@ -1361,6 +1364,8 @@ func (s *Server) wakeNotificationDelivery(ctx context.Context) {
 
 func notificationChannelEligible(channel model.NotificationChannel, ownerRole model.Role, event notificationEvent) bool {
 	switch event.Name {
+	case qgaNotification:
+		return roleAllows(ownerRole, model.RoleAdmin)
 	case notificationServerOffline, notificationServerOnline, notificationTaskFailed, notificationTaskTimeout, notificationCertificateFailed, notificationCertificateExpiry, notificationServerExpiry, notificationBackupFailed, notificationUpdateFailed, notificationDNSSyncFailed, notificationSubscriptionRisk, notificationSubscriptionAbnormal, notificationServerIPChanged, notificationRouteChanged, notificationEgressIPChanged:
 		return roleAllows(ownerRole, model.RoleAdmin)
 	case notificationTrafficQuota, notificationUserRisk:
@@ -1638,6 +1643,12 @@ func (s *Server) notifyTaskFailure(ctx context.Context, task model.AgentTask) {
 	serverName := fmt.Sprintf("服务器 #%d", task.ServerID)
 	if server, err := s.store.GetServer(ctx, task.ServerID); err == nil && strings.TrimSpace(server.Name) != "" {
 		serverName = server.Name
+	}
+	if task.Type == model.QGATask {
+		s.enqueueNotificationEvent(ctx, notificationEvent{Name: qgaNotification, Key: fmt.Sprintf("qga:task:%d", task.ID), Context: notificationContext{ServerID: task.ServerID, TaskID: task.ID, TaskType: task.Type}, Data: map[string]string{
+			"ServerName": serverName, "ServerID": fmt.Sprint(task.ServerID), "Risk": "高危", "RPC": "qga_policy", "Reason": "防护策略任务失败，请核对本机配置与授权", "Result": "失败", "Time": s.notificationNow(ctx), "SHA256": "",
+		}})
+		return
 	}
 	safeTask := task
 	safeTask.ResultJSON = scrubSensitiveJSON(task.ResultJSON)

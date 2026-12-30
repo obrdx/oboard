@@ -681,6 +681,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/agent/task-results", s.agentTaskResults)
 	mux.HandleFunc("/api/v1/agent/assets", s.agentManagedAssets)
 	mux.HandleFunc("/api/v1/agent/certificate-issues", s.agentCertificateIssues)
+	mux.HandleFunc("/api/v1/agent/qga", s.agentQGA)
 	mux.HandleFunc("/api/v1/agent/traffic-reports", s.agentTrafficReports)
 	mux.HandleFunc("/api/v1/agent/authorization", s.agentAuthorization)
 	mux.HandleFunc(oprotoAuthorityURL, s.agentOProto)

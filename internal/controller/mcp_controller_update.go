@@ -101,6 +101,8 @@ func (s *Server) queryManagementCapability(ctx context.Context, principal applic
 			return nil, err
 		}
 		return s.agentPolicyView(ctx, server)
+	case "servers.qga.read":
+		return s.readQGA(ctx, principal, input)
 	case "servers.runtime_security.read":
 		var inputValue runtimeSecurityOperation
 		if err := strictAutomationInput(input, &inputValue); err != nil {

@@ -404,6 +404,10 @@ func (s *Server) apiV1Server(w http.ResponseWriter, r *http.Request) {
 		s.apiAgentPolicy(w, r, principal, id)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "qga" {
+		s.apiQGA(w, r, principal, id)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "runtime-security" {
 		s.apiRuntimeSecurity(w, r, principal, id)
 		return
@@ -870,6 +874,7 @@ func (s *Server) registerAutomationHandlers() {
 	s.registerNodeWorkspaceAutomationOperations()
 	s.registerRemoteAccessPolicyOperation()
 	s.registerAgentPolicyOperation()
+	s.registerQGA()
 	s.registerRuntimeSecurityOperations()
 	s.registerProxyDSCPOperations()
 	s.registerPluginAutomationOperations()

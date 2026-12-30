@@ -870,6 +870,11 @@ func (s *Store) migrate(ctx context.Context, restore bool) error {
 		`create table if not exists notification_channels (id integer primary key autoincrement, owner_user_id integer not null references users(id) on delete cascade, name text not null, type text not null, enabled integer not null default 1, enabled_since text not null default '', events text not null default 'server_offline,server_online', config_json text not null default '{}', templates_json text not null default '{}', created_at text not null, updated_at text not null)`,
 		`create table if not exists notification_channel_user_targets (channel_id integer not null references notification_channels(id) on delete cascade, user_id integer not null references users(id) on delete cascade, created_at text not null, primary key(channel_id,user_id))`,
 		`create table if not exists notification_announcements (id integer primary key autoincrement, actor_user_id integer not null references users(id) on delete cascade, actor_name text not null, title text not null, body text not null, user_ids_json text not null default '[]', queued_count integer not null default 0, created_at text not null)`,
+		`create table if not exists qga_status(server_id integer primary key references servers(id) on delete cascade,agent text not null,report text not null,received_at text not null)`,
+		`create table if not exists qga_policy(server_id integer primary key references servers(id) on delete cascade,agent text not null,revision integer not null,request text not null)`,
+		`create table if not exists qga_events(seq integer primary key autoincrement,server_id integer not null references servers(id) on delete cascade,agent text not null,event_id text not null,expires integer not null,body text not null, unique(server_id,agent,event_id))`,
+		`create index if not exists qga_timeline on qga_events(server_id,agent,seq desc)`,
+		`create index if not exists qga_expiry on qga_events(expires)`,
 		`create table if not exists notification_deliveries (id integer primary key autoincrement, channel_id integer not null references notification_channels(id) on delete cascade, event text not null, event_key text not null, title text not null, body text not null, context_json text not null default '{}', status text not null default 'pending', attempts integer not null default 0, error text not null default '', next_attempt_at text not null, created_at text not null, updated_at text not null, sent_at text, unique(channel_id,event,event_key))`,
 		`create table if not exists server_offline_notices (server_id integer primary key references servers(id) on delete cascade, status text not null, since_at text not null, notify_at text not null, group_key text not null default '', notified integer not null default 0, updated_at text not null)`,
 		`create table if not exists node_incidents (id integer primary key autoincrement, server_id integer not null, server_name text not null, kind text not null default 'server_offline', status text not null check(status in ('active','recovering','resolved')), version integer not null default 1, first_offline_at text not null, detected_at text not null, recovery_candidate_at text, recovery_deadline_at text, recovered_at text, resolved_at text, outage_duration_seconds integer not null default 0, offline_threshold_seconds integer not null, recovery_threshold_seconds integer not null, flap_count integer not null default 0, snapshot_json text not null default '{}', created_at text not null, updated_at text not null)`,
@@ -8461,6 +8466,11 @@ func scanNotificationAnnouncements(rows *sql.Rows) ([]model.NotificationAnnounce
 }
 
 func (s *Store) QueueNotificationDelivery(ctx context.Context, v *model.NotificationDelivery) (bool, error) {
+	return queueNotificationDelivery(ctx, s.db, v)
+}
+func queueNotificationDelivery(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, v *model.NotificationDelivery) (bool, error) {
 	ts := now()
 	v.CreatedAt = parseTime(ts)
 	v.UpdatedAt = v.CreatedAt
@@ -8475,7 +8485,7 @@ func (s *Store) QueueNotificationDelivery(ctx context.Context, v *model.Notifica
 		contextJSON = "{}"
 	}
 	v.ContextJSON = contextJSON
-	res, err := s.db.ExecContext(ctx, `insert or ignore into notification_deliveries(channel_id,event,event_key,title,body,context_json,status,attempts,error,next_attempt_at,created_at,updated_at) select ?,?,?,?,?,?,'pending',0,'',?,?,? where exists (select 1 from notification_channels where id=? and enabled=1 and (enabled_since='' or julianday(enabled_since)<=julianday(?)))`, v.ChannelID, v.Event, v.EventKey, v.Title, v.Body, contextJSON, v.NextAttemptAt.UTC().Format(time.RFC3339Nano), ts, ts, v.ChannelID, v.OccurredAt.UTC().Format(time.RFC3339Nano))
+	res, err := db.ExecContext(ctx, `insert or ignore into notification_deliveries(channel_id,event,event_key,title,body,context_json,status,attempts,error,next_attempt_at,created_at,updated_at) select ?,?,?,?,?,?,'pending',0,'',?,?,? where exists (select 1 from notification_channels where id=? and enabled=1 and (enabled_since='' or julianday(enabled_since)<=julianday(?)))`, v.ChannelID, v.Event, v.EventKey, v.Title, v.Body, contextJSON, v.NextAttemptAt.UTC().Format(time.RFC3339Nano), ts, ts, v.ChannelID, v.OccurredAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return false, err
 	}
