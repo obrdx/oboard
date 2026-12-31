@@ -16803,12 +16803,21 @@ func normalizeReportedTCPFastOpen(report *model.HealthReport) {
 	}
 }
 
+// Bounds for the Agent-reported capability list. The count limit must stay well
+// above what a current Agent plus kernel advertise: the list is merged and
+// sorted before it is sent, so a cap that is too tight silently drops the
+// alphabetically last capabilities (traffic_policy_v1 and friends).
+const (
+	maxReportedCapabilities     = 256
+	maxReportedCapabilityLength = 64
+)
+
 func normalizeKernelCapabilities(values []string) []string {
 	seen := map[string]bool{}
-	result := make([]string, 0, len(values))
+	result := make([]string, 0, min(len(values), maxReportedCapabilities))
 	for _, value := range values {
 		value = strings.TrimSpace(value)
-		if value == "" || len(value) > 64 || seen[value] || len(result) >= 64 {
+		if value == "" || len(value) > maxReportedCapabilityLength || seen[value] || len(result) >= maxReportedCapabilities {
 			continue
 		}
 		seen[value] = true
